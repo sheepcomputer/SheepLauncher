@@ -32,13 +32,20 @@ impl Workspace {
         self.sidebar_width_for(self.pane_size[0])
     }
 
-    fn sidebar_width_for(&self, width: f32) -> f32 {
-        let open = if self.has_game_tab() {
+    pub(in crate::workspace) fn instance_sidebar_on_left(&self) -> bool {
+        self.toolbar.layout == Layout::Right
+    }
+
+    pub(super) fn instance_sidebar_visible(&self) -> bool {
+        if self.has_game_tab() {
             self.game_sidebar_open
         } else {
             !self.settings.instance_sidebar_hidden
-        };
-        if open {
+        }
+    }
+
+    fn sidebar_width_for(&self, width: f32) -> f32 {
+        if self.instance_sidebar_visible() {
             Self::sidebar_extent(width)
         } else {
             0.
@@ -145,11 +152,16 @@ impl Workspace {
         } else {
             "Show Instance Sidebar"
         };
+        let icon = if self.instance_sidebar_on_left() {
+            "sidebar-left"
+        } else {
+            "sidebar-toggle"
+        };
         workspace_action(
             icon_button(
                 "toggle-instance-sidebar",
                 label,
-                inherited_glyph("sidebar-toggle").size(px(16.)),
+                inherited_glyph(icon).size(px(16.)),
                 IconLocation::TabBar,
                 cx,
             )
@@ -160,15 +172,30 @@ impl Workspace {
         )
     }
 
-    pub(super) fn instance_sidebar(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn instance_sidebar(
+        &self,
+        leading_chrome: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let width = self.sidebar_width();
         if width == 0. {
             return None;
         }
         let panel = library_sidebar_panel()
-            .mr(pane_units(INSTANCE_PANEL_INSET))
+            .map(|panel| {
+                let inset = pane_units(INSTANCE_PANEL_INSET);
+                if self.instance_sidebar_on_left() {
+                    panel.ml(inset)
+                } else {
+                    panel.mr(inset)
+                }
+            })
             .mt(pane_units(INSTANCE_PANEL_TOP_INSET))
-            .mb(pane_units(INSTANCE_PANEL_INSET + 1.));
+            .mb(pane_units(INSTANCE_PANEL_INSET + 1.))
+            .when(leading_chrome, |panel| {
+                panel.pt(px(WINDOW_CHROME_HEIGHT - INSTANCE_PANEL_INSET - 1.))
+            });
         let panel = self.sidebar_panel(panel, Some(cx), 1.);
         let label = self.sidebar_instance().map_or_else(
             || translate("Instance Sidebar"),
@@ -201,7 +228,14 @@ impl Workspace {
     }
 
     pub(super) fn sidebar_preview(&self, scale: f32) -> Div {
-        let panel = library_sidebar_panel().ml(pane_units(INSTANCE_PANEL_INSET + 1.));
+        let panel = library_sidebar_panel().map(|panel| {
+            let inset = pane_units(INSTANCE_PANEL_INSET + 1.);
+            if self.instance_sidebar_on_left() {
+                panel.mr(inset)
+            } else {
+                panel.ml(inset)
+            }
+        });
         self.sidebar_panel(panel, None, scale)
     }
 

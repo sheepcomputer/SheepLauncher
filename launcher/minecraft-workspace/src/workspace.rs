@@ -356,9 +356,10 @@ pub struct Workspace {
     toolbar: toolbar::Preferences,
     pane_appearance: pane_appearance::Preferences,
     toolbar_hovered: bool,
-    left_toolbar_open: Option<bool>,
+    side_toolbar_open: Option<bool>,
     left_toolbar_width: f32,
-    left_toolbar_resize: Option<f32>,
+    right_toolbar_width: f32,
+    side_toolbar_resize: Option<f32>,
     toolbar_revealed: bool,
     pane_insets: [f32; 4],
     palette: Option<palette::CommandPalette>,
@@ -566,9 +567,10 @@ impl Workspace {
             toolbar: toolbar::Preferences::default(),
             pane_appearance: pane_appearance::Preferences::default(),
             toolbar_hovered: false,
-            left_toolbar_open: None,
+            side_toolbar_open: None,
             left_toolbar_width: TAB_RAIL_WIDTH,
-            left_toolbar_resize: None,
+            right_toolbar_width: TAB_RAIL_WIDTH,
+            side_toolbar_resize: None,
             toolbar_revealed: true,
             pane_insets: [0., TAB_BAR_HEIGHT, 0., 0.],
             palette: None,
@@ -1006,9 +1008,19 @@ impl Workspace {
             self.tab_scroll_handle = ScrollHandle::new();
             self.toolbar_revealed = false;
         }
+        let sidebar_side_changed = (self.toolbar.layout == toolbar::Layout::Right)
+            != (prefs.layout == toolbar::Layout::Right);
         self.toolbar = prefs;
-        self.left_toolbar_open = None;
-        self.left_toolbar_resize = None;
+        if sidebar_side_changed {
+            let panes = self.visible_games();
+            if let Ok(selection) = &mut self.selection
+                && selection.has_visible_games()
+            {
+                let _ = selection.update_placement(&panes);
+            }
+        }
+        self.side_toolbar_open = None;
+        self.side_toolbar_resize = None;
         self.toolbar_hovered = false;
         self.toolbar_keyboard_reveal = false;
         cx.notify();

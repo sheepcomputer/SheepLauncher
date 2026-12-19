@@ -386,6 +386,9 @@ impl TabPreview {
                 let row = div()
                     .flex()
                     .size_full()
+                    .when(workspace.instance_sidebar_on_left(), |row| {
+                        row.flex_row_reverse()
+                    })
                     .child(content)
                     .when(sidebar > 0., |row| {
                         row.child(workspace.sidebar_preview(PREVIEW_SCALE))

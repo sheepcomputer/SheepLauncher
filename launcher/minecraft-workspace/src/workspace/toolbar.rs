@@ -4,19 +4,20 @@ pub(super) const LAYOUT_KEY: &str = "ToolbarLayout";
 pub(super) const BEHAVIOR_KEY: &str = "ToolbarBehavior";
 
 pub(super) const LEFT_WIDTH_KEY: &str = "LeftToolbarWidth";
-pub(super) const MIN_LEFT_WIDTH: f32 = 140.;
-const MAX_LEFT_WIDTH: f32 = 360.;
+pub(super) const RIGHT_WIDTH_KEY: &str = "RightToolbarWidth";
+pub(super) const MIN_SIDE_WIDTH: f32 = 140.;
+const MAX_SIDE_WIDTH: f32 = 360.;
 const MIN_WORKSPACE_WIDTH: f32 = 240.;
 
-pub(super) fn max_left_width(viewport_width: f32) -> f32 {
-    (viewport_width - MIN_WORKSPACE_WIDTH).clamp(MIN_LEFT_WIDTH, MAX_LEFT_WIDTH)
+pub(super) fn max_side_width(viewport_width: f32) -> f32 {
+    (viewport_width - MIN_WORKSPACE_WIDTH).clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH)
 }
 
-pub(super) fn left_width_from_config(config: &str) -> f32 {
-    setting(config, LEFT_WIDTH_KEY)
+pub(super) fn width_from_config(config: &str, key: &str) -> f32 {
+    setting(config, key)
         .and_then(|width| width.parse::<u32>().ok())
         .map_or(super::TAB_RAIL_WIDTH, |width| {
-            (width as f32).clamp(MIN_LEFT_WIDTH, MAX_LEFT_WIDTH)
+            (width as f32).clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH)
         })
 }
 
@@ -103,10 +104,10 @@ impl Preferences {
     }
 }
 
-pub(super) fn effective_behavior(prefs: Preferences, left_open: Option<bool>) -> Behavior {
-    match (prefs.layout, left_open) {
-        (Layout::Left, Some(true)) => Behavior::Always,
-        (Layout::Left, Some(false)) => Behavior::Hidden,
+pub(super) fn effective_behavior(prefs: Preferences, side_open: Option<bool>) -> Behavior {
+    match (prefs.layout, side_open) {
+        (Layout::Left | Layout::Right, Some(true)) => Behavior::Always,
+        (Layout::Left | Layout::Right, Some(false)) => Behavior::Hidden,
         _ => prefs.behavior,
     }
 }
@@ -120,7 +121,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toolbar_collapse_only_overrides_the_left_layout() {
+    fn toolbar_collapse_only_overrides_vertical_layouts() {
         let left = Preferences {
             layout: Layout::Left,
             behavior: Behavior::Hover,
@@ -132,7 +133,13 @@ mod tests {
             layout: Layout::Right,
             ..left
         };
-        assert_eq!(effective_behavior(right, Some(false)), Behavior::Hover);
+        assert_eq!(effective_behavior(right, Some(false)), Behavior::Hidden);
+        assert_eq!(effective_behavior(right, Some(true)), Behavior::Always);
+        let above = Preferences {
+            layout: Layout::Above,
+            ..left
+        };
+        assert_eq!(effective_behavior(above, Some(false)), Behavior::Hover);
     }
 
     #[test]
@@ -146,22 +153,36 @@ mod tests {
 
     #[test]
     fn left_toolbar_width_defaults_and_clamps_without_losing_saved_width() {
-        assert_eq!(left_width_from_config(""), super::super::TAB_RAIL_WIDTH);
         assert_eq!(
-            left_width_from_config("LeftToolbarWidth=invalid"),
+            width_from_config("", LEFT_WIDTH_KEY),
             super::super::TAB_RAIL_WIDTH
         );
         assert_eq!(
-            left_width_from_config("LeftToolbarWidth=120"),
-            MIN_LEFT_WIDTH
+            width_from_config("LeftToolbarWidth=invalid", LEFT_WIDTH_KEY),
+            super::super::TAB_RAIL_WIDTH
         );
         assert_eq!(
-            left_width_from_config("LeftToolbarWidth=400"),
-            MAX_LEFT_WIDTH
+            width_from_config("LeftToolbarWidth=120", LEFT_WIDTH_KEY),
+            MIN_SIDE_WIDTH
         );
-        let saved_width = left_width_from_config("LeftToolbarWidth=280");
-        assert_eq!(saved_width.min(max_left_width(460.)), 220.);
-        assert_eq!(saved_width.min(max_left_width(700.)), 280.);
+        assert_eq!(
+            width_from_config("LeftToolbarWidth=400", LEFT_WIDTH_KEY),
+            MAX_SIDE_WIDTH
+        );
+        let saved_width = width_from_config("LeftToolbarWidth=280", LEFT_WIDTH_KEY);
+        assert_eq!(saved_width.min(max_side_width(460.)), 220.);
+        assert_eq!(saved_width.min(max_side_width(700.)), 280.);
+    }
+
+    #[test]
+    fn side_toolbar_widths_are_independent() {
+        let config = "LeftToolbarWidth=280\nRightToolbarWidth=210";
+        assert_eq!(width_from_config(config, LEFT_WIDTH_KEY), 280.);
+        assert_eq!(width_from_config(config, RIGHT_WIDTH_KEY), 210.);
+        assert_eq!(
+            width_from_config("LeftToolbarWidth=280", RIGHT_WIDTH_KEY),
+            super::super::TAB_RAIL_WIDTH,
+        );
     }
 
     #[test]

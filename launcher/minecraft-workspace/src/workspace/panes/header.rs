@@ -84,7 +84,7 @@ impl Workspace {
         &self,
         leaf: &Tab,
         show_controls: bool,
-        leading_space: f32,
+        [leading_space, trailing_space]: [f32; 2],
         cx: &Context<Self>,
     ) -> Div {
         let split = self.tabs.has_split();
@@ -119,6 +119,9 @@ impl Workspace {
         self.pane_heading(leaf, 1.)
             .when(leading_space > 0., |header| {
                 header.pl(px(leading_space + 8.))
+            })
+            .when(trailing_space > 0., |header| {
+                header.pr(px(trailing_space + 8.))
             })
             .on_mouse_down(
                 MouseButton::Left,

@@ -12,10 +12,10 @@ mod instance_icons;
 mod instance_sidebar;
 mod launch_account;
 mod launch_progress;
-mod left_toolbar_resize;
 mod library_keyboard;
 mod library_menu;
 mod profiler;
+mod side_toolbar_resize;
 pub(super) use library_keyboard::LibraryKeyboard;
 pub(super) use library_menu::LibraryMenu;
 mod resource_target;
@@ -53,8 +53,7 @@ use crate::{
 
 use super::{
     CloseTab, Dialog, FocusTabBar, GroupChoice, NewTab, OpenCommandPalette, RenameFolder,
-    TAB_BAR_HEIGHT, TAB_RAIL_WIDTH, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT,
-    WINDOW_CONTROLS_LEFT, Workspace,
+    TAB_BAR_HEIGHT, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
     tab_icons::Selection as TabIconSelection,
@@ -69,7 +68,7 @@ const LEFT_TAB_INSET: f32 = WINDOW_CONTROLS_LEFT - 3.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
-pub(super) const LEFT_PANE_TOP_OFFSET: f32 = INSTANCE_PANEL_INSET + 1. - INSTANCE_PANEL_TOP_INSET;
+pub(super) const SIDE_PANE_TOP_OFFSET: f32 = INSTANCE_PANEL_INSET + 1. - INSTANCE_PANEL_TOP_INSET;
 const WINDOW_CONTROLS_GROUP: &str = "fullscreen-window-controls";
 
 fn pane_units(pixels: f32) -> gpui::Rems {
@@ -175,37 +174,61 @@ impl Render for Workspace {
             && (self.toolbar_keyboard_reveal || window.last_input_was_keyboard())
             && window.is_window_active();
         let toolbar_behavior =
-            super::toolbar::effective_behavior(self.toolbar, self.left_toolbar_open);
+            super::toolbar::effective_behavior(self.toolbar, self.side_toolbar_open);
         let visible_toolbar = toolbar_behavior == Behavior::Always
             || focus_toolbar
             || self.tab_drag.is_some()
-            || self.left_toolbar_resize.is_some()
+            || self.side_toolbar_resize.is_some()
             || self.tab_preview.is_some()
             || (toolbar_behavior == Behavior::Hover && self.toolbar_hovered);
         if visible_toolbar && !self.toolbar_revealed {
             self.scroll_to_selected_tab();
         }
         self.toolbar_revealed = visible_toolbar;
-        let left_rail_open = !game_only && self.toolbar.layout == Layout::Left && visible_toolbar;
-        let max_left_width = super::toolbar::max_left_width(window.viewport_size().width.into());
-        let left_width = self.left_toolbar_width.min(max_left_width);
+        let left_layout = !game_only && self.toolbar.layout == Layout::Left;
+        let right_layout = !game_only && self.toolbar.layout == Layout::Right;
+        let side_layout = left_layout || right_layout;
+        let side_rail_open = side_layout && visible_toolbar;
+        let max_side_width = super::toolbar::max_side_width(window.viewport_size().width.into());
+        let side_width = if right_layout {
+            self.right_toolbar_width
+        } else {
+            self.left_toolbar_width
+        }
+        .min(max_side_width);
         let mut insets = toolbar_insets(
             self.toolbar.layout,
             toolbar_behavior,
             visible_toolbar,
             game_only,
-            left_width,
+            side_width,
         );
-        let left_layout = !game_only && self.toolbar.layout == Layout::Left;
-        let compact_header_inset =
-            if left_layout && !self.compact_left_header_fits(window, fullscreen_inset) {
-                WINDOW_CHROME_HEIGHT
-            } else {
-                0.
-            };
-        if left_layout {
-            insets[1] += compact_header_inset;
-        }
+        let compact_header_inset = if side_layout
+            && !self.compact_side_header_fits(window, fullscreen_inset, right_layout, side_width)
+        {
+            WINDOW_CHROME_HEIGHT
+        } else {
+            0.
+        };
+        insets[1] += compact_header_inset;
+        let header_space = if compact_header_inset == 0. {
+            [
+                if left_layout && !side_rail_open {
+                    LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
+                } else if right_layout && !self.instance_sidebar_visible() {
+                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                } else {
+                    0.
+                },
+                if right_layout && !side_rail_open {
+                    RIGHT_TOOLBAR_COLLAPSED_WIDTH - insets[2]
+                } else {
+                    0.
+                },
+            ]
+        } else {
+            [0., 0.]
+        };
         self.update_pane_size(window, fullscreen_inset, insets);
         self.selected_instances
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
@@ -406,16 +429,15 @@ impl Render for Workspace {
                     0.,
                 ))
             })
-            .when(
-                !game_only && matches!(self.toolbar.layout, Layout::Right | Layout::Below),
-                |root| root.child(self.window_chrome(show_window_controls, dim_tab_bar, cx)),
-            )
+            .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
+                root.child(window_chrome(show_window_controls).child(window_drag_space()))
+            })
             .when(!game_only && self.toolbar.layout == Layout::Above, |root| {
                 root.child(self.toolbar_slot(
                     visible_toolbar,
                     show_window_controls,
                     dim_tab_bar,
-                    left_width,
+                    side_width,
                     cx,
                 ))
             })
@@ -426,13 +448,14 @@ impl Render for Workspace {
                     .min_h_0()
                     .min_w_0()
                     .relative()
-                    .when(left_layout, |row| {
-                        row.flex_row_reverse().child(
+                    .when(left_layout, |row| row.flex_row_reverse())
+                    .when(side_layout, |row| {
+                        row.child(
                             div()
                                 .absolute()
                                 .top_0()
                                 .left(px(insets[0]))
-                                .right_0()
+                                .right(px(insets[2]))
                                 .h(px(insets[1]))
                                 .bg(theme::launcher_color()),
                         )
@@ -444,7 +467,8 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(left_layout, |row| row.mt(px(insets[1])))
+                            .when(side_layout, |row| row.mt(px(insets[1])))
+                            .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
                                     row
@@ -455,66 +479,79 @@ impl Render for Workspace {
                                 }
                             })
                             .when(!game_only, |row| {
-                                row.child(self.workspace_panes(
-                                    if left_layout && !left_rail_open && compact_header_inset == 0.
-                                    {
-                                        LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
-                                    } else {
-                                        0.
-                                    },
-                                    cx,
-                                ))
-                                .children(self.instance_sidebar(window, cx))
-                            }),
-                    )
-                    .when(left_layout, |row| {
-                        row.child(
-                            self.toolbar_slot(
-                                visible_toolbar,
-                                show_window_controls,
-                                dim_tab_bar,
-                                left_width,
-                                cx,
-                            )
-                            .when(left_rail_open, |slot| {
-                                let pane_edge = px(INSTANCE_PANEL_INSET + 2.);
-                                slot.relative().pr(pane_edge).mr(-pane_edge).child(
-                                    self.left_toolbar_resize_handle(
-                                        left_width,
-                                        max_left_width,
-                                        insets[1] + INSTANCE_PANEL_TOP_INSET,
+                                row.child(self.workspace_panes(header_space, cx)).children(
+                                    self.instance_sidebar(
+                                        right_layout && compact_header_inset == 0.,
+                                        window,
                                         cx,
                                     ),
                                 )
                             }),
+                    )
+                    .when(side_layout, |row| {
+                        row.child(
+                            self.toolbar_slot(
+                                visible_toolbar,
+                                show_window_controls && left_layout,
+                                dim_tab_bar,
+                                side_width,
+                                cx,
+                            )
+                            .when(side_rail_open, |slot| {
+                                let pane_edge = px(INSTANCE_PANEL_INSET + 2.);
+                                slot.relative()
+                                    .when(left_layout, |slot| slot.pr(pane_edge).mr(-pane_edge))
+                                    .when(right_layout, |slot| slot.pl(pane_edge).ml(-pane_edge))
+                                    .child(self.side_toolbar_resize_handle(
+                                        side_width,
+                                        max_side_width,
+                                        insets[1] + INSTANCE_PANEL_TOP_INSET,
+                                        cx,
+                                    ))
+                            }),
                         )
                     })
-                    .when(left_layout && !left_rail_open, |row| {
+                    .when(side_layout && !side_rail_open, |row| {
                         row.child(
-                            self.left_toolbar_header(
+                            self.side_toolbar_header(
                                 false,
-                                show_window_controls,
+                                show_window_controls && left_layout,
                                 dim_tab_bar,
-                                LEFT_TOOLBAR_COLLAPSED_WIDTH,
+                                if right_layout {
+                                    RIGHT_TOOLBAR_COLLAPSED_WIDTH
+                                } else {
+                                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                                },
                                 cx,
                             )
                             .absolute()
                             .top_0()
-                            .left_0(),
+                            .when(left_layout, |header| header.left_0())
+                            .when(right_layout, |header| header.right_0()),
                         )
                     })
-                    .when(!game_only && self.toolbar.layout == Layout::Right, |row| {
-                        row.child(self.toolbar_slot(
-                            visible_toolbar,
-                            false,
-                            dim_tab_bar,
-                            left_width,
-                            cx,
-                        ))
+                    .when(right_layout, |row| {
+                        row.child(
+                            window_chrome(show_window_controls)
+                                .bg(gpui::transparent_black())
+                                .w(px(LEFT_TOOLBAR_COLLAPSED_WIDTH))
+                                .pt(px(LEFT_TOOLBAR_HEADER_PADDING))
+                                .pl(px(TRAFFIC_LIGHTS_SPACE))
+                                .pr(px(LEFT_TOOLBAR_END_PADDING))
+                                .child(
+                                    self.sidebar_toggle(cx)
+                                        .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
+                                        .when(dim_tab_bar, |button| button.opacity(0.64)),
+                                )
+                                .child(window_drag_space())
+                                .absolute()
+                                .top_0()
+                                .left_0(),
+                        )
                     }),
             )
             .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
-                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, left_width, cx))
+                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx))
             })
             .when(self.tab_drag.is_none(), |root| {
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
@@ -648,7 +685,7 @@ fn toolbar_insets(
     behavior: Behavior,
     visible: bool,
     game_only: bool,
-    left_width: f32,
+    side_width: f32,
 ) -> [f32; 4] {
     if game_only {
         return [0., TAB_BAR_HEIGHT, 0., 0.];
@@ -659,16 +696,16 @@ fn toolbar_insets(
         0.
     };
     let horizontal = if visible { TAB_BAR_HEIGHT } else { collapsed };
-    let vertical = if visible { TAB_RAIL_WIDTH } else { collapsed };
+    let vertical = if visible { side_width } else { collapsed };
     match layout {
         Layout::Above => [0., horizontal.max(WINDOW_CHROME_HEIGHT), 0., 0.],
         Layout::Left => [
-            if visible { left_width } else { collapsed },
-            LEFT_PANE_TOP_OFFSET,
+            if visible { side_width } else { collapsed },
+            SIDE_PANE_TOP_OFFSET,
             0.,
             0.,
         ],
-        Layout::Right => [0., WINDOW_CHROME_HEIGHT, vertical, 0.],
+        Layout::Right => [0., SIDE_PANE_TOP_OFFSET, vertical, 0.],
         Layout::Below => [0., WINDOW_CHROME_HEIGHT, 0., horizontal],
     }
 }
@@ -751,16 +788,21 @@ const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
     LeftToolbarAction::RightSidebar,
 ];
 
-fn left_toolbar_inline_count(width: f32) -> usize {
-    let available = width - LEFT_TOOLBAR_COLLAPSED_WIDTH;
-    let mut used: f32 = LEFT_TOOLBAR_ACTIONS
-        .into_iter()
-        .map(LeftToolbarAction::width)
-        .sum();
+const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
+    LEFT_TOOLBAR_BUTTON_SIZE + LEFT_TOOLBAR_DRAG_SPACE + INSTANCE_PANEL_INSET + 1.;
+const RIGHT_TOOLBAR_ACTIONS: [LeftToolbarAction; 4] = [
+    LEFT_TOOLBAR_ACTIONS[1],
+    LEFT_TOOLBAR_ACTIONS[0],
+    LEFT_TOOLBAR_ACTIONS[2],
+    LEFT_TOOLBAR_ACTIONS[3],
+];
+
+fn side_toolbar_inline_count(available: f32, actions: &[LeftToolbarAction]) -> usize {
+    let mut used: f32 = actions.iter().copied().map(LeftToolbarAction::width).sum();
     if used <= available {
-        return LEFT_TOOLBAR_ACTIONS.len();
+        return actions.len();
     }
-    for (count, action) in LEFT_TOOLBAR_ACTIONS.into_iter().enumerate().rev() {
+    for (count, action) in actions.iter().copied().enumerate().rev() {
         used -= action.width();
         if count != 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
             return count;
@@ -770,71 +812,75 @@ fn left_toolbar_inline_count(width: f32) -> usize {
 }
 
 impl Workspace {
-    fn compact_left_header_fits(&self, window: &Window, fullscreen_inset: f32) -> bool {
-        let pane_size = Self::pane_area(
-            window.viewport_size(),
-            [TAB_REVEAL_EDGE, 0., 0., 0.],
-            fullscreen_inset,
-        );
+    fn compact_side_header_fits(
+        &self,
+        window: &Window,
+        fullscreen_inset: f32,
+        right: bool,
+        side_width: f32,
+    ) -> bool {
+        let edge = if right {
+            [0., 0., side_width, 0.]
+        } else {
+            [TAB_REVEAL_EDGE, 0., 0., 0.]
+        };
+        let pane_size = Self::pane_area(window.viewport_size(), edge, fullscreen_inset);
+        let leading = !right || !self.instance_sidebar_visible();
+        if !leading && Self::sidebar_extent(pane_size[0]) < LEFT_TOOLBAR_COLLAPSED_WIDTH {
+            return false;
+        }
         let [width, height] = self.content_size_for(pane_size);
-        let minimum_width = LEFT_TOOLBAR_COLLAPSED_WIDTH + f32::from(PANE_BUTTON_SIZE) * 5. + 48.;
+        let heading_width = f32::from(PANE_BUTTON_SIZE) * 5. + 48.;
         self.tabs
             .layout(width, height)
             .panes
             .iter()
-            .any(|(_, rect)| rect.x == 0. && rect.y == 0. && rect.width * width >= minimum_width)
-    }
-
-    fn window_chrome(&self, show_window_controls: bool, dim: bool, cx: &Context<Self>) -> Div {
-        window_chrome(show_window_controls)
-            .when(self.vertical_tab_bar(), |bar| {
-                bar.child(self.tab_navigation(dim, cx))
-            })
-            .child(window_drag_space())
-            .when(self.vertical_tab_bar(), |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .opacity(if dim { 0.64 } else { 1. })
-                        .child(self.tab_bar_action(
-                            "open-command-palette",
-                            "Open Command Palette",
-                            "command-palette",
-                            GameShortcut::Palette,
-                            cx,
-                        ))
-                        .child(self.tab_bar_action(
-                            "new-tab",
-                            "New Tab",
-                            "new-tab",
-                            GameShortcut::NewTab,
-                            cx,
-                        ))
-                        .child(self.sidebar_toggle(cx)),
-                )
+            .all(|(_, rect)| {
+                if rect.y != 0. {
+                    return true;
+                }
+                let left_space = if leading && rect.x == 0. {
+                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                } else {
+                    0.
+                };
+                let right_space = if right && rect.x + rect.width >= 1. - f32::EPSILON {
+                    RIGHT_TOOLBAR_COLLAPSED_WIDTH
+                } else {
+                    0.
+                };
+                (left_space == 0. && right_space == 0.)
+                    || rect.width * width >= left_space + heading_width + right_space
             })
     }
 
-    fn left_sidebar_button(&self, visible: bool, dim: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let label = if visible {
-            "Hide Left Sidebar"
-        } else {
-            "Show Left Sidebar"
+    fn side_toolbar_button(&self, visible: bool, dim: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let (id, icon, label) = match (self.toolbar.layout, visible) {
+            (Layout::Right, true) => (
+                "toggle-right-sidebar",
+                "sidebar-toggle",
+                "Hide Right Sidebar",
+            ),
+            (Layout::Right, false) => (
+                "toggle-right-sidebar",
+                "sidebar-toggle",
+                "Show Right Sidebar",
+            ),
+            (_, true) => ("toggle-left-sidebar", "sidebar-left", "Hide Left Sidebar"),
+            (_, false) => ("toggle-left-sidebar", "sidebar-left", "Show Left Sidebar"),
         };
         workspace_action(
             icon_button(
-                "toggle-left-sidebar",
-                label,
-                inherited_glyph("sidebar-left").size(px(15.)),
+                id,
+                super::preferences::translate(label),
+                inherited_glyph(icon).size(px(15.)),
                 IconLocation::TabBar,
                 cx,
             )
             .aria_expanded(visible)
             .opacity(if dim { 0.64 } else { 1. }),
             move |this, window, cx| {
-                this.left_toolbar_open = Some(!visible);
+                this.side_toolbar_open = Some(!visible);
                 this.toolbar_hovered = false;
                 this.toolbar_keyboard_reveal = false;
                 if visible {
@@ -846,7 +892,7 @@ impl Workspace {
         )
     }
 
-    fn left_toolbar_header(
+    fn side_toolbar_header(
         &self,
         expanded: bool,
         show_window_controls: bool,
@@ -854,20 +900,35 @@ impl Workspace {
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
+        let right = self.toolbar.layout == Layout::Right;
+        let (actions, collapsed_width): (&[_], _) = if right {
+            (&RIGHT_TOOLBAR_ACTIONS, RIGHT_TOOLBAR_COLLAPSED_WIDTH)
+        } else {
+            (&LEFT_TOOLBAR_ACTIONS, LEFT_TOOLBAR_COLLAPSED_WIDTH)
+        };
         let count = if expanded {
-            left_toolbar_inline_count(width)
+            side_toolbar_inline_count(width - collapsed_width, actions)
         } else {
             0
         };
-        let (inline, overflow) = LEFT_TOOLBAR_ACTIONS.split_at(count);
+        let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
         window_chrome(show_window_controls)
             .w(px(width))
             .when(!expanded, |header| header.bg(gpui::transparent_black()))
             .pt(px(LEFT_TOOLBAR_HEADER_PADDING))
-            .pl(px(TRAFFIC_LIGHTS_SPACE))
-            .pr(px(LEFT_TOOLBAR_END_PADDING))
-            .child(self.left_sidebar_button(expanded, dim, cx).size(size))
+            .when(right, |header| {
+                header
+                    .flex_row_reverse()
+                    .pl_0()
+                    .pr(px(INSTANCE_PANEL_INSET + 1.))
+            })
+            .when(!right, |header| {
+                header
+                    .pl(px(TRAFFIC_LIGHTS_SPACE))
+                    .pr(px(LEFT_TOOLBAR_END_PADDING))
+            })
+            .child(self.side_toolbar_button(expanded, dim, cx).size(size))
             .child(window_drag_space())
             .children(inline.iter().map(|action| {
                 match *action {
@@ -881,12 +942,13 @@ impl Workspace {
                 .when(dim, |button| button.opacity(0.64))
             }))
             .when(expanded && !overflow.is_empty(), |header| {
-                header.child(self.left_toolbar_overflow(overflow, dim, cx))
+                header.child(self.side_toolbar_overflow(right, overflow, dim, cx))
             })
     }
 
-    fn left_toolbar_overflow(
+    fn side_toolbar_overflow(
         &self,
+        right: bool,
         actions: &'static [LeftToolbarAction],
         dim: bool,
         cx: &Context<Self>,
@@ -895,7 +957,11 @@ impl Workspace {
         let bounds_anchor = anchor.clone();
         workspace_action(
             icon_button(
-                "left-toolbar-overflow",
+                if right {
+                    "right-toolbar-overflow"
+                } else {
+                    "left-toolbar-overflow"
+                },
                 super::preferences::translate("More"),
                 inherited_glyph("more").size(px(14.)),
                 IconLocation::TabBar,
@@ -973,12 +1039,12 @@ impl Workspace {
         visible: bool,
         show_window_controls: bool,
         dim: bool,
-        left_width: f32,
+        side_width: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let vertical = self.vertical_tab_bar();
         let above = self.toolbar.layout == Layout::Above;
-        let behavior = super::toolbar::effective_behavior(self.toolbar, self.left_toolbar_open);
+        let behavior = super::toolbar::effective_behavior(self.toolbar, self.side_toolbar_open);
         div()
             .id("workspace-toolbar-slot")
             .flex()
@@ -1010,7 +1076,7 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(self.tab_bar(show_window_controls, dim, left_width, cx))
+                        .child(self.tab_bar(show_window_controls, dim, side_width, cx))
                 } else if above {
                     slot.child(window_chrome(show_window_controls).child(window_drag_space()))
                 } else if behavior == Behavior::Hover {
@@ -1060,7 +1126,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let navigation = matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab);
-        let glyph_size = if self.toolbar.layout == Layout::Left && navigation {
+        let glyph_size = if self.vertical_tab_bar() && navigation {
             16.
         } else {
             14.
@@ -1107,14 +1173,14 @@ impl Workspace {
         &self,
         show_window_controls: bool,
         dim: bool,
-        left_width: f32,
+        side_width: f32,
         cx: &Context<Self>,
     ) -> Div {
         let controls_opacity = if dim { 0.64 } else { 1. };
         let vertical = self.vertical_tab_bar();
         let above = self.toolbar.layout == Layout::Above;
         let left = self.toolbar.layout == Layout::Left;
-        let reserve_scrollbar = !left || self.tab_scroll_handle.max_offset().y > px(0.);
+        let reserve_scrollbar = self.tab_scroll_handle.max_offset().y > px(0.);
         let axis = if vertical {
             scrollbar::Axis::Vertical
         } else {
@@ -1169,7 +1235,11 @@ impl Workspace {
             .gap_1()
             .when(vertical, |tabs| {
                 tabs.flex_col().when(reserve_scrollbar, |tabs| {
-                    tabs.pr(px(scrollbar::TRACK_WIDTH))
+                    if left {
+                        tabs.pr(px(scrollbar::TRACK_WIDTH))
+                    } else {
+                        tabs.pl(px(scrollbar::TRACK_WIDTH))
+                    }
                 })
             })
             .on_drag_move(
@@ -1184,17 +1254,18 @@ impl Workspace {
                     .map(|(index, entry)| self.tab_item(index, entry, cx)),
             );
         let tabs = if vertical {
-            with_scrollbar("workspace-tab-scrollbar", &self.tab_scroll_handle, tabs).when(
-                left,
-                |viewport| {
-                    let scroll = self.tab_scroll_handle.clone();
-                    viewport.on_children_prepainted(move |_, window, _| {
-                        if (scroll.max_offset().y > px(0.)) != reserve_scrollbar {
-                            window.request_animation_frame();
-                        }
-                    })
-                },
+            let scroll = self.tab_scroll_handle.clone();
+            scrollbar::with_side_scrollbar(
+                "workspace-tab-scrollbar",
+                &self.tab_scroll_handle,
+                tabs,
+                !left,
             )
+            .on_children_prepainted(move |_, window, _| {
+                if (scroll.max_offset().y > px(0.)) != reserve_scrollbar {
+                    window.request_animation_frame();
+                }
+            })
         } else {
             scrollbar::horizontal_viewport(&self.tab_scroll_handle, tabs)
                 .h_full()
@@ -1218,9 +1289,8 @@ impl Workspace {
                 if vertical {
                     bar.flex_col()
                         .h_full()
-                        .w(px(if left { left_width } else { TAB_RAIL_WIDTH }))
-                        .when(left, |bar| bar.pb(px(INSTANCE_PANEL_INSET + 1.)))
-                        .when(!left, |bar| bar.py_2())
+                        .w(px(side_width))
+                        .pb(px(INSTANCE_PANEL_INSET + 1.))
                 } else {
                     bar.h(px(TAB_BAR_HEIGHT))
                         .pr_3()
@@ -1228,11 +1298,11 @@ impl Workspace {
                 }
             })
             .bg(theme::launcher_color())
-            .when(show_window_controls && !left, |bar| {
+            .when(show_window_controls && !vertical, |bar| {
                 bar.child(fullscreen_window_controls().opacity(controls_opacity))
             })
-            .when(left, |bar| {
-                bar.child(self.left_toolbar_header(true, show_window_controls, dim, left_width, cx))
+            .when(vertical, |bar| {
+                bar.child(self.side_toolbar_header(true, show_window_controls, dim, side_width, cx))
             })
             .when(!vertical, |bar| bar.child(self.tab_navigation(dim, cx)))
             .child(
@@ -1247,6 +1317,7 @@ impl Workspace {
                                 .w_full()
                                 .px_1()
                                 .when(left, |row| row.pl(px(LEFT_TAB_INSET - 1.)))
+                                .when(!left, |row| row.pr(px(LEFT_TAB_INSET - 1.)))
                         } else {
                             row.h_full()
                         }
@@ -3193,6 +3264,7 @@ fn button_with_hover(
 
 #[cfg(test)]
 mod toolbar_tests {
+    use super::super::TAB_RAIL_WIDTH;
     use super::*;
 
     #[test]
@@ -3203,11 +3275,11 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Left, Behavior::Always, true, false, TAB_RAIL_WIDTH),
-            [164., LEFT_PANE_TOP_OFFSET, 0., 0.]
+            [164., SIDE_PANE_TOP_OFFSET, 0., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Right, Behavior::Always, true, false, TAB_RAIL_WIDTH),
-            [0., 32., 164., 0.]
+            [0., SIDE_PANE_TOP_OFFSET, 164., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Below, Behavior::Always, true, false, TAB_RAIL_WIDTH),
@@ -3233,12 +3305,22 @@ mod toolbar_tests {
 
     #[test]
     fn left_toolbar_reserves_space_for_the_toggle_overflow_and_drag_area() {
-        assert_eq!(left_toolbar_inline_count(TAB_RAIL_WIDTH), 0);
-        assert_eq!(left_toolbar_inline_count(140.), 0);
-        assert_eq!(left_toolbar_inline_count(195.), 0);
-        assert_eq!(left_toolbar_inline_count(196.), 2);
-        assert_eq!(left_toolbar_inline_count(218.), 3);
-        assert_eq!(left_toolbar_inline_count(240.), LEFT_TOOLBAR_ACTIONS.len());
+        let count = |width| {
+            side_toolbar_inline_count(width - LEFT_TOOLBAR_COLLAPSED_WIDTH, &LEFT_TOOLBAR_ACTIONS)
+        };
+        assert_eq!(count(TAB_RAIL_WIDTH), 0);
+        assert_eq!(count(140.), 0);
+        assert_eq!(count(195.), 0);
+        assert_eq!(count(196.), 2);
+        assert_eq!(count(218.), 3);
+        assert_eq!(count(240.), LEFT_TOOLBAR_ACTIONS.len());
+        let right = |width| {
+            side_toolbar_inline_count(
+                width - RIGHT_TOOLBAR_COLLAPSED_WIDTH,
+                &RIGHT_TOOLBAR_ACTIONS,
+            )
+        };
+        assert_eq!(right(140.), RIGHT_TOOLBAR_ACTIONS.len());
     }
 
     #[test]
@@ -3248,8 +3330,8 @@ mod toolbar_tests {
                 toolbar_insets(layout, Behavior::Hidden, false, false, TAB_RAIL_WIDTH),
                 [
                     0.,
-                    if layout == Layout::Left {
-                        LEFT_PANE_TOP_OFFSET
+                    if matches!(layout, Layout::Left | Layout::Right) {
+                        SIDE_PANE_TOP_OFFSET
                     } else {
                         32.
                     },
@@ -3268,11 +3350,11 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Left, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
-            [8., LEFT_PANE_TOP_OFFSET, 0., 0.]
+            [8., SIDE_PANE_TOP_OFFSET, 0., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Right, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
-            [0., 32., 8., 0.]
+            [0., SIDE_PANE_TOP_OFFSET, 8., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Below, Behavior::Hover, false, false, TAB_RAIL_WIDTH),

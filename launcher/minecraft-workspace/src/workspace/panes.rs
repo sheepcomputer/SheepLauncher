@@ -242,6 +242,11 @@ impl Workspace {
         }
         let [w, h] = self.content_size();
         let layout = self.tabs.layout(w, h);
+        let left_sidebar = if self.instance_sidebar_on_left() {
+            self.sidebar_width()
+        } else {
+            0.
+        };
         layout
             .panes
             .into_iter()
@@ -249,7 +254,13 @@ impl Workspace {
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
                 Some((
                     pid,
-                    native_pane_rect(rect, [w, h], self.pane_size, self.pane_appearance.padding),
+                    native_pane_rect(
+                        rect,
+                        [w, h],
+                        self.pane_size,
+                        self.pane_appearance.padding,
+                        left_sidebar,
+                    ),
                 ))
             })
             .collect()
@@ -370,7 +381,7 @@ impl Workspace {
 
     pub(super) fn workspace_panes(
         &self,
-        top_left_header_space: f32,
+        [top_left_header_space, top_right_header_space]: [f32; 2],
         cx: &mut Context<Self>,
     ) -> Div {
         self.library_keyboard
@@ -458,11 +469,18 @@ impl Workspace {
             };
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
-            let header_space = if rect.x == 0. && rect.y == 0. {
-                top_left_header_space
-            } else {
-                0.
-            };
+            let header_space = [
+                if rect.y == 0. && rect.x == 0. {
+                    top_left_header_space
+                } else {
+                    0.
+                },
+                if rect.y == 0. && rect.x + rect.width >= 1. - f32::EPSILON {
+                    top_right_header_space
+                } else {
+                    0.
+                },
+            ];
             area = area.child(
                 pane_frame(
                     rect,
@@ -639,10 +657,11 @@ fn native_pane_rect(
     area: [f32; 2],
     [full_w, full_h]: [f32; 2],
     padding: [u32; 2],
+    left_sidebar: f32,
 ) -> [f32; 4] {
     let [x, y, width, height] = game_bounds(rect, area, padding);
     [
-        x.min(full_w - width) / full_w,
+        (x + left_sidebar).min(full_w - width) / full_w,
         y.min(full_h - height) / full_h,
         width / full_w,
         height / full_h,
@@ -694,12 +713,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn left_instance_sidebar_offsets_native_games_without_resizing_them() {
+        let rect = PaneRect {
+            x: 0.5,
+            y: 0.,
+            width: 0.5,
+            height: 1.,
+        };
+        let full_size = [800., 600.];
+        let content = layout_size([600., 600.]);
+        let right = native_pane_rect(rect, content, full_size, [8, 12], 0.);
+        let left = native_pane_rect(rect, content, full_size, [8, 12], 200.);
+        assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
+        assert_eq!(left[1..], right[1..]);
+    }
+
+    #[test]
     fn toolbar_geometry_reserves_fullscreen_inset_in_addition_to_the_chosen_edge() {
         let viewport = gpui::size(px(800.), px(600.));
         assert_eq!(
             Workspace::pane_area(
                 viewport,
-                [164., super::super::view::LEFT_PANE_TOP_OFFSET, 0., 0.],
+                [164., super::super::view::SIDE_PANE_TOP_OFFSET, 0., 0.],
                 24.
             ),
             [634., 569.]
