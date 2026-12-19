@@ -242,7 +242,7 @@ void fetchVersions(const Catalog& catalog, const QString& requestedProject, QObj
                 return;
             }
 
-            auto pack = std::make_shared<ModPlatform::IndexedPack>(std::move(project));
+            const auto pack = std::make_shared<ModPlatform::IndexedPack>(std::move(project));
             fetchVersionList(catalog, pack, guardedContext.data(), std::move(reply), includeChangelog);
         });
 }
@@ -2006,7 +2006,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         reply({ { "versions", result }, { "project", projectData } }, {});
     };
     if (versionsOnly) {
-        auto pack = std::make_shared<ModPlatform::IndexedPack>();
+        const auto pack = std::make_shared<ModPlatform::IndexedPack>();
         pack->addonId = project.toString();
         fetchVersionList(catalog, pack, context, std::move(respond));
     } else {
