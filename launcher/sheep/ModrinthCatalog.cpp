@@ -369,7 +369,7 @@ void modrinthUpdates(const BaseInstance& instance, const QJsonObject& params, bo
                  });
 }
 
-void modrinthFilterOptions(const QObject* context, std::function<void(QJsonObject, QString)> reply)
+void modrinthFilterOptions(const QObject* context, const QString& projectType, std::function<void(QJsonObject, QString)> reply)
 {
     auto [task, response] = ModrinthAPI::get().getModCategories();
     if (auto* job = qobject_cast<NetJob*>(task.get())) {
@@ -377,10 +377,14 @@ void modrinthFilterOptions(const QObject* context, std::function<void(QJsonObjec
     }
     QObject::connect(
         task.get(), &Task::finished, context,
-        [task, response, reply = std::move(reply)] {
+        [task, response, projectType, reply = std::move(reply)] {
+            if (!task->wasSuccessful() && projectType == "mod") {
+                reply({}, QObject::tr("Could not load Modrinth categories."));
+                return;
+            }
             QJsonArray categories;
             if (task->wasSuccessful()) {
-                for (const auto& category : ModrinthAPI::loadCategories(*response, "modpack")) {
+                for (const auto& category : ModrinthAPI::loadCategories(*response, projectType)) {
                     auto label = category.name;
                     label.replace('-', ' ');
                     for (qsizetype i = 0; i < label.size(); ++i) {

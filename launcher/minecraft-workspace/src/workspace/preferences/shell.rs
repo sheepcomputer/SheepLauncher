@@ -99,6 +99,9 @@ pub(in crate::workspace) fn environment_table<T: 'static>(
         .children(rows.into_iter().map(|row| {
             card_row(true)
                 .py(crate::workspace::table::row_size(cx, 5., 1.))
+                .when(crate::workspace::table::is_comfortable(cx), |row| {
+                    row.text_base()
+                })
                 .child(row)
         }))
 }

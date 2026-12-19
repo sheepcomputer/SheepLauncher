@@ -417,6 +417,7 @@ struct InstallPlan {
                 { "versionId", item.fileId.toString() },
                 { "name", planName(dependency.pack->name) },
                 { "filename", item.fileName },
+                { "releaseType", item.versionType.toModrinth() },
                 { "hash", item.hash },
                 { "requiredBy", QJsonArray::fromStringList(requiredBy.value(item.addonId.toString())) },
                 { "hashType", item.hashType },
@@ -504,7 +505,7 @@ void resolveDependencies(const Catalog& catalog,
     using Resolver = GetModDependenciesTask;
     const auto filenames = std::move(hashes.filenames);
     auto verify = [catalog, hashes = std::move(hashes)](
-                      const ModPlatform::Dependency& requirement,
+                      const ModPlatform::Dependency& requirement, const ModPlatform::IndexedPack& pack,
                       const QList<ModPlatform::IndexedVersion>& candidates) -> Result<Resolver::VerifiedSelection> {
         const auto project = requirement.addonId.toString();
         const auto& pin = requirement.version;
@@ -523,11 +524,15 @@ void resolveDependencies(const Catalog& catalog,
         }
         const auto selection = InstanceDownloadPolicy::selectDependency(compatible, pin, catalog.releaseTypes, hashes);
         if (!selection) {
-            const auto message =
-                selection.error() == InstanceDownloadPolicy::DependencyError::InstalledConflict
-                    ? tr("The instance already has a disabled, duplicate, or different version of required Modrinth project %1.")
-                    : tr("No compatible version of required Modrinth project %1 is available for this instance and its update channels.");
-            return std::unexpected(message.arg(project));
+            const auto name = planName(pack.name.simplified());
+            if (selection.error() == InstanceDownloadPolicy::DependencyError::InstalledConflict) {
+                return std::unexpected(name.isEmpty()
+                                           ? tr("A disabled, duplicate, or different version of a required mod is already installed.")
+                                           : tr("A disabled, duplicate, or different version of %1 is already installed.").arg(name));
+            }
+            return std::unexpected(
+                name.isEmpty() ? tr("No compatible version of a required mod is available for this instance and its update channels.")
+                               : tr("No compatible version of %1 is available for this instance and its update channels.").arg(name));
         }
         return Resolver::VerifiedSelection{ .version = *selection->version, .installed = selection->installed };
     };
@@ -1193,6 +1198,7 @@ void finishQueueReview(const Catalog& catalog,
                 { "requiredBy", QJsonArray::fromStringList(plan.requiredBy.value(item.pack->addonId.toString())) },
                 { "name", planName(item.pack->name) },
                 { "filename", version.fileName },
+                { "releaseType", version.versionType.toModrinth() },
                 { "hash", version.hash },
                 { "hashType", version.hashType },
             });
@@ -1769,7 +1775,72 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         const auto loaderName = filters.value("loader").toString().trimmed().toLower();
         const auto category = filters.value("category").toString().trimmed().toLower();
         static const QRegularExpression s_categoryPattern(QStringLiteral("\\A[a-z0-9][a-z0-9_ -]{0,63}\\z"));
+        const auto versionFilters = filters.value("versions");
+        const auto sideName = filters.value("side").toString();
+        const auto side = ModPlatform::SideType::fromString(sideName);
+        const auto exclusions = QJsonDocument::fromJson(settings->get("DisclosureFilter").toString().toUtf8()).array();
+        std::vector<ModPlatform::DisclosureType> disclosures;
+        for (const auto& entry : exclusions) {
+            const auto disclosure = ModPlatform::DisclosureType::fromString(entry.toString());
+            if (disclosure.isValid()) {
+                disclosures.push_back(disclosure);
+            }
+        }
+        std::vector<Version> gameVersions;
+        if (!versionFilters.isUndefined()) {
+            if (!versionFilters.isArray() || versionFilters.toArray().size() > 256) {
+                reply({}, tr("Choose a valid list of Minecraft versions."));
+                return;
+            }
+            for (const auto& entry : versionFilters.toArray()) {
+                const auto value = entry.toString();
+                if (!s_versionPattern.match(value).hasMatch()) {
+                    reply({}, tr("Choose a valid Minecraft version."));
+                    return;
+                }
+                gameVersions.emplace_back(value);
+            }
+        } else if (filters.value("matchGame").toBool(true) || !gameVersion.isEmpty()) {
+            gameVersions.emplace_back(gameVersion.isEmpty() ? catalog.gameVersion : gameVersion);
+        }
+        QString installedError;
+        const auto installed = type == ModPlatform::ResourceType::Mod && filters.value("hideInstalled").toBool()
+                                   ? installedModrinthMods(instance, installedError)
+                                   : QSet<QString>{};
+        if (!installedError.isEmpty()) {
+            reply({}, installedError);
+            return;
+        }
+        const auto loaderFilters = filters.value("loaders").toArray();
+        const auto categoryFilters = filters.value("categories").toArray();
+        if (loaderFilters.size() > 16 || categoryFilters.size() > 32) {
+            reply({}, tr("Too many Modrinth search filters."));
+            return;
+        }
         auto chosenLoaders = catalog.loaders;
+        if (!loaderFilters.isEmpty() || filters.value("anyLoader").toBool()) {
+            chosenLoaders.clear();
+        }
+        for (const auto& entry : loaderFilters) {
+            const auto loader = ModLoaderType::fromString(entry.toString());
+            if (type != ModPlatform::ResourceType::Mod || loader == ModLoaderType::DataPack || !provider().supportsModLoader(loader)) {
+                reply({}, tr("Choose a Modrinth loader for mod searches."));
+                return;
+            }
+            chosenLoaders.insert(loader);
+        }
+        QStringList chosenCategories;
+        for (const auto& entry : categoryFilters) {
+            const auto value = entry.toString();
+            if (!s_categoryPattern.match(value).hasMatch()) {
+                reply({}, tr("Choose a valid Modrinth category."));
+                return;
+            }
+            chosenCategories.append(value);
+        }
+        if (!category.isEmpty()) {
+            chosenCategories.append(category);
+        }
         if (!loaderName.isEmpty()) {
             const auto loader = ModLoaderType::fromString(loaderName);
             if (type != ModPlatform::ResourceType::Mod || loader == ModLoaderType::DataPack || !provider().supportsModLoader(loader)) {
@@ -1793,11 +1864,16 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
             .search = encoded,
             .sorting = *sort,
             .loaders = chosenLoaders,
-            .versions = std::vector<Version>{ Version(gameVersion.isEmpty() ? catalog.gameVersion : gameVersion) },
-            .categoryIds = category.isEmpty() ? QStringList{} : QStringList{ category },
+            .versions = std::move(gameVersions),
+            .side = side,
+            .categoryIds = chosenCategories,
+            .openSource = filters.value("openSource").toBool(),
+            .excludeDisclosureTypes = std::move(disclosures),
         });
         publicModrinthRequest<QList<ModPlatform::IndexedPack>>(
-            spec, context, [type, start, reply = std::move(reply)](const QList<ModPlatform::IndexedPack>& projects, const QString& error) {
+            spec, context,
+            [type, start, installed, loaders = catalog.loaders, game = catalog.gameVersion, reply = std::move(reply)](
+                const QList<ModPlatform::IndexedPack>& projects, const QString& error) {
                 if (!error.isEmpty()) {
                     reply({}, error);
                     return;
@@ -1805,7 +1881,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 QJsonArray matches;
                 for (const auto& pack : projects) {
                     const auto id = pack.addonId.toString();
-                    if (pack.resourceType != providerType(type) || !validId(id)) {
+                    if (pack.resourceType != providerType(type) || !validId(id) || installed.contains(id)) {
                         continue;
                     }
                     matches.append(QJsonObject{
@@ -1813,6 +1889,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                         { "name", pack.name.left(128) },
                         { "description", pack.description.left(512) },
                         { "author", pack.authors.isEmpty() ? QString{} : pack.authors.first().name.left(128) },
+                        { "logoUrl", pack.logoUrl },
                     });
                     if (matches.size() == ResourceAPI::SearchPageSize) {
                         break;
@@ -1821,6 +1898,14 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 const int next = start + ResourceAPI::SearchPageSize;
                 reply(
                     {
+                        { "instanceVersion", game },
+                        { "instanceLoaders", QJsonArray::fromStringList([&loaders] {
+                              QStringList ids;
+                              for (const auto loader : loaders) {
+                                  ids.append(loader.toString());
+                              }
+                              return ids;
+                          }()) },
                         { "projects", matches },
                         {
                             "nextOffset",
@@ -1833,16 +1918,29 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         return;
     }
 
+    const auto browseReleases = params.value("browseReleases");
+    if (browseReleases.isArray()) {
+        catalog.releaseTypes.clear();
+        for (const auto& entry : browseReleases.toArray()) {
+            catalog.releaseTypes.append(ModPlatform::IndexedVersionType::fromString(entry.toString()));
+        }
+    }
+    const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
     fetchVersions(catalog, project.toString(), context,
-                  [catalog, reply = std::move(reply)](const ModPlatform::IndexedPack::Ptr& pack,
-                                                      const QList<ModPlatform::IndexedVersion>& versions, const QString& error) {
+                  [catalog, browseSide, reply = std::move(reply)](
+                      const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions, const QString& error) {
                       if (!error.isEmpty()) {
                           reply({}, error);
                           return;
                       }
                       QJsonArray result;
                       for (const auto& item : versions) {
-                          if (!InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item)) {
+                          const bool singleSide =
+                              browseSide == ModPlatform::SideType::ClientSide || browseSide == ModPlatform::SideType::ServerSide;
+                          const bool oppositeSide =
+                              singleSide && item.side != browseSide &&
+                              (item.side == ModPlatform::SideType::ClientSide || item.side == ModPlatform::SideType::ServerSide);
+                          if (oppositeSide || !InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item)) {
                               continue;
                           }
                           const auto dependencies = requiredDependencies(item);

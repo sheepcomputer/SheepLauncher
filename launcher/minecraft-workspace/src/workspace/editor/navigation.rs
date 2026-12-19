@@ -17,6 +17,8 @@ impl Page {
                     Tab::Minecraft => "minecraft",
                 },
             ),
+            Self::DownloadReview => ("Review Downloads", "download"),
+            Self::DownloadProject => ("Modrinth Versions", "download"),
             Self::Downloads => ("Download content", "download"),
             Self::ModExport => ("Export Mod Metadata", "export"),
             Self::Notes => ("Notes", "notes"),
@@ -127,7 +129,9 @@ impl Editor {
         match self.page {
             Page::Files(s) if s.is_mod() => Page::MODS,
             Page::ModExport => Page::MODS,
-            Page::Downloads => Page::Files(self.downloads.section()),
+            Page::Downloads | Page::DownloadProject | Page::DownloadReview => {
+                Page::Files(self.downloads.section())
+            }
             Page::InstallLoader(_) | Page::ChangeVersion(_) => Page::Version,
             Page::PackVersions => Page::Overview,
             page => page,

@@ -72,7 +72,7 @@ def exercise(ui, app):
             apply.expect_disabled()
             ax.get_by_id("download-plan-selected/" + project).wait_until_visible()
             if not choose:
-                ax.get_by_id("download-queue-cancel").click()
+                ax.get_by_id("history-back").click()
                 panel.expect_absent()
                 expect_absent(ui, base, "mods", selected)
                 expect_absent(ui, base, "mods", dep)
@@ -125,7 +125,7 @@ def exercise(ui, app):
                     review.click()
                     submit.wait_until_actionable(60)
                     optional.expect_absent()
-                    ax.get_by_id("download-queue-cancel").click()
+                    ax.get_by_id("history-back").click()
                     exact_file(ui, base, "mods", dep, filename=filename)
                     expect_absent(ui, base, "mods", selected)
                     expect_absent(ui, base, "mods", dep)

@@ -2,20 +2,32 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AccessibleAction, AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEvent,
-    Pixels, Point, Role, Stateful, Window, anchored, deferred, div, prelude::*, px,
+    Pixels, Point, Role, ScrollHandle, Stateful, Window, deferred, div, prelude::*, px,
 };
 
-use super::{Tab, Workspace, color, glyph, theme, workspace_action};
+use super::{Tab, Workspace, color, context_menu, glyph, workspace_action};
 use crate::workspace::preferences::translate;
 
 const MENU_WIDTH: f32 = 216.;
-const MENU_ITEM_HEIGHT: f32 = 30.;
+type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+struct MenuItem {
+    key: String,
+    label: &'static str,
+    icon: Option<&'static str>,
+    action: MenuAction,
+}
 
 pub(crate) struct LibraryMenu {
     pane: u64,
     position: Point<Pixels>,
     previous_focus: FocusHandle,
     options: Vec<FocusHandle>,
+    items: Vec<MenuItem>,
+    label: &'static str,
+    kind: &'static str,
+    scroll: ScrollHandle,
+    has_undo: Option<bool>,
 }
 
 impl Workspace {
@@ -71,7 +83,7 @@ impl Workspace {
             .aria_expanded(
                 self.library_menu
                     .as_ref()
-                    .is_some_and(|menu| menu.pane == pane),
+                    .is_some_and(|menu| menu.pane == pane && menu.kind == "library-menu"),
             )
             .when(self.can_drop_pack(), |target| {
                 target
@@ -148,21 +160,179 @@ impl Workspace {
         }
         self.select_tab(Tab::Library(pane), cx);
         let at = pointer.unwrap_or_else(|| bounds.origin + gpui::point(px(8.), px(32.)));
-        let count = 3 + usize::from(self.sheep.can_undo_trash);
-        let height = MENU_ITEM_HEIGHT * count as f32 + 10.;
+        let actions = [
+            (
+                "new-instance",
+                "New Instance",
+                "new-tab",
+                Workspace::open_add as fn(&mut Workspace, &mut Context<Workspace>),
+            ),
+            (
+                "new-group",
+                "New Group",
+                "new-tab",
+                Workspace::open_create_group,
+            ),
+            (
+                "clear-metadata",
+                "Clear Metadata Cache",
+                "refresh",
+                Workspace::clear_metadata,
+            ),
+            (
+                "undo-instance-trash",
+                "Undo Move to Trash",
+                "chevron-left",
+                Workspace::undo_trash,
+            ),
+        ];
+        let has_undo = self.sheep.can_undo_trash;
+        let items: Vec<_> = actions
+            .into_iter()
+            .take(3 + usize::from(has_undo))
+            .map(|(key, label, icon, run)| MenuItem {
+                key: key.into(),
+                label,
+                icon: Some(icon),
+                action: Rc::new(move |workspace, _, cx| run(workspace, cx)),
+            })
+            .collect();
+        let height = context_menu::ROW_HEIGHT * items.len() as f32 + 10.;
         let position = gpui::point(
             at.x.min((bounds.right() - px(MENU_WIDTH)).max(bounds.origin.x)),
             at.y.min((bounds.bottom() - px(height)).max(bounds.origin.y)),
         );
-        let menu = LibraryMenu {
+        self.open_context_menu(
             pane,
             position,
-            previous_focus: window.focused(cx).unwrap_or_else(|| self.focus.clone()),
-            options: (0..count).map(|_| cx.focus_handle()).collect(),
-        };
-        window.focus(&menu.options[0], cx);
-        self.library_menu = Some(menu);
+            "library-menu",
+            "Library actions",
+            items,
+            window,
+            cx,
+        );
+        if let Some(menu) = &mut self.library_menu {
+            menu.has_undo = Some(has_undo);
+        }
+    }
+
+    fn open_context_menu(
+        &mut self,
+        pane: u64,
+        position: Point<Pixels>,
+        kind: &'static str,
+        label: &'static str,
+        items: Vec<MenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        self.dismiss_library_menu(window, cx);
+        let options: Vec<_> = items.iter().map(|_| cx.focus_handle()).collect();
+        let previous_focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        window.focus(&options[0], cx);
+        self.library_menu = Some(LibraryMenu {
+            pane,
+            position,
+            previous_focus,
+            options,
+            items,
+            label,
+            kind,
+            scroll: ScrollHandle::new(),
+            has_undo: None,
+        });
         cx.notify();
+    }
+
+    pub(super) fn show_instance_context_menu(
+        &mut self,
+        pane: u64,
+        id: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        actions: &[super::super::instance_actions::InstanceAction],
+    ) {
+        let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
+            return;
+        };
+        let items = actions
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, action)| self.instance_action_enabled(instance, *action))
+            .map(|(index, action)| {
+                let target = id.to_owned();
+                MenuItem {
+                    key: format!("action-{index}"),
+                    label: self.instance_action_label(id, action),
+                    icon: None,
+                    action: Rc::new(move |workspace, window, cx| {
+                        workspace.run_instance_action(&target, action, window, cx)
+                    }),
+                }
+            })
+            .collect();
+        self.open_context_menu(
+            pane,
+            position,
+            "instance-context-menu",
+            "Instance actions",
+            items,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn show_group_context_menu(
+        &mut self,
+        name: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Tab::Library(pane) = *self.tabs.selected() else {
+            return;
+        };
+        let items = [
+            ("add", "Add Instance…"),
+            ("rename", "Rename Group…"),
+            ("remove", "Remove Group…"),
+        ]
+        .into_iter()
+        .take(if name.is_empty() { 1 } else { 3 })
+        .map(|(key, label)| {
+            let name = name.to_owned();
+            MenuItem {
+                key: key.into(),
+                label,
+                icon: None,
+                action: Rc::new(move |workspace, _, cx| {
+                    if !name.is_empty() && !workspace.groups.contains_key(&name) {
+                        return;
+                    }
+                    match key {
+                        "add" => workspace.open_add_in_group(&name, cx),
+                        "rename" => workspace.open_rename_group(&name, cx),
+                        "remove" => workspace.open_remove_group(&name, cx),
+                        _ => {}
+                    }
+                }),
+            }
+        })
+        .collect();
+        self.open_context_menu(
+            pane,
+            position,
+            "group-context-menu",
+            "Group actions",
+            items,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn dismiss_unavailable_library_menu(
@@ -172,7 +342,9 @@ impl Workspace {
     ) {
         if self.library_menu.as_ref().is_some_and(|menu| {
             !self.can_open_library_menu()
-                || (menu.options.len() == 4) != self.sheep.can_undo_trash
+                || menu
+                    .has_undo
+                    .is_some_and(|has_undo| has_undo != self.sheep.can_undo_trash)
                 || self.tabs.selected() != &Tab::Library(menu.pane)
         }) {
             self.dismiss_library_menu(window, cx);
@@ -188,127 +360,84 @@ impl Workspace {
         }
     }
 
-    pub(super) fn library_context_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn library_context_menu(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.library_menu.as_ref()?;
-        let id = format!("pane/{}/library-menu", menu.pane);
-        let popup = div()
-            .id(("library-menu", menu.pane))
-            .accessibility_id(id.clone())
-            .role(Role::Menu)
-            .aria_label(translate("Library actions"))
-            .w(px(MENU_WIDTH))
-            .flex()
-            .flex_col()
-            .p_1()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(color("window.border"))
-            .bg(color("window.surface"))
-            .when(theme::shadows(), |popup| popup.shadow_lg())
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.dismiss_library_menu(window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let Some(menu) = this.library_menu.as_ref() else {
-                    return;
-                };
-                match event.keystroke.key.as_str() {
-                    "escape" => this.dismiss_library_menu(window, cx),
-                    "up" | "down" | "tab" => {
-                        let current = menu
-                            .options
-                            .iter()
-                            .position(|item| item.is_focused(window))
-                            .unwrap_or(0);
-                        let backwards = event.keystroke.key == "up"
-                            || (event.keystroke.key == "tab" && event.keystroke.modifiers.shift);
-                        let count = menu.options.len();
-                        let next = (current + if backwards { count - 1 } else { 1 }) % count;
-                        window.focus(&menu.options[next], cx);
-                    }
-                    "home" => window.focus(&menu.options[0], cx),
-                    "end" => window.focus(&menu.options[menu.options.len() - 1], cx),
-                    _ => return,
+        let id = format!("pane/{}/{}", menu.pane, menu.kind);
+        let popup = context_menu::surface(
+            (menu.kind, menu.pane),
+            id.clone(),
+            translate(menu.label),
+            MENU_WIDTH,
+        )
+        .max_h(window.viewport_size().height * 0.90)
+        .overflow_y_scroll()
+        .track_scroll(&menu.scroll)
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            this.dismiss_library_menu(window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            let Some(menu) = this.library_menu.as_ref() else {
+                return;
+            };
+            match event.keystroke.key.as_str() {
+                "escape" => this.dismiss_library_menu(window, cx),
+                "up" | "down" | "tab" => {
+                    let current = menu
+                        .options
+                        .iter()
+                        .position(|item| item.is_focused(window))
+                        .unwrap_or(0);
+                    let backwards = event.keystroke.key == "up"
+                        || (event.keystroke.key == "tab" && event.keystroke.modifiers.shift);
+                    let count = menu.options.len();
+                    let next = (current + if backwards { count - 1 } else { 1 }) % count;
+                    menu.scroll.scroll_to_item(next);
+                    window.focus(&menu.options[next], cx);
                 }
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
-            .children(
-                [
-                    (
-                        "new-instance",
-                        "New Instance",
-                        Workspace::open_add as fn(&mut Workspace, &mut Context<Workspace>),
-                    ),
-                    ("new-group", "New Group", Workspace::open_create_group),
-                    (
-                        "clear-metadata",
-                        "Clear Metadata Cache",
-                        Workspace::clear_metadata,
-                    ),
-                    (
-                        "undo-instance-trash",
-                        "Undo Move to Trash",
-                        Workspace::undo_trash,
-                    ),
-                ]
-                .into_iter()
-                .zip(&menu.options)
-                .map(|((key, title, run), focus)| {
-                    let label = translate(title);
-                    workspace_action(
-                        div()
-                            .id(key)
-                            .accessibility_id(format!("{id}/{key}"))
-                            .role(Role::MenuItem)
-                            .aria_label(label.clone())
-                            .track_focus(focus)
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .h(px(MENU_ITEM_HEIGHT))
-                            .px_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|row| row.bg(color("window.hover")))
-                            .focus_visible(|row| row.bg(color("window.selection")))
-                            .child(
-                                glyph(
-                                    match key {
-                                        "clear-metadata" => "refresh",
-                                        "undo-instance-trash" => "chevron-left",
-                                        _ => "new-tab",
-                                    },
-                                    color("window.text").into(),
-                                )
-                                .size(px(14.)),
-                            )
-                            .child(label),
-                        move |this, window, cx| {
-                            this.dismiss_library_menu(window, cx);
-                            if this.can_open_library_menu() {
-                                run(this, cx);
-                            }
-                        },
-                        cx,
-                    )
-                }),
-            );
+                "home" | "end" => {
+                    let index = if event.keystroke.key == "home" {
+                        0
+                    } else {
+                        menu.options.len() - 1
+                    };
+                    menu.scroll.scroll_to_item(index);
+                    window.focus(&menu.options[index], cx);
+                }
+                _ => return,
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
+        .children(menu.items.iter().zip(&menu.options).map(|(item, focus)| {
+            let label = translate(item.label);
+            let run = item.action.clone();
+            workspace_action(
+                context_menu::row(item.key.clone(), label.clone(), true)
+                    .accessibility_id(format!("{id}/{}", item.key))
+                    .track_focus(focus)
+                    .when_some(item.icon, |row, icon| {
+                        row.child(glyph(icon, color("window.text").into()).size(px(14.)))
+                    })
+                    .child(label),
+                move |this, window, cx| {
+                    this.dismiss_library_menu(window, cx);
+                    if this.can_open_library_menu() {
+                        run(this, window, cx);
+                    }
+                },
+                cx,
+            )
+        }));
         Some(
             div()
                 .absolute()
-                .child(
-                    deferred(
-                        anchored()
-                            .position(menu.position)
-                            .snap_to_window_with_margin(px(4.))
-                            .child(popup),
-                    )
-                    .with_priority(2),
-                )
+                .child(deferred(context_menu::at(menu.position, popup)).with_priority(2))
                 .into_any_element(),
         )
     }

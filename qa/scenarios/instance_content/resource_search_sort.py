@@ -27,31 +27,22 @@ def exercise(ui, app):
 
         ax = open_section(ui, app, "Resource Packs")
         field = ax.get_by_id("download-search-query")
-        search = ax.get_by_id("download-search", name="Search")
         group = ax.get_by_id("download-sort", name="Sort by")
-        search.wait_until_actionable(45)
-        if not {"AXGroup", "id"}.issubset(group.inspect()):
-            raise AssertionError("Missing accessible sort group")
-
-        def selected(key):
-            return ax.get_by_id("download-sort/" + key, name=SORTS[key] + ", selected").wait_until_actionable(40)
+        field.wait_until_visible(45)
+        if not {"AXButton", "id"}.issubset(group.inspect()):
+            raise AssertionError("Missing accessible sort dropdown")
 
         def project(entry):
             return ax.get_by_id("modrinth-versions/" + entry["project_id"])
 
         def choose(key):
-            print("Search QA " + key, flush=True)
+            group.click()
             button = ax.get_by_id("download-sort/" + key)
+            button.wait_until_actionable()
             if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
                 raise AssertionError("Missing accessible sort option")
             button.click()
-            try:
-                button.run("actionable", 0)
-            except AXError as error:
-                if error.reason != "disabled":
-                    raise
-                print("Search QA disabled while loading", flush=True)
-            selected(key)
+            button.expect_absent()
 
         def check_page(key, offset=0):
             rows = projects(key, offset)
@@ -70,11 +61,8 @@ def exercise(ui, app):
                     raise
             print("Search QA results matched", key, offset, flush=True)
             field.run("value", value="pack")
-            if offset == 0:
-                ax.get_by_id("download-previous").expect_disabled()
             return rows
 
-        selected("relevance")
         field.fill("pack")
         choose("downloads")
         downloads = check_page("downloads")
@@ -90,19 +78,12 @@ def exercise(ui, app):
         if len(positions) != 2 or positions[0][1] >= positions[1][1]:
             raise AssertionError("The first visible downloaded projects did not follow the public sort order")
         print("Search QA visible order", flush=True)
-        next_page = ax.get_by_id("download-next", name="Next")
-        previous = ax.get_by_id("download-previous", name="Previous")
-        next_page.click()
-        previous.wait_until_actionable(35)
+        ui.screen.mouseMove(*ui.wait(downloads[0]["title"], timeout=10))
+        for _ in range(24):
+            ui.screen.mousePress(5)
         check_page("downloads", 25)
-        previous.click()
-        selected("downloads")
-        check_page("downloads")
-        next_page.click()
-        previous.wait_until_actionable(35)
         choose("newest")
         newest = check_page("newest")
-        previous.expect_disabled()
         unique = [hit for hit in downloads if hit["project_id"] not in {v["project_id"] for v in newest}]
         if not unique:
             raise AssertionError("The chosen orders do not distinguish result sets")
@@ -111,10 +92,8 @@ def exercise(ui, app):
             choose(key)
             rows = check_page(key)
         field.fill("x" * 257)
-        choose("downloads")
         ax.get_by_id("download-status", name="Invalid Modrinth search query or page.").wait_until_visible()
         project(rows[0]).expect_absent()
-        next_page.expect_absent()
         field.fill("pack")
         choose("downloads")
         check_page("downloads")
@@ -122,7 +101,6 @@ def exercise(ui, app):
         print("Search QA recovered", flush=True)
         ax.get_by_id("editor-nav-Resource Packs").click()
         ax.get_by_id("instance-content-browse-downloads").click()
-        selected("relevance")
         field.run("value", value="")
         guest_check(ui, base + 'test "$(cat resourcepacks/check)" = original && cmp -s ../mmc-pack.json ../original-profile.json',
                     "Sorting altered local resources or the instance profile")

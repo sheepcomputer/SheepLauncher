@@ -138,6 +138,7 @@ pub(super) fn table_row(
     };
     columns(version_column(label, release.recommended), date, kind)
         .h(super::table::row_size(cx, ROW_HEIGHT, 23.))
+        .when(super::table::is_comfortable(cx), |row| row.text_base())
         .id(id.clone())
         .accessibility_id(id)
         .role(Role::RadioButton)

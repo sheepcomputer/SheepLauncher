@@ -91,7 +91,7 @@ def exercise(ui, app):
         ax.get_by_id(f"download-plan-required/{dependencies[0]['project']}").wait_until_visible()
         planned = required_plan(ui, ax, selected)
         print("Queue QA required plan", len(planned), flush=True)
-        ax.get_by_id("download-queue-cancel").click()
+        ax.get_by_id("history-back").click()
         expect_absent(ui, base, "mods", selected)
         for version in planned:
             expect_absent(ui, base, "mods", version)
@@ -100,7 +100,7 @@ def exercise(ui, app):
         project = explicit["project"]
         dep_name = public_json(ui, "project/" + project)["title"]
         parent = public_json(ui, "project/" + selected["project"])["title"]
-        ax.get_by_id("download-projects").click()
+        ax.get_by_id("history-back").click()
         select_project(ui, ax, dep_name, explicit, before=query)
         ax.get_by_id("modrinth-queue/" + explicit["id"]).click()
         ax.get_by_id("download-queue-review").click()
@@ -109,7 +109,7 @@ def exercise(ui, app):
         ax.get_by_id("download-plan-selected/" + project, name=label.replace("&", "")).wait_until_visible()
         ax.get_by_id("download-plan-required/" + project).expect_absent()
         print("Queue QA explicit parent", flush=True)
-        ax.get_by_id("download-queue-cancel").click()
+        ax.get_by_id("history-back").click()
         ax.get_by_id("download-queue-remove/" + project).click()
         ax.get_by_id("download-queue-review").click()
         ax.get_by_id("download-queue-review-panel").wait_until_visible(50)
@@ -143,7 +143,7 @@ def exercise(ui, app):
         if any(item["dependency_type"] == "optional" for item in selected["dependencies"]):
             ax.get_by_id("download-queue-review-panel").wait_until_visible(60)
             ax.get_by_id("download-plan-installed/" + explicit["project"]).wait_until_visible()
-            ax.get_by_id("download-queue-cancel").click()
+            ax.get_by_id("history-back").click()
             print("Queue QA optional review cancel", flush=True)
         else:
             ax.get_by_role("AXButton", name="Install Files").wait_until_actionable(45)

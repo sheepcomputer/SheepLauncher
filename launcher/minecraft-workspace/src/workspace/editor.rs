@@ -300,6 +300,8 @@ pub(super) enum Page {
     Notes,
     Files(Section),
     Downloads,
+    DownloadProject,
+    DownloadReview,
     ModExport,
     Version,
     InstallLoader(u64),
@@ -661,6 +663,8 @@ impl Editor {
             self.downloads.resume_after_loader = false;
         }
         if changed {
+            self.close_download_menu();
+            self.downloads.download_error = None;
             self.close_mod_version_popup();
             self.dismiss_mod_edit_prompt();
             self.dismiss_mod_row_menu(cx);
@@ -693,6 +697,8 @@ impl Editor {
                 }
             }
             Page::Downloads
+            | Page::DownloadProject
+            | Page::DownloadReview
             | Page::ModExport
             | Page::Version
             | Page::InstallLoader(_)
@@ -720,7 +726,10 @@ impl Render for Editor {
         .on_key_down(
             cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && editor.dismiss_mod_row_menu(cx) {
+                if key.key == "escape"
+                    && (editor.close_download_menu() || editor.dismiss_mod_row_menu(cx))
+                {
+                    cx.notify();
                     window.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -763,7 +772,7 @@ impl Render for Editor {
                     Page::Version => self.version_panel(cx),
                     Page::InstallLoader(_) | Page::ChangeVersion(_) => self.catalog_page(cx),
                     Page::Settings(tab) => self.settings_panel(tab, cx),
-                    Page::Downloads => div()
+                    Page::Downloads | Page::DownloadProject | Page::DownloadReview => div()
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -790,6 +799,10 @@ impl Render for Editor {
         ))
         .children(
             self.mod_row_menu(cx)
+                .map(|menu| gpui::deferred(menu).with_priority(2)),
+        )
+        .children(
+            self.download_project_menu(cx)
                 .map(|menu| gpui::deferred(menu).with_priority(2)),
         )
         .children(self.version_notification_popup(cx).map(gpui::deferred))

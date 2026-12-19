@@ -109,10 +109,9 @@ def open_section(ui, app, section, *, world=False, browse=True):
 
 
 def search(ui, ax, query, before=""):
-    search = ax.get_by_id("download-search", name="Search")
-    search.wait_until_actionable(35)
-    set_filter(ui, ax.get_by_id("download-search-query"), before, query)
-    search.click()
+    field = ax.get_by_id("download-search-query")
+    field.wait_until_visible(35)
+    set_filter(ui, field, before, query)
 
 
 def select_project(ui, ax, query, version, before=""):

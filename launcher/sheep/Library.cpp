@@ -826,6 +826,7 @@ void Library::editor(const QString& method, const QJsonObject& params, Reply rep
                           [this, reply = std::move(reply), lock = std::move(lock)](QJsonObject result, QString failure) mutable {
                               --m_pendingEdits;
                               lock.reset();
+                              registerProjectLogos(result, "modrinth");
                               reply(std::move(result), std::move(failure));
                           });
         return;
@@ -1928,25 +1929,30 @@ void Library::packs(const QJsonObject& params, const Reply& reply)
             reply({}, QObject::tr("Unexpected modpack installation request."));
             return;
         }
-        // Keep remote URLs inside the backend. Only recently advertised artwork can be requested.
-        auto projects = result.value("projects").toArray();
-        for (qsizetype i = 0; i < projects.size(); ++i) {
-            auto project = projects.at(i).toObject();
-            const auto raw = project.take("logoUrl").toString();
-            const auto url = raw.size() <= 4096 ? QUrl(raw, QUrl::StrictMode) : QUrl{};
-            const auto base = packLogoBase(provider, url);
-            if (!base.isEmpty()) {
-                const auto key = QString::fromLatin1(QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex());
-                m_packLogos.insert(key, new PackLogo{ .base = base, .url = url });
-                project.insert("logoKey", key);
-            }
-            projects[i] = project;
-        }
-        if (!projects.isEmpty()) {
-            result.insert("projects", projects);
-        }
+        registerProjectLogos(result, provider);
         reply(std::move(result), std::move(error));
     });
+}
+
+void Library::registerProjectLogos(QJsonObject& result, const QString& provider)
+{
+    // Keep remote URLs inside the backend. Only recently advertised artwork can be requested.
+    auto projects = result.value("projects").toArray();
+    for (qsizetype i = 0; i < projects.size(); ++i) {
+        auto project = projects.at(i).toObject();
+        const auto raw = project.take("logoUrl").toString();
+        const auto url = raw.size() <= 4096 ? QUrl(raw, QUrl::StrictMode) : QUrl{};
+        const auto base = packLogoBase(provider, url);
+        if (!base.isEmpty()) {
+            const auto key = QString::fromLatin1(QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex());
+            m_packLogos.insert(key, new PackLogo{ .base = base, .url = url });
+            project.insert("logoKey", key);
+        }
+        projects[i] = project;
+    }
+    if (!projects.isEmpty()) {
+        result.insert("projects", projects);
+    }
 }
 
 void Library::packLogo(const QString& key, const Reply& reply)

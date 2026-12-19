@@ -564,7 +564,11 @@ fn mod_row_icon_button(
         .child(crate::icons::inherited_glyph(icon).size(px(15.)))
 }
 
-fn resource_checkbox(id: &str, state: accesskit::Toggled, enabled: bool) -> Stateful<Div> {
+pub(super) fn resource_checkbox(
+    id: &str,
+    state: accesskit::Toggled,
+    enabled: bool,
+) -> Stateful<Div> {
     use accesskit::Toggled;
     div()
         .id(id.to_owned())
@@ -2168,87 +2172,58 @@ impl Editor {
             ),
             ("reset-metadata", "Reset Update Metadata", can_change),
         ];
-        let popup = div()
-            .id("mod-row-menu")
-            .accessibility_id("mod-row-menu")
-            .role(Role::Menu)
-            .aria_label(format!("Actions for {}", item.name))
-            .flex()
-            .flex_col()
-            .w(px(212.))
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(color("window.border"))
-            .bg(color("window.surface"))
-            .occlude()
-            .when(theme::shadows(), |popup| popup.shadow_lg())
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                editor.dismiss_mod_row_menu(cx);
-            }))
-            .children(
-                actions
-                    .into_iter()
-                    .filter(|(action, _, _)| {
-                        section == Mods || matches!(*action, "open-modrinth" | "reset-metadata")
-                    })
-                    .map(|(action, label, enabled)| {
-                        let item_id = id.clone();
-                        let homepage = modrinth_url.clone();
-                        let control_id = if matches!(action, "open-modrinth" | "reset-metadata") {
-                            section.resource_accessibility_id(action)
-                        } else {
-                            action.into()
-                        };
-                        let control = div()
-                            .id(control_id.clone())
-                            .flex()
-                            .items_center()
-                            .h(px(28.))
-                            .px_2()
-                            .rounded_sm()
-                            .role(Role::MenuItem)
-                            .aria_label(translate(label))
-                            .when(enabled, |item| {
-                                item.focusable()
-                                    .tab_stop(true)
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color("controls.controlHover")))
-                                    .focus_visible(|style| style.bg(color("controls.controlHover")))
-                            })
-                            .when(!enabled, |item| item.opacity(theme::DISABLED_OPACITY))
-                            .child(translate(label));
-                        self.resource_control(
-                            control,
-                            control_id,
-                            enabled,
-                            cx,
-                            move |editor, window, cx| {
-                                editor.dismiss_mod_row_menu(cx);
-                                match action {
-                                    "open-modrinth" => {
-                                        if let Some(url) = &homepage {
-                                            cx.open_url(url.as_str());
-                                        }
-                                    }
-                                    "mod-verify-dependencies-open" => {
-                                        editor.begin_dependency_verification(cx)
-                                    }
-                                    "check-resource" => {
-                                        editor.check_download(section.key(), item_id.clone(), cx);
-                                    }
-                                    _ => editor.reset_update_metadata(window, cx),
-                                }
-                            },
-                        )
-                    }),
-            );
-        Some(
-            gpui::anchored()
-                .position(menu.position)
-                .snap_to_window_with_margin(px(8.))
-                .child(popup),
+        use super::super::view::context_menu;
+        let popup = context_menu::surface(
+            "mod-row-menu",
+            "mod-row-menu",
+            format!("Actions for {}", item.name),
+            212.,
         )
+        .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+            editor.dismiss_mod_row_menu(cx);
+        }))
+        .children(
+            actions
+                .into_iter()
+                .filter(|(action, _, _)| {
+                    section == Mods || matches!(*action, "open-modrinth" | "reset-metadata")
+                })
+                .map(|(action, label, enabled)| {
+                    let item_id = id.clone();
+                    let homepage = modrinth_url.clone();
+                    let control_id = if matches!(action, "open-modrinth" | "reset-metadata") {
+                        section.resource_accessibility_id(action)
+                    } else {
+                        action.into()
+                    };
+                    let control = context_menu::row(control_id.clone(), translate(label), enabled)
+                        .child(translate(label));
+                    self.resource_control(
+                        control,
+                        control_id,
+                        enabled,
+                        cx,
+                        move |editor, window, cx| {
+                            editor.dismiss_mod_row_menu(cx);
+                            match action {
+                                "open-modrinth" => {
+                                    if let Some(url) = &homepage {
+                                        cx.open_url(url.as_str());
+                                    }
+                                }
+                                "mod-verify-dependencies-open" => {
+                                    editor.begin_dependency_verification(cx)
+                                }
+                                "check-resource" => {
+                                    editor.check_download(section.key(), item_id.clone(), cx);
+                                }
+                                _ => editor.reset_update_metadata(window, cx),
+                            }
+                        },
+                    )
+                }),
+        );
+        Some(context_menu::at(menu.position, popup))
     }
 
     pub(super) fn dismiss_mod_row_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2368,9 +2343,14 @@ impl Editor {
     }
 
     pub(super) fn close_mod_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_mod_version_popup() {
+        if self.downloads.download_error.take().is_some() {
+            cx.notify();
             return;
         }
+        if self.download_review_busy() || !self.close_mod_version_popup() {
+            return;
+        }
+        self.close_download_review();
         self.content.dependency_verification = None;
         self.dismiss_mod_edit_prompt();
         if let Some(focus) = self.content.mod_popup_return_focus.take() {
@@ -2387,7 +2367,11 @@ impl Editor {
         let checking_version = self.downloads.version_popup;
         let confirming_edit = self.content.mod_edit_prompt.is_some()
             && self.page == Page::Files(self.content.section);
-        let visible = confirming_edit
+        let reviewing_downloads = self.reviewing_selected_mods();
+        let download_error = self.downloads.download_error.as_ref();
+        let visible = download_error.is_some()
+            || reviewing_downloads
+            || confirming_edit
             || (self.page == Page::MODS
                 && (checking_version || self.content.dependency_verification.is_some()));
         if !visible {
@@ -2402,7 +2386,32 @@ impl Editor {
                 Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
             window.focus(&focus, cx);
         }
-        let (id, title, width, body) = if let Some(prompt) = &self.content.mod_edit_prompt {
+        let (id, title, width, body) = if let Some(error) = download_error {
+            (
+                "download-error-popup",
+                "Download Failed",
+                490.,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("download-error-message")
+                            .accessibility_id("download-error-message")
+                            .role(Role::Alert)
+                            .aria_label(error.clone())
+                            .child(error.clone()),
+                    )
+                    .child(div().flex().justify_end().child(self.resource_button(
+                        "download-error-close".into(),
+                        "Close".into(),
+                        true,
+                        cx,
+                        |editor, window, cx| editor.close_mod_popup(window, cx),
+                    ))),
+            )
+        } else if let Some(prompt) = &self.content.mod_edit_prompt {
             let title = match &prompt.confirmation {
                 ModEditConfirmation::Trash(heading) => heading.as_str(),
                 ModEditConfirmation::Related { enable: true, .. } => {
@@ -2417,6 +2426,13 @@ impl Editor {
                 title,
                 490.,
                 self.mod_edit_prompt_body(prompt, cx),
+            )
+        } else if reviewing_downloads {
+            (
+                "download-review-popup",
+                "Review Downloads",
+                620.,
+                self.selected_mods_review_body(cx),
             )
         } else if checking_version {
             (
@@ -2472,7 +2488,7 @@ impl Editor {
             )
             .w(px(width))
             .max_w(gpui::relative(0.90))
-            .when(!confirming_edit, |dialog| {
+            .when(!confirming_edit && download_error.is_none(), |dialog| {
                 dialog
                     .h(gpui::relative(if checking_version { 0.78 } else { 0.64 }))
                     .max_h(px(if checking_version { 680. } else { 480. }))
@@ -2489,7 +2505,7 @@ impl Editor {
             .when(theme::shadows(), |dialog| dialog.shadow_lg())
             .child(super::section_title(title))
             .child(body)
-            .when(checking_version, |dialog| {
+            .when(checking_version && download_error.is_none(), |dialog| {
                 dialog.child(div().flex().justify_end().child(self.resource_button(
                     "mod-check-version-close".into(),
                     "Close".into(),
@@ -2545,6 +2561,8 @@ impl Editor {
         let c = &self.content;
         let item = &c.listing.items[index];
         let selected = c.selected.contains(&index);
+        let comfortable = c.section.is_resource() && super::super::table::is_comfortable(cx);
+        let mod_artwork_size = px(MOD_ARTWORK_SIZE + if comfortable { 8. } else { 0. });
         let subtitle = match c.section {
             Worlds => Some(
                 [
@@ -2582,6 +2600,7 @@ impl Editor {
                 px(if c.section == Screenshots { 78. } else { 54. })
             })
             .px_3()
+            .when(comfortable, |row| row.text_base())
             .when(c.section.is_mod(), |row| {
                 row.px(px(super::super::table::CONTENT_INSET))
             })
@@ -2712,18 +2731,18 @@ impl Editor {
                     let cell = if c.section.is_mod() && column.key == "Name" {
                         let image = if let Some(icon) = &item.mod_icon {
                             gpui::img(gpui::ImageSource::Image(icon.clone()))
-                                .size(px(MOD_ARTWORK_SIZE))
+                                .size(mod_artwork_size)
                                 .rounded_md()
                                 .object_fit(gpui::ObjectFit::Contain)
                                 .into_any_element()
                         } else {
                             glyph(c.section.info().1, color("window.mutedText").into())
-                                .size(px(17.))
+                                .size(px(if comfortable { 21. } else { 17. }))
                                 .into_any_element()
                         };
                         cell.flex().items_center().gap(px(MOD_NAME_GAP)).child(
                             div()
-                                .size(px(MOD_ARTWORK_SIZE))
+                                .size(mod_artwork_size)
                                 .flex_none()
                                 .flex()
                                 .items_center()
@@ -2768,7 +2787,11 @@ impl Editor {
                     .object_fit(gpui::ObjectFit::Contain),
             )
         } else if let Some(icon) = &item.icon_path {
-            row.child(gpui::img(icon.clone()).size(px(34.)).rounded_md())
+            row.child(
+                gpui::img(icon.clone())
+                    .size(px(if comfortable { 42. } else { 34. }))
+                    .rounded_md(),
+            )
         } else if c.section == Servers
             && let Some(icon) = c.servers.icon(item)
         {

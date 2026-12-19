@@ -126,7 +126,7 @@ def exercise(ui, app):
         select_project(ui, ax, "Sodium", other)
         print("Project QA first", flush=True)
         previous = inspect_project(ui, ax, other["project"])
-        ax.get_by_id("download-projects", name="Search Results").click()
+        ax.get_by_id("history-back", name="Back").click()
         ax.get_by_id("download-project-link/homepage").expect_absent()
         ax.get_by_id("download-description-toggle").expect_absent()
         select_project(ui, ax, "Mod Menu", version, "Sodium")

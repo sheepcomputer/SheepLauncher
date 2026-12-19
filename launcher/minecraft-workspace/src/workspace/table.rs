@@ -11,6 +11,7 @@ use super::{preferences::shell, theme::color, view::reveal::Reveal};
 enum RowPadding {
     Compact,
     #[default]
+    Default,
     Comfortable,
 }
 
@@ -18,6 +19,7 @@ impl RowPadding {
     fn label(self) -> &'static str {
         match self {
             Self::Compact => "Compact",
+            Self::Default => "Default",
             Self::Comfortable => "Comfortable",
         }
     }
@@ -31,17 +33,20 @@ struct TableDisplay {
 
 impl Global for TableDisplay {}
 
-pub(super) fn row_size(cx: &App, comfortable: f32, compact: f32) -> Pixels {
-    px(
-        if cx
-            .try_global::<TableDisplay>()
-            .is_some_and(|state| state.padding == RowPadding::Compact)
-        {
-            compact
-        } else {
-            comfortable
-        },
-    )
+pub(super) fn is_comfortable(cx: &App) -> bool {
+    cx.try_global::<TableDisplay>()
+        .is_some_and(|state| state.padding == RowPadding::Comfortable)
+}
+
+pub(super) fn row_size(cx: &App, default: f32, compact: f32) -> Pixels {
+    let padding = cx
+        .try_global::<TableDisplay>()
+        .map_or_else(RowPadding::default, |state| state.padding);
+    px(match padding {
+        RowPadding::Compact => compact,
+        RowPadding::Default => default,
+        RowPadding::Comfortable => default + 8.,
+    })
 }
 
 pub(super) fn search<T: 'static>(
@@ -94,7 +99,12 @@ pub(super) fn padding_button<T: 'static>(id: &'static str, cx: &Context<T>) -> S
         trigger,
         open.then(|| {
             div().flex().flex_col().gap(px(3.)).p(px(2.)).children(
-                [RowPadding::Compact, RowPadding::Comfortable].map(|choice| {
+                [
+                    RowPadding::Compact,
+                    RowPadding::Default,
+                    RowPadding::Comfortable,
+                ]
+                .map(|choice| {
                     let choice_id =
                         format!("{id}-row-padding/{}", choice.label().to_ascii_lowercase());
                     shell::dropdown_action(
@@ -104,7 +114,8 @@ pub(super) fn padding_button<T: 'static>(id: &'static str, cx: &Context<T>) -> S
                             choice == padding,
                         )
                         .px(px(10.))
-                        .py(px(5.)),
+                        .py(px(5.))
+                        .aria_selected(choice == padding),
                         choice_id,
                         true,
                         false,
@@ -195,7 +206,7 @@ pub(super) fn header_divider() -> Div {
 }
 
 pub(super) fn row(cx: &App, columns: impl IntoIterator<Item = Div>) -> Div {
-    row_with_height(row_size(cx, 29., 24.), columns)
+    row_with_height(row_size(cx, 29., 24.), columns).when(is_comfortable(cx), |row| row.text_base())
 }
 
 fn row_with_height(height: Pixels, columns: impl IntoIterator<Item = Div>) -> Div {

@@ -13,7 +13,6 @@ use super::{
 use crate::{
     client::Instance,
     icons::glyph,
-    macos,
     workspace::{
         Workspace,
         preferences::translate,
@@ -393,44 +392,13 @@ impl Workspace {
         &mut self,
         name: &str,
         at: Point<Pixels>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.busy || self.palette.is_some() || self.dialog.is_some() {
             return;
         }
-        let add = translate("Add Instance…");
-        let rename = translate("Rename Group…");
-        let remove = translate("Remove Group…");
-        let mut items = vec![(add.as_ref(), true)];
-        if !name.is_empty() {
-            items.push((rename.as_ref(), true));
-            items.push((remove.as_ref(), true));
-        }
-        let Some(reply) = macos::show_context_menu(window, at, &items) else {
-            return;
-        };
-        let name = name.to_owned();
-        cx.spawn(async move |workspace, cx| {
-            if let Ok(index) = reply.recv().await {
-                let _ = workspace.update(cx, |this, cx| {
-                    if this.busy
-                        || this.dialog.is_some()
-                        || this.palette.is_some()
-                        || (!name.is_empty() && !this.groups.contains_key(&name))
-                    {
-                        return;
-                    }
-                    match index {
-                        0 => this.open_add_in_group(&name, cx),
-                        1 if !name.is_empty() => this.open_rename_group(&name, cx),
-                        2 if !name.is_empty() => this.open_remove_group(&name, cx),
-                        _ => {}
-                    }
-                });
-            }
-        })
-        .detach();
+        self.show_group_context_menu(name, at, window, cx);
     }
 }
 

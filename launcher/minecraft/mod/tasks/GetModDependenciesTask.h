@@ -65,7 +65,8 @@ class GetModDependenciesTask : public SequentialTask {
         bool installed;
     };
     using VerifyCandidates = std::function<Result<VerifiedSelection>(const ModPlatform::Dependency&,
-                                                                      const QList<ModPlatform::IndexedVersion>&)>;
+                                                                     const ModPlatform::IndexedPack&,
+                                                                     const QList<ModPlatform::IndexedVersion>&)>;
 
     GetModDependenciesTask(Version version,
                            QSet<ModLoaderType> loaders,
@@ -99,8 +100,7 @@ class GetModDependenciesTask : public SequentialTask {
     bool maybeInstalled(const std::shared_ptr<PackDependency>& pDep);
 
    private:
-    QList<ModPlatform::Dependency> verifiedRequirements(const ModPlatform::IndexedVersion& version,
-                                                         ModPlatform::ResourceProvider provider);
+    QList<ModPlatform::Dependency> verifiedRequirements(const ModPlatform::IndexedVersion& version, ModPlatform::ResourceProvider provider);
     void queueRequirement(const ModPlatform::Dependency& requirement, ModPlatform::ResourceProvider provider, int level);
     void acceptVerifiedVersion(const std::shared_ptr<PackDependency>& dep, int level);
 

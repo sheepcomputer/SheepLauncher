@@ -10,7 +10,7 @@ fn icon_key(logo: &str) -> Option<String> {
 fn prepare_icon(source: PathBuf, key: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     let directory = tempfile::tempdir().ok()?;
     let path = directory.path().join(format!("{key}.png"));
-    PackLogos::decode_logo(source)?.save(&path).ok()?;
+    PackLogos::decode_logo(source, 256)?.save(&path).ok()?;
     Some((directory, path))
 }
 

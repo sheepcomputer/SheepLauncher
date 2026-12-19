@@ -2526,6 +2526,27 @@ QJsonObject servers(const Folder& game, const QJsonObject& params, QString& erro
 
 }  // namespace
 
+QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error)
+{
+    const auto instanceFolder = openAbsolute(QFileInfo(instance->instanceRoot()).canonicalFilePath(), error);
+    const auto game = childFolder(instanceFolder, { QFileInfo(instance->gameRoot()).fileName() }, false, error);
+    const auto folder = childFolder(game, { "mods" }, false, error);
+    const auto section = sectionFor("mods");
+    if (!section || !error.isEmpty() || folder.fd() < 0) {
+        return {};
+    }
+    const auto snapshot = loadResources(instance, folder, *section, error, false);
+    QSet<QString> ids;
+    if (snapshot.model && error.isEmpty()) {
+        for (const auto* resource : snapshot.model->allResources()) {
+            if (const auto metadata = resource->metadata(); metadata && metadata->provider == ModPlatform::ResourceProvider::MODRINTH) {
+                ids.insert(metadata->projectId.toString());
+            }
+        }
+    }
+    return ids;
+}
+
 QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* instance, const QJsonObject& params, QString& error)
 {
     const auto section = params.value("section").toString();
