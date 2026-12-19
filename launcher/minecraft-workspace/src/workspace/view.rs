@@ -662,7 +662,6 @@ fn window_drag_space() -> Stateful<Div> {
 }
 
 const LEFT_TOOLBAR_BUTTON_SIZE: f32 = 22.;
-// The native traffic lights are 12 points tall and start 15 points from the top.
 const LEFT_TOOLBAR_HEADER_PADDING: f32 = 10.;
 const TRAFFIC_LIGHTS_SPACE: f32 = 88.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
