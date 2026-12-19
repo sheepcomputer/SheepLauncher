@@ -698,6 +698,7 @@ fn window_drag_space() -> Stateful<Div> {
 }
 
 const LEFT_TOOLBAR_BUTTON_SIZE: f32 = 22.;
+const LEFT_TOOLBAR_NAVIGATION_WIDTH: f32 = 26.;
 const LEFT_TOOLBAR_HEADER_PADDING: f32 = 10.;
 const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
@@ -713,14 +714,18 @@ enum LeftToolbarAction {
     RightSidebar,
 }
 
+impl LeftToolbarAction {
+    fn width(self) -> f32 {
+        match self {
+            Self::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab) => {
+                LEFT_TOOLBAR_NAVIGATION_WIDTH
+            }
+            _ => LEFT_TOOLBAR_BUTTON_SIZE,
+        }
+    }
+}
+
 const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
-    LeftToolbarAction::Shortcut("new-tab", "New Tab", "new-tab", GameShortcut::NewTab),
-    LeftToolbarAction::Shortcut(
-        "open-command-palette",
-        "Open Command Palette",
-        "command-palette",
-        GameShortcut::Palette,
-    ),
     LeftToolbarAction::Shortcut(
         "previous-tab",
         "Previous Tab",
@@ -733,21 +738,32 @@ const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
         "chevron-right",
         GameShortcut::NextTab,
     ),
+    LeftToolbarAction::Shortcut(
+        "open-command-palette",
+        "Open Command Palette",
+        "command-palette",
+        GameShortcut::Palette,
+    ),
+    LeftToolbarAction::Shortcut("new-tab", "New Tab", "new-tab", GameShortcut::NewTab),
     LeftToolbarAction::RightSidebar,
 ];
 
 fn left_toolbar_inline_count(width: f32) -> usize {
-    let slots =
-        ((width - TRAFFIC_LIGHTS_SPACE - LEFT_TOOLBAR_END_PADDING - LEFT_TOOLBAR_DRAG_SPACE)
-            / LEFT_TOOLBAR_BUTTON_SIZE)
-            .floor()
-            .max(0.) as usize;
-    let available = slots.saturating_sub(1);
-    if available >= LEFT_TOOLBAR_ACTIONS.len() {
-        LEFT_TOOLBAR_ACTIONS.len()
-    } else {
-        available.saturating_sub(1)
+    let available = width - LEFT_TOOLBAR_COLLAPSED_WIDTH;
+    let mut used: f32 = LEFT_TOOLBAR_ACTIONS
+        .into_iter()
+        .map(LeftToolbarAction::width)
+        .sum();
+    if used <= available {
+        return LEFT_TOOLBAR_ACTIONS.len();
     }
+    for (count, action) in LEFT_TOOLBAR_ACTIONS.into_iter().enumerate().rev() {
+        used -= action.width();
+        if count != 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
+            return count;
+        }
+    }
+    0
 }
 
 impl Workspace {
@@ -849,10 +865,6 @@ impl Workspace {
             .pl(px(TRAFFIC_LIGHTS_SPACE))
             .pr(px(LEFT_TOOLBAR_END_PADDING))
             .child(self.left_sidebar_button(expanded, dim, cx).size(size))
-            .when(expanded && !overflow.is_empty(), |header| {
-                header.child(self.left_toolbar_overflow(overflow, dim, cx))
-            })
-            .child(window_drag_space())
             .children(inline.iter().map(|action| {
                 match *action {
                     LeftToolbarAction::Shortcut(id, label, icon, shortcut) => {
@@ -860,9 +872,14 @@ impl Workspace {
                     }
                     LeftToolbarAction::RightSidebar => self.sidebar_toggle(cx),
                 }
-                .size(size)
-                .opacity(if dim { 0.64 } else { 1. })
+                .w(px(action.width()))
+                .h(size)
+                .when(dim, |button| button.opacity(0.64))
             }))
+            .when(expanded && !overflow.is_empty(), |header| {
+                header.child(self.left_toolbar_overflow(overflow, dim, cx))
+            })
+            .child(window_drag_space())
     }
 
     fn left_toolbar_overflow(
@@ -1038,16 +1055,20 @@ impl Workspace {
         shortcut: GameShortcut,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let navigation = matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab);
+        let glyph_size = if self.toolbar.layout == Layout::Left && navigation {
+            16.
+        } else {
+            14.
+        };
         let button = icon_button(
             id,
             label,
-            inherited_glyph(icon).size(px(14.)),
+            inherited_glyph(icon).size(px(glyph_size)),
             IconLocation::TabBar,
             cx,
         );
-        if self.tabs.iter().nth(1).is_none()
-            && matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab)
-        {
+        if navigation && self.tabs.iter().nth(1).is_none() {
             return disabled_control(button.cursor_default().opacity(theme::DISABLED_OPACITY));
         }
         workspace_action(
@@ -3229,9 +3250,11 @@ mod toolbar_tests {
     #[test]
     fn left_toolbar_reserves_space_for_the_toggle_overflow_and_drag_area() {
         assert_eq!(left_toolbar_inline_count(TAB_RAIL_WIDTH), 0);
-        assert_eq!(left_toolbar_inline_count(180.), 1);
         assert_eq!(left_toolbar_inline_count(140.), 0);
-        assert_eq!(left_toolbar_inline_count(270.), LEFT_TOOLBAR_ACTIONS.len());
+        assert_eq!(left_toolbar_inline_count(195.), 0);
+        assert_eq!(left_toolbar_inline_count(196.), 2);
+        assert_eq!(left_toolbar_inline_count(218.), 3);
+        assert_eq!(left_toolbar_inline_count(240.), LEFT_TOOLBAR_ACTIONS.len());
     }
 
     #[test]
