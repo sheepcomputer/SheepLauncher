@@ -425,7 +425,16 @@ impl Render for Workspace {
                     .min_w_0()
                     .relative()
                     .when(left_layout, |row| {
-                        row.child(self.toolbar_slot(
+                        row.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(insets[0]))
+                                .right_0()
+                                .h(px(insets[1]))
+                                .bg(theme::launcher_color()),
+                        )
+                        .child(self.toolbar_slot(
                             visible_toolbar,
                             show_window_controls,
                             dim_tab_bar,
