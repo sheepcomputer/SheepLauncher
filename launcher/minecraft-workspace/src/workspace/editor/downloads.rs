@@ -166,6 +166,37 @@ enum SearchMenu {
     Filters,
 }
 
+struct ResourceSearchFilters {
+    game: Entity<TextInput>,
+    category: Entity<TextInput>,
+    applied: Value,
+}
+
+impl ResourceSearchFilters {
+    fn new(cx: &mut Context<Editor>) -> Self {
+        let field = |cx: &mut Context<Editor>, label: &'static str, id| {
+            cx.new(|cx| {
+                TextInput::new("", label, cx)
+                    .inline()
+                    .accessible_label(label)
+                    .accessible_id(id)
+            })
+        };
+        Self {
+            game: field(cx, "Minecraft version", "download-filter-game"),
+            category: field(cx, "Modrinth category", "download-filter-category"),
+            applied: json!({}),
+        }
+    }
+
+    fn reset(&mut self, cx: &mut Context<Editor>) {
+        for field in [&self.game, &self.category] {
+            field.update(cx, |input, cx| input.set_value(String::new(), cx));
+        }
+        self.applied = json!({});
+    }
+}
+
 #[derive(Default)]
 struct ModFilters {
     versions: Option<BTreeSet<String>>,
@@ -270,7 +301,7 @@ pub(super) struct Downloads {
     loading_filters: bool,
     saving_exclusions: bool,
     exclusion_error: Option<String>,
-    match_game: bool,
+    resource_filters: ResourceSearchFilters,
     next_offset: Option<i32>,
     selected: Option<Project>,
     details: Option<ProjectDetails>,
@@ -346,7 +377,7 @@ impl Downloads {
             loading_filters: false,
             saving_exclusions: false,
             exclusion_error: None,
-            match_game: true,
+            resource_filters: ResourceSearchFilters::new(cx),
             next_offset: None,
             selected: None,
             details: None,
@@ -409,7 +440,7 @@ impl Editor {
         self.downloads.chosen_versions.clear();
         self.reset_inline_version_catalogs();
         self.downloads.filter_options = None;
-        self.downloads.match_game = true;
+        self.downloads.resource_filters.reset(cx);
         self.back
             .retain(|page| !matches!(page, Page::DownloadProject | Page::DownloadReview));
         self.downloads.queue_review = None;
@@ -559,19 +590,23 @@ impl Editor {
         let section = self.downloads.section;
         let world = self.downloads.world.clone();
         let sort = self.downloads.sort;
-        let state = &self.downloads.filters;
-        let mut filters = json!({
-            "matchGame": self.downloads.match_game,
-            "loaders": state.loaders.as_ref().unwrap_or(&state.instance_loaders),
-            "anyLoader": state.loaders.as_ref().is_some_and(BTreeSet::is_empty),
-            "categories": state.categories,
-            "side": state.side(),
-            "openSource": state.open_source,
-            "hideInstalled": state.hide_installed,
-        });
-        if let Some(versions) = &state.versions {
-            filters["versions"] = json!(versions);
-        }
+        let filters = if section == "mods" {
+            let state = &self.downloads.filters;
+            let mut filters = json!({
+                "loaders": state.loaders.as_ref().unwrap_or(&state.instance_loaders),
+                "anyLoader": state.loaders.as_ref().is_some_and(BTreeSet::is_empty),
+                "categories": state.categories,
+                "side": state.side(),
+                "openSource": state.open_source,
+                "hideInstalled": state.hide_installed,
+            });
+            if let Some(versions) = &state.versions {
+                filters["versions"] = json!(versions);
+            }
+            filters
+        } else {
+            self.downloads.resource_filters.applied.clone()
+        };
         if offset == 0 {
             self.dismissed_mod_status.clear();
             self.forward
@@ -1416,6 +1451,28 @@ impl Editor {
         )
     }
 
+    fn apply_resource_search_filters(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let fields = &mut self.downloads.resource_filters;
+        if self.downloads.busy
+            || fields.game.read(cx).is_composing()
+            || fields.category.read(cx).is_composing()
+        {
+            return;
+        }
+        if reset {
+            fields.reset(cx);
+        } else {
+            let game = fields.game.read(cx).value().trim();
+            let category = fields.category.read(cx).value().trim();
+            if game.len() > 64 || category.len() > 64 {
+                self.reject_search("Use at most 64 bytes per search filter.", cx);
+                return;
+            }
+            fields.applied = json!({"gameVersion": game, "category": category});
+        }
+        self.search_current_query(cx);
+    }
+
     fn download_filter_menu(&self, cx: &Context<Self>) -> Div {
         use super::super::view::add::{dropdown_menu, dropdown_trigger};
         let state = &self.downloads;
@@ -1472,22 +1529,36 @@ impl Editor {
                 .max_h(px(460.))
                 .overflow_y_scroll();
             if !is_mod {
-                let id = "download-filter-match-game";
-                return div().child(panel.child(download_control(
-                    filter_checkbox(
-                        id,
-                        "Match instance Minecraft version",
-                        state.match_game,
-                        true,
-                    ),
-                    id,
-                    true,
-                    cx,
-                    |editor, _, cx| {
-                        editor.downloads.match_game = !editor.downloads.match_game;
-                        editor.search_current_query(cx);
-                    },
-                )));
+                use super::super::preferences::shell::search_field;
+                let enabled = !state.busy;
+                return div().child(
+                    panel
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_2()
+                        .child(search_field(state.resource_filters.game.clone()))
+                        .child(search_field(state.resource_filters.category.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(download_control(
+                                    button("download-filter-apply", "Apply Filters", enabled),
+                                    "download-filter-apply",
+                                    enabled,
+                                    cx,
+                                    |editor, _, cx| editor.apply_resource_search_filters(false, cx),
+                                ))
+                                .child(download_control(
+                                    button("download-filter-reset", "Reset Filters", enabled),
+                                    "download-filter-reset",
+                                    enabled,
+                                    cx,
+                                    |editor, _, cx| editor.apply_resource_search_filters(true, cx),
+                                )),
+                        ),
+                );
             }
             panel = panel
                 .child(heading("Environments"))
