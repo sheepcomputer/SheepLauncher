@@ -36,7 +36,12 @@ int main(int argc, const char **argv) {
                 [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             CGRect rect;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) continue;
-            if ((preferences || editorClose) && rect.size.width == 1010) editor = rect;
+            if (preferences && rect.size.width == 1010) editor = rect;
+            // Instance editors now use the shared 900-point settings window.
+            if (editorClose && rect.size.width == 900) {
+                if (!CGRectIsEmpty(editor)) return 4;
+                editor = rect;
+            }
             if ((prefsClose || preferences) && rect.size.width == 900) {
                 if (prefsID) return 4;
                 prefs = rect;

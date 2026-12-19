@@ -37,7 +37,7 @@ def editor_close_position(ui, preferences=False):
 
 
 def exercise(ui, app, cancel_only=False):
-    with fixture(ui, app, "java_download") as root:
+    with fixture(ui, app, "java_download", unique=True) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
             original="WoolSource/managed-before"

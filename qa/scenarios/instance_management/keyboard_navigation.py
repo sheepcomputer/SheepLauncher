@@ -210,9 +210,9 @@ def context(ui, app):
         selected.wait_until_visible()
         print("Keyboard QA shift f10", flush=True)
         ui.key("shift-f10")
-        ui.wait("Copy Instance", exact=True)
-        ui.type("rename")
-        ui.key("enter")
+        menu = "pane/0/instance-context-menu"
+        ax.get_by_id(menu).wait_until_visible()
+        ax.within(menu).get_by_role("AXMenuItem", name="Rename").click()
         ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
         ax.get_by_id("close-dialog").click()
         selected.wait_until_visible()

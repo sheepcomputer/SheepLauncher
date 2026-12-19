@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify five Modrinth sort orders independently against public search results."""
 import json
+import time
 from ax import AXError
 from .online_resource_common import GAME, content_fixture, open_section, public_json
 from .world_refresh import guest_check
@@ -39,7 +40,7 @@ def exercise(ui, app):
             group.click()
             button = ax.get_by_id("download-sort/" + key)
             button.wait_until_actionable()
-            if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
+            if not {"AXRadioButton", "id", "AXPress"}.issubset(button.inspect()):
                 raise AssertionError("Missing accessible sort option")
             button.click()
             button.expect_absent()
@@ -79,8 +80,18 @@ def exercise(ui, app):
             raise AssertionError("The first visible downloaded projects did not follow the public sort order")
         print("Search QA visible order", flush=True)
         ui.screen.mouseMove(*ui.wait(downloads[0]["title"], timeout=10))
-        for _ in range(24):
+        # The uniform list only exposes on-screen rows, so stop at the
+        # boundary instead of scrolling past the second page's first rows.
+        second = projects("downloads", 25)
+        for _ in range(50):
             ui.screen.mousePress(5)
+            time.sleep(.15)
+            try:
+                project(second[2]).run("visible", 0)
+                break
+            except AXError as error:
+                if error.reason != "missing":
+                    raise
         check_page("downloads", 25)
         choose("newest")
         newest = check_page("newest")

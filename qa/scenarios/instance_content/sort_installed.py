@@ -10,7 +10,7 @@ from .world_refresh import guest_check
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "sort_installed") as root:
+    with fixture(ui, app, "sort_installed", unique=True) as root:
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
         guest_check(ui, base + r'''
             mkdir sort-fixture

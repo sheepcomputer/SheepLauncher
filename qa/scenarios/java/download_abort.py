@@ -10,7 +10,7 @@ from ..launcher_settings import open_page
 
 
 def exercise(ui, app, *, instance):
-    with fixture(ui, app, "java_abort") as root:
+    with fixture(ui, app, "java_abort", unique=True) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
             prefs="$HOME/SheepQA/sheep/sheeplauncher.cfg"

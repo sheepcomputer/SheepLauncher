@@ -7,7 +7,7 @@ from .world_refresh import guest_check, set_filter
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "mod_metadata_export") as root:
+    with fixture(ui, app, "mod_metadata_export", unique=True) as root:
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
         guest_check(ui, base + r'''
             mkdir -p export-fixture coremods nilmods
@@ -37,7 +37,7 @@ def exercise(ui, app):
             control("status", "Mod metadata copied.").wait_until_visible()
             guest_check(ui, base + shell_check, f"{format_key} clipboard output did not match")
 
-        launch = control("open", "Export Metadata…")
+        launch = control("open", "Export").wait_until_actionable()
         if not {"AXButton", "AXPress", "id"}.issubset(launch.inspect()):
             raise AssertionError("Expected an accessible export button")
         launch.click()
@@ -47,7 +47,7 @@ def exercise(ui, app):
             if not {"AXCheckBox", "AXPress", "id"}.issubset(control("field-" + field).inspect()):
                 raise AssertionError("Missing export checkbox")
         control("format-html", "HTML, selected").wait_until_actionable()
-        for key in ("copy", "preview", "close", "save"):
+        for key in ("copy", "preview", "save"):
             if not {"AXButton", "AXPress", "id"}.issubset(control(key).inspect()):
                 raise AssertionError("Missing export action")
         print("Export QA default", flush=True)
@@ -71,7 +71,7 @@ def exercise(ui, app):
             /usr/bin/pbpaste | grep -Fq "'=Wool & <Yarrow>,"
             if /usr/bin/pbpaste | grep -Fq 'file:'; then exit 62; fi
         """)
-        control("close", "Close").click()
+        ax.get_by_id("history-back").click()
         guest_check(ui, base + 'test ! -e mods/mod-list.html\n', "Closing the preview wrote a file")
 
         ax.get_by_id("mod-row/0", name="Wool, Juniper").click()
@@ -127,7 +127,7 @@ def exercise(ui, app):
             test "$(cat mods/check)" = original
         ''', "The saved custom template or the tagged installed archives did not match")
 
-        control("close").click()
+        ax.get_by_id("history-back").click()
         for prefix in ("core-mod", "nil-mod"):
             print("Export QA " + prefix, flush=True)
             ax.get_by_id(prefix + "-tab").click()
@@ -135,4 +135,4 @@ def exercise(ui, app):
             launch.click()
             control("status", "Preview ready.").wait_until_visible()
             control("output").wait_until_visible()
-            control("close").click()
+            ax.get_by_id("history-back").click()

@@ -9,14 +9,14 @@ def exercise(ui, app):
             printf '\nOverrideModDownloadLoaders=true\nModDownloadLoaders=[\\"Fabric\\"]\n' >> ../instance.cfg
         """, "Could not set a synthetic Fabric search override")
         ax = open_section(ui, app, "Mods")
-        ax.get_by_id("download-missing-loader", name="A compatible mod loader is required").wait_until_visible(35)
+        ax.get_by_id("download-missing-loader", name="Install a compatible mod loader to browse Modrinth mods.").wait_until_visible(35)
         ax.get_by_id("history-back").click()
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json", "Search override changed a vanilla instance")
         print("Loader QA vanilla with override", flush=True)
     with content_fixture(ui, app, "resource_install_loader_prompt") as base:
         version = latest(ui, "sodium", loader="fabric")
         ax = open_section(ui, app, "Mods")
-        prompt = ax.get_by_id("download-missing-loader", name="A compatible mod loader is required")
+        prompt = ax.get_by_id("download-missing-loader", name="Install a compatible mod loader to browse Modrinth mods.")
         prompt.wait_until_visible(35)
         choose = ax.get_by_id("download-install-loader", name="Go to Version")
         cancel = ax.get_by_id("history-back", name="Back")
