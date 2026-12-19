@@ -73,7 +73,9 @@ impl Workspace {
                     "left" => width - direction * WIDTH_STEP,
                     "right" => width + direction * WIDTH_STEP,
                     "home" => MIN_SIDE_WIDTH,
-                    "end" => max_side_width(window.viewport_size().width.into()),
+                    "end" => {
+                        max_side_width(window.viewport_size().width.into(), this.toolbar.layout)
+                    }
                     _ => return,
                 };
                 this.set_side_toolbar_width(next, window, cx);
@@ -156,7 +158,7 @@ impl Workspace {
     }
 
     fn set_side_toolbar_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
-        let max = max_side_width(window.viewport_size().width.into());
+        let max = max_side_width(window.viewport_size().width.into(), self.toolbar.layout);
         let width = width.round().clamp(MIN_SIDE_WIDTH, max.floor());
         let current = if self.toolbar.layout == Layout::Right {
             &mut self.right_toolbar_width

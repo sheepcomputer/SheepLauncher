@@ -2,6 +2,8 @@ use super::*;
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
 use InstanceAction::*;
 
+const MIN_INSTANCE_SIDEBAR_WIDTH: f32 = 196.;
+
 fn library_sidebar_panel() -> Div {
     instance_panel()
         .bg(theme::workspace_panel_color(
@@ -17,7 +19,7 @@ impl Workspace {
     pub(in crate::workspace) fn sidebar_extent(width: f32) -> f32 {
         (width * 0.25)
             .round()
-            .clamp(196., 240.)
+            .clamp(MIN_INSTANCE_SIDEBAR_WIDTH, 240.)
             .min((width - 160.).max(0.))
     }
 
@@ -36,7 +38,7 @@ impl Workspace {
         self.toolbar.layout == Layout::Right
     }
 
-    pub(super) fn instance_sidebar_visible(&self) -> bool {
+    fn wants_instance_sidebar(&self) -> bool {
         if self.has_game_tab() {
             self.game_sidebar_open
         } else {
@@ -44,8 +46,12 @@ impl Workspace {
         }
     }
 
-    fn sidebar_width_for(&self, width: f32) -> f32 {
-        if self.instance_sidebar_visible() {
+    pub(in crate::workspace) fn instance_sidebar_fits(&self, width: f32) -> bool {
+        !self.instance_sidebar_on_left() || right_instance_sidebar_fits(width)
+    }
+
+    pub(super) fn sidebar_width_for(&self, width: f32) -> f32 {
+        if self.wants_instance_sidebar() && self.instance_sidebar_fits(width) {
             Self::sidebar_extent(width)
         } else {
             0.
@@ -127,7 +133,10 @@ impl Workspace {
     }
 
     pub(super) fn toggle_instance_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.palette.is_some() {
+        if self.dialog.is_some()
+            || self.palette.is_some()
+            || !self.instance_sidebar_fits(self.pane_size[0])
+        {
             return;
         }
         if self.has_game_tab() {
@@ -147,7 +156,10 @@ impl Workspace {
 
     pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
         let open = self.sidebar_width() > 0.;
-        let label = if open {
+        let fits = self.instance_sidebar_fits(self.pane_size[0]);
+        let label = if !fits {
+            "Instance Sidebar Needs More Space"
+        } else if open {
             "Hide Instance Sidebar"
         } else {
             "Show Instance Sidebar"
@@ -157,19 +169,19 @@ impl Workspace {
         } else {
             "sidebar-toggle"
         };
-        workspace_action(
-            icon_button(
-                "toggle-instance-sidebar",
-                label,
-                inherited_glyph(icon).size(px(16.)),
-                IconLocation::TabBar,
-                cx,
-            )
-            .aria_expanded(open)
-            .when(open, |button| button.text_color(color("window.accent"))),
-            |this, _, cx| this.toggle_instance_sidebar(cx),
+        let button = icon_button(
+            "toggle-instance-sidebar",
+            translate(label),
+            inherited_glyph(icon).size(px(16.)),
+            IconLocation::TabBar,
             cx,
         )
+        .aria_expanded(open)
+        .when(open, |button| button.text_color(color("window.accent")));
+        if !fits {
+            return disabled_control(button.cursor_default().opacity(theme::DISABLED_OPACITY));
+        }
+        workspace_action(button, |this, _, cx| this.toggle_instance_sidebar(cx), cx)
     }
 
     pub(super) fn instance_sidebar(
@@ -557,4 +569,24 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
             .size(pane_units(20.))
             .into_any_element(),
     )
+}
+
+fn right_instance_sidebar_fits(width: f32) -> bool {
+    Workspace::sidebar_extent(width) >= MIN_INSTANCE_SIDEBAR_WIDTH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_instance_sidebar_tucks_away_before_its_content_becomes_cramped() {
+        let viewport = 636.;
+        let normal_rail = 164.;
+        let expanded_rail = super::super::super::toolbar::max_side_width(viewport, Layout::Right);
+        assert!(right_instance_sidebar_fits(viewport - normal_rail - 2.));
+        assert!(!right_instance_sidebar_fits(viewport - expanded_rail - 2.));
+        assert!(right_instance_sidebar_fits(356.));
+        assert!(!right_instance_sidebar_fits(355.));
+    }
 }

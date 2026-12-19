@@ -1375,7 +1375,7 @@ impl Workspace {
             self.pane_insets,
             self.fullscreen_chrome.map_or(0., |(_, inset)| inset),
         );
-        if self.game_sidebar_open {
+        if self.game_sidebar_open && self.instance_sidebar_fits(width) {
             width -= Self::sidebar_extent(width);
         }
         let [width, height] = panes::layout_size([width, height]);

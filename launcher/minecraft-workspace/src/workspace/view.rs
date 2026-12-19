@@ -196,7 +196,10 @@ impl Render for Workspace {
         let right_layout = !game_only && self.toolbar.layout == Layout::Right;
         let side_layout = left_layout || right_layout;
         let side_rail_open = side_layout && visible_toolbar;
-        let max_side_width = super::toolbar::max_side_width(window.viewport_size().width.into());
+        let max_side_width = super::toolbar::max_side_width(
+            window.viewport_size().width.into(),
+            self.toolbar.layout,
+        );
         let side_width = if right_layout {
             self.right_toolbar_width
         } else {
@@ -211,18 +214,23 @@ impl Render for Workspace {
             side_width,
         );
         let compact_header_inset = if side_layout
-            && !self.compact_side_header_fits(window, fullscreen_inset, right_layout, side_width)
-        {
+            && !self.compact_side_header_fits(
+                window,
+                fullscreen_inset,
+                right_layout,
+                max_side_width,
+            ) {
             SIDE_CHROME_HEIGHT
         } else {
             0.
         };
         insets[1] += compact_header_inset;
+        self.update_pane_size(window, fullscreen_inset, insets);
         let header_space = if compact_header_inset == 0. {
             [
                 if left_layout && !side_rail_open {
                     LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
-                } else if right_layout && !self.instance_sidebar_visible() {
+                } else if right_layout && self.sidebar_width() == 0. {
                     LEFT_TOOLBAR_COLLAPSED_WIDTH
                 } else {
                     0.
@@ -236,7 +244,6 @@ impl Render for Workspace {
         } else {
             [0., 0.]
         };
-        self.update_pane_size(window, fullscreen_inset, insets);
         self.selected_instances
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
         let tooltip = self.render_tooltip(window, cx);
@@ -842,21 +849,15 @@ impl Workspace {
         window: &Window,
         fullscreen_inset: f32,
         right: bool,
-        side_width: f32,
+        max_side_width: f32,
     ) -> bool {
         let viewport = window.viewport_size();
-        let leading = if !right || !self.instance_sidebar_visible() {
-            LEFT_TOOLBAR_COLLAPSED_WIDTH
-        } else {
-            0.
-        };
         if right {
-            let expanded = Self::pane_area(viewport, [0., 0., side_width, 0.], fullscreen_inset);
-            if leading == 0. {
-                if Self::sidebar_extent(expanded[0]) < LEFT_TOOLBAR_COLLAPSED_WIDTH {
-                    return false;
-                }
-            } else if !self.pane_headers_fit(expanded, [leading, 0.]) {
+            let expanded =
+                Self::pane_area(viewport, [0., 0., max_side_width, 0.], fullscreen_inset);
+            if self.sidebar_width_for(expanded[0]) == 0.
+                && !self.pane_headers_fit(expanded, [LEFT_TOOLBAR_COLLAPSED_WIDTH, 0.])
+            {
                 return false;
             }
         }
@@ -866,6 +867,11 @@ impl Workspace {
             [TAB_REVEAL_EDGE, 0., 0., 0.]
         };
         let collapsed = Self::pane_area(viewport, edge, fullscreen_inset);
+        let leading = if !right || self.sidebar_width_for(collapsed[0]) == 0. {
+            LEFT_TOOLBAR_COLLAPSED_WIDTH
+        } else {
+            0.
+        };
         let trailing = if right {
             RIGHT_TOOLBAR_COLLAPSED_WIDTH
         } else {

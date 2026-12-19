@@ -8,9 +8,15 @@ pub(super) const RIGHT_WIDTH_KEY: &str = "RightToolbarWidth";
 pub(super) const MIN_SIDE_WIDTH: f32 = 140.;
 const MAX_SIDE_WIDTH: f32 = 360.;
 const MIN_WORKSPACE_WIDTH: f32 = 240.;
+const MIN_RIGHT_WORKSPACE_WIDTH: f32 = 312.;
 
-pub(super) fn max_side_width(viewport_width: f32) -> f32 {
-    (viewport_width - MIN_WORKSPACE_WIDTH).clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH)
+pub(super) fn max_side_width(viewport_width: f32, layout: Layout) -> f32 {
+    let min_workspace = if layout == Layout::Right {
+        MIN_RIGHT_WORKSPACE_WIDTH
+    } else {
+        MIN_WORKSPACE_WIDTH
+    };
+    (viewport_width - min_workspace).clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH)
 }
 
 pub(super) fn width_from_config(config: &str, key: &str) -> f32 {
@@ -170,8 +176,15 @@ mod tests {
             MAX_SIDE_WIDTH
         );
         let saved_width = width_from_config("LeftToolbarWidth=280", LEFT_WIDTH_KEY);
-        assert_eq!(saved_width.min(max_side_width(460.)), 220.);
-        assert_eq!(saved_width.min(max_side_width(700.)), 280.);
+        assert_eq!(saved_width.min(max_side_width(460., Layout::Left)), 220.);
+        assert_eq!(saved_width.min(max_side_width(700., Layout::Left)), 280.);
+    }
+
+    #[test]
+    fn right_toolbar_resize_leaves_room_for_the_window_controls_and_pane_header() {
+        assert_eq!(max_side_width(636., Layout::Right), 324.);
+        assert_eq!(max_side_width(636., Layout::Left), 360.);
+        assert_eq!(max_side_width(420., Layout::Right), MIN_SIDE_WIDTH);
     }
 
     #[test]
