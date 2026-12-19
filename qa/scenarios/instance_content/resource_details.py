@@ -7,7 +7,7 @@ from .world_refresh import guest_check, set_filter
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "resource_details") as root:
+    with fixture(ui, app, "resource_details", unique=True) as root:
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
         guest_check(ui, base + r'''
             mkdir details-fixture texturepacks datapacks
@@ -98,12 +98,27 @@ EOF
         value("pack-format", "Pack format 18")
         print("Details QA bounded aggregate and link", flush=True)
         ax.get_by_id("editor-nav-Mods").click()
-        selected("Wool Details", "mod", 0)
-        value("version", "Version 2.4.1")
-        value("authors", "By Willow, Juniper")
-        value("license", "License MIT")
-        value("description", "Synthetic mod")
-        value("filename", "Atlas.jar.disabled")
+        mod = ax.get_by_id("mod-row/0", name="Wool Details")
+        mod.click()
+        mod.expect_selected()
+        details.expect_absent()
+        ax.get_by_id("installed-resource-sort-version").wait_until_actionable()
+        # Mods now present metadata in the row and the selected-item export.
+        ui.wait("2.4.1", exact=True)
+        print("Read the displayed mod version visually because the cell has no separate AX ID.", flush=True)
+        ax.get_by_id("mod-metadata-export-open").click()
+        for key in ("version", "authors", "filename"):
+            field = ax.get_by_id("mod-metadata-export-field-" + key)
+            field.click()
+            field.expect_checked()
+            ax.get_by_id("mod-metadata-export-status", name="Preview ready.").wait_until_visible()
+        ax.get_by_id("mod-metadata-export-format-text").click()
+        ax.get_by_id("mod-metadata-export-status", name="Preview ready.").wait_until_visible()
+        ax.get_by_id("mod-metadata-export-copy").click()
+        ax.get_by_id("mod-metadata-export-status", name="Mod metadata copied.").wait_until_visible()
+        guest_check(ui, base + """test "$(/usr/bin/pbpaste)" = 'Wool Details [2.4.1] by Willow, Juniper (Atlas.jar.disabled)'""",
+                    "Selected mod metadata did not match its manifest")
+        ax.get_by_id("history-back").click()
         print("Details QA disabled mod", flush=True)
         ax.get_by_id("editor-nav-Texture Packs").click()
         selected("Meadow", "texture-pack", 0)

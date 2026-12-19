@@ -579,7 +579,12 @@ class Server final : public QObject {
                 error(id, -32602, "Choose Modrinth for modpack filters.");
                 return;
             }
-            Sheep::modrinthFilterOptions(this, reply);
+            const auto type = params.value("projectType").toString("modpack");
+            if (type != "modpack" && type != "mod") {
+                error(id, -32602, "Choose a supported Modrinth project type.");
+                return;
+            }
+            Sheep::modrinthFilterOptions(this, type, reply);
             return;
         } else if (method == "packs.setDisclosureFilter") {
             reply({}, Sheep::saveModrinthExclusions(params.value("excludeDisclosureTypes")));

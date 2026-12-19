@@ -159,7 +159,7 @@ def local_add(ui, app, *, kind):
     import uuid
     _, prefix, target, extension = (("Resource Packs", "resource-pack", "resourcepacks", "zip")
                                     if kind == "resource_packs" else SCOPES[kind])
-    with fixture(ui, app, "resource_picker") as root:
+    with fixture(ui, app, "resource_picker", unique=True) as root:
         folder = "/private/tmp/wooladd" + uuid.uuid4().hex[:10]
         archive = "juniper." + extension
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft || exit 61\n'
@@ -175,6 +175,15 @@ def local_add(ui, app, *, kind):
             test ! -e "$target/$archive" && test ! -L "$target/$archive"
         ''', "Preparing local add source failed")
         try:
+            if kind in ("core_mods", "nil_mods"):
+                from .online_resource_common import open_section
+                guest_check(ui, base + 'mkdir -p "$target"', "Could not seed the empty mod folder")
+                ax = open_section(ui, app, "Mods", browse=False)
+                ax.get_by_id("installed-resource-add").wait_until_actionable(30)
+                ax.get_by_id(prefix + "-tab").expect_absent()
+                ui.stop(app, menu=False)
+                guest_check(ui, base + 'cp "$src/$archive" "$target/zinnia.' + extension + '"',
+                            "Could not seed the existing mod")
             ax = open_resource_packs(ui, app) if kind == "resource_packs" else open_scope(ui, app, kind)
             print("Drop QA page ready", flush=True)
             add = ax.get_by_id("installed-resource-add", name="Add Local…")

@@ -65,6 +65,7 @@ class Library : public QObject {
     QString editGroup(const QJsonObject& params, const QString& method) const;
 
    private:
+    void registerProjectLogos(QJsonObject& result, const QString& provider);
 #ifdef Q_OS_MACOS
     enum class PackAction : std::uint8_t { Preview, Update, Versions, Apply };
     void managedPack(PackAction action, const QJsonObject& params, Reply reply);

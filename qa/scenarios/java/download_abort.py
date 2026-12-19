@@ -10,7 +10,7 @@ from ..launcher_settings import open_page
 
 
 def exercise(ui, app, *, instance):
-    with fixture(ui, app, "java_abort") as root:
+    with fixture(ui, app, "java_abort", unique=True) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
             prefs="$HOME/SheepQA/sheep/sheeplauncher.cfg"
@@ -23,7 +23,7 @@ def exercise(ui, app, *, instance):
         ''' + INDEX
         guest_check(ui, base + r'''
             printf 'OverrideJavaLocation=true\nJavaPath=\nAutomaticJava=true\n' >> "$cfg"
-            printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1","important":true}]}' > WoolSource/mmc-pack.json
+            printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"''' + ('1.20.1' if instance else '1.21.1') + r'''","important":true}]}' > WoolSource/mmc-pack.json
             list_runtimes > "$before"
             (grep -E '^(JavaPath|AutomaticJavaSwitch)=' "$prefs" || true) > WoolSource/prefs-before
             grep -E '^(OverrideJavaLocation|JavaPath|AutomaticJava)=' "$cfg" | LC_ALL=C sort > WoolSource/instance-before
@@ -44,7 +44,7 @@ def exercise(ui, app, *, instance):
             refresh.wait_until_actionable(90)
             if not instance:
                 panel.get_by_id("java-catalog-provider/adoptium").click()
-            panel.get_by_id("java-catalog-major/21").click(90)
+            panel.get_by_id("java-catalog-major/17" if instance else "java-catalog-major/21").click(90)
             if instance:
                 build = panel.get_by_id("java-catalog-install/0")
             else:

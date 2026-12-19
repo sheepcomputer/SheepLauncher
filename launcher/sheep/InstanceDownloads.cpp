@@ -64,6 +64,7 @@ struct Catalog {
     QString indexFile;
     bool rootIndex = false;
     bool updating = false;
+    bool updateLocked = false;
     std::function<bool()> updateStillValid;
     QList<ModPlatform::IndexedVersionType> releaseTypes;
     bool automaticDependencies = false;
@@ -174,6 +175,53 @@ bool installableVersion(const ModPlatform::IndexedVersion& version, const Catalo
            artifactUrl(QUrl(version.downloadUrl)) && artifactName(version.fileName, catalog.type) && artifactHash(version).has_value();
 }
 
+void fetchVersionList(const Catalog& catalog,
+                      const ModPlatform::IndexedPack::Ptr& pack,
+                      QObject* context,
+                      auto reply,
+                      bool includeChangelog = false)
+{
+    const auto projectId = pack->addonId.toString();
+    const auto url = provider().getVersionsURL({
+        .pack = pack,
+        .mcVersions = std::vector<Version>{ Version(catalog.gameVersion) },
+        .loaders = catalog.loaders,
+        .resourceType = catalog.type,
+        .includeChangelog = includeChangelog,
+    });
+    if (!url) {
+        reply({}, {}, tr("Modrinth did not provide a version catalog."));
+        return;
+    }
+
+    Net::RPC::Spec<QList<ModPlatform::IndexedVersion>> spec{
+        { .url = QUrl(*url) },
+        [catalog, projectId](const QByteArray& bytes) -> Result<QList<ModPlatform::IndexedVersion>> {
+            const auto doc = QJsonDocument::fromJson(bytes);
+            if (!doc.isArray()) {
+                return std::unexpected(tr("Modrinth returned an invalid version catalog."));
+            }
+            QList<ModPlatform::IndexedVersion> versions;
+            for (const auto& entry : doc.array()) {
+                auto object = entry.toObject();
+                auto version = provider().loadIndexedPackVersion(object, catalog.type);
+                if (version && installableVersion(*version, catalog, projectId)) {
+                    versions.append(std::move(*version));
+                }
+            }
+            std::ranges::sort(versions, [](const ModPlatform::IndexedVersion& a, const ModPlatform::IndexedVersion& b) {
+                return a.date == b.date ? a.fileId.toString() < b.fileId.toString() : a.date > b.date;
+            });
+            return versions;
+        },
+    };
+    publicModrinthRequest<QList<ModPlatform::IndexedVersion>>(
+        std::move(spec), context,
+        [pack, reply = std::move(reply)](const QList<ModPlatform::IndexedVersion>& versions, const QString& error) mutable {
+            reply(pack, versions, error);
+        });
+}
+
 void fetchVersions(const Catalog& catalog, const QString& requestedProject, QObject* context, auto reply, bool includeChangelog = false)
 {
     const QPointer guardedContext(context);
@@ -194,46 +242,8 @@ void fetchVersions(const Catalog& catalog, const QString& requestedProject, QObj
                 return;
             }
 
-            auto pack = std::make_shared<ModPlatform::IndexedPack>(std::move(project));
-            const auto url = provider().getVersionsURL({
-                .pack = pack,
-                .mcVersions = std::vector<Version>{ Version(catalog.gameVersion) },
-                .loaders = catalog.loaders,
-                .resourceType = catalog.type,
-                .includeChangelog = includeChangelog,
-            });
-            if (!url) {
-                reply({}, {}, tr("Modrinth did not provide a version catalog."));
-                return;
-            }
-
-            Net::RPC::Spec<QList<ModPlatform::IndexedVersion>> spec{
-                { .url = QUrl(*url) },
-                [catalog, projectId](const QByteArray& bytes) -> Result<QList<ModPlatform::IndexedVersion>> {
-                    const auto doc = QJsonDocument::fromJson(bytes);
-                    if (!doc.isArray()) {
-                        return std::unexpected(tr("Modrinth returned an invalid version catalog."));
-                    }
-                    QList<ModPlatform::IndexedVersion> versions;
-                    for (const auto& entry : doc.array()) {
-                        auto object = entry.toObject();
-                        auto version = provider().loadIndexedPackVersion(object, catalog.type);
-                        if (version && installableVersion(*version, catalog, projectId)) {
-                            versions.append(std::move(*version));
-                        }
-                    }
-                    std::ranges::sort(versions, [](const ModPlatform::IndexedVersion& a, const ModPlatform::IndexedVersion& b) {
-                        return a.date == b.date ? a.fileId.toString() < b.fileId.toString() : a.date > b.date;
-                    });
-                    return versions;
-                },
-            };
-            publicModrinthRequest<QList<ModPlatform::IndexedVersion>>(
-                std::move(spec), guardedContext.data(),
-                [pack = std::move(pack), reply = std::move(reply)](const QList<ModPlatform::IndexedVersion>& versions,
-                                                                   const QString& error) mutable {
-                    reply(std::move(pack), versions, error);
-                });
+            const auto pack = std::make_shared<ModPlatform::IndexedPack>(std::move(project));
+            fetchVersionList(catalog, pack, guardedContext.data(), std::move(reply), includeChangelog);
         });
 }
 
@@ -416,6 +426,7 @@ struct InstallPlan {
                 { "versionId", item.fileId.toString() },
                 { "name", planName(dependency.pack->name) },
                 { "filename", item.fileName },
+                { "releaseType", item.versionType.toModrinth() },
                 { "hash", item.hash },
                 { "requiredBy", QJsonArray::fromStringList(requiredBy.value(item.addonId.toString())) },
                 { "hashType", item.hashType },
@@ -503,7 +514,7 @@ void resolveDependencies(const Catalog& catalog,
     using Resolver = GetModDependenciesTask;
     const auto filenames = std::move(hashes.filenames);
     auto verify = [catalog, hashes = std::move(hashes)](
-                      const ModPlatform::Dependency& requirement,
+                      const ModPlatform::Dependency& requirement, const ModPlatform::IndexedPack& pack,
                       const QList<ModPlatform::IndexedVersion>& candidates) -> Result<Resolver::VerifiedSelection> {
         const auto project = requirement.addonId.toString();
         const auto& pin = requirement.version;
@@ -522,11 +533,15 @@ void resolveDependencies(const Catalog& catalog,
         }
         const auto selection = InstanceDownloadPolicy::selectDependency(compatible, pin, catalog.releaseTypes, hashes);
         if (!selection) {
-            const auto message =
-                selection.error() == InstanceDownloadPolicy::DependencyError::InstalledConflict
-                    ? tr("The instance already has a disabled, duplicate, or different version of required Modrinth project %1.")
-                    : tr("No compatible version of required Modrinth project %1 is available for this instance and its update channels.");
-            return std::unexpected(message.arg(project));
+            const auto name = planName(pack.name.simplified());
+            if (selection.error() == InstanceDownloadPolicy::DependencyError::InstalledConflict) {
+                return std::unexpected(name.isEmpty()
+                                           ? tr("A disabled, duplicate, or different version of a required mod is already installed.")
+                                           : tr("A disabled, duplicate, or different version of %1 is already installed.").arg(name));
+            }
+            return std::unexpected(
+                name.isEmpty() ? tr("No compatible version of a required mod is available for this instance and its update channels.")
+                               : tr("No compatible version of %1 is available for this instance and its update channels.").arg(name));
         }
         return Resolver::VerifiedSelection{ .version = *selection->version, .installed = selection->installed };
     };
@@ -632,6 +647,7 @@ void verifyInstalledDependencies(const Catalog& catalog, const QJsonArray& selec
             QList<std::shared_ptr<PlannedResource>> roots;
             QSet<QString> projectIds;
             QJsonArray unchecked;
+            QJsonArray checkedMods;
             for (auto file = files.cbegin(); file != files.cend(); ++file) {
                 auto entry = versions.value(file.value()).toObject();
                 const auto artifacts = entry.value("files").toArray();
@@ -654,6 +670,10 @@ void verifyInstalledDependencies(const Catalog& catalog, const QJsonArray& selec
                     return;
                 }
                 projectIds.insert(project);
+                checkedMods.append(QJsonObject{
+                    { "filename", file.key() },
+                    { "version", version->version.left(128) },
+                });
                 auto pack = std::make_shared<ModPlatform::IndexedPack>();
                 pack->addonId = project;
                 pack->name = file.key();
@@ -667,22 +687,25 @@ void verifyInstalledDependencies(const Catalog& catalog, const QJsonArray& selec
                 reply({ { "checked", checked }, { "unchecked", unchecked }, { "missing", QJsonArray{} } }, {});
                 return;
             }
-            resolveDependencies(catalog, std::move(roots), std::move(hashes), context,
-                                [checked, unchecked, reply = std::move(reply)](const InstallPlan& plan, const QString& error) mutable {
-                                    if (!error.isEmpty()) {
-                                        reply({}, error);
-                                        return;
-                                    }
-                                    QJsonArray missing;
-                                    for (const auto& required : plan.dependencies) {
-                                        missing.append(QJsonObject{
-                                            { "name", required.pack->name.left(128) },
-                                            { "filename", required.version.fileName },
-                                            { "version", required.version.version.left(128) },
-                                        });
-                                    }
-                                    reply({ { "checked", checked }, { "unchecked", unchecked }, { "missing", missing } }, {});
-                                });
+            resolveDependencies(
+                catalog, std::move(roots), std::move(hashes), context,
+                [checked, unchecked, checkedMods = std::move(checkedMods), reply = std::move(reply)](const InstallPlan& plan,
+                                                                                                     const QString& error) mutable {
+                    if (!error.isEmpty()) {
+                        reply({}, error);
+                        return;
+                    }
+                    QJsonArray missing;
+                    for (const auto& required : plan.dependencies) {
+                        missing.append(QJsonObject{
+                            { "name", required.pack->name.left(128) },
+                            { "filename", required.version.fileName },
+                            { "version", required.version.version.left(128) },
+                        });
+                    }
+                    reply({ { "checked", checked }, { "checkedMods", checkedMods }, { "unchecked", unchecked }, { "missing", missing } },
+                          {});
+                });
         },
         Qt::SingleShotConnection);
     lookup->start();
@@ -1184,6 +1207,7 @@ void finishQueueReview(const Catalog& catalog,
                 { "requiredBy", QJsonArray::fromStringList(plan.requiredBy.value(item.pack->addonId.toString())) },
                 { "name", planName(item.pack->name) },
                 { "filename", version.fileName },
+                { "releaseType", version.versionType.toModrinth() },
                 { "hash", version.hash },
                 { "hashType", version.hashType },
             });
@@ -1433,6 +1457,7 @@ void findResourceUpdate(const Catalog& catalog,
             reply(
                 {
                     { "status", "available" },
+                    { "updateLocked", catalog.updateLocked },
                     { "projectId", pack->addonId.toString() },
                     { "versionId", match->fileId.toString() },
                     { "name", planName(pack->name) },
@@ -1478,10 +1503,12 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
     const auto confirmedPlan = params.value("confirmedPlan");
     const bool selecting = install || preview;
     const auto updateCheck = params.value("updateCheck");
+    const auto checkLocked = params.value("checkLockedAvailability");
     const auto channel = params.value("updateChannel");
     const bool checkingUpdates = updateCheck.toBool();
     const bool updating = checkingUpdates || !channel.isUndefined();
     if ((!updateCheck.isUndefined() && (!updateCheck.isBool() || !identify)) ||
+        (!checkLocked.isUndefined() && (!checkLocked.isBool() || !checkingUpdates || type != ModPlatform::ResourceType::Mod)) ||
         (updating && (verify || bulk || !channel.isString() || (!checkingUpdates && !replace)))) {
         reply({}, tr("Invalid resource update request."));
         return;
@@ -1648,7 +1675,8 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 reply({}, failure.isEmpty() ? tr("The installed resource is unavailable.") : failure);
                 return;
             }
-            if (resource.value("updateLocked").toBool()) {
+            catalog.updateLocked = resource.value("updateLocked").toBool();
+            if (catalog.updateLocked && !checkLocked.toBool()) {
                 if (checkingUpdates) {
                     reply({ { "status", "locked" } }, {});
                     return;
@@ -1756,7 +1784,72 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         const auto loaderName = filters.value("loader").toString().trimmed().toLower();
         const auto category = filters.value("category").toString().trimmed().toLower();
         static const QRegularExpression s_categoryPattern(QStringLiteral("\\A[a-z0-9][a-z0-9_ -]{0,63}\\z"));
+        const auto versionFilters = filters.value("versions");
+        const auto sideName = filters.value("side").toString();
+        const auto side = ModPlatform::SideType::fromString(sideName);
+        const auto exclusions = QJsonDocument::fromJson(settings->get("DisclosureFilter").toString().toUtf8()).array();
+        std::vector<ModPlatform::DisclosureType> disclosures;
+        for (const auto& entry : exclusions) {
+            const auto disclosure = ModPlatform::DisclosureType::fromString(entry.toString());
+            if (disclosure.isValid()) {
+                disclosures.push_back(disclosure);
+            }
+        }
+        std::vector<Version> gameVersions;
+        if (!versionFilters.isUndefined()) {
+            if (!versionFilters.isArray() || versionFilters.toArray().size() > 256) {
+                reply({}, tr("Choose a valid list of Minecraft versions."));
+                return;
+            }
+            for (const auto& entry : versionFilters.toArray()) {
+                const auto value = entry.toString();
+                if (!s_versionPattern.match(value).hasMatch()) {
+                    reply({}, tr("Choose a valid Minecraft version."));
+                    return;
+                }
+                gameVersions.emplace_back(value);
+            }
+        } else if (filters.value("matchGame").toBool(true) || !gameVersion.isEmpty()) {
+            gameVersions.emplace_back(gameVersion.isEmpty() ? catalog.gameVersion : gameVersion);
+        }
+        QString installedError;
+        const auto installed = type == ModPlatform::ResourceType::Mod && filters.value("hideInstalled").toBool()
+                                   ? installedModrinthMods(instance, installedError)
+                                   : QSet<QString>{};
+        if (!installedError.isEmpty()) {
+            reply({}, installedError);
+            return;
+        }
+        const auto loaderFilters = filters.value("loaders").toArray();
+        const auto categoryFilters = filters.value("categories").toArray();
+        if (loaderFilters.size() > 16 || categoryFilters.size() > 32) {
+            reply({}, tr("Too many Modrinth search filters."));
+            return;
+        }
         auto chosenLoaders = catalog.loaders;
+        if (!loaderFilters.isEmpty() || filters.value("anyLoader").toBool()) {
+            chosenLoaders.clear();
+        }
+        for (const auto& entry : loaderFilters) {
+            const auto loader = ModLoaderType::fromString(entry.toString());
+            if (type != ModPlatform::ResourceType::Mod || loader == ModLoaderType::DataPack || !provider().supportsModLoader(loader)) {
+                reply({}, tr("Choose a Modrinth loader for mod searches."));
+                return;
+            }
+            chosenLoaders.insert(loader);
+        }
+        QStringList chosenCategories;
+        for (const auto& entry : categoryFilters) {
+            const auto value = entry.toString();
+            if (!s_categoryPattern.match(value).hasMatch()) {
+                reply({}, tr("Choose a valid Modrinth category."));
+                return;
+            }
+            chosenCategories.append(value);
+        }
+        if (!category.isEmpty()) {
+            chosenCategories.append(category);
+        }
         if (!loaderName.isEmpty()) {
             const auto loader = ModLoaderType::fromString(loaderName);
             if (type != ModPlatform::ResourceType::Mod || loader == ModLoaderType::DataPack || !provider().supportsModLoader(loader)) {
@@ -1780,11 +1873,16 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
             .search = encoded,
             .sorting = *sort,
             .loaders = chosenLoaders,
-            .versions = std::vector<Version>{ Version(gameVersion.isEmpty() ? catalog.gameVersion : gameVersion) },
-            .categoryIds = category.isEmpty() ? QStringList{} : QStringList{ category },
+            .versions = std::move(gameVersions),
+            .side = side,
+            .categoryIds = chosenCategories,
+            .openSource = filters.value("openSource").toBool(),
+            .excludeDisclosureTypes = std::move(disclosures),
         });
         publicModrinthRequest<QList<ModPlatform::IndexedPack>>(
-            spec, context, [type, start, reply = std::move(reply)](const QList<ModPlatform::IndexedPack>& projects, const QString& error) {
+            spec, context,
+            [type, start, installed, loaders = catalog.loaders, game = catalog.gameVersion, reply = std::move(reply)](
+                const QList<ModPlatform::IndexedPack>& projects, const QString& error) {
                 if (!error.isEmpty()) {
                     reply({}, error);
                     return;
@@ -1792,7 +1890,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 QJsonArray matches;
                 for (const auto& pack : projects) {
                     const auto id = pack.addonId.toString();
-                    if (pack.resourceType != providerType(type) || !validId(id)) {
+                    if (pack.resourceType != providerType(type) || !validId(id) || installed.contains(id)) {
                         continue;
                     }
                     matches.append(QJsonObject{
@@ -1800,14 +1898,21 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                         { "name", pack.name.left(128) },
                         { "description", pack.description.left(512) },
                         { "author", pack.authors.isEmpty() ? QString{} : pack.authors.first().name.left(128) },
+                        { "logoUrl", pack.logoUrl },
                     });
                     if (matches.size() == ResourceAPI::SearchPageSize) {
                         break;
                     }
                 }
                 const int next = start + ResourceAPI::SearchPageSize;
+                QStringList loaderIds;
+                for (const auto loader : loaders) {
+                    loaderIds.append(loader.toString());
+                }
                 reply(
                     {
+                        { "instanceVersion", game },
+                        { "instanceLoaders", QJsonArray::fromStringList(loaderIds) },
                         { "projects", matches },
                         {
                             "nextOffset",
@@ -1820,65 +1925,93 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         return;
     }
 
-    fetchVersions(catalog, project.toString(), context,
-                  [catalog, reply = std::move(reply)](const ModPlatform::IndexedPack::Ptr& pack,
-                                                      const QList<ModPlatform::IndexedVersion>& versions, const QString& error) {
-                      if (!error.isEmpty()) {
-                          reply({}, error);
-                          return;
-                      }
-                      QJsonArray result;
-                      for (const auto& item : versions) {
-                          if (!InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item)) {
-                              continue;
-                          }
-                          const auto dependencies = requiredDependencies(item);
-                          QJsonArray listed;
-                          for (qsizetype i = 0; i < qMin<qsizetype>(dependencies.size(), 20); ++i) {
-                              listed.append(dependencies.at(i));
-                          }
-                          const auto optional = catalog.type == ModPlatform::ResourceType::Mod
-                                                    ? std::ranges::count(item.dependencies, ModPlatform::DependencyType::OPTIONAL,
-                                                                         &ModPlatform::Dependency::type)
-                                                    : 0;
-                          result.append(QJsonObject{
-                              { "id", item.fileId.toString() },
-                              { "name", item.version.left(128) },
-                              { "filename", item.fileName },
-                              { "releaseType", item.versionType.toModrinth() },
-                              { "requiredDependencies", dependencies.size() },
-                              { "optionalDependencies", static_cast<qsizetype>(optional) },
-                              { "dependencies", listed },
-                          });
-                          if (result.size() == g_maxVersions) {
-                              break;
-                          }
-                      }
-                      const auto webLink = [](const QString& raw) {
-                          if (raw.size() > 8192) {
-                              return QString{};
-                          }
-                          const QUrl url(raw, QUrl::StrictMode);
-                          return url.isValid() && url.scheme() == "https" && !url.host().isEmpty() && !url.authority().contains('@')
-                                     ? url.toString(QUrl::FullyEncoded)
-                                     : QString{};
-                      };
-                      const auto& details = pack->extraData;
-                      auto body = (details.body.isEmpty() ? pack->description : details.body).left(32768);
-                      if (!body.isEmpty() && body.at(body.size() - 1).isHighSurrogate()) {
-                          body.chop(1);
-                      }
-                      const QJsonObject projectData{
-                          { "body", body },
-                          { "archived", details.status == "archived" },
-                          { "homepage", homepage(catalog.type, pack->addonId.toString()) },
-                          { "issues", webLink(details.issuesUrl) },
-                          { "source", webLink(details.sourceUrl) },
-                          { "wiki", webLink(details.wikiUrl) },
-                          { "discord", webLink(details.discordUrl) },
-                      };
-                      reply({ { "versions", result }, { "project", projectData } }, {});
-                  });
+    std::vector<ModPlatform::IndexedVersionType> browseReleases;
+    for (const auto& entry : params.value("browseReleases").toArray()) {
+        browseReleases.push_back(ModPlatform::IndexedVersionType::fromString(entry.toString()));
+    }
+    const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
+    const bool versionsOnly = catalog.type == ModPlatform::ResourceType::Mod && params.value("versionsOnly").toBool();
+    auto respond = [catalog, browseReleases = std::move(browseReleases), browseSide, versionsOnly, reply = std::move(reply)](
+                       const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions,
+                       const QString& error) {
+        if (!error.isEmpty()) {
+            reply({}, error);
+            return;
+        }
+        QJsonArray result;
+        for (const auto& item : versions) {
+            const bool singleSide = browseSide == ModPlatform::SideType::ClientSide || browseSide == ModPlatform::SideType::ServerSide;
+            const bool oppositeSide = singleSide && item.side != browseSide &&
+                                      (item.side == ModPlatform::SideType::ClientSide || item.side == ModPlatform::SideType::ServerSide);
+            if (oppositeSide || !InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item) ||
+                !InstanceDownloadPolicy::allowedRelease(browseReleases, item)) {
+                continue;
+            }
+            if (versionsOnly) {
+                result.append(QJsonObject{ { "id", item.fileId.toString() }, { "name", item.version.left(128) } });
+                if (result.size() == g_maxVersions) {
+                    break;
+                }
+                continue;
+            }
+            const auto dependencies = requiredDependencies(item);
+            QJsonArray listed;
+            for (qsizetype i = 0; i < qMin<qsizetype>(dependencies.size(), 20); ++i) {
+                listed.append(dependencies.at(i));
+            }
+            const auto optional =
+                catalog.type == ModPlatform::ResourceType::Mod
+                    ? std::ranges::count(item.dependencies, ModPlatform::DependencyType::OPTIONAL, &ModPlatform::Dependency::type)
+                    : 0;
+            result.append(QJsonObject{
+                { "id", item.fileId.toString() },
+                { "name", item.version.left(128) },
+                { "filename", item.fileName },
+                { "releaseType", item.versionType.toModrinth() },
+                { "requiredDependencies", dependencies.size() },
+                { "optionalDependencies", static_cast<qsizetype>(optional) },
+                { "dependencies", listed },
+            });
+            if (result.size() == g_maxVersions) {
+                break;
+            }
+        }
+        if (versionsOnly) {
+            reply({ { "versions", result } }, {});
+            return;
+        }
+        const auto webLink = [](const QString& raw) {
+            if (raw.size() > 8192) {
+                return QString{};
+            }
+            const QUrl url(raw, QUrl::StrictMode);
+            return url.isValid() && url.scheme() == "https" && !url.host().isEmpty() && !url.authority().contains('@')
+                       ? url.toString(QUrl::FullyEncoded)
+                       : QString{};
+        };
+        const auto& details = pack->extraData;
+        auto body = (details.body.isEmpty() ? pack->description : details.body).left(32768);
+        if (!body.isEmpty() && body.at(body.size() - 1).isHighSurrogate()) {
+            body.chop(1);
+        }
+        const QJsonObject projectData{
+            { "body", body },
+            { "archived", details.status == "archived" },
+            { "homepage", homepage(catalog.type, pack->addonId.toString()) },
+            { "issues", webLink(details.issuesUrl) },
+            { "source", webLink(details.sourceUrl) },
+            { "wiki", webLink(details.wikiUrl) },
+            { "discord", webLink(details.discordUrl) },
+        };
+        reply({ { "versions", result }, { "project", projectData } }, {});
+    };
+    if (versionsOnly) {
+        const auto pack = std::make_shared<ModPlatform::IndexedPack>();
+        pack->addonId = project.toString();
+        fetchVersionList(catalog, pack, context, std::move(respond));
+    } else {
+        fetchVersions(catalog, project.toString(), context, std::move(respond));
+    }
 }
 
 }  // namespace Sheep

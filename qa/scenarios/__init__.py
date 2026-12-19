@@ -16,7 +16,7 @@ from .modpacks import archive_clients, archives, atl_options, external_packs, ft
 from .accounts import avatar, offline, skins
 from .accounts import instance_profile, launch_account, order
 from .launching import download_failures
-from .instance_content import open_resource_target, resource_updates, resource_optional_dependencies, resource_dependencies, resource_bulk_queue, resource_install_loader_prompt, resource_project_details, resource_filters, resource_search_sort, download_world_data_packs, download_texture_packs, change_version_texture_packs, mod_verify_dependencies, mod_metadata_export, resource_homepage, resource_columns, sort_installed, resource_details, resource_drag_drop, archived_log_upload, screenshot_upload, server_refresh, notes_long, archived_log_refresh, reset_metadata_resource_types, world_refresh, resource_count, reset_metadata_resource_packs
+from .instance_content import mod_table, open_resource_target, resource_updates, resource_optional_dependencies, resource_dependencies, resource_bulk_queue, resource_install_loader_prompt, resource_project_details, resource_filters, resource_search_sort, download_world_data_packs, download_texture_packs, change_version_texture_packs, mod_verify_dependencies, mod_metadata_export, resource_homepage, resource_columns, sort_installed, resource_details, resource_drag_drop, archived_log_upload, screenshot_upload, server_refresh, notes_long, archived_log_refresh, reset_metadata_resource_types, world_refresh, resource_count, reset_metadata_resource_packs
 from .instance_settings import help as instance_help
 from .instance_settings import hide_launcher, quick_play, window_maximized, window_layout_guards, window_concurrent, window_size, command_variables, open_global, environment_clear
 from .launching import progress
@@ -253,6 +253,7 @@ CASES = (
     Scenario("launcher_settings.minecraft_playtime_hours", "Persist total hours and format after restart", partial(playtime.formatting, hours=True), manages_app=True),
     Scenario("accounts.account_avatar", "Verify account avatar rendering and read-only account controls", avatar.exercise, manages_app=True),
     Scenario("launcher_settings.minecraft_open", "Open global game window controls", launcher_settings.minecraft),
+    Scenario("instance_content.mod_install_subset", "Install only the checked root from two reviewed mods", mod_table.subset, manages_app=True),
     Scenario("instance_content.mod_metadata_reset", "Reset metadata for mods", partial(reset_metadata_resource_types.exercise, kind="mods"), manages_app=True),
     Scenario("instance_content.reset_metadata_core_mods", "Reset metadata for core mods", partial(reset_metadata_resource_types.exercise, kind="core_mods"), manages_app=True),
     Scenario("instance_content.reset_metadata_nil_mods", "Reset metadata for nil mods", partial(reset_metadata_resource_types.exercise, kind="nil_mods"), manages_app=True),
@@ -281,24 +282,33 @@ CASES = (
     *(Scenario("instance_content." + key, "Choose update scope, channel and provider and review checked files", resource_updates.selection_and_review, manages_app=True)
       for key in ("resource_release_channels", "resource_updates_all", "choose_update_provider", "review_update_list")),
     Scenario("instance_content.continue_update_errors", "Cancel or continue after partial resource identification", resource_updates.failure_recovery, manages_app=True),
-    Scenario("instance_content.resource_optional_dependencies", "Opt into optional dependencies in direct and queued installation", resource_optional_dependencies.exercise, manages_app=True),
-    Scenario("instance_content.resource_dependencies", "Review dependency parents, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
+    Scenario("instance_content.resource_optional_dependencies", "Select, decline and recheck optional dependencies in mod download review", resource_optional_dependencies.exercise, manages_app=True),
+    Scenario("instance_content.resource_dependencies", "Review required dependencies, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
     Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", resource_bulk_queue.exercise, manages_app=True),
     Scenario("instance_content.resource_install_loader_prompt", "Install a loader from a missing-loader prompt and resume mod browsing", resource_install_loader_prompt.exercise, manages_app=True),
-    Scenario("instance_content.resource_project_details", "Verify Modrinth project bodies, links, navigation and browser handoff", resource_project_details.exercise, manages_app=True),
-    Scenario("instance_content.resource_filters", "Apply, reset and validate online search facets", resource_filters.exercise, manages_app=True),
+    Scenario("instance_content.resource_project_details", "Open two Modrinth projects from their row menus and verify exact browser URLs", resource_project_details.exercise, manages_app=True),
+    Scenario("instance_content.resource_pack_filters", "Apply and reset version and category filters for resource packs", resource_filters.resource_pack, manages_app=True),
+    Scenario("instance_content.texture_pack_filters", "Reject modern versions and recover with Reset in texture packs", resource_filters.texture_pack, manages_app=True),
+    Scenario("instance_content.resource_filters", "Toggle Fabric and Forge loader filters and verify Sodium results disappear and return", resource_filters.exercise, manages_app=True),
     Scenario("instance_content.resource_search_sort", "Compare all five Modrinth sort choices and reset pagination", resource_search_sort.exercise, manages_app=True),
     Scenario("instance_content.download_world_data_packs", "Download packs to exactly one synthetic world and reject replaced targets", download_world_data_packs.exercise, manages_app=True),
     Scenario("instance_content.download_texture_packs", "Install compatible Modrinth texture packs in the legacy directory", download_texture_packs.exercise, manages_app=True),
     Scenario("instance_content.change_version_texture_packs", "Change and back up a disabled legacy texture pack", change_version_texture_packs.exercise, manages_app=True),
     Scenario("instance_content.mod_verify_dependencies", "Verify installed selected or all mod dependencies without modifying archives", mod_verify_dependencies.exercise, manages_app=True),
+    *(Scenario("instance_content.mod_dependency_" + operation, "Cancel and confirm " + operation + " with related installed mods",
+               partial(mod_table.edit, operation=operation), manages_app=True)
+      for operation in ("enable", "disable", "remove")),
+    Scenario("instance_content.mod_padding", "Propagate all padding modes between installed Mods, downloads and Version", mod_table.padding, manages_app=True),
+    Scenario("instance_content.mod_reorder", "Sort, drag and persist mod order and per-instance columns", mod_table.reorder, manages_app=True),
+    Scenario("instance_content.list_mods", "Filter, sort and select installed Mods rows", mod_table.installed, manages_app=True),
+    Scenario("instance_content.download_mods", "Choose versions, review and verify required and optional mod downloads", mod_table.download, manages_app=True),
     Scenario("instance_content.mod_metadata_export", "Export all or selected mod metadata to clipboard or file", mod_metadata_export.exercise, manages_app=True),
-    Scenario("instance_content.resource_homepage", "Open validated unique synthetic installed homepages", resource_homepage.exercise, manages_app=True),
+    Scenario("instance_content.resource_homepage", "Reject invalid installed mod links and open exact Modrinth projects", resource_homepage.exercise, manages_app=True),
     Scenario("instance_content.resource_columns", "Persist resource columns and isolate overrides", resource_columns.exercise, manages_app=True),
     Scenario("instance_content.sort_installed", "Sort installed resources and preserve file identity on restart", sort_installed.exercise, manages_app=True),
     Scenario("instance_content.resource_details", "Inspect selected pack, mod and folder details and bounded aggregate metadata", resource_details.exercise, manages_app=True),
     Scenario("instance_content.resource_drag_drop", "Drag a tagged archive from Finder and verify a distinct installed copy", resource_drag_drop.exercise, manages_app=True),
-    Scenario("instance_content.resource_count", "Verify installed, enabled, filtered and selected resource counts", resource_count.exercise, manages_app=True),
+    Scenario("instance_content.resource_count", "Verify installed and enabled totals with filtered row membership and selection", resource_count.exercise, manages_app=True),
     Scenario("instance_content.world_refresh", "Refresh worlds and recover from missing or invalid saves", world_refresh.exercise, manages_app=True),
     Scenario("java.downloader_abort", "Cancel a managed Adoptium archive from global settings", partial(download_abort.exercise, instance=False), manages_app=True),
     Scenario("java.instance_download_abort", "Cancel a Mojang manifest download for the instance", partial(download_abort.exercise, instance=True), manages_app=True),

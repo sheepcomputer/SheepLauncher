@@ -1,48 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Read catalog descriptions as plain text and check only the official project homepage."""
+"""Open Download Mods row menus and verify the browser receives each official project URL."""
 
 import re
 import time
-from .online_resource_common import content_fixture, expect_absent, latest, open_section, public_json, select_project
+from .online_resource_common import content_fixture, expect_absent, latest, open_section, public_json, search
 from .world_refresh import guest_check
-
-
-def inspect_project(ui, ax, project):
-    metadata = public_json(ui, "project/" + project)
-    body = metadata.get("body", "").replace("<br>", "") or metadata["description"]
-    body = body.encode("utf-16-le")[:65536].decode("utf-16-le", errors="ignore")
-    expected = body.replace("&", "").strip()  # Guest AX matcher strips mnemonics.
-    if not expected:
-        raise AssertionError("Public fixture has no description")
-    toggle = ax.get_by_id("download-description-toggle", name="Read Description")
-    toggle.wait_until_actionable()
-    if not {"AXButton", "id", "AXPress"}.issubset(toggle.inspect()):
-        raise AssertionError("Missing accessible description action")
-    ax.get_by_id("download-project-description").expect_absent()
-    toggle.click()
-    label = ax.get_by_id("download-project-description", name=expected)
-    label.wait_until_visible()
-    if not {"id", "AXStaticText"}.issubset(label.inspect()):
-        raise AssertionError("Missing identified description text")
-    print("Project QA exact body", flush=True)
-    for key, title in (("homepage", "Modrinth Homepage"), ("issues", "Issues"),
-                       ("source", "Source"), ("wiki", "Wiki"), ("discord", "Discord")):
-        link = ax.get_by_id("download-project-link/" + key, name=title)
-        if key == "homepage" or (metadata.get(key + "_url") or "").startswith("https://"):
-            link.wait_until_actionable()
-            if not {"id", "AXPress"}.issubset(link.inspect()):
-                raise AssertionError("Missing identified link action")
-            ax.get_by_role("AXLink", name=title).wait_until_actionable()
-        else:
-            ax.get_by_id("download-project-link/" + key).expect_absent()
-    print("Project QA links", flush=True)
-    if metadata["status"] == "archived":
-        ax.get_by_id("download-project-archived", name="This project is archived.").wait_until_visible()
-    else:
-        ax.get_by_id("download-project-archived").expect_absent()
-    ax.get_by_id("download-description-toggle", name="Hide Description").click()
-    label.expect_absent()
-    return label
 
 
 def browser(ui, project):
@@ -61,6 +23,9 @@ def browser(ui, project):
     else:
         raise AssertionError("The default browser was not activated")
     metadata = public_json(ui, "project/" + project)
+    slug = metadata["slug"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
+        raise AssertionError("Invalid public project slug")
     description = re.sub("[^a-z0-9]", "", metadata["description"].casefold())
     for attempt in range(8):
         key = ("meta", "super")[attempt % 2]
@@ -82,7 +47,7 @@ def browser(ui, project):
         print("Project QA fixed address flags", ui.shell(f"""
             link=$(/usr/bin/pbpaste)
             case "$link" in
-                https://modrinth.com/mod/{project}*|https://modrinth.com/mod/modmenu*) echo expected-prefix ;;
+                https://modrinth.com/mod/{project}*|https://modrinth.com/mod/{slug}*) echo expected-prefix ;;
                 https://modrinth.com/*) echo host-only ;;
                 *modrinth.com*) echo maybe-host ;;
                 *) echo no-host ;;
@@ -91,7 +56,7 @@ def browser(ui, project):
         if ui.shell(f"""
             link=$(/usr/bin/pbpaste)
             case "${{link%/}}" in
-                https://modrinth.com/mod/{project}|https://modrinth.com/mod/modmenu) echo yes ;;
+                https://modrinth.com/mod/{project}|https://modrinth.com/mod/{slug}) echo yes ;;
                 *) echo no ;;
             esac
         """) == "yes":
@@ -100,12 +65,12 @@ def browser(ui, project):
         frame = ui.words() + ui.enlarged_words()
         normalized = [re.sub("[^a-z0-9]", "", word.casefold()) for word, _, _ in frame]
         exact = any(("modrinthcommod" + suffix) in word for word in normalized
-                    for suffix in ("modmenu", project.lower()))
+                    for suffix in (slug.lower(), project.lower()))
         official = any("modrinth.com" in word.casefold() and y < 170 for word, _, y in frame)
-        project_title = any("modmenu" in word and ("modrinth" in word or "minecraftmod" in word) for word in normalized)
-        print("Project QA synthetic title and route", any("modmenu" in word for word in normalized), any("modrinthcommod" in word for word in normalized), flush=True)
+        project_title = any(slug.lower() in word and ("modrinth" in word or "minecraftmod" in word) for word in normalized)
+        print("Project QA synthetic title and route", any(slug.lower() in word for word in normalized), any("modrinthcommod" in word for word in normalized), flush=True)
         print("Project QA expected URL title and host", exact, project_title, official, flush=True)
-        heading = any(re.sub("[^a-z0-9]", "", word.casefold()) == "modmenu" and y > 120
+        heading = any(re.sub("[^a-z0-9]", "", word.casefold()) == slug.lower() and y > 120
                       for word, _, y in frame)
         caption = len(description) > 30 and description in "".join(normalized)
         if exact or (official and (project_title or (heading and caption))):
@@ -116,6 +81,15 @@ def browser(ui, project):
         raise AssertionError("Could not confirm the official project URL")
     ui.key("esc")
     ui.key(key + "-w")
+    ui.shell("""osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+        for (let i = 0; i < apps.count; i++) {
+            const app = apps.objectAtIndex(i);
+            if (ObjC.unwrap(app.executableURL.path).endsWith("/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher")) {
+                app.activateWithOptions(2);
+            }
+        }' >/dev/null""")
 
 
 def exercise(ui, app):
@@ -123,18 +97,21 @@ def exercise(ui, app):
         version = latest(ui, "modmenu", loader="fabric")
         other = latest(ui, "sodium", loader="fabric")
         ax = open_section(ui, app, "Mods")
-        select_project(ui, ax, "Sodium", other)
-        print("Project QA first", flush=True)
-        previous = inspect_project(ui, ax, other["project"])
-        ax.get_by_id("download-projects", name="Search Results").click()
-        ax.get_by_id("download-project-link/homepage").expect_absent()
-        ax.get_by_id("download-description-toggle").expect_absent()
-        select_project(ui, ax, "Mod Menu", version, "Sodium")
-        print("Project QA second", flush=True)
-        inspect_project(ui, ax, version["project"])
-        previous.expect_absent()
-        ax.get_by_id("download-project-link/homepage", name="Modrinth Homepage").click()
-        browser(ui, version["project"])
+        before = ""
+        for query, target in (("Sodium", other), ("Mod Menu", version)):
+            search(ui, ax, query, before)
+            before = query
+            row = ax.get_by_id("download-project/" + target["project"])
+            row.wait_until_visible(45).focus()
+            ui.key("shift-f10")
+            menu = ax.get_by_id("download-project-menu")
+            menu.wait_until_visible()
+            action = ax.get_by_id("download-project-open-modrinth", name="Open in Modrinth…")
+            if not {"AXMenuItem", "AXPress", "id"}.issubset(action.inspect()):
+                raise AssertionError("Missing accessible Modrinth menu item")
+            action.click()
+            browser(ui, target["project"])
+            menu.expect_absent()
         expect_absent(ui, base, "mods", version)
         expect_absent(ui, base, "mods", other)
         guest_check(ui, base + "cmp -s ../original-profile.json ../mmc-pack.json && test \"$(cat mods/check)\" = original",

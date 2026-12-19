@@ -2,6 +2,7 @@ mod account_manager;
 pub(in crate::workspace) mod add;
 mod archive_import;
 mod backdrop;
+pub(in crate::workspace) mod context_menu;
 mod copy;
 mod creation_icon;
 mod download_failure;
@@ -518,7 +519,7 @@ impl Render for Workspace {
                     root.child(div().absolute().inset_0().child(preview.clone()))
                 })
             })
-            .children(self.library_context_menu(cx))
+            .children(self.library_context_menu(window, cx))
             .children(
                 self.dialog
                     .as_ref()
@@ -1845,63 +1846,26 @@ impl Workspace {
         }
     }
 
-    fn show_sheep_instance_menu(
-        &self,
-        id: String,
-        window: &Window,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-        actions: &[super::instance_actions::InstanceAction],
-    ) {
-        let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
-            return;
-        };
-        let actions: Vec<_> = actions
-            .iter()
-            .copied()
-            .filter(|action| self.instance_action_enabled(instance, *action))
-            .collect();
-        let items: Vec<_> = actions
-            .iter()
-            .map(|action| (self.instance_action_label(&id, *action), true))
-            .collect();
-        let Some(selection) = macos::show_context_menu(window, at, &items) else {
-            return;
-        };
-        cx.spawn_in(window, async move |workspace, cx| {
-            if let Ok(item) = selection.recv().await
-                && let Some(action) = actions.get(item)
-            {
-                let _ = cx.update(|window, app| {
-                    workspace.update(app, |workspace, cx| {
-                        workspace.run_instance_action(&id, *action, window, cx)
-                    })
-                });
-            }
-        })
-        .detach();
-    }
-
     fn show_instance_menu(
         &mut self,
         pane: u64,
         id: &str,
         at: Point<Pixels>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.busy || self.dialog.is_some() || self.palette.is_some() {
             return;
         }
-        let id = id.to_owned();
-        if !self.select_library_instance(pane, &id, cx) {
+        if !self.select_library_instance(pane, id, cx) {
             return;
         }
         use super::instance_actions::InstanceAction::*;
-        self.show_sheep_instance_menu(
+        self.show_instance_context_menu(
+            pane,
             id,
-            window,
             at,
+            window,
             cx,
             &[
                 Launch,
