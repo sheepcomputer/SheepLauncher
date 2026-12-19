@@ -31,7 +31,7 @@ typedef struct {
 
 static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
                      NSRect *result, NSInteger *level, BOOL *fullScreen,
-                     MWPreviewRequest *preview) {
+                     MWPreviewRequest *preview, double *contentOpacity) {
     FILE *stream = fopen(path, "r");
     if (!stream) {
         return NO;
@@ -48,18 +48,31 @@ static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
         return NO;
     }
 
-    *result = NSMakeRect(x + 1, y + 1, width - 2, height - topInset - 1);
     *level = windowLevel;
     *fullScreen = hostFullScreen != 0;
-    if (preview) {
-        while (fscanf(stream, "%d %llu %d %llu", &request.phase, &request.token,
-                &request.pid, &request.revision) == 4) {
-            if (request.pid == getpid() && request.phase >= MWLivePanePrewarm && request.phase <= MWLivePaneResume) {
-                *preview = request;
-                break;
-            }
+    while (fscanf(stream, "%d %llu %d %llu", &request.phase, &request.token,
+            &request.pid, &request.revision) == 4) {
+        if (preview && request.pid == getpid() && request.phase >= MWLivePanePrewarm && request.phase <= MWLivePaneResume) {
+            *preview = request;
         }
     }
+    double left = 0, top = topInset, right = 0, bottom = 0;
+    double insets[4];
+    if (fscanf(stream, " insets %lf %lf %lf %lf", &insets[0], &insets[1], &insets[2], &insets[3]) == 4) {
+        left = insets[0];
+        top = insets[1];
+        right = insets[2];
+        bottom = insets[3];
+        int activePID;
+        double inactiveOpacity;
+        if (contentOpacity &&
+            fscanf(stream, " opacity %d %lf", &activePID, &inactiveOpacity) == 2 &&
+            activePID != getpid() && inactiveOpacity >= 0.01 && inactiveOpacity <= 1) {
+            *contentOpacity = inactiveOpacity;
+        }
+    }
+    *result = NSMakeRect(x + 1 + left, y + 1 + bottom,
+        width - 2 - left - right, height - top - 1 - bottom);
     fclose(stream);
     for (NSScreen *screen in NSScreen.screens) {
         NSRect visible = NSIntersectionRect(*result, screen.frame);
@@ -97,6 +110,7 @@ static char paneAccessibilityKey;
 static char originalBehaviorKey;
 static char parkingPaneKey;
 static char managedPaneStyleKey;
+static char paneOpacityKey;
 static char paletteMouseEventsKey;
 static void (^prepareStartupSpace)(NSWindow *);
 static BOOL suppressStartupWindow = YES;
@@ -213,6 +227,18 @@ static void restoreWindowOpacity(NSWindow *window) {
         window.alphaValue = alpha.doubleValue;
         objc_setAssociatedObject(window, &savedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+}
+
+static void setPaneContentOpacity(NSWindow *window, double opacity) {
+    NSNumber *original = objc_getAssociatedObject(window, &paneOpacityKey);
+    if (!original && opacity == 1) return;
+    if (!original) {
+        original = @(window.alphaValue);
+        objc_setAssociatedObject(window, &paneOpacityKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat alpha = original.doubleValue * opacity;
+    if (window.alphaValue != alpha) window.alphaValue = alpha;
+    if (opacity == 1) objc_setAssociatedObject(window, &paneOpacityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void setPaneUnderPalette(NSWindow *window, BOOL underPalette) {
@@ -520,14 +546,14 @@ static void activateGame(NSWindow *game, NSRunningApplication *from) {
     }
 }
 
-static BOOL mouseAtLauncherTop(NSWindow *game, NSRect area) {
+static BOOL mouseAtLauncherTop(NSWindow *game) {
     NSScreen *screen = game.screen;
     if (!screen || NSEvent.pressedMouseButtons != 0) {
         return NO;
     }
     NSPoint mouse = NSEvent.mouseLocation;
     CGFloat distance = NSMaxY(screen.frame) - mouse.y;
-    return mouse.x >= NSMinX(area) - 1 && mouse.x < NSMaxX(area) + 1 &&
+    return mouse.x >= NSMinX(screen.frame) && mouse.x < NSMaxX(screen.frame) &&
         distance >= 0 && distance * screen.backingScaleFactor < 1;
 }
 
@@ -1063,7 +1089,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         NSInteger level;
         BOOL fullScreen;
         if (!gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                      &frame, &level, &fullScreen, NULL) || !fullScreen) {
+                      &frame, &level, &fullScreen, NULL, NULL) || !fullScreen) {
             NSWindowCollectionBehavior behavior = windowedPaneBehavior(window.collectionBehavior);
             if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
             objc_setAssociatedObject(window, &originalBehaviorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1198,6 +1224,10 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 if (game && parkedToken) {
                     objc_setAssociatedObject(game, &parkingPaneKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+                if (game && objc_getAssociatedObject(game, &paneOpacityKey)) {
+                    restoreWindowOpacity(game);
+                    setPaneContentOpacity(game, 1);
+                }
                 [liveCapture stop];
                 liveCapture = nil;
                 atomic_store(&thumbnailDeadline, 0);
@@ -1289,12 +1319,12 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             NSInteger level;
             BOOL fullScreen = NO;
             MWPreviewRequest preview = {0};
+            double contentOpacity = 1;
             BOOL overviewVisible = gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                                            &frame, &level, &fullScreen, &preview);
+                                            &frame, &level, &fullScreen, &preview, &contentOpacity);
             BOOL show = selection.ownPaneVisible && overviewVisible;
-            NSRect area = frame;
             if (show) {
-                frame = mw_pane_rect(area, selection.ownPane, NO);
+                frame = mw_pane_rect(frame, selection.ownPane, NO);
                 mw_clip_pane_bottom(game.contentView.superview, mw_pane_corner_radius(selection.ownPane));
             }
             if (@available(macOS 14, *)) {
@@ -1442,7 +1472,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 focusDeadline = 0;
             }
             if (!underPalette && fullScreen && wasShown && frontPID == getpid() && game.isOnActiveSpace &&
-                mouseAtLauncherTop(game, area)) {
+                mouseAtLauncherTop(game)) {
                 if (@available(macOS 14, *)) {
                     [application yieldActivationToApplication:launcher];
                     [launcher activateFromApplication:NSRunningApplication.currentApplication options:0];
@@ -1474,6 +1504,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 restoreWindowOpacity(game);
                 visibility = MWPaneShown;
             }
+            setPaneContentOpacity(game, contentOpacity);
             BOOL shouldResume = preview.phase == MWLivePaneResume && preview.token != resumedToken;
             if ((selection.revision != presentedRevision || shouldResume) &&
                 !underlayNeedsOrdering &&

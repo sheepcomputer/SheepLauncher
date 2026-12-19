@@ -11,6 +11,7 @@ mod instance_icons;
 mod instance_sidebar;
 mod launch_account;
 mod launch_progress;
+mod left_toolbar_resize;
 mod library_keyboard;
 mod library_menu;
 mod profiler;
@@ -33,9 +34,10 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use crate::workspace::theme::{self, color, number};
 use gpui::{
     AccessibleAction, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId,
-    FontWeight, ImageSource, IntoElement, KeyDownEvent, MouseButton, PathBuilder, Pixels, Point,
-    Render, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
-    Stateful, Window, WindowBackgroundAppearance, canvas, div, img, point, prelude::*, px, rgba,
+    FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
+    PathBuilder, Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation,
+    SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, img,
+    point, prelude::*, px, rgba,
 };
 
 use crate::{
@@ -50,8 +52,12 @@ use crate::{
 
 use super::{
     CloseTab, Dialog, FocusTabBar, GroupChoice, NewTab, OpenCommandPalette, RenameFolder,
-    TAB_BAR_HEIGHT, Tab, Workspace, instance_actions::InstanceAction, scrollbar::with_scrollbar,
-    tab_icons::Selection as TabIconSelection, version_list,
+    TAB_BAR_HEIGHT, TAB_RAIL_WIDTH, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT, Workspace,
+    instance_actions::InstanceAction,
+    scrollbar::{self, with_scrollbar},
+    tab_icons::Selection as TabIconSelection,
+    toolbar::{Behavior, Layout},
+    version_list,
 };
 
 const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
@@ -151,7 +157,43 @@ impl Render for Workspace {
         }
         let fullscreen = self.fullscreen_chrome.filter(|_| is_fullscreen);
         let fullscreen_inset = fullscreen.map_or(0., |(_, inset)| inset);
-        self.update_pane_size(window, fullscreen_inset);
+        let game_only = self.game_only.is_some();
+        let active_game = self
+            .pane_session(self.tabs.selected())
+            .and_then(|session| session.game.as_ref())
+            .map(super::RunningGame::id);
+        macos::set_pane_content_opacity(active_game, self.pane_appearance.content_alpha(game_only));
+        let show_window_controls = fullscreen.is_some_and(|(reveal, _)| reveal);
+        let toolbar_has_focus = self.tab_bar_focus.is_focused(window)
+            || self.toolbar_focus.contains_focused(window, cx);
+        self.toolbar_keyboard_reveal &= toolbar_has_focus;
+        let focus_toolbar = toolbar_has_focus
+            && (self.toolbar_keyboard_reveal || window.last_input_was_keyboard())
+            && window.is_window_active();
+        let toolbar_behavior =
+            super::toolbar::effective_behavior(self.toolbar, self.left_toolbar_open);
+        let visible_toolbar = toolbar_behavior == Behavior::Always
+            || focus_toolbar
+            || self.tab_drag.is_some()
+            || self.left_toolbar_resize.is_some()
+            || self.tab_preview.is_some()
+            || (toolbar_behavior == Behavior::Hover && self.toolbar_hovered);
+        if visible_toolbar && !self.toolbar_revealed {
+            self.scroll_to_selected_tab();
+        }
+        self.toolbar_revealed = visible_toolbar;
+        let left_rail_open = !game_only && self.toolbar.layout == Layout::Left && visible_toolbar;
+        let max_left_width = super::toolbar::max_left_width(window.viewport_size().width.into());
+        let left_width = self.left_toolbar_width.min(max_left_width);
+        let left_widths = (left_width, max_left_width);
+        let insets = toolbar_insets(
+            self.toolbar.layout,
+            toolbar_behavior,
+            visible_toolbar,
+            game_only,
+            left_width,
+        );
+        self.update_pane_size(window, fullscreen_inset, insets);
         self.selected_instances
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
         let tooltip = self.render_tooltip(window, cx);
@@ -177,7 +219,6 @@ impl Render for Workspace {
         let was_showing_games = !self.presented_backdrops.is_empty();
         self.presented_backdrops = backdrops;
         let openings = self.game_openings();
-        let game_only = self.game_only.is_some();
         let dim_tab_bar = !window.is_window_active() && {
             let frontmost = macos::frontmost_pid();
             !self
@@ -188,9 +229,14 @@ impl Render for Workspace {
         if background == WindowBackgroundAppearance::Blurred
             && (was_showing_games || show_game_backdrop)
         {
+            let [left, top, _, _] = insets;
+            let window_openings: Vec<_> = openings
+                .iter()
+                .map(|&[x, y, right, bottom]| [x + left, y, right + left, bottom])
+                .collect();
             macos::mask_game_blur(
-                &openings,
-                TAB_BAR_HEIGHT + fullscreen_inset,
+                &window_openings,
+                top + fullscreen_inset,
                 if game_only {
                     0.
                 } else {
@@ -341,16 +387,29 @@ impl Render for Workspace {
             }))
             .when(game_only, |root| {
                 root.child(theme::dim_chrome(
-                    self.game_only_bar(fullscreen.is_some_and(|(reveal, _)| reveal), cx),
+                    self.game_only_bar(show_window_controls, cx),
                     dim_tab_bar,
                     theme::launcher_color(),
                     0.,
                 ))
             })
-            .when(!game_only, |root| {
-                root.child(self.tab_bar(
-                    fullscreen.is_some_and(|(reveal, _)| reveal),
+            .when(
+                !game_only && self.toolbar.layout != Layout::Above && !left_rail_open,
+                |root| {
+                    root.child(self.window_chrome(
+                        show_window_controls,
+                        visible_toolbar,
+                        dim_tab_bar,
+                        cx,
+                    ))
+                },
+            )
+            .when(!game_only && self.toolbar.layout == Layout::Above, |root| {
+                root.child(self.toolbar_slot(
+                    visible_toolbar,
+                    show_window_controls,
                     dim_tab_bar,
+                    left_widths,
                     cx,
                 ))
             })
@@ -361,20 +420,63 @@ impl Render for Workspace {
                     .min_h_0()
                     .min_w_0()
                     .relative()
-                    .map(|row| {
-                        if game_only {
-                            row
-                        } else if openings.is_empty() {
-                            row.bg(theme::launcher_color())
-                        } else {
-                            row.child(backdrop::chrome(openings))
-                        }
+                    .when(left_rail_open, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(left_width))
+                                .right_0()
+                                .h(px(WINDOW_CHROME_HEIGHT))
+                                .flex()
+                                .bg(theme::launcher_color())
+                                .child(window_drag_space()),
+                        )
                     })
-                    .when(!game_only, |row| {
-                        row.child(self.workspace_panes(cx))
-                            .children(self.instance_sidebar(window, cx))
+                    .when(!game_only && self.toolbar.layout == Layout::Left, |row| {
+                        row.child(self.toolbar_slot(
+                            visible_toolbar,
+                            show_window_controls,
+                            dim_tab_bar,
+                            left_widths,
+                            cx,
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .relative()
+                            .when(left_rail_open, |row| row.mt(px(WINDOW_CHROME_HEIGHT)))
+                            .map(|row| {
+                                if game_only {
+                                    row
+                                } else if openings.is_empty() {
+                                    row.bg(theme::launcher_color())
+                                } else {
+                                    row.child(backdrop::chrome(openings))
+                                }
+                            })
+                            .when(!game_only, |row| {
+                                row.child(self.workspace_panes(cx))
+                                    .children(self.instance_sidebar(window, cx))
+                            }),
+                    )
+                    .when(!game_only && self.toolbar.layout == Layout::Right, |row| {
+                        row.child(self.toolbar_slot(
+                            visible_toolbar,
+                            false,
+                            dim_tab_bar,
+                            left_widths,
+                            cx,
+                        ))
                     }),
             )
+            .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
+                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, left_widths, cx))
+            })
             .when(self.tab_drag.is_none(), |root| {
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
                     root.child(div().absolute().inset_0().child(preview.clone()))
@@ -502,7 +604,369 @@ fn fullscreen_window_controls() -> Stateful<Div> {
         )
 }
 
+fn toolbar_insets(
+    layout: Layout,
+    behavior: Behavior,
+    visible: bool,
+    game_only: bool,
+    left_width: f32,
+) -> [f32; 4] {
+    if game_only {
+        return [0., TAB_BAR_HEIGHT, 0., 0.];
+    }
+    let collapsed = if behavior == Behavior::Hover {
+        TAB_REVEAL_EDGE
+    } else {
+        0.
+    };
+    let horizontal = if visible { TAB_BAR_HEIGHT } else { collapsed };
+    let vertical = if visible { TAB_RAIL_WIDTH } else { collapsed };
+    match layout {
+        Layout::Above => [0., horizontal.max(WINDOW_CHROME_HEIGHT), 0., 0.],
+        Layout::Left => [
+            if visible { left_width } else { collapsed },
+            WINDOW_CHROME_HEIGHT,
+            0.,
+            0.,
+        ],
+        Layout::Right => [0., WINDOW_CHROME_HEIGHT, vertical, 0.],
+        Layout::Below => [0., WINDOW_CHROME_HEIGHT, 0., horizontal],
+    }
+}
+
+fn window_chrome(show_window_controls: bool) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .flex_none()
+        .h(px(WINDOW_CHROME_HEIGHT))
+        .pl(px(88.))
+        .pr_3()
+        .bg(theme::launcher_color())
+        .when(show_window_controls, |bar| {
+            bar.child(fullscreen_window_controls())
+        })
+}
+
+fn window_drag_space() -> Stateful<Div> {
+    div()
+        .id("window-chrome-drag-space")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            macos::prepare_window_drag();
+            window.start_window_move();
+        })
+}
+
+const LEFT_TOOLBAR_BUTTON_SIZE: f32 = 22.;
+// The native traffic lights are 12 points tall and start 15 points from the top.
+const LEFT_TOOLBAR_HEADER_PADDING: f32 = 10.;
+const TRAFFIC_LIGHTS_SPACE: f32 = 88.;
+const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
+
+#[derive(Clone, Copy)]
+enum LeftToolbarAction {
+    Shortcut(&'static str, &'static str, &'static str, GameShortcut),
+    RightSidebar,
+}
+
+const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
+    LeftToolbarAction::Shortcut("new-tab", "New Tab", "new-tab", GameShortcut::NewTab),
+    LeftToolbarAction::Shortcut(
+        "previous-tab",
+        "Previous Tab",
+        "chevron-left",
+        GameShortcut::PreviousTab,
+    ),
+    LeftToolbarAction::Shortcut(
+        "next-tab",
+        "Next Tab",
+        "chevron-right",
+        GameShortcut::NextTab,
+    ),
+    LeftToolbarAction::Shortcut(
+        "open-command-palette",
+        "Open Command Palette",
+        "command-palette",
+        GameShortcut::Palette,
+    ),
+    LeftToolbarAction::RightSidebar,
+];
+
+fn left_toolbar_inline_count(width: f32) -> usize {
+    let slots = ((width - TRAFFIC_LIGHTS_SPACE - LEFT_TOOLBAR_END_PADDING)
+        / LEFT_TOOLBAR_BUTTON_SIZE)
+        .floor()
+        .max(0.) as usize;
+    let available = slots.saturating_sub(1);
+    if available >= LEFT_TOOLBAR_ACTIONS.len() {
+        LEFT_TOOLBAR_ACTIONS.len()
+    } else {
+        available.saturating_sub(1)
+    }
+}
+
 impl Workspace {
+    fn window_chrome(
+        &self,
+        show_window_controls: bool,
+        toolbar_visible: bool,
+        dim: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let left = self.toolbar.layout == Layout::Left;
+        let button_size = px(LEFT_TOOLBAR_BUTTON_SIZE);
+        window_chrome(show_window_controls)
+            .when(left, |bar| {
+                bar.pt(px(LEFT_TOOLBAR_HEADER_PADDING)).child(
+                    self.left_sidebar_button(toolbar_visible, dim, cx)
+                        .size(button_size),
+                )
+            })
+            .when(self.vertical_tab_bar(), |bar| {
+                bar.child(self.tab_navigation(dim, left, cx))
+            })
+            .child(window_drag_space())
+            .when(self.vertical_tab_bar(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .opacity(if dim { 0.64 } else { 1. })
+                        .child(
+                            self.tab_bar_action(
+                                "open-command-palette",
+                                "Open Command Palette",
+                                "command-palette",
+                                GameShortcut::Palette,
+                                cx,
+                            )
+                            .when(left, |button| button.size(button_size)),
+                        )
+                        .child(
+                            self.tab_bar_action(
+                                "new-tab",
+                                "New Tab",
+                                "new-tab",
+                                GameShortcut::NewTab,
+                                cx,
+                            )
+                            .when(left, |button| button.size(button_size)),
+                        )
+                        .child(
+                            self.sidebar_toggle(cx)
+                                .when(left, |button| button.size(button_size)),
+                        ),
+                )
+            })
+    }
+
+    fn left_sidebar_button(&self, visible: bool, dim: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let label = if visible {
+            "Hide Left Sidebar"
+        } else {
+            "Show Left Sidebar"
+        };
+        workspace_action(
+            icon_button(
+                "toggle-left-sidebar",
+                label,
+                inherited_glyph("sidebar-left").size(px(15.)),
+                IconLocation::TabBar,
+                cx,
+            )
+            .aria_expanded(visible)
+            .opacity(if dim { 0.64 } else { 1. }),
+            move |this, window, cx| {
+                this.left_toolbar_open = Some(!visible);
+                this.toolbar_hovered = false;
+                this.toolbar_keyboard_reveal = false;
+                if visible {
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    fn left_toolbar_header(
+        &self,
+        show_window_controls: bool,
+        dim: bool,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let count = left_toolbar_inline_count(width);
+        let (inline, overflow) = LEFT_TOOLBAR_ACTIONS.split_at(count);
+        let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
+        window_chrome(show_window_controls)
+            .w_full()
+            .pt(px(LEFT_TOOLBAR_HEADER_PADDING))
+            .pl(px(TRAFFIC_LIGHTS_SPACE))
+            .pr(px(LEFT_TOOLBAR_END_PADDING))
+            .child(self.left_sidebar_button(true, dim, cx).size(size))
+            .children(inline.iter().map(|action| {
+                match *action {
+                    LeftToolbarAction::Shortcut(id, label, icon, shortcut) => {
+                        self.tab_bar_action(id, label, icon, shortcut, cx)
+                    }
+                    LeftToolbarAction::RightSidebar => self.sidebar_toggle(cx),
+                }
+                .size(size)
+                .opacity(if dim { 0.64 } else { 1. })
+            }))
+            .when(!overflow.is_empty(), |header| {
+                header.child(self.left_toolbar_overflow(overflow, dim, cx))
+            })
+            .child(window_drag_space())
+    }
+
+    fn left_toolbar_overflow(
+        &self,
+        actions: &'static [LeftToolbarAction],
+        dim: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let anchor = Rc::new(Cell::new(Point::default()));
+        let bounds_anchor = anchor.clone();
+        workspace_action(
+            icon_button(
+                "left-toolbar-overflow",
+                "More Toolbar Actions",
+                inherited_glyph("more").size(px(14.)),
+                IconLocation::TabBar,
+                cx,
+            )
+            .relative()
+            .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
+            .opacity(if dim { 0.64 } else { 1. })
+            .child(
+                canvas(
+                    move |bounds, _, _| bounds_anchor.set(bounds.bottom_left()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            ),
+            move |this, window, cx| {
+                let can_cycle = this.tabs.iter().nth(1).is_some();
+                let items: Vec<_> = actions
+                    .iter()
+                    .map(|action| match action {
+                        LeftToolbarAction::Shortcut(_, label, _, shortcut) => (
+                            *label,
+                            can_cycle
+                                || !matches!(
+                                    shortcut,
+                                    GameShortcut::PreviousTab | GameShortcut::NextTab
+                                ),
+                        ),
+                        LeftToolbarAction::RightSidebar => (
+                            if this.sidebar_width() > 0. {
+                                "Hide Instance Sidebar"
+                            } else {
+                                "Show Instance Sidebar"
+                            },
+                            true,
+                        ),
+                    })
+                    .collect();
+                let labels: Vec<_> = items
+                    .iter()
+                    .map(|(label, _)| super::preferences::translate(label))
+                    .collect();
+                let items: Vec<_> = labels
+                    .iter()
+                    .zip(items)
+                    .map(|(label, (_, enabled))| (label.as_ref(), enabled))
+                    .collect();
+                let Some(selection) = macos::show_context_menu(window, anchor.get(), &items) else {
+                    return;
+                };
+                cx.spawn_in(window, async move |workspace, cx| {
+                    if let Ok(index) = selection.recv().await
+                        && let Some(action) = actions.get(index)
+                    {
+                        let _ = cx.update(|window, app| {
+                            workspace.update(app, |this, cx| match *action {
+                                LeftToolbarAction::Shortcut(_, _, _, shortcut) => {
+                                    this.handle_shortcut(shortcut, window, cx);
+                                }
+                                LeftToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
+                            })
+                        });
+                    }
+                })
+                .detach();
+            },
+            cx,
+        )
+    }
+
+    fn toolbar_slot(
+        &self,
+        visible: bool,
+        show_window_controls: bool,
+        dim: bool,
+        left_widths: (f32, f32),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let vertical = self.vertical_tab_bar();
+        let above = self.toolbar.layout == Layout::Above;
+        let behavior = super::toolbar::effective_behavior(self.toolbar, self.left_toolbar_open);
+        div()
+            .id("workspace-toolbar-slot")
+            .flex()
+            .flex_none()
+            .when(!vertical, |slot| slot.flex_col())
+            .when(behavior == Behavior::Hover, |slot| {
+                slot.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.toolbar_hovered != *hovered {
+                            this.toolbar_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+            })
+            .map(|slot| {
+                if visible {
+                    slot.track_focus(&self.toolbar_focus)
+                        .tab_stop(false)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape"
+                                && !event.keystroke.modifiers.modified()
+                                && this.tab_drag.is_none()
+                                && this.toolbar_focus.contains_focused(window, cx)
+                            {
+                                window.focus(&this.focus, cx);
+                                if this.selected_session().is_some() {
+                                    this.publish_selection();
+                                }
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(self.tab_bar(show_window_controls, dim, left_widths, cx))
+                } else if above {
+                    slot.child(window_chrome(show_window_controls).child(window_drag_space()))
+                } else if behavior == Behavior::Hover {
+                    slot.child(div().bg(theme::launcher_color()).map(|edge| {
+                        if vertical {
+                            edge.w(px(TAB_REVEAL_EDGE)).h_full()
+                        } else {
+                            edge.h(px(TAB_REVEAL_EDGE)).w_full()
+                        }
+                    }))
+                } else {
+                    slot
+                }
+            })
+    }
+
     fn game_only_bar(&self, show_window_controls: bool, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id("game-only-presentation")
@@ -527,148 +991,205 @@ impl Workspace {
             )
     }
 
-    fn tab_bar(&self, show_window_controls: bool, dim: bool, cx: &Context<Self>) -> Div {
-        let controls_opacity = if dim { 0.64 } else { 1. };
-        let can_cycle = self.tabs.iter().nth(1).is_some();
-        let action = |id, label: &'static str, icon, shortcut| {
-            let button = icon_button(
-                id,
-                label,
-                inherited_glyph(icon).size(px(14.)),
-                IconLocation::TabBar,
-                cx,
-            );
-            if !can_cycle && matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab) {
-                return button
-                    .cursor_default()
-                    .opacity(crate::workspace::theme::DISABLED_OPACITY);
-            }
-            workspace_action(
-                button,
-                move |this, window, cx| this.handle_shortcut(shortcut, window, cx),
-                cx,
+    fn tab_bar_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon: &'static str,
+        shortcut: GameShortcut,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let button = icon_button(
+            id,
+            label,
+            inherited_glyph(icon).size(px(14.)),
+            IconLocation::TabBar,
+            cx,
+        );
+        if self.tabs.iter().nth(1).is_none()
+            && matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab)
+        {
+            return disabled_control(button.cursor_default().opacity(theme::DISABLED_OPACITY));
+        }
+        workspace_action(
+            button,
+            move |this, window, cx| this.handle_shortcut(shortcut, window, cx),
+            cx,
+        )
+    }
+
+    fn tab_navigation(&self, dim: bool, compact: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .opacity(if dim { 0.64 } else { 1. })
+            .child(
+                self.tab_bar_action(
+                    "previous-tab",
+                    "Previous Tab",
+                    "chevron-left",
+                    GameShortcut::PreviousTab,
+                    cx,
+                )
+                .when(compact, |button| button.size(px(LEFT_TOOLBAR_BUTTON_SIZE))),
             )
+            .child(
+                self.tab_bar_action(
+                    "next-tab",
+                    "Next Tab",
+                    "chevron-right",
+                    GameShortcut::NextTab,
+                    cx,
+                )
+                .when(compact, |button| button.size(px(LEFT_TOOLBAR_BUTTON_SIZE))),
+            )
+    }
+
+    fn tab_bar(
+        &self,
+        show_window_controls: bool,
+        dim: bool,
+        (left_width, max_left_width): (f32, f32),
+        cx: &Context<Self>,
+    ) -> Div {
+        let controls_opacity = if dim { 0.64 } else { 1. };
+        let vertical = self.vertical_tab_bar();
+        let above = self.toolbar.layout == Layout::Above;
+        let left = self.toolbar.layout == Layout::Left;
+        let axis = if vertical {
+            scrollbar::Axis::Vertical
+        } else {
+            scrollbar::Axis::Horizontal
         };
-        let new_tab_slot =
-            div()
-                .size(TAB_BUTTON_SIZE)
-                .flex_none()
-                .ml_1()
-                .when(self.tab_drag.is_none(), |slot| {
-                    slot.child(action(
-                        "new-tab",
-                        "New Tab",
-                        "new-tab",
-                        GameShortcut::NewTab,
-                    ))
-                });
+        let new_tab_slot = div()
+            .size(TAB_BUTTON_SIZE)
+            .flex_none()
+            .when(!vertical, |slot| slot.ml_1())
+            .when(self.tab_drag.is_none(), |slot| {
+                slot.child(self.tab_bar_action(
+                    "new-tab",
+                    "New Tab",
+                    "new-tab",
+                    GameShortcut::NewTab,
+                    cx,
+                ))
+            });
+        let tabs = axis
+            .region("workspace-tabs", &self.tab_scroll_handle)
+            .accessibility_id("workspace-tabs")
+            .role(Role::TabList)
+            .aria_orientation(if vertical {
+                accesskit::Orientation::Vertical
+            } else {
+                accesskit::Orientation::Horizontal
+            })
+            .track_focus(&self.tab_bar_focus)
+            .focus_visible(|style| style.border_color(color("window.accent")))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() || this.tab_drag.is_some() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "left" | "up" if vertical || event.keystroke.key == "left" => {
+                        this.previous_tab(cx)
+                    }
+                    "right" | "down" if vertical || event.keystroke.key == "right" => {
+                        this.next_tab(cx)
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .flex()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .items_center()
+            .gap_1()
+            .when(vertical, |tabs| {
+                tabs.flex_col().pr(px(scrollbar::TRACK_WIDTH))
+            })
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
+                    this.track_tab_drag(event.event.position, window, cx);
+                }),
+            )
+            .children(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| self.tab_item(index, entry, cx)),
+            );
+        let tabs = if vertical {
+            with_scrollbar("workspace-tab-scrollbar", &self.tab_scroll_handle, tabs)
+        } else {
+            scrollbar::horizontal_viewport(&self.tab_scroll_handle, tabs)
+                .h_full()
+                .child(
+                    div().absolute().left_1().right_1().bottom_0().child(
+                        scrollbar::horizontal_track(
+                            "workspace-tab-scrollbar",
+                            &self.tab_scroll_handle,
+                        )
+                        .h(px(7.)),
+                    ),
+                )
+        };
         div()
             .relative()
             .flex()
             .items_center()
             .flex_none()
-            .h(px(TAB_BAR_HEIGHT))
             .gap_2()
-            .pl(px(88.0))
-            .pr_3()
+            .map(|bar| {
+                if vertical {
+                    bar.flex_col()
+                        .h_full()
+                        .w(px(if left { left_width } else { TAB_RAIL_WIDTH }))
+                        .when(!left, |bar| bar.py_2())
+                } else {
+                    bar.h(px(TAB_BAR_HEIGHT))
+                        .pr_3()
+                        .pl(px(if above { 88. } else { 12. }))
+                }
+            })
             .bg(theme::launcher_color())
-            .when(show_window_controls, |bar| {
+            .when(show_window_controls && !left, |bar| {
                 bar.child(fullscreen_window_controls().opacity(controls_opacity))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .opacity(controls_opacity)
-                    .child(action(
-                        "previous-tab",
-                        "Previous Tab",
-                        "chevron-left",
-                        GameShortcut::PreviousTab,
-                    ))
-                    .child(action(
-                        "next-tab",
-                        "Next Tab",
-                        "chevron-right",
-                        GameShortcut::NextTab,
-                    )),
-            )
+            .when(left, |bar| {
+                bar.child(self.left_toolbar_header(show_window_controls, dim, left_width, cx))
+            })
+            .when(!vertical, |bar| {
+                bar.child(self.tab_navigation(dim, false, cx))
+            })
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .map(|row| {
+                        if vertical {
+                            row.flex_col().w_full().px_1()
+                        } else {
+                            row.h_full()
+                        }
+                    })
                     .items_center()
                     .opacity(controls_opacity)
-                    .child(
-                        super::scrollbar::horizontal_viewport(
-                            &self.tab_scroll_handle,
-                            super::scrollbar::Axis::Horizontal
-                                .region("workspace-tabs", &self.tab_scroll_handle)
-                                .accessibility_id("workspace-tabs")
-                                .role(Role::TabList)
-                                .track_focus(&self.tab_bar_focus)
-                                .focus_visible(|style| style.border_color(color("window.accent")))
-                                .border_1()
-                                .border_color(gpui::transparent_black())
-                                .on_key_down(cx.listener(
-                                    |this, event: &KeyDownEvent, window, cx| {
-                                        if event.keystroke.modifiers.modified()
-                                            || this.tab_drag.is_some()
-                                        {
-                                            return;
-                                        }
-                                        match event.keystroke.key.as_str() {
-                                            "left" => this.previous_tab(cx),
-                                            "right" => this.next_tab(cx),
-                                            "escape" => {
-                                                window.focus(&this.focus, cx);
-                                                if this.selected_session().is_some() {
-                                                    this.publish_selection();
-                                                }
-                                            }
-                                            _ => return,
-                                        }
-                                        cx.stop_propagation();
-                                    },
-                                ))
-                                .flex()
-                                .min_w_0()
-                                .h_full()
-                                .items_center()
-                                .gap_1()
-                                .on_drag_move(cx.listener(
-                                    |this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
-                                        this.track_tab_drag(event.event.position, window, cx);
-                                    },
-                                ))
-                                .children(
-                                    self.tabs
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(index, entry)| self.tab_item(index, entry, cx)),
-                                ),
-                        )
-                        .h_full()
-                        .child(
-                            div().absolute().left_1().right_1().bottom_0().child(
-                                super::scrollbar::horizontal_track(
-                                    "workspace-tab-scrollbar",
-                                    &self.tab_scroll_handle,
-                                )
-                                .h(px(7.)),
-                            ),
-                        ),
-                    )
-                    .child(new_tab_slot)
-                    .child(div().flex_1().min_w(px(16.0)).h_full().on_mouse_down(
-                        MouseButton::Left,
-                        |_, window, _| {
-                            macos::prepare_window_drag();
-                            window.start_window_move()
-                        },
-                    )),
+                    .child(tabs)
+                    .when(!vertical, |row| row.child(new_tab_slot))
+                    .when(!vertical, |row| {
+                        row.child(div().flex_1().min_w(px(16.0)).h_full().when(above, |area| {
+                            area.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                macos::prepare_window_drag();
+                                window.start_window_move()
+                            })
+                        }))
+                    }),
             )
             .child(
                 div()
@@ -676,25 +1197,38 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .opacity(controls_opacity)
-                    .child(action(
-                        "open-command-palette",
-                        "Open Command Palette",
-                        "command-palette",
-                        GameShortcut::Palette,
-                    ))
+                    .when(!vertical, |controls| {
+                        controls.child(self.tab_bar_action(
+                            "open-command-palette",
+                            "Open Command Palette",
+                            "command-palette",
+                            GameShortcut::Palette,
+                            cx,
+                        ))
+                    })
                     .child(self.account_manager_button(cx))
-                    .child(self.sidebar_toggle(cx)),
+                    .when(!vertical, |controls| {
+                        controls.child(self.sidebar_toggle(cx))
+                    }),
             )
+            .when(left, |bar| {
+                bar.child(self.left_toolbar_resize_handle(left_width, max_left_width, cx))
+            })
     }
 
     fn tab_item(&self, index: usize, entry: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let id = self.tabs.tab_id(entry).expect("tab in strip");
+        let vertical = self.vertical_tab_bar();
         let slot = div()
             .id(("tab-slot", id))
-            .w(px(TAB_WIDTH))
-            .min_w(px(96.))
             .h(px(tab_motion::PILL_HEIGHT))
-            .flex_initial();
+            .map(|slot| {
+                if vertical {
+                    slot.w_full().flex_none()
+                } else {
+                    slot.w(px(TAB_WIDTH)).min_w(px(96.)).flex_initial()
+                }
+            });
         let owns_preview = self
             .tab_preview
             .as_ref()
@@ -771,7 +1305,7 @@ impl Workspace {
                                 })
                         })
                         .unwrap_or(cursor_offset);
-                    let preview = tab_preview::TabPreview::new(drag_owner.clone(), id);
+                    let preview = tab_preview::TabPreview::new(drag_owner.clone(), id, vertical);
                     let pill = cx.new(|cx| {
                         DraggedTabPill::new(
                             drag.label.clone(),
@@ -822,7 +1356,14 @@ impl Workspace {
         let tab = div().size_full().child(tab).with_spring(
             ("tab-slide", index as u64),
             SpringAnimation::new(TAB_SPRING).to(target as f32),
-            move |tab, position| tab.relative().left(pitch * (position - index as f32)),
+            move |tab, position| {
+                let offset = pitch * (position - index as f32);
+                if vertical {
+                    tab.relative().top(offset)
+                } else {
+                    tab.relative().left(offset)
+                }
+            },
         );
         let landing = self.tab_landing.filter(|(landed, _)| *landed == id);
         let tab = if let Some((_, offset)) = landing {
@@ -1041,7 +1582,7 @@ impl Workspace {
 
     fn library_contents(&self, pane: u64, width: f32, cx: Option<&Context<Self>>) -> Stateful<Div> {
         let ready = self.sheep_backend().is_some() && !self.busy;
-        instance_panel_content()
+        div()
             .id("instance-picker")
             .size_full()
             .flex()
@@ -2615,4 +3156,94 @@ fn button_with_hover(
         .when(enabled && interactive, |button| style.interactive(button))
         .child(label);
     Button::new(element, enabled)
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_reserves_the_chosen_edge() {
+        assert_eq!(
+            toolbar_insets(Layout::Above, Behavior::Always, true, false, TAB_RAIL_WIDTH),
+            [0., 44., 0., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Left, Behavior::Always, true, false, TAB_RAIL_WIDTH),
+            [164., 32., 0., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Right, Behavior::Always, true, false, TAB_RAIL_WIDTH),
+            [0., 32., 164., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Below, Behavior::Always, true, false, TAB_RAIL_WIDTH),
+            [0., 32., 0., 44.]
+        );
+    }
+
+    #[test]
+    fn left_toolbar_visibility_preserves_the_pane_top_inset() {
+        for behavior in [Behavior::Always, Behavior::Hover, Behavior::Hidden] {
+            let collapsed = toolbar_insets(Layout::Left, behavior, false, false, TAB_RAIL_WIDTH);
+            for width in [140., TAB_RAIL_WIDTH, 280.] {
+                let expanded = toolbar_insets(Layout::Left, behavior, true, false, width);
+                assert_eq!(expanded[..2], [width, WINDOW_CHROME_HEIGHT]);
+                assert_eq!(expanded[1], collapsed[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn left_toolbar_keeps_new_tab_direct_and_moves_remaining_actions_to_overflow() {
+        assert_eq!(left_toolbar_inline_count(TAB_RAIL_WIDTH), 1);
+        assert_eq!(left_toolbar_inline_count(140.), 0);
+        assert_eq!(left_toolbar_inline_count(260.), LEFT_TOOLBAR_ACTIONS.len());
+    }
+
+    #[test]
+    fn hover_reserves_an_edge_and_hidden_leaves_window_chrome() {
+        for layout in [Layout::Above, Layout::Left, Layout::Right, Layout::Below] {
+            assert_eq!(
+                toolbar_insets(layout, Behavior::Hidden, false, false, TAB_RAIL_WIDTH),
+                [0., 32., 0., 0.]
+            );
+            assert_eq!(
+                toolbar_insets(layout, Behavior::Hidden, true, false, TAB_RAIL_WIDTH),
+                toolbar_insets(layout, Behavior::Always, true, false, TAB_RAIL_WIDTH),
+            );
+        }
+        assert_eq!(
+            toolbar_insets(Layout::Above, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
+            [0., 32., 0., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Left, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
+            [8., 32., 0., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Right, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
+            [0., 32., 8., 0.]
+        );
+        assert_eq!(
+            toolbar_insets(Layout::Below, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
+            [0., 32., 0., 8.]
+        );
+    }
+
+    #[test]
+    fn game_only_keeps_its_own_top_bar() {
+        for layout in [Layout::Above, Layout::Left, Layout::Right, Layout::Below] {
+            for behavior in [Behavior::Always, Behavior::Hover, Behavior::Hidden] {
+                assert_eq!(
+                    toolbar_insets(layout, behavior, false, true, TAB_RAIL_WIDTH),
+                    [0., 44., 0., 0.]
+                );
+                assert_eq!(
+                    toolbar_insets(layout, behavior, true, true, TAB_RAIL_WIDTH),
+                    [0., 44., 0., 0.]
+                );
+            }
+        }
+    }
 }

@@ -12,6 +12,7 @@ use crate::{
         preferences::shell,
         scrollbar,
         theme::{color, glass},
+        toolbar,
     },
 };
 
@@ -66,22 +67,22 @@ impl Preferences {
                 let label = translate("Apply to panes and sidebar");
                 let key = glass::FULL_WORKSPACE;
                 let enabled = self.get(key, cx) == "true";
-                card.children(glass::CONTROLS.map(|control| self.glass_slider(control, cx)))
-                    .child(
-                        shell::card_row(true).child(
-                            shell::setting_row()
-                                .child(label.clone())
-                                .child(shell::action(
-                                    shell::preferences_toggle(key, label, enabled),
-                                    key,
-                                    true,
-                                    cx,
-                                    move |prefs, _, cx| {
-                                        prefs.set(key, if enabled { "false" } else { "true" }, cx);
-                                    },
-                                )),
+                card.children(glass::CONTROLS.map(|control| {
+                    shell::card_row(true).child(self.appearance_slider(control, cx))
+                }))
+                .child(
+                    shell::card_row(true).child(shell::setting_row().child(label.clone()).child(
+                        shell::action(
+                            shell::preferences_toggle(key, label, enabled),
+                            key,
+                            true,
+                            cx,
+                            move |prefs, _, cx| {
+                                prefs.set(key, if enabled { "false" } else { "true" }, cx);
+                            },
                         ),
-                    )
+                    )),
+                )
             })
             .child(
                 div()
@@ -105,7 +106,11 @@ impl Preferences {
             .into_any_element()
     }
 
-    fn glass_slider(&self, control: glass::Control, cx: &Context<Self>) -> Div {
+    pub(in crate::workspace::preferences) fn appearance_slider(
+        &self,
+        control: glass::Control,
+        cx: &Context<Self>,
+    ) -> Div {
         let key = control.key;
         let label = translate(control.label);
         let value = control.value(&self.get(key, cx));
@@ -119,7 +124,7 @@ impl Preferences {
                 let fraction = ((x - bounds.origin.x - px(7.)) / width).clamp(0., 1.);
                 let value =
                     control.min + (fraction * (control.max - control.min) as f32).round() as i32;
-                prefs.set_glass_slider(control, value, cx);
+                prefs.set_appearance_slider(control, value, cx);
             }
         };
         let move_to = set_at.clone();
@@ -155,7 +160,7 @@ impl Preferences {
                         window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
                             if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
                                 let _ = pointer.update(cx, |prefs, cx| {
-                                    if prefs.glass_slider_drag == Some(key) {
+                                    if prefs.appearance_slider_drag == Some(key) {
                                         move_to(prefs, event.position.x, cx);
                                     }
                                 });
@@ -196,17 +201,17 @@ impl Preferences {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |prefs, event: &gpui::MouseDownEvent, _, cx| {
-                    prefs.glass_slider_drag = Some(key);
+                    prefs.appearance_slider_drag = Some(key);
                     set_at(prefs, event.position.x, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|prefs, _, _, _| prefs.glass_slider_drag = None),
+                cx.listener(|prefs, _, _, _| prefs.appearance_slider_drag = None),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|prefs, _, _, _| prefs.glass_slider_drag = None),
+                cx.listener(|prefs, _, _, _| prefs.appearance_slider_drag = None),
             )
             .on_key_down(
                 cx.listener(move |prefs, event: &gpui::KeyDownEvent, window, cx| {
@@ -223,7 +228,7 @@ impl Preferences {
                     };
                     window.prevent_default();
                     cx.stop_propagation();
-                    prefs.set_glass_slider(control, next, cx);
+                    prefs.set_appearance_slider(control, next, cx);
                 }),
             )
             .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
@@ -234,36 +239,39 @@ impl Preferences {
                 };
                 if let Some(value) = value.filter(|value| value.is_finite()) {
                     let _ = set_accessible.update(cx, |prefs, cx| {
-                        prefs.set_glass_slider(control, value.round() as i32, cx)
+                        prefs.set_appearance_slider(control, value.round() as i32, cx)
                     });
                 }
             })
             .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
                 let _ = increment.update(cx, |prefs, cx| {
                     let value = control.value(&prefs.get(key, cx));
-                    prefs.set_glass_slider(control, value + 1, cx);
+                    prefs.set_appearance_slider(control, value + 1, cx);
                 });
             })
             .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
                 let _ = decrement.update(cx, |prefs, cx| {
                     let value = control.value(&prefs.get(key, cx));
-                    prefs.set_glass_slider(control, value - 1, cx);
+                    prefs.set_appearance_slider(control, value - 1, cx);
                 });
             });
-        shell::card_row(true).child(
-            shell::setting_row().child(label).child(
-                div().flex().items_center().gap_3().child(slider).child(
-                    div()
-                        .w(px(48.))
-                        .text_right()
-                        .text_color(color("controls.secondary"))
-                        .child(readout),
-                ),
+        shell::setting_row().child(label).child(
+            div().flex().items_center().gap_3().child(slider).child(
+                div()
+                    .w(px(48.))
+                    .text_right()
+                    .text_color(color("controls.secondary"))
+                    .child(readout),
             ),
         )
     }
 
-    fn set_glass_slider(&mut self, control: glass::Control, value: i32, cx: &mut Context<Self>) {
+    fn set_appearance_slider(
+        &mut self,
+        control: glass::Control,
+        value: i32,
+        cx: &mut Context<Self>,
+    ) {
         let value = value.clamp(control.min, control.max);
         if value != control.value(&self.get(control.key, cx)) {
             self.set(control.key, &value.to_string(), cx);
@@ -362,6 +370,26 @@ impl Preferences {
         .into_any_element()
     }
 
+    pub(in crate::workspace::preferences) fn toolbar_layout(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.appearance_row(
+            "Toolbar layout",
+            toolbar::LAYOUT_KEY,
+            &self.get(toolbar::LAYOUT_KEY, cx),
+            &[
+                ("above", "Above", Some("split-vertical")),
+                ("left", "Left", Some("sidebar-left")),
+                ("right", "Right", Some("sidebar-toggle")),
+                ("below", "Below", Some("pane-split-down")),
+            ],
+            window,
+            cx,
+        )
+    }
+
     fn appearance_row(
         &self,
         title: &'static str,
@@ -374,7 +402,8 @@ impl Preferences {
         let group_id = format!("preferences-appearance/{key}");
         let label = translate(title);
         let interface = key == "InterfaceStyle";
-        let track = usize::from(interface);
+        let toolbar = key == toolbar::LAYOUT_KEY;
+        let track = if toolbar { 2 } else { usize::from(interface) };
         let selected_index = options.iter().position(|&(value, _, _)| value == current);
         let slide = self.appearance_slides[track];
         let moving = slide
@@ -383,7 +412,7 @@ impl Preferences {
         if moving.is_some() {
             window.request_animation_frame();
         }
-        let segment_width = px(74.);
+        let segment_width = px(if toolbar { 66. } else { 74. });
         let segment_height = px(25.);
         let segment_gap = px(4.);
         let track_padding = px(4.);
@@ -434,10 +463,10 @@ impl Preferences {
                                         to: index,
                                         started: Instant::now(),
                                     });
-                                if interface {
-                                    prefs.set(key, value, cx);
-                                } else {
+                                if key == "ColorScheme" {
                                     prefs.choose_scheme(value, cx);
+                                } else {
+                                    prefs.set(key, value, cx);
                                 }
                             };
                         let hover = color("controls.buttonHover");
@@ -494,7 +523,12 @@ impl Preferences {
                         )
                     }),
             );
-        shell::card_row(interface).child(shell::setting_row().child(label).child(segments))
+        let row = shell::setting_row().child(label).child(segments);
+        if toolbar {
+            row
+        } else {
+            shell::card_row(interface).child(row)
+        }
     }
 }
 

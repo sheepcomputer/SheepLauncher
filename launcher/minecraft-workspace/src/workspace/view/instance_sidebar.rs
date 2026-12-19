@@ -112,7 +112,7 @@ impl Workspace {
         }
     }
 
-    fn toggle_instance_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_instance_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.dialog.is_some() || self.palette.is_some() {
             return;
         }

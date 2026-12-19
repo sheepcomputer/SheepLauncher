@@ -59,6 +59,8 @@ pub(super) static LANGUAGE_SETTINGS: PageSpec = PageSpec {
     }],
 };
 
+use crate::workspace::{pane_appearance, theme::glass::Control};
+
 pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
     label: APPEARANCE_PAGE,
     icon: "appearance",
@@ -66,6 +68,60 @@ pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
         Group {
             label: APPEARANCE_PAGE,
             fields: &[Field::Appearance],
+        },
+        Group {
+            label: "Toolbar",
+            fields: &[
+                Field::ToolbarLayout,
+                Field::Choice(
+                    crate::workspace::toolbar::BEHAVIOR_KEY,
+                    "Toolbar behavior",
+                    "always",
+                    crate::workspace::toolbar::Behavior::OPTIONS,
+                ),
+            ],
+        },
+        Group {
+            label: "Padding",
+            fields: &[
+                Field::Number(
+                    pane_appearance::PADDING_X,
+                    "Minimum horizontal padding",
+                    "6",
+                ),
+                Field::Number(pane_appearance::PADDING_Y, "Minimum vertical padding", "6"),
+                Field::Choice(
+                    pane_appearance::PROGRAM_FILL,
+                    "Fill with program colors",
+                    "automatic",
+                    pane_appearance::ProgramFill::OPTIONS,
+                ),
+            ],
+        },
+        Group {
+            label: "Active Pane",
+            fields: &[Field::Toggle(
+                pane_appearance::ACTIVE_EDGES,
+                "Highlight active pane edges",
+                false,
+            )],
+        },
+        Group {
+            label: "Inactive Panes",
+            fields: &[
+                Field::AppearanceSlider(Control::percent(
+                    pane_appearance::CONTENT_OPACITY,
+                    "Content opacity",
+                    1,
+                    100,
+                )),
+                Field::AppearanceSlider(Control::percent(
+                    pane_appearance::SURFACE_OPACITY,
+                    "Surface opacity",
+                    0,
+                    100,
+                )),
+            ],
         },
         Group {
             label: "Dock Icon",
@@ -140,6 +196,18 @@ pub(super) fn validate(values: &BTreeMap<&'static str, String>) -> Result<(), St
                 .is_ok_and(|value| (minimum..=maximum).contains(&value))
         {
             return Err(format!("{label} must be between {minimum} and {maximum}."));
+        }
+    }
+    for key in [pane_appearance::PADDING_X, pane_appearance::PADDING_Y] {
+        if let Some(value) = values.get(key)
+            && !value
+                .parse::<u32>()
+                .is_ok_and(|value| value <= pane_appearance::MAX_PADDING)
+        {
+            return Err(format!(
+                "Pane padding must be between 0 and {}.",
+                pane_appearance::MAX_PADDING
+            ));
         }
     }
     Ok(())

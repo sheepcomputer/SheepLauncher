@@ -733,7 +733,12 @@ static NSTimer *geometryTimer;
 static NSString *geometryFile;
 static NSString *selectionFile;
 static NSString *lastGeometry;
-static CGFloat paneTopInset;
+static CGFloat paneTopInset = 44;
+static CGFloat paneLeftInset;
+static CGFloat paneRightInset;
+static CGFloat paneBottomInset;
+static pid_t activePanePID;
+static float inactivePaneOpacity = 1;
 static NSArray *geometryObservers;
 
 @interface MWLivePaneView : NSView
@@ -1015,6 +1020,10 @@ static CGImageRef readLiveImage(MWLivePresentation *pane) {
     return mw_live_read_image(&pane->reader, pane.token);
 }
 
+static float paneContentOpacity(pid_t pid) {
+    return pid == activePanePID ? 1 : inactivePaneOpacity;
+}
+
 static void updateLiveImages(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1032,8 +1041,10 @@ static void updateLiveImages(void) {
 static NSRect livePaneBounds(NSView *content, NSRect rect) {
     NSRect bounds = content.bounds;
     CGFloat topInset = paneTopInset + fullScreenMenuInset(content.window);
-    NSRect area = NSMakeRect(NSMinX(bounds) + 1, NSMinY(bounds) + (content.isFlipped ? topInset : 1),
-        MAX(0, NSWidth(bounds) - 2), MAX(0, NSHeight(bounds) - topInset - 1));
+    NSRect area = NSMakeRect(NSMinX(bounds) + 1 + paneLeftInset,
+        NSMinY(bounds) + (content.isFlipped ? topInset : 1 + paneBottomInset),
+        MAX(0, NSWidth(bounds) - 2 - paneLeftInset - paneRightInset),
+        MAX(0, NSHeight(bounds) - topInset - 1 - paneBottomInset));
     return mw_pane_rect(area, rect, content.isFlipped);
 }
 
@@ -1140,6 +1151,7 @@ static BOOL showLivePane(NSWindow *window, MWLivePresentation *pane) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     view.layer.contents = (__bridge id)pane->preparedImage;
+    view.layer.opacity = paneContentOpacity(pane.pid);
     [content addSubview:view positioned:NSWindowAbove relativeTo:nil];
     [CATransaction commit];
     [CATransaction flush];
@@ -1239,7 +1251,9 @@ static void writeOverviewGeometry(void) {
                 pane.token, pane.pid, tabSelection.revision];
         }
     }
-    [geometry appendString:@"\n"];
+    [geometry appendFormat:@"\ninsets %.3f %.3f %.3f %.3f\nopacity %d %.3f\n",
+        paneLeftInset, paneTopInset, paneRightInset, paneBottomInset,
+        activePanePID, inactivePaneOpacity];
     if (![geometry isEqualToString:lastGeometry] &&
         [geometry writeToFile:geometryFile atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
         lastGeometry = geometry;
@@ -1297,8 +1311,10 @@ static CGWindowID visibleLiveWindow(NSWindow *host, NSScreen *primaryScreen, pid
     CGFloat top = paneTopInset + fullScreenMenuInset(host);
     NSValue *bounds = selectedPanes[@(pid)];
     if (!bounds) return kCGNullWindowID;
-    CGRect area = CGRectMake(NSMinX(hostFrame) + 1, NSMaxY(primaryScreen.frame) - NSMaxY(hostFrame) + top,
-        NSWidth(hostFrame) - 2, NSHeight(hostFrame) - top - 1);
+    CGRect area = CGRectMake(NSMinX(hostFrame) + 1 + paneLeftInset,
+        NSMaxY(primaryScreen.frame) - NSMaxY(hostFrame) + top,
+        NSWidth(hostFrame) - 2 - paneLeftInset - paneRightInset,
+        NSHeight(hostFrame) - top - 1 - paneBottomInset);
     CGRect pane = mw_pane_rect(area, bounds.rectValue, YES);
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
     for (NSDictionary *window in windows) {
@@ -1396,6 +1412,11 @@ static void stopTrackingOverview(void) {
     }
     geometryObservers = nil;
     clearLivePanes();
+    if (geometryWindow && inactivePaneOpacity != 1) {
+        activePanePID = 0;
+        inactivePaneOpacity = 1;
+        writeOverviewGeometry();
+    }
     livePanes = nil;
     selectedPanes = nil;
     tabSelection = (MWTabSelection){0};
@@ -1450,7 +1471,26 @@ static void observeOverviewMovement(NSWindow *window) {
     ];
 }
 
-bool mw_track_overview_geometry(const char *selectionPath, double topInset) {
+void mw_set_overview_pane_insets(double left, double top, double right, double bottom) {
+    paneLeftInset = left;
+    paneTopInset = top;
+    paneRightInset = right;
+    paneBottomInset = bottom;
+}
+
+void mw_set_pane_content_opacity(pid_t active, float inactive) {
+    if (activePanePID == active && inactivePaneOpacity == inactive) return;
+    activePanePID = active;
+    inactivePaneOpacity = inactive;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (MWLivePresentation *pane in livePanes.objectEnumerator) {
+        pane.view.layer.opacity = paneContentOpacity(pane.pid);
+    }
+    [CATransaction commit];
+}
+
+bool mw_track_overview_geometry(const char *selectionPath) {
     NSWindow *window = overviewWindow();
     NSString *selection = [NSString stringWithUTF8String:selectionPath];
     NSString *path = [selection stringByAppendingString:@".geometry"];
@@ -1465,7 +1505,6 @@ bool mw_track_overview_geometry(const char *selectionPath, double topInset) {
         selectionFile = selection;
         livePanes = [NSMutableDictionary dictionary];
         readTabSelection();
-        paneTopInset = topInset;
         observeWorkspaceAppearance(window);
         observeOverviewMovement(window);
         geometryTimer = [NSTimer timerWithTimeInterval:0.03 repeats:YES block:^(__unused NSTimer *timer) {

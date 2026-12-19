@@ -16,26 +16,44 @@ pub(super) fn tab_pull(
     pointer: Point<Pixels>,
     grab: Point<Pixels>,
     width: Pixels,
+    vertical: bool,
     detached: bool,
     window: &Window,
 ) -> TabPull {
     let bounds = strip.bounds();
-    let (origin, outside) = pull::pull(
-        bounds,
-        strip.offset().x,
-        pointer,
-        grab,
-        width,
-        window.viewport_size().width,
-        pull::StripState {
-            scrollable: strip.max_offset().x > px(0.),
-            detached,
-        },
-    );
+    let (origin, outside) = if vertical {
+        let origin = pointer - grab;
+        let clearance = (bounds.left() - origin.x - width)
+            .max(origin.x - bounds.right())
+            .max(bounds.top() - origin.y - px(PILL_HEIGHT))
+            .max(origin.y - bounds.bottom());
+        (
+            origin,
+            clearance >= px(0.) || (detached && clearance > px(-4.)),
+        )
+    } else {
+        pull::pull(
+            bounds,
+            strip.offset().x,
+            pointer,
+            grab,
+            width,
+            window.viewport_size().width,
+            pull::StripState {
+                scrollable: strip.max_offset().x > px(0.),
+                detached,
+            },
+        )
+    };
     TabPull {
         origin: window.pixel_snap_point(origin),
         outside,
-        over_pane: outside || origin.y + px(PILL_HEIGHT) > bounds.bottom(),
+        over_pane: outside
+            || if vertical {
+                origin.x < bounds.left() || origin.x + width > bounds.right()
+            } else {
+                origin.y < bounds.top() || origin.y + px(PILL_HEIGHT) > bounds.bottom()
+            },
     }
 }
 
@@ -88,6 +106,7 @@ impl Workspace {
             window.mouse_position(),
             grab,
             width,
+            self.vertical_tab_bar(),
             false,
             window,
         );
@@ -150,14 +169,29 @@ impl Workspace {
         }
     }
 
+    fn tab_axis(&self, point: Point<Pixels>) -> Pixels {
+        if self.vertical_tab_bar() {
+            point.y
+        } else {
+            point.x
+        }
+    }
+
     pub(super) fn tab_pitch(&self) -> Pixels {
         let strip = &self.tab_scroll_handle;
         strip
             .bounds_for_item(0)
             .zip(strip.bounds_for_item(1))
-            .map_or(px(TAB_WIDTH + 4.), |(first, second)| {
-                second.left() - first.left()
-            })
+            .map_or_else(
+                || {
+                    px(if self.vertical_tab_bar() {
+                        PILL_HEIGHT
+                    } else {
+                        TAB_WIDTH
+                    } + 4.)
+                },
+                |(first, second)| self.tab_axis(second.origin - first.origin),
+            )
     }
 
     pub(super) fn tab_visual_index(&self, index: usize) -> usize {
@@ -191,13 +225,20 @@ impl Workspace {
         if pull.outside {
             return None;
         }
-        if position.x > strip.bounds().right() {
+        let bounds = strip.bounds();
+        if self.tab_axis(position) > self.tab_axis(bounds.bottom_right()) {
             return Some(drag.source);
         }
-        let center = pull.origin.x + drag.width * 0.5 - strip.offset().x;
-        let index = ((center - strip.bounds_for_item(0)?.center().x) / self.tab_pitch())
-            .round()
-            .max(0.) as usize;
+        let length = if self.vertical_tab_bar() {
+            px(PILL_HEIGHT)
+        } else {
+            drag.width
+        };
+        let center = self.tab_axis(pull.origin - strip.offset()) + length * 0.5;
+        let index = ((center - self.tab_axis(strip.bounds_for_item(0)?.center()))
+            / self.tab_pitch())
+        .round()
+        .max(0.) as usize;
         let entry = self
             .tabs
             .iter()
@@ -216,22 +257,36 @@ impl Workspace {
         let strip = &self.tab_scroll_handle;
         let bounds = strip.bounds();
         if bounds.contains(&position) {
-            let step = if position.x < bounds.left() + px(20.) {
+            let pointer = self.tab_axis(position);
+            let step = if pointer < self.tab_axis(bounds.origin) + px(20.) {
                 px(16.)
-            } else if position.x > bounds.right() - px(20.) {
+            } else if pointer > self.tab_axis(bounds.bottom_right()) - px(20.) {
                 px(-16.)
             } else {
                 px(0.)
             };
             let mut offset = strip.offset();
-            let x = (offset.x + step).clamp(-strip.max_offset().x, px(0.));
-            if x != offset.x {
-                offset.x = x;
+            let current = self.tab_axis(offset);
+            let next = (current + step).clamp(-self.tab_axis(strip.max_offset()), px(0.));
+            if next != current {
+                if self.vertical_tab_bar() {
+                    offset.y = next;
+                } else {
+                    offset.x = next;
+                }
                 strip.set_offset(offset);
                 window.refresh();
             }
         }
-        let pull = tab_pull(strip, position, drag.grab, drag.width, drag.outside, window);
+        let pull = tab_pull(
+            strip,
+            position,
+            drag.grab,
+            drag.width,
+            self.vertical_tab_bar(),
+            drag.outside,
+            window,
+        );
         let target = self
             .tab_target(drag, position, &pull)
             .unwrap_or(drag.source);
@@ -253,7 +308,15 @@ impl Workspace {
             return;
         };
         let strip = &self.tab_scroll_handle;
-        let pull = tab_pull(strip, position, drag.grab, drag.width, drag.outside, window);
+        let pull = tab_pull(
+            strip,
+            position,
+            drag.grab,
+            drag.width,
+            self.vertical_tab_bar(),
+            drag.outside,
+            window,
+        );
         if let Some(target) = self.tab_target(drag, position, &pull) {
             if let Some(slot) = self
                 .tabs

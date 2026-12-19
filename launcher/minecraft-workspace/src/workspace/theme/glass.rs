@@ -12,6 +12,16 @@ pub(in crate::workspace) struct Control {
 }
 
 impl Control {
+    pub const fn percent(key: &'static str, label: &'static str, min: i32, default: i32) -> Self {
+        Self {
+            key,
+            label,
+            min,
+            max: 100,
+            default,
+        }
+    }
+
     pub fn value(self, value: &str) -> i32 {
         value
             .parse::<i32>()
