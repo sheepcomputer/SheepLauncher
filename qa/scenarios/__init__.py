@@ -282,8 +282,8 @@ CASES = (
     *(Scenario("instance_content." + key, "Choose update scope, channel and provider and review checked files", resource_updates.selection_and_review, manages_app=True)
       for key in ("resource_release_channels", "resource_updates_all", "choose_update_provider", "review_update_list")),
     Scenario("instance_content.continue_update_errors", "Cancel or continue after partial resource identification", resource_updates.failure_recovery, manages_app=True),
-    Scenario("instance_content.resource_optional_dependencies", "Opt into optional dependencies in direct and queued installation", resource_optional_dependencies.exercise, manages_app=True),
-    Scenario("instance_content.resource_dependencies", "Review dependency parents, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
+    Scenario("instance_content.resource_optional_dependencies", "Select, decline and recheck optional dependencies in mod download review", resource_optional_dependencies.exercise, manages_app=True),
+    Scenario("instance_content.resource_dependencies", "Review required dependencies, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
     Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", resource_bulk_queue.exercise, manages_app=True),
     Scenario("instance_content.resource_install_loader_prompt", "Install a loader from a missing-loader prompt and resume mod browsing", resource_install_loader_prompt.exercise, manages_app=True),
     Scenario("instance_content.resource_project_details", "Open two Modrinth projects from their row menus and verify exact browser URLs", resource_project_details.exercise, manages_app=True),

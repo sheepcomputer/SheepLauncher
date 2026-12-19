@@ -238,12 +238,24 @@ def failure_recovery(ui, app):
                     "Could not seed the unrecognized resource fixture")
         ax = open_section(ui, app, "Mods", browse=False)
         mod_channel(ax, "alpha")
-        ax.get_by_id("mod-update/1", name="Could not check updates for Unknown.jar").wait_until_visible(80).expect_disabled()
-        open_mod_update(ax)
+        print("Update QA checking unknown resource", flush=True)
+        for index in (1, 0):
+            try:
+                unknown = ax.get_by_id(f"mod-update/{index}", name="Could not check updates for Unknown.jar")
+                unknown.wait_until_visible(20)
+            except AXError as error:
+                if error.reason != "missing" or index == 0:
+                    raise
+            else:
+                unknown.expect_disabled()
+                break
+        print("Update QA unknown resource disabled", index, flush=True)
+        open_mod_update(ax, 1 - index)
         ax.get_by_id("resource-update-close", name="Cancel").click()
         exact_file(ui, base, "mods", old, filename="Canopy.jar")
+        print("Update QA cancellation verified", flush=True)
         mod_channel(ax, "release")
-        open_mod_update(ax)
+        open_mod_update(ax, 1 - index)
         review(ax)
         apply(ax, 1)
         ui.stop(app, menu=False)
@@ -251,6 +263,7 @@ def failure_recovery(ui, app):
         guest_check(ui, base + "test \"$(cat mods/Unknown.jar)\" = 'synthetic unknown'",
                     "The unresolved resource changed after continuing")
         expect_backup(ui, base, old)
+        print("Update QA partial recovery, unknown file and backup verified", flush=True)
     protected(ui, app)
 
 
@@ -298,8 +311,15 @@ EOF
         """, "Could not seed locked update")
         ax = open_section(ui, app, "Mods", browse=False)
         mod_channel(ax, "release")
-        locked_label = f"Update available for Canopy to {new['title']}. Updates locked by the modpack."
+        lock = ax.get_by_id("mod-update-lock/0", name="Unlock updates for Sodium")
+        lock.wait_until_actionable(35)
+        lock.expect_checked()
+        # The mod's embedded display name takes precedence over the index name.
+        locked_label = f"Update available for Sodium to {new['title']}. Updates locked by the modpack."
         ax.get_by_id("mod-update/0", name=locked_label).wait_until_visible(80).expect_disabled()
+        exact_file(ui, base, "mods", old, filename="Canopy.jar")
+        guest_check(ui, base + "cmp -s mods/.index/sodium.pw.toml ../original-index",
+                    "Locked update metadata changed")
         print("Update QA locked", flush=True)
         guest_check(ui, base + """
             mv mods/.index protected-index

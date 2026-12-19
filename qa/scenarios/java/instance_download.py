@@ -84,7 +84,8 @@ def exercise(ui, app, cancel_only=False):
                 return
             opener.click()
             refresh.wait_until_actionable(90)
-            compatible.click()
+            panel.get_by_id("java-catalog-provider/adoptium").click()
+            compatible.click(90)
             install = panel.get_by_id("java-catalog-install/0")
             install.wait_until_actionable(90)
             position = editor_close_position(ui)
@@ -133,6 +134,7 @@ def exercise(ui, app, cancel_only=False):
             guest_check(ui, base + 'cp "$cfg" WoolSource/cfg-before-duplicate')
             ax.get_by_id("instance-java-open-download").click()
             panel = ax.within("java-download-catalog")
+            panel.get_by_id("java-catalog-provider/adoptium").click(90)
             panel.get_by_id("java-catalog-major/21").click(90)
             panel.get_by_id("java-catalog-install/0").click(90)
             ax.get_by_id("settings-feedback", name="A Java installation with this name already exists.").wait_until_visible(20)
