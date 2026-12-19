@@ -586,7 +586,10 @@ impl Render for Workspace {
                     }),
             )
             .when(below_layout, |root| {
-                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx))
+                root.child(
+                    self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx)
+                        .when(visible_toolbar, |slot| slot.mt(px(-BELOW_TAB_BAR_OVERLAP))),
+                )
             })
             .when(self.tab_drag.is_none(), |root| {
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
@@ -755,7 +758,7 @@ fn toolbar_insets(
             SIDE_PANE_TOP_OFFSET,
             0.,
             if visible {
-                BELOW_TAB_BAR_HEIGHT
+                BELOW_TAB_BAR_HEIGHT - BELOW_TAB_BAR_OVERLAP
             } else {
                 collapsed
             },
@@ -807,7 +810,8 @@ const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
 const BELOW_WINDOW_CHROME_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE + LEFT_TOOLBAR_DRAG_SPACE;
-const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * (INSTANCE_PANEL_INSET + 1.);
+const BELOW_TAB_BAR_OVERLAP: f32 = INSTANCE_PANEL_INSET + 1.;
+const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * BELOW_TAB_BAR_OVERLAP;
 const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_BUTTON_SIZE
     + LEFT_TOOLBAR_DRAG_SPACE
@@ -1378,7 +1382,18 @@ impl Workspace {
                         .px(px(INSTANCE_PANEL_INSET + 1.))
                 }
             })
-            .bg(theme::launcher_color())
+            .when(above || vertical, |bar| bar.bg(theme::launcher_color()))
+            .when(!above && !vertical, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(BELOW_TAB_BAR_OVERLAP))
+                        .bottom_0()
+                        .bg(theme::launcher_color()),
+                )
+            })
             .when(show_window_controls && !vertical, |bar| {
                 bar.child(fullscreen_window_controls(false).opacity(controls_opacity))
             })
@@ -3362,7 +3377,7 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Below, Behavior::Always, true, false, TAB_RAIL_WIDTH),
-            [0., SIDE_PANE_TOP_OFFSET, 0., BELOW_TAB_BAR_HEIGHT]
+            [0., SIDE_PANE_TOP_OFFSET, 0., 40.]
         );
     }
 

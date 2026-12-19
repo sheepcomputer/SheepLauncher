@@ -740,8 +740,8 @@ mod tests {
             [634., 569.]
         );
         assert_eq!(
-            Workspace::pane_area(viewport, [0., 6., 0., 48.], 24.),
-            [798., 521.]
+            Workspace::pane_area(viewport, [0., 6., 0., 40.], 24.),
+            [798., 529.]
         );
     }
 }
