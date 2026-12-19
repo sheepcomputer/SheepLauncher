@@ -176,7 +176,7 @@ bool installableVersion(const ModPlatform::IndexedVersion& version, const Catalo
 }
 
 void fetchVersionList(const Catalog& catalog,
-                      ModPlatform::IndexedPack::Ptr pack,
+                      const ModPlatform::IndexedPack::Ptr& pack,
                       QObject* context,
                       auto reply,
                       bool includeChangelog = false)
@@ -218,7 +218,7 @@ void fetchVersionList(const Catalog& catalog,
     publicModrinthRequest<QList<ModPlatform::IndexedVersion>>(
         std::move(spec), context,
         [pack, reply = std::move(reply)](const QList<ModPlatform::IndexedVersion>& versions, const QString& error) mutable {
-            reply(std::move(pack), versions, error);
+            reply(pack, versions, error);
         });
 }
 
@@ -243,7 +243,7 @@ void fetchVersions(const Catalog& catalog, const QString& requestedProject, QObj
             }
 
             auto pack = std::make_shared<ModPlatform::IndexedPack>(std::move(project));
-            fetchVersionList(catalog, std::move(pack), guardedContext.data(), std::move(reply), includeChangelog);
+            fetchVersionList(catalog, pack, guardedContext.data(), std::move(reply), includeChangelog);
         });
 }
 
@@ -1905,16 +1905,14 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                     }
                 }
                 const int next = start + ResourceAPI::SearchPageSize;
+                QStringList loaderIds;
+                for (const auto loader : loaders) {
+                    loaderIds.append(loader.toString());
+                }
                 reply(
                     {
                         { "instanceVersion", game },
-                        { "instanceLoaders", QJsonArray::fromStringList([&loaders] {
-                              QStringList ids;
-                              for (const auto loader : loaders) {
-                                  ids.append(loader.toString());
-                              }
-                              return ids;
-                          }()) },
+                        { "instanceLoaders", QJsonArray::fromStringList(loaderIds) },
                         { "projects", matches },
                         {
                             "nextOffset",
@@ -2012,7 +2010,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
     if (versionsOnly) {
         auto pack = std::make_shared<ModPlatform::IndexedPack>();
         pack->addonId = project.toString();
-        fetchVersionList(catalog, std::move(pack), context, std::move(respond));
+        fetchVersionList(catalog, pack, context, std::move(respond));
     } else {
         fetchVersions(catalog, project.toString(), context, std::move(respond));
     }
