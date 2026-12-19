@@ -29,21 +29,28 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sidebar_width(&self) -> f32 {
+        self.sidebar_width_for(self.pane_size[0])
+    }
+
+    fn sidebar_width_for(&self, width: f32) -> f32 {
         let open = if self.has_game_tab() {
             self.game_sidebar_open
         } else {
             !self.settings.instance_sidebar_hidden
         };
         if open {
-            Self::sidebar_extent(self.pane_size[0])
+            Self::sidebar_extent(width)
         } else {
             0.
         }
     }
 
     pub(in crate::workspace) fn content_size(&self) -> [f32; 2] {
-        let [width, height] = self.pane_size;
-        crate::workspace::panes::layout_size([width - self.sidebar_width(), height])
+        self.content_size_for(self.pane_size)
+    }
+
+    pub(super) fn content_size_for(&self, [width, height]: [f32; 2]) -> [f32; 2] {
+        crate::workspace::panes::layout_size([width - self.sidebar_width_for(width), height])
     }
 
     pub(super) fn library_selection(&self, pane: u64) -> Option<&str> {

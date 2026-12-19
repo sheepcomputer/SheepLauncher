@@ -368,7 +368,11 @@ impl Workspace {
             .pane_program_color(pid?, fill == ProgramFill::Automatic)
     }
 
-    pub(super) fn workspace_panes(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn workspace_panes(
+        &self,
+        top_left_header_space: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.library_keyboard
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
@@ -454,6 +458,11 @@ impl Workspace {
             };
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
+            let header_space = if rect.x == 0. && rect.y == 0. {
+                top_left_header_space
+            } else {
+                0.
+            };
             area = area.child(
                 pane_frame(
                     rect,
@@ -468,10 +477,13 @@ impl Workspace {
                 })
                 .id(id)
                 .group("workspace-pane")
-                .child(self.pane_header(leaf, show_controls, cx).when(
-                    super::theme::full_workspace_glass() && !transparent,
-                    |header| header.bg(gpui::transparent_black()),
-                ))
+                .child(
+                    self.pane_header(leaf, show_controls, header_space, cx)
+                        .when(
+                            super::theme::full_workspace_glass() && !transparent,
+                            |header| header.bg(gpui::transparent_black()),
+                        ),
+                )
                 .child(body),
             );
         }
@@ -685,8 +697,8 @@ mod tests {
     fn toolbar_geometry_reserves_fullscreen_inset_in_addition_to_the_chosen_edge() {
         let viewport = gpui::size(px(800.), px(600.));
         assert_eq!(
-            Workspace::pane_area(viewport, [164., 32., 0., 0.], 24.),
-            [634., 543.]
+            Workspace::pane_area(viewport, [164., 0., 0., 0.], 24.),
+            [634., 575.]
         );
         assert_eq!(
             Workspace::pane_area(viewport, [0., 32., 0., 44.], 24.),

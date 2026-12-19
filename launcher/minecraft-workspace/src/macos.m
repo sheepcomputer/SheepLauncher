@@ -985,7 +985,8 @@ static BOOL pointerNearDragRegion(NSWindow *window, NSPoint mouse) {
     if (!NSPointInRect(mouse, NSInsetRect(frame, -border, -border))) {
         return NO;
     }
-    return mouse.y >= NSMaxY(frame) - paneTopInset || mouse.y <= NSMinY(frame) + border ||
+    const CGFloat dragTopInset = MAX(paneTopInset, 32);
+    return mouse.y >= NSMaxY(frame) - dragTopInset || mouse.y <= NSMinY(frame) + border ||
         mouse.x <= NSMinX(frame) + border || mouse.x >= NSMaxX(frame) - border;
 }
 
