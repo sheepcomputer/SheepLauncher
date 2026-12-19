@@ -11,7 +11,7 @@ use super::super::{
     view::{IconLocation, PANE_BUTTON_SIZE, icon_button, workspace_action},
 };
 
-pub(super) const HEADER_HEIGHT: f32 = 34.;
+pub(in crate::workspace) const HEADER_HEIGHT: f32 = 34.;
 
 struct LibraryTime(String);
 

@@ -194,7 +194,7 @@ impl Workspace {
             .mt(pane_units(INSTANCE_PANEL_TOP_INSET))
             .mb(pane_units(INSTANCE_PANEL_INSET + 1.))
             .when(leading_chrome, |panel| {
-                panel.pt(px(WINDOW_CHROME_HEIGHT - INSTANCE_PANEL_INSET - 1.))
+                panel.pt(px(SIDE_CHROME_HEIGHT - INSTANCE_PANEL_INSET - 1.))
             });
         let panel = self.sidebar_panel(panel, Some(cx), 1.);
         let label = self.sidebar_instance().map_or_else(

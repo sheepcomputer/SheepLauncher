@@ -19,7 +19,7 @@ use crate::{
     macos,
 };
 
-use header::HEADER_HEIGHT;
+pub(super) use header::HEADER_HEIGHT;
 
 const BORDER: f32 = 1.;
 pub(super) const GAME_RADIUS: f32 = 13.;

@@ -368,6 +368,7 @@ pub struct Workspace {
     fullscreen_chrome: Option<(bool, f32)>,
     #[cfg(target_os = "macos")]
     native_titlebar_hidden: bool,
+    native_titlebar_side_controls: bool,
     focus_dialog: bool,
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
@@ -579,6 +580,7 @@ impl Workspace {
             fullscreen_chrome: None,
             #[cfg(target_os = "macos")]
             native_titlebar_hidden: false,
+            native_titlebar_side_controls: false,
             focus_dialog: false,
             selection: TabSelection::new(),
             sessions: Vec::new(),
