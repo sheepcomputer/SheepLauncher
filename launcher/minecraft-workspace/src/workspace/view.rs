@@ -65,6 +65,7 @@ use super::{
 const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
 const TAB_WIDTH: f32 = 184.;
 const TAB_PADDING: Pixels = px(8.);
+const LEFT_TAB_INSET: f32 = WINDOW_CONTROLS_LEFT - 3.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
@@ -1245,7 +1246,7 @@ impl Workspace {
                             row.flex_col()
                                 .w_full()
                                 .px_1()
-                                .when(left, |row| row.pl(px(WINDOW_CONTROLS_LEFT - 1.)))
+                                .when(left, |row| row.pl(px(LEFT_TAB_INSET - 1.)))
                         } else {
                             row.h_full()
                         }
