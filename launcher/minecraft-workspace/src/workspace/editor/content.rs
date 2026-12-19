@@ -327,6 +327,7 @@ impl Content {
         });
         cx.observe(&query, |e, _, cx| {
             e.cancel_upload_confirmation(cx);
+            e.dismissed_mod_status.clear();
             e.content.selected.clear();
             e.content.anchor = None;
             e.content
@@ -669,6 +670,7 @@ impl Editor {
             return;
         }
         self.cancel_upload_confirmation(cx);
+        self.dismissed_mod_status.clear();
         if section == Logs
             && !changed
             && let Some(log) = self.content.log.as_ref()
@@ -1085,11 +1087,117 @@ impl Editor {
         cx.notify();
     }
 
+    pub(super) fn mod_status_notification(&self, cx: &Context<Self>) -> Option<Div> {
+        use super::super::notification::{self, Notification};
+
+        let mut messages = self.download_notification_messages();
+        let section = self.content.section;
+        let installed_mods = section.is_mod() && self.page == Page::Files(section);
+        if installed_mods {
+            let content = &self.content;
+            if let Some(message) = &content.notice {
+                messages.push(Notification::new(
+                    section.resource_accessibility_id("error"),
+                    message.clone(),
+                ));
+            }
+            if let Some(count) = content.metadata_removed {
+                let text = if count == 0 {
+                    "No saved update metadata to reset."
+                } else {
+                    "Update metadata reset."
+                };
+                messages.push(Notification::status(
+                    section.resource_accessibility_id("reset-status"),
+                    translate(text),
+                ));
+            }
+            let status = if content.loading
+                || (content.saving && !content.in_place_mod_edit)
+                || content.notice.is_some()
+            {
+                None
+            } else if content.listing.items.is_empty() {
+                Some("No mods installed.")
+            } else if !content.query.read(cx).value().trim().is_empty()
+                && content.visible(cx).is_empty()
+            {
+                Some("No matching mods.")
+            } else {
+                None
+            };
+            if let Some(status) = status {
+                messages.push(Notification::status(
+                    "installed-mods-status",
+                    translate(status),
+                ));
+            }
+        }
+        messages.retain(|message| !self.dismissed_mod_status.contains(message));
+        if messages.is_empty() {
+            return None;
+        }
+
+        let show_loader_action = self.editable()
+            && messages
+                .iter()
+                .any(|message| message.id.as_ref() == "download-missing-loader");
+        let label = self
+            .downloads
+            .notice
+            .as_ref()
+            .map_or("Mods notification", |notice| notice.title);
+        let dismissed = messages.clone();
+        let actions = div()
+            .flex()
+            .gap_2()
+            .when(show_loader_action, |actions| {
+                actions.child(self.resource_button(
+                    "download-install-loader".into(),
+                    "Go to Version".into(),
+                    true,
+                    cx,
+                    |editor, _, cx| editor.go_to_download_loader(cx),
+                ))
+            })
+            .child(self.resource_button(
+                "download-status-close".into(),
+                "Close".into(),
+                true,
+                cx,
+                move |editor, _, cx| {
+                    for message in &dismissed {
+                        if message.id.as_ref() == "download-status" {
+                            editor.downloads.notice = None;
+                        } else if installed_mods
+                            && message.id == section.resource_accessibility_id("error")
+                        {
+                            editor.content.notice = None;
+                        } else if installed_mods
+                            && message.id == section.resource_accessibility_id("reset-status")
+                        {
+                            editor.content.metadata_removed = None;
+                        } else if !editor.dismissed_mod_status.contains(message) {
+                            editor.dismissed_mod_status.push(message.clone());
+                        }
+                    }
+                    cx.notify();
+                },
+            ));
+        Some(notification::popup(
+            "mods-status-notification",
+            translate(label),
+            self.notification_position(cx),
+            messages,
+            actions,
+        ))
+    }
+
     pub(super) fn metadata_reset_notification(&self, cx: &Context<Self>) -> Option<Div> {
         use super::super::notification::{self, Notification};
 
         let section = self.content.section;
-        if self.page != Page::Files(section) {
+        if section.is_mod() || self.page != Page::Files(section) {
             return None;
         }
         let count = self.content.metadata_removed?;
@@ -2363,14 +2471,11 @@ impl Editor {
     }
 
     pub(super) fn close_mod_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.downloads.download_error.take().is_some() {
-            cx.notify();
-            return;
-        }
         if self.download_review_busy() || !self.close_mod_version_popup() {
             return;
         }
         self.close_download_review();
+        self.close_download_version_picker();
         self.content.dependency_verification = None;
         self.dismiss_mod_edit_prompt();
         if let Some(focus) = self.content.mod_popup_return_focus.take() {
@@ -2388,8 +2493,8 @@ impl Editor {
         let confirming_edit = self.content.mod_edit_prompt.is_some()
             && self.page == Page::Files(self.content.section);
         let reviewing_downloads = self.reviewing_selected_mods();
-        let download_error = self.downloads.download_error.as_ref();
-        let visible = download_error.is_some()
+        let choosing_download_version = self.download_version_picker_body(cx);
+        let visible = choosing_download_version.is_some()
             || reviewing_downloads
             || confirming_edit
             || (self.page == Page::MODS
@@ -2406,32 +2511,7 @@ impl Editor {
                 Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
             window.focus(&focus, cx);
         }
-        let (id, title, width, body) = if let Some(error) = download_error {
-            (
-                "download-error-popup",
-                "Download Failed",
-                490.,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("download-error-message")
-                            .accessibility_id("download-error-message")
-                            .role(Role::Alert)
-                            .aria_label(error.clone())
-                            .child(error.clone()),
-                    )
-                    .child(div().flex().justify_end().child(self.resource_button(
-                        "download-error-close".into(),
-                        "Close".into(),
-                        true,
-                        cx,
-                        |editor, window, cx| editor.close_mod_popup(window, cx),
-                    ))),
-            )
-        } else if let Some(prompt) = &self.content.mod_edit_prompt {
+        let (id, title, width, body) = if let Some(prompt) = &self.content.mod_edit_prompt {
             let title = match &prompt.confirmation {
                 ModEditConfirmation::Trash(heading) => heading.as_str(),
                 ModEditConfirmation::Related { enable: true, .. } => {
@@ -2446,6 +2526,13 @@ impl Editor {
                 title,
                 490.,
                 self.mod_edit_prompt_body(prompt, cx),
+            )
+        } else if let Some(version_picker) = choosing_download_version {
+            (
+                "download-version-popup",
+                "Choose Version",
+                520.,
+                version_picker,
             )
         } else if reviewing_downloads {
             (
@@ -2508,10 +2595,16 @@ impl Editor {
             )
             .w(px(width))
             .max_w(gpui::relative(0.90))
-            .when(!confirming_edit && download_error.is_none(), |dialog| {
+            .when(!confirming_edit, |dialog| {
                 dialog
                     .h(gpui::relative(if checking_version { 0.78 } else { 0.64 }))
-                    .max_h(px(if checking_version { 680. } else { 480. }))
+                    .max_h(px(if checking_version {
+                        680.
+                    } else if reviewing_downloads {
+                        400.
+                    } else {
+                        480.
+                    }))
             })
             .min_h_0()
             .flex()
@@ -2525,7 +2618,7 @@ impl Editor {
             .when(theme::shadows(), |dialog| dialog.shadow_lg())
             .child(super::section_title(title))
             .child(body)
-            .when(checking_version && download_error.is_none(), |dialog| {
+            .when(checking_version, |dialog| {
                 dialog.child(div().flex().justify_end().child(self.resource_button(
                     "mod-check-version-close".into(),
                     "Close".into(),
@@ -3423,7 +3516,9 @@ impl Editor {
             .px_5()
             .pt_2()
             .pb_4();
-        if let Some(message) = &c.notice {
+        if !section.is_mod()
+            && let Some(message) = &c.notice
+        {
             panel = panel.child(
                 div()
                     .id("instance-content-error")
@@ -3779,7 +3874,9 @@ impl Editor {
                 .justify_center()
                 .gap_3()
                 .child(glyph(section.info().1, color("window.mutedText").into()).size(px(29.)));
-            if section.is_resource() && replacing_rows {
+            if section.is_mod() {
+                body
+            } else if section.is_resource() && replacing_rows {
                 body.child(resource_count_status(text))
             } else if section == Worlds {
                 body.child(

@@ -337,6 +337,7 @@ pub(super) struct Editor {
     versions: versions::Versions,
     content: content::Content,
     downloads: downloads::Downloads,
+    dismissed_mod_status: Vec<super::notification::Notification>,
     settings: settings::Settings,
     search: Entity<TextInput>,
     navigation: ScrollHandle,
@@ -543,6 +544,7 @@ impl Workspace {
                         settings: settings::Settings::new(cx),
                         content: content::Content::new(cx),
                         downloads: downloads::Downloads::new(cx),
+                        dismissed_mod_status: Vec::new(),
                         search: navigation_search,
                         navigation: ScrollHandle::new(),
                         overview_scroll: ScrollHandle::new(),
@@ -664,7 +666,9 @@ impl Editor {
         }
         if changed {
             self.close_download_menu();
-            self.downloads.download_error = None;
+            self.close_download_version_picker();
+            self.downloads.notice = None;
+            self.dismissed_mod_status.clear();
             self.close_mod_version_popup();
             self.dismiss_mod_edit_prompt();
             self.dismiss_mod_row_menu(cx);
@@ -810,5 +814,9 @@ impl Render for Editor {
         .children(self.empty_component_popup(cx).map(gpui::deferred))
         .children(loader_conflicts.map(gpui::deferred))
         .children(mod_popup.map(|popup| gpui::deferred(popup).with_priority(2)))
+        .children(
+            self.mod_status_notification(cx)
+                .map(|popup| gpui::deferred(popup).with_priority(3)),
+        )
     }
 }
