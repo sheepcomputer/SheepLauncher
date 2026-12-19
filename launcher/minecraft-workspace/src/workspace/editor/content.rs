@@ -3573,8 +3573,9 @@ impl Editor {
                         .map(|tab| {
                             let title = tab.info().0;
                             let editor = cx.weak_entity();
-                            button(title, title, true)
-                                .accessibility_id(tab.resource_accessibility_id("tab"))
+                            let id = tab.resource_accessibility_id("tab");
+                            button(id.clone(), title, true)
+                                .accessibility_id(id)
                                 .aria_selected(section == tab)
                                 .when(section == tab, |b| {
                                     b.aria_label(format!(
