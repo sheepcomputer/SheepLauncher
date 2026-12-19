@@ -163,10 +163,11 @@ impl Render for Workspace {
         let fullscreen = self.fullscreen_chrome.filter(|_| is_fullscreen);
         let fullscreen_inset = fullscreen.map_or(0., |(_, inset)| inset);
         let game_only = self.game_only.is_some();
-        let side_controls = !game_only && self.vertical_tab_bar();
-        if self.native_titlebar_side_controls != side_controls {
-            window.set_traffic_light_position(window_controls_position(side_controls));
-            self.native_titlebar_side_controls = side_controls;
+        let below_layout = !game_only && self.toolbar.layout == Layout::Below;
+        let inset_controls = below_layout || (!game_only && self.vertical_tab_bar());
+        if self.native_titlebar_inset_controls != inset_controls {
+            window.set_traffic_light_position(window_controls_position(inset_controls));
+            self.native_titlebar_inset_controls = inset_controls;
         }
         let active_game = self
             .pane_session(self.tabs.selected())
@@ -213,22 +214,30 @@ impl Render for Workspace {
             game_only,
             side_width,
         );
-        let compact_header_inset = if side_layout
-            && !self.compact_side_header_fits(
-                window,
-                fullscreen_inset,
-                right_layout,
-                max_side_width,
-            ) {
-            SIDE_CHROME_HEIGHT
+        let compact_header_fits = if below_layout {
+            let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+            self.pane_headers_fit(area, [BELOW_WINDOW_CHROME_WIDTH, 0.])
         } else {
+            !side_layout
+                || self.compact_side_header_fits(
+                    window,
+                    fullscreen_inset,
+                    right_layout,
+                    max_side_width,
+                )
+        };
+        let compact_header_inset = if compact_header_fits {
             0.
+        } else {
+            SIDE_CHROME_HEIGHT
         };
         insets[1] += compact_header_inset;
         self.update_pane_size(window, fullscreen_inset, insets);
         let header_space = if compact_header_inset == 0. {
             [
-                if left_layout && !side_rail_open {
+                if below_layout {
+                    BELOW_WINDOW_CHROME_WIDTH
+                } else if left_layout && !side_rail_open {
                     LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
                 } else if right_layout && self.sidebar_width() == 0. {
                     LEFT_TOOLBAR_COLLAPSED_WIDTH
@@ -443,9 +452,6 @@ impl Render for Workspace {
                     0.,
                 ))
             })
-            .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
-                root.child(window_chrome(show_window_controls).child(window_drag_space()))
-            })
             .when(!game_only && self.toolbar.layout == Layout::Above, |root| {
                 root.child(self.toolbar_slot(
                     visible_toolbar,
@@ -463,7 +469,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .relative()
                     .when(left_layout, |row| row.flex_row_reverse())
-                    .when(side_layout, |row| {
+                    .when(side_layout || below_layout, |row| {
                         row.child(
                             div()
                                 .absolute()
@@ -481,7 +487,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(side_layout, |row| row.mt(px(insets[1])))
+                            .when(side_layout || below_layout, |row| row.mt(px(insets[1])))
                             .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
@@ -544,9 +550,25 @@ impl Render for Workspace {
                             .when(right_layout, |header| header.right_0()),
                         )
                     })
+                    .when(below_layout, |row| {
+                        row.child(
+                            inset_window_chrome(show_window_controls)
+                                .bg(gpui::transparent_black())
+                                .when(compact_header_fits, |header| {
+                                    header.w(px(BELOW_WINDOW_CHROME_WIDTH))
+                                })
+                                .when(!compact_header_fits, |header| header.right_0())
+                                .pl(px(TRAFFIC_LIGHTS_SPACE))
+                                .pr_0()
+                                .child(window_drag_space())
+                                .absolute()
+                                .top_0()
+                                .left_0(),
+                        )
+                    })
                     .when(right_layout, |row| {
                         row.child(
-                            side_window_chrome(show_window_controls)
+                            inset_window_chrome(show_window_controls)
                                 .bg(gpui::transparent_black())
                                 .w(px(LEFT_TOOLBAR_COLLAPSED_WIDTH))
                                 .pl(px(TRAFFIC_LIGHTS_SPACE))
@@ -563,7 +585,7 @@ impl Render for Workspace {
                         )
                     }),
             )
-            .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
+            .when(below_layout, |root| {
                 root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx))
             })
             .when(self.tab_drag.is_none(), |root| {
@@ -674,16 +696,16 @@ impl FullscreenControl {
     }
 }
 
-fn window_controls_position(side: bool) -> Point<Pixels> {
-    if side {
+fn window_controls_position(inset: bool) -> Point<Pixels> {
+    if inset {
         point(px(SIDE_WINDOW_CONTROLS_LEFT), px(SIDE_CHROME_CENTER - 7.))
     } else {
         point(px(WINDOW_CONTROLS_LEFT), px(15.))
     }
 }
 
-fn fullscreen_window_controls(side: bool) -> Stateful<Div> {
-    let position = window_controls_position(side);
+fn fullscreen_window_controls(inset: bool) -> Stateful<Div> {
+    let position = window_controls_position(inset);
     div()
         .id(WINDOW_CONTROLS_GROUP)
         .group(WINDOW_CONTROLS_GROUP)
@@ -728,7 +750,16 @@ fn toolbar_insets(
             0.,
         ],
         Layout::Right => [0., SIDE_PANE_TOP_OFFSET, vertical, 0.],
-        Layout::Below => [0., WINDOW_CHROME_HEIGHT, 0., horizontal],
+        Layout::Below => [
+            0.,
+            SIDE_PANE_TOP_OFFSET,
+            0.,
+            if visible {
+                BELOW_TAB_BAR_HEIGHT
+            } else {
+                collapsed
+            },
+        ],
     }
 }
 
@@ -747,7 +778,7 @@ fn window_chrome(show_window_controls: bool) -> Div {
         })
 }
 
-fn side_window_chrome(show_window_controls: bool) -> Div {
+fn inset_window_chrome(show_window_controls: bool) -> Div {
     window_chrome(false)
         .h(px(SIDE_CHROME_HEIGHT))
         .pt(px(SIDE_CHROME_HEIGHT - LEFT_TOOLBAR_BUTTON_SIZE))
@@ -775,6 +806,8 @@ const SIDE_CHROME_HEIGHT: f32 = SIDE_CHROME_CENTER + LEFT_TOOLBAR_BUTTON_SIZE / 
 const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
+const BELOW_WINDOW_CHROME_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE + LEFT_TOOLBAR_DRAG_SPACE;
+const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * (INSTANCE_PANEL_INSET + 1.);
 const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_BUTTON_SIZE
     + LEFT_TOOLBAR_DRAG_SPACE
@@ -961,7 +994,7 @@ impl Workspace {
         };
         let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
-        side_window_chrome(show_window_controls)
+        inset_window_chrome(show_window_controls)
             .w(px(width))
             .when(!expanded, |header| header.bg(gpui::transparent_black()))
             .when(right, |header| {
@@ -1338,10 +1371,11 @@ impl Workspace {
                         .h_full()
                         .w(px(side_width))
                         .pb(px(INSTANCE_PANEL_INSET + 1.))
+                } else if above {
+                    bar.h(px(TAB_BAR_HEIGHT)).pr_3().pl(px(88.))
                 } else {
-                    bar.h(px(TAB_BAR_HEIGHT))
-                        .pr_3()
-                        .pl(px(if above { 88. } else { 12. }))
+                    bar.h(px(BELOW_TAB_BAR_HEIGHT))
+                        .px(px(INSTANCE_PANEL_INSET + 1.))
                 }
             })
             .bg(theme::launcher_color())
@@ -1374,12 +1408,7 @@ impl Workspace {
                     .child(tabs)
                     .when(!vertical, |row| row.child(new_tab_slot))
                     .when(!vertical, |row| {
-                        row.child(div().flex_1().min_w(px(16.0)).h_full().when(above, |area| {
-                            area.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                macos::prepare_window_drag();
-                                window.start_window_move()
-                            })
-                        }))
+                        row.child(window_drag_space().min_w(px(16.)))
                     }),
             )
             .child(
@@ -3333,7 +3362,7 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Below, Behavior::Always, true, false, TAB_RAIL_WIDTH),
-            [0., 32., 0., 44.]
+            [0., SIDE_PANE_TOP_OFFSET, 0., BELOW_TAB_BAR_HEIGHT]
         );
     }
 
@@ -3380,7 +3409,7 @@ mod toolbar_tests {
                 toolbar_insets(layout, Behavior::Hidden, false, false, TAB_RAIL_WIDTH),
                 [
                     0.,
-                    if matches!(layout, Layout::Left | Layout::Right) {
+                    if matches!(layout, Layout::Left | Layout::Right | Layout::Below) {
                         SIDE_PANE_TOP_OFFSET
                     } else {
                         32.
@@ -3408,7 +3437,7 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Below, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
-            [0., 32., 0., 8.]
+            [0., SIDE_PANE_TOP_OFFSET, 0., 8.]
         );
     }
 
