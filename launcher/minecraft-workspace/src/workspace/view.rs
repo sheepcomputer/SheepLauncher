@@ -53,7 +53,8 @@ use crate::{
 
 use super::{
     CloseTab, Dialog, FocusTabBar, GroupChoice, NewTab, OpenCommandPalette, RenameFolder,
-    TAB_BAR_HEIGHT, TAB_RAIL_WIDTH, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT, Workspace,
+    TAB_BAR_HEIGHT, TAB_RAIL_WIDTH, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT,
+    WINDOW_CONTROLS_LEFT, Workspace,
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
     tab_icons::Selection as TabIconSelection,
@@ -628,7 +629,7 @@ fn fullscreen_window_controls() -> Stateful<Div> {
         .group(WINDOW_CONTROLS_GROUP)
         .absolute()
         .top(px(15.0))
-        .left(px(13.0))
+        .left(px(WINDOW_CONTROLS_LEFT))
         .flex()
         .gap(px(9.0))
         .children(
@@ -894,11 +895,12 @@ impl Workspace {
         workspace_action(
             icon_button(
                 "left-toolbar-overflow",
-                "More Toolbar Actions",
+                super::preferences::translate("More"),
                 inherited_glyph("more").size(px(14.)),
                 IconLocation::TabBar,
                 cx,
             )
+            .aria_label(super::preferences::translate("More Toolbar Actions"))
             .relative()
             .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
             .opacity(if dim { 0.64 } else { 1. })
@@ -1240,7 +1242,10 @@ impl Workspace {
                     .min_h_0()
                     .map(|row| {
                         if vertical {
-                            row.flex_col().w_full().px_1()
+                            row.flex_col()
+                                .w_full()
+                                .px_1()
+                                .when(left, |row| row.pl(px(WINDOW_CONTROLS_LEFT - 1.)))
                         } else {
                             row.h_full()
                         }

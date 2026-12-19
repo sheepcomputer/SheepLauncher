@@ -225,7 +225,10 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Workspace".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(13.0), px(15.0))),
+                    traffic_light_position: Some(point(
+                        px(workspace::WINDOW_CONTROLS_LEFT),
+                        px(15.0),
+                    )),
                 }),
                 app_owns_titlebar_drag: true,
                 ..Default::default()

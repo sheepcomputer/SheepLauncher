@@ -81,6 +81,7 @@ use tabs::{Tab, Tabs};
 const TAB_BAR_HEIGHT: f32 = 44.0;
 const TAB_RAIL_WIDTH: f32 = 164.;
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
+pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
 const TAB_REVEAL_EDGE: f32 = 8.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
 
