@@ -1453,6 +1453,9 @@ impl Editor {
                     move |editor, _, cx| {
                         let value = set(&mut editor.downloads.filters);
                         *value = !*value;
+                        if matches!(id, "download-filter-client" | "download-filter-server") {
+                            editor.reset_inline_version_catalogs();
+                        }
                         if search {
                             editor.search_current_query(cx);
                         } else {

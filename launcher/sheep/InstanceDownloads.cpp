@@ -1925,18 +1925,15 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         return;
     }
 
-    const auto browseReleases = params.value("browseReleases");
-    if (browseReleases.isArray()) {
-        catalog.releaseTypes.clear();
-        for (const auto& entry : browseReleases.toArray()) {
-            catalog.releaseTypes.append(ModPlatform::IndexedVersionType::fromString(entry.toString()));
-        }
+    std::vector<ModPlatform::IndexedVersionType> browseReleases;
+    for (const auto& entry : params.value("browseReleases").toArray()) {
+        browseReleases.push_back(ModPlatform::IndexedVersionType::fromString(entry.toString()));
     }
     const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
     const bool versionsOnly = catalog.type == ModPlatform::ResourceType::Mod && params.value("versionsOnly").toBool();
-    auto respond = [catalog, browseSide, versionsOnly, reply = std::move(reply)](const ModPlatform::IndexedPack::Ptr& pack,
-                                                                                 const QList<ModPlatform::IndexedVersion>& versions,
-                                                                                 const QString& error) {
+    auto respond = [catalog, browseReleases = std::move(browseReleases), browseSide, versionsOnly, reply = std::move(reply)](
+                       const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions,
+                       const QString& error) {
         if (!error.isEmpty()) {
             reply({}, error);
             return;
@@ -1946,7 +1943,8 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
             const bool singleSide = browseSide == ModPlatform::SideType::ClientSide || browseSide == ModPlatform::SideType::ServerSide;
             const bool oppositeSide = singleSide && item.side != browseSide &&
                                       (item.side == ModPlatform::SideType::ClientSide || item.side == ModPlatform::SideType::ServerSide);
-            if (oppositeSide || !InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item)) {
+            if (oppositeSide || !InstanceDownloadPolicy::allowedRelease(catalog.releaseTypes, item) ||
+                !InstanceDownloadPolicy::allowedRelease(browseReleases, item)) {
                 continue;
             }
             if (versionsOnly) {
