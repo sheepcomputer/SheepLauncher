@@ -17,6 +17,7 @@ impl Workspace {
         &self,
         width: f32,
         max_width: f32,
+        pane_top: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
@@ -35,11 +36,10 @@ impl Workspace {
             .focusable()
             .tab_stop(true)
             .absolute()
-            .top_0()
-            .bottom_0()
+            .top(px(pane_top))
+            .bottom(px(super::INSTANCE_PANEL_INSET + 1.))
             .right_0()
             .w(px(5.))
-            .occlude()
             .cursor(CursorStyle::ResizeColumn)
             .focus_visible(|handle| handle.bg(color("controls.focus")))
             .on_mouse_down(

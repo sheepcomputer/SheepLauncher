@@ -186,7 +186,6 @@ impl Render for Workspace {
         let left_rail_open = !game_only && self.toolbar.layout == Layout::Left && visible_toolbar;
         let max_left_width = super::toolbar::max_left_width(window.viewport_size().width.into());
         let left_width = self.left_toolbar_width.min(max_left_width);
-        let left_widths = (left_width, max_left_width);
         let mut insets = toolbar_insets(
             self.toolbar.layout,
             toolbar_behavior,
@@ -413,7 +412,7 @@ impl Render for Workspace {
                     visible_toolbar,
                     show_window_controls,
                     dim_tab_bar,
-                    left_widths,
+                    left_width,
                     cx,
                 ))
             })
@@ -425,7 +424,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .relative()
                     .when(left_layout, |row| {
-                        row.child(
+                        row.flex_row_reverse().child(
                             div()
                                 .absolute()
                                 .top_0()
@@ -434,13 +433,6 @@ impl Render for Workspace {
                                 .h(px(insets[1]))
                                 .bg(theme::launcher_color()),
                         )
-                        .child(self.toolbar_slot(
-                            visible_toolbar,
-                            show_window_controls,
-                            dim_tab_bar,
-                            left_widths,
-                            cx,
-                        ))
                     })
                     .child(
                         div()
@@ -472,6 +464,28 @@ impl Render for Workspace {
                                 .children(self.instance_sidebar(window, cx))
                             }),
                     )
+                    .when(left_layout, |row| {
+                        row.child(
+                            self.toolbar_slot(
+                                visible_toolbar,
+                                show_window_controls,
+                                dim_tab_bar,
+                                left_width,
+                                cx,
+                            )
+                            .when(left_rail_open, |slot| {
+                                let pane_edge = px(INSTANCE_PANEL_INSET + 2.);
+                                slot.relative().pr(pane_edge).mr(-pane_edge).child(
+                                    self.left_toolbar_resize_handle(
+                                        left_width,
+                                        max_left_width,
+                                        insets[1] + INSTANCE_PANEL_TOP_INSET,
+                                        cx,
+                                    ),
+                                )
+                            }),
+                        )
+                    })
                     .when(left_layout && !left_rail_open, |row| {
                         row.child(
                             self.left_toolbar_header(
@@ -491,13 +505,13 @@ impl Render for Workspace {
                             visible_toolbar,
                             false,
                             dim_tab_bar,
-                            left_widths,
+                            left_width,
                             cx,
                         ))
                     }),
             )
             .when(!game_only && self.toolbar.layout == Layout::Below, |root| {
-                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, left_widths, cx))
+                root.child(self.toolbar_slot(visible_toolbar, false, dim_tab_bar, left_width, cx))
             })
             .when(self.tab_drag.is_none(), |root| {
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
@@ -938,7 +952,7 @@ impl Workspace {
         visible: bool,
         show_window_controls: bool,
         dim: bool,
-        left_widths: (f32, f32),
+        left_width: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let vertical = self.vertical_tab_bar();
@@ -975,7 +989,7 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(self.tab_bar(show_window_controls, dim, left_widths, cx))
+                        .child(self.tab_bar(show_window_controls, dim, left_width, cx))
                 } else if above {
                     slot.child(window_chrome(show_window_controls).child(window_drag_space()))
                 } else if behavior == Behavior::Hover {
@@ -1068,7 +1082,7 @@ impl Workspace {
         &self,
         show_window_controls: bool,
         dim: bool,
-        (left_width, max_left_width): (f32, f32),
+        left_width: f32,
         cx: &Context<Self>,
     ) -> Div {
         let controls_opacity = if dim { 0.64 } else { 1. };
@@ -1228,9 +1242,6 @@ impl Workspace {
                         controls.child(self.sidebar_toggle(cx))
                     }),
             )
-            .when(left, |bar| {
-                bar.child(self.left_toolbar_resize_handle(left_width, max_left_width, cx))
-            })
     }
 
     fn tab_item(&self, index: usize, entry: &Tab, cx: &Context<Self>) -> Stateful<Div> {
