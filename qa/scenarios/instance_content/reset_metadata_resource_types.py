@@ -156,6 +156,12 @@ def confirm(ax, reset):
     return confirmation
 
 
+def mod_menu(ui, ax, prefix):
+    ax.get_by_id(f"{prefix}-row/0").focus()
+    ui.key("shift-f10")
+    ax.get_by_id("mod-row-menu").wait_until_visible()
+
+
 def exercise(ui, app, kind):
     _, prefix, _, extension = SCOPES[kind]
     with fixture(ui, app, "reset_metadata_" + kind, unique=True) as root:
@@ -177,6 +183,7 @@ def exercise(ui, app, kind):
             first = ax.get_by_id("mod-row/0")
             first.click()
             first.expect_selected()
+            mod_menu(ui, ax, prefix)
             ax.get_by_id("mod-reset-metadata", name="Reset Update Metadata").click()
             ax.get_by_id("mod-error", name="Select both the enabled and disabled copies to reset their shared update metadata.").wait_until_visible()
             ui.stop(app, menu=False)
@@ -224,10 +231,14 @@ def exercise(ui, app, kind):
             print("Verified partial removal and cleared the tagged fixture’s immutable flag before retry.", flush=True)
         else:
             select(ui, ax, prefix)
+        mod_scope = kind in ("mods", "core_mods", "nil_mods")
+        if mod_scope:
+            mod_menu(ui, ax, prefix)
         if kind == "mods":
-            ax.get_by_id("installed-resource-open-homepages").wait_until_actionable()
-        if not {"AXButton", "AXPress", "id"}.issubset(reset.inspect()):
-            raise AssertionError("Reset should be an identified AX button with AXPress.")
+            ax.get_by_id("mod-open-modrinth").wait_until_actionable()
+        role = "AXMenuItem" if mod_scope else "AXButton"
+        if not {role, "AXPress", "id"}.issubset(reset.inspect()):
+            raise AssertionError("Reset should be an identified AX action with AXPress.")
         reset.click()
         status.wait_until_visible()
         missing = "Aster Birch" if kind == "texture_packs" else "Aster"
@@ -244,7 +255,8 @@ def exercise(ui, app, kind):
         if kind == "mods":
             row(ax, prefix, 0, "Aster.jar").click()
             row(ax, prefix, 0, "Aster.jar").expect_selected()
-            ax.get_by_id("installed-resource-open-homepages").expect_disabled()
+            mod_menu(ui, ax, prefix)
+            ax.get_by_id("mod-open-modrinth").expect_disabled()
         verify(ui, base, kind, missing, phase="restart")
         if shadow:
             verify(ui, base, shadow, phase="restarting after a reset in the other scope")

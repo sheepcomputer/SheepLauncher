@@ -9,23 +9,23 @@ def exercise(ui, app):
             printf '\nOverrideModDownloadLoaders=true\nModDownloadLoaders=[\\"Fabric\\"]\n' >> ../instance.cfg
         """, "Could not set a synthetic Fabric search override")
         ax = open_section(ui, app, "Mods")
-        ax.get_by_id("download-missing-loader", name="A compatible mod loader is required").wait_until_visible(35)
-        ax.get_by_id("download-cancel-loader").click()
+        ax.get_by_id("download-missing-loader", name="Install a compatible mod loader to browse Modrinth mods.").wait_until_visible(35)
+        ax.get_by_id("history-back").click()
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json", "Search override changed a vanilla instance")
         print("Loader QA vanilla with override", flush=True)
     with content_fixture(ui, app, "resource_install_loader_prompt") as base:
         version = latest(ui, "sodium", loader="fabric")
         ax = open_section(ui, app, "Mods")
-        prompt = ax.get_by_id("download-missing-loader", name="A compatible mod loader is required")
+        prompt = ax.get_by_id("download-missing-loader", name="Install a compatible mod loader to browse Modrinth mods.")
         prompt.wait_until_visible(35)
         choose = ax.get_by_id("download-install-loader", name="Go to Version")
-        cancel = ax.get_by_id("download-cancel-loader", name="Cancel")
+        cancel = ax.get_by_id("history-back", name="Back")
         for control in (choose, cancel):
             if not {"id", "AXButton", "AXPress"}.issubset(control.inspect()):
                 raise AssertionError("Missing accessible loader choice")
-        ax.get_by_id("download-search").expect_absent()
+        ax.get_by_id("download-search-query").expect_absent()
         print("Loader QA prompt", flush=True)
-        ax.get_by_id("download-cancel-loader").click()
+        ax.get_by_id("history-back").click()
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json",
                     "Canceling the missing-loader prompt changed the tagged profile")
         ax.get_by_id("instance-content-browse-downloads").click()
@@ -54,7 +54,7 @@ def exercise(ui, app):
         ax.get_by_id("apply-component-version", name="Install").click(45)
         print("Loader QA installing", flush=True)
         search(ui, ax, "Sodium")
-        ax.get_by_id(f"modrinth-versions/{version['project']}").wait_until_visible(45)
+        ax.get_by_id(f"download-version/{version['project']}").wait_until_visible(45)
         ui.stop(app, menu=False)
         guest_check(ui, base + '''
             /usr/bin/plutil -extract components json -o - ../mmc-pack.json | /usr/bin/grep -q net.fabricmc.fabric-loader
@@ -63,7 +63,7 @@ def exercise(ui, app):
 
         print("Loader QA persisted", flush=True)
         ax = open_section(ui, app, "Mods")
-        ax.get_by_id("download-search").wait_until_actionable(45)
+        ax.get_by_id("download-search-query").wait_until_visible(45)
         ax.get_by_id("download-missing-loader").expect_absent()
         ui.stop(app, menu=False)
         guest_check(ui, base + r"""

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify installed resource counts in a tagged, signed-in Sheep instance."""
 
-import time
 
 from ax import AXError
 from ..accounts.instance_profile import select_instance
@@ -21,7 +20,7 @@ def press(ui, locator, label):
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "resource_count") as root:
+    with fixture(ui, app, "resource_count", unique=True) as root:
         base = root + r'''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft
@@ -66,56 +65,39 @@ def exercise(ui, app):
         visit("Mods")
         count("3 installed, 2 enabled")
         set_filter(ui, filter_items, "", "meadow")
-        count("1 search result")
-        button("Meadow.jar").wait_until_visible()
-        button("CanopyEast.jar").expect_absent()
-        set_filter(ui, filter_items, "meadow", "Canopy.*")
-        count("0 search results")
-        set_filter(ui, filter_items, "Canopy.*", "  cAnOpY  ")
-        count("2 search results")
-        button("Meadow.jar").expect_absent()
-
-        east, west = "CanopyEast.jar", "CanopyWest.jar"
-        press(ui, button(east).wait_until_visible(), east)
-        button("Disable").wait_until_visible()
-        count("2 search results")
-        button(west).wait_until_visible()
-        position = ui.wait(west, exact=True)
-        ui.screen.mouseMove(*position)
-        time.sleep(.25)
-        ui.screen.keyDown("shift")
-        try:
-            time.sleep(.25)
-            ui.screen.mouseDown(1)
-            time.sleep(.15)
-            ui.screen.mouseUp(1)
-            time.sleep(.25)
-        finally:
-            ui.screen.keyUp("shift")
-        print("Used Shift-click for range selection because the AX driver cannot send a modified press.", flush=True)
-        count("2 items selected")
-        ax.get_by_id("installed-resource-details").expect_absent()
-        button(east).expect_selected()
-        button(west).expect_selected()
-
-        set_filter(ui, filter_items, "  cAnOpY  ", "")
+        rows = [ax.get_by_id(f"mod-row/{i}", name=label) for i, label in enumerate(
+            ("CanopyEast.jar", "CanopyWest.jar", "Meadow.jar"))]
+        rows[2].wait_until_visible()
+        rows[0].expect_absent()
+        rows[1].expect_absent()
         count("3 installed, 2 enabled")
-        button("Enable").expect_absent()
-        button("Meadow.jar").wait_until_visible()
-        press(ui, button(west), west)
-        press(ui, button("Enable").wait_until_visible(), "Enable")
+        set_filter(ui, filter_items, "meadow", "Canopy.*")
+        ax.get_by_id("installed-mods-status", name="No matching mods.").wait_until_visible()
+        for row in rows:
+            row.expect_absent()
+        count("3 installed, 2 enabled")
+        set_filter(ui, filter_items, "Canopy.*", "  cAnOpY  ")
+        rows[0].wait_until_visible()
+        rows[1].wait_until_visible()
+        rows[2].expect_absent()
+        ax.get_by_id("mod-select-all").click()
+        for row in rows[:2]:
+            row.expect_selected()
+        count("3 installed, 2 enabled")
+        set_filter(ui, filter_items, "  cAnOpY  ", "")
+        rows[2].wait_until_visible()
+        count("3 installed, 2 enabled")
+        ax.get_by_id("mod-status/1").click()
         count("3 installed and enabled")
         guest_check(ui, base + r'''
             test ! -e mods/CanopyWest.jar.disabled
             cmp -s mods/CanopyWest.jar count-fixture/archive.zip
         ''', "Enabling the selected mod did not persist")
 
-        press(ui, button(west).wait_until_visible(), west)
-        press(ui, button("Disable").wait_until_visible(), "Disable")
+        ax.get_by_id("mod-status/1").click()
         count("3 installed, 2 enabled")
-        press(ui, button(west).wait_until_visible(), west)
-        press(ui, button("Move to Trash").wait_until_visible(), "Move to Trash")
-        press(ui, button("Cancel").wait_until_visible(), "Cancel")
+        ax.get_by_id("mod-trash/1").click()
+        ax.get_by_id("mod-edit-cancel").click()
         count("3 installed, 2 enabled")
         guest_check(ui, base + r'''
             test ! -e mods/CanopyWest.jar
@@ -123,13 +105,12 @@ def exercise(ui, app):
                 cmp -s "$archive" count-fixture/archive.zip
             done
         ''', "Disabling or canceling removal changed the archives unexpectedly")
-        print("Verified totals, literal filter and selection precedence, persisted enable and disable, and canceled removal.",
+        print("Verified totals, literal filter and filtered selection, persisted enable and disable, and canceled removal.",
               flush=True)
 
         press(ui, button("Core Mods").wait_until_visible(), "Core Mods")
         count("1 installed and enabled")
-        press(ui, button("Nil Mods").wait_until_visible(), "Nil Mods")
-        count("0 installed and enabled")
+        ax.get_by_id("nil-mod-tab").expect_absent()
         for section, label in (
             ("Resource Packs", "2 installed, 1 enabled"),
             ("Shader Packs", "1 installed, 0 enabled"),
@@ -155,7 +136,8 @@ def exercise(ui, app):
             printf 'fixture' > mods
         ''', "Could not stage a synthetic resource folder error")
         visit("Mods")
-        count("Resource counts unavailable")
+        ax.get_by_id("mod-error").wait_until_visible()
+        ax.get_by_id("resource-count").expect_absent()
         guest_check(ui, base + r'''
             test -f mods && test ! -L mods && test "$(cat mods)" = fixture
             rm -- mods

@@ -1,136 +1,50 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check browser GETs for synthetic mod metadata with a guest-only loopback receiver."""
+"""Verify installed Mods only offer validated Modrinth project links."""
+import json
+import shlex
 
-import time
-from ..accounts.instance_profile import select_instance
-from ..instance_management.copy import fixture
-from .world_refresh import guest_check, set_filter
+from .online_resource_common import content_fixture, open_section
+from .resource_project_details import browser
+from .world_refresh import guest_check
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "resource_homepage") as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
-        try:
-            guest_check(ui, base + r'''
-                mkdir homepage-fixture
+    with content_fixture(ui, app, "resource_homepage", fabric=True) as base:
+        fixtures = [
+            ("Aster", "file:///synthetic-path"),
+            ("Birch", "https://user@modrinth.com/mod/sodium"),
+            ("Clover", "https://example.invalid/mod/sodium"),
+            ("Juniper", "https://modrinth.com/mod/AANobbMI"),
+            ("Willow", "https://modrinth.com/mod/mOgUt4GM"),
+        ]
+        guest_check(ui, base + "mkdir homepage-fixture", "Could not create homepage fixtures")
+        for name, url in fixtures:
+            manifest = json.dumps({"schemaVersion": 1, "name": name, "id": name.lower(),
+                                   "version": "1.0", "contact": {"homepage": url}})
+            guest_check(ui, base + f"""
                 cd homepage-fixture
-                cat > server.pl <<'END'
-use strict;
-use IO::Socket::INET;
-my $listener = IO::Socket::INET->new(LocalAddr=>"127.0.0.1", LocalPort=>0, Proto=>"tcp", Listen=>8) or die;
-my $root = "http://127.0.0.1:" . $listener->sockport;
-my $long = "/juniper/" . ("x" x 320) . "/end";
-for my $item (["Aster",""],["Birch","file:///synthetic-path"],["Clover","http://test\@127.0.0.1:1/"],["Juniper",$root.$long],["Maple",$root.$long],["Willow",$root."/willow"]) {
-    my ($name,$url) = @$item;
-    open my $file, ">", "$name.json" or die;
-    print {$file} '{"schemaVersion":1,"id":"wool'.lc($name).'","name":"Wool '.$name.'","version":"1.0","contact":{"homepage":"'.$url.'"}}';
-    close $file;
-}
-open my $ready, ">", "ready" or die;
-close $ready;
-$SIG{PIPE}="IGNORE";
-while (my $socket = $listener->accept()) {
-    local $SIG{ALRM}=sub {die};
-    eval {
-        alarm 2;
-        my $line = <$socket>;
-        while (my $h=<$socket>) {last if $h eq "\r\n"}
-        my ($path) = $line =~ m{^GET ([^ ]+) HTTP/};
-        if (defined $path && $path ne "/favicon.ico") {
-            my $key = $path eq $long ? "long" : $path eq "/willow" ? "willow" : "other";
-            open my $receipt, ">>", "$key.hit" or die;
-            print {$receipt} "ok\n";
-            close $receipt;
-        }
-        print {$socket} "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-    };
-    alarm 0;
-    close $socket;
-}
-END
-                nohup /usr/bin/perl "$PWD/server.pl" </dev/null >/dev/null 2>&1 &
-                echo "$!" > pid
-                for attempt in {1..30}; do test ! -f ready || break; sleep .1; done
-                test -f ready
-                for name in Aster Birch Clover Juniper Maple Willow; do
-                    cp "$name.json" fabric.mod.json
-                    /usr/bin/zip -q "$name.jar" fabric.mod.json
-                    cp "$name.jar" ../mods/
-                done
-            ''', "Could not prepare the local homepage listener")
-            check(ui, app, base)
-        finally:
-            guest_check(ui, base + r'''
-                cd homepage-fixture
-                test -f pid || exit 0
-                pid=$(cat pid)
-                [[ "$pid" =~ ^[0-9]+$ ]] || exit 76
-                if kill -0 "$pid" 2>/dev/null; then
-                    ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/server.pl" || exit 77
-                    kill "$pid"
-                    for attempt in {1..30}; do kill -0 "$pid" 2>/dev/null || exit 0; sleep .1; done
-                    exit 78
-                fi
-            ''', "The tagged local homepage listener did not stop")
-
-
-def check(ui, app, base):
-    ax = select_instance(ui, app)
-    ax.get_by_id("sidebar-overview").click()
-    ax.get_by_id("editor-nav-Mods", name="Mods").click()
-    action = ax.get_by_id("installed-resource-open-homepages", name="Open Homepages")
-    action.wait_until_visible()
-    action.expect_disabled()
-    rows = [ax.get_by_id(f"mod-row/{index}", name="Wool " + name)
-            for index, name in enumerate(("Aster", "Birch", "Clover", "Juniper", "Maple", "Willow"))]
-    for row in rows[:3]:
-        row.click()
-        row.expect_selected()
-        action.expect_disabled()
-    print("Homepage QA invalid links disabled", flush=True)
-    rows[3].click()
-    action.wait_until_actionable()
-    if not {"AXButton", "AXPress", "id"}.issubset(action.inspect()):
-        raise AssertionError("Missing homepage AX button traits")
-    field = ax.get_by_id("instance-content-filter")
-    set_filter(ui, field, "", "Aster")
-    rows[3].expect_absent()
-    action.expect_disabled()
-    set_filter(ui, field, "Aster", "")
-    rows[3].click()
-    rows[3].expect_selected()
-    print("Homepage QA range", flush=True)
-    position = ui.wait("Wool Willow", exact=True)
-    ui.screen.mouseMove(*position)
-    time.sleep(.25)
-    ui.screen.keyDown("shift")
-    try:
-        time.sleep(.25)
-        ui.screen.mouseDown(1)
-        time.sleep(.15)
-        ui.screen.mouseUp(1)
-        time.sleep(.25)
-    finally:
-        ui.screen.keyUp("shift")
-    for row in rows[3:]:
-        row.expect_selected()
-    guest_check(ui, base + 'cd homepage-fixture && test ! -e long.hit && test ! -e willow.hit', "Unexpected early request")
-    print("Homepage QA selected", flush=True)
-    action.click()
-    guest_check(ui, base + r'''
-        cd homepage-fixture
-        for attempt in {1..60}; do
-            if test -f long.hit && test -f willow.hit; then break; fi
-            sleep .25
-        done
-        sleep 1
-        test -f long.hit || exit 61
-        test -f willow.hit || exit 62
-        test ! -f other.hit || exit 63
-        test "$(wc -l < long.hit)" -eq 1 && test "$(wc -l < willow.hit)" -eq 1 || exit 64
-        for name in Aster Birch Clover Juniper Maple Willow; do
-            cmp -s "$name.jar" "../mods/$name.jar"
-        done
-        test "$(cat ../mods/check)" = original
-    ''', "Expected exact single browser requests and unchanged archives")
-    print("Homepage QA verified exact unique browser requests", flush=True)
+                printf '%s' {shlex.quote(manifest)} > fabric.mod.json
+                zip -q {name}.jar fabric.mod.json
+                cp {name}.jar ../mods/
+            """, "Could not create mod manifest")
+        ax = open_section(ui, app, "Mods", browse=False)
+        for index, (name, url) in enumerate(fixtures):
+            row = ax.get_by_id(f"mod-row/{index}", name=name)
+            row.wait_until_visible(30).focus()
+            ui.key("shift-f10")
+            menu = ax.get_by_id("mod-row-menu")
+            menu.wait_until_visible()
+            action = ax.get_by_id("mod-open-modrinth", name="Open on Modrinth…")
+            if index < 3:
+                action.expect_disabled()
+                ui.key("esc")
+            else:
+                if not {"AXMenuItem", "AXPress", "id"}.issubset(action.inspect()):
+                    raise AssertionError("Missing accessible Modrinth action")
+                action.click()
+                browser(ui, url.rsplit("/", 1)[-1])
+            menu.expect_absent()
+            guest_check(ui, base + f"cmp -s homepage-fixture/{name}.jar mods/{name}.jar",
+                        "Browser handoff altered installed archive")
+        guest_check(ui, base + 'test "$(cat mods/check)" = original && cmp -s ../original-profile.json ../mmc-pack.json',
+                    "Homepage checks altered the profile")

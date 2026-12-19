@@ -49,7 +49,7 @@ def exercise(ui, app):
         ax.get_by_id("editor-nav-Worlds", name="Worlds, selected").wait_until_visible()
         ax.get_by_id("editor-nav-Data Packs").click()
         ax.get_by_id("instance-content-browse-downloads").click()
-        ax.get_by_id("download-search").wait_until_actionable(45)
+        ax.get_by_id("download-search-query").wait_until_visible(45)
         target.expect_absent()
         print("World QA global", flush=True)
         ui.stop(app, menu=False)

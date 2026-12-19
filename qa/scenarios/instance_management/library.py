@@ -91,7 +91,7 @@ def context_menu(ui, app):
         selected.wait_until_visible()
         seed.click()
         ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible()
-        print("Using macOS Control-click and native menu type-ahead", flush=True)
+        print("Using Control-click and GPUI menu AXPress", flush=True)
         ui.screen.mouseMove(*point)
         ui.screen.keyDown("ctrl")
         try:
@@ -100,9 +100,9 @@ def context_menu(ui, app):
             time.sleep(.3)
         finally:
             ui.screen.keyUp("ctrl")
-        ui.wait("Create Shortcut", exact=True)
-        ui.type("rename")
-        ui.key("enter")
+        menu = "pane/0/instance-context-menu"
+        ax.get_by_id(menu).wait_until_visible()
+        ax.within(menu).get_by_role("AXMenuItem", name="Rename").click()
         ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
         ui.key("esc")
         selected.wait_until_visible()

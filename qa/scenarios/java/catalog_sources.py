@@ -63,7 +63,7 @@ def pin_majors(ui, app):
 def instance_sources(ui, app, case):
     versions = {"providers": "1.21.1", "empty": "", "missing": "wool-unknown-minecraft"}
     version = versions[case]
-    with fixture(ui, app, "java_sources") as root:
+    with fixture(ui, app, "java_sources", unique=True) as root:
         base = root + r"""
             cfg=WoolSource/instance.cfg
             java="$HOME/SheepQA/sheep/java"
@@ -130,7 +130,7 @@ def provider_failure(ui, app):
     """Hold a manual refresh, then fail only the guest's metadata service."""
     from ..launcher_settings import open_page
 
-    with fixture(ui, app, "java_error") as root:
+    with fixture(ui, app, "java_error", unique=True) as root:
         base = root + r"""
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource

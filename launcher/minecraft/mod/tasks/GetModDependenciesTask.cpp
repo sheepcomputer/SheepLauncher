@@ -204,7 +204,7 @@ QList<ModPlatform::Dependency> GetModDependenciesTask::getDependenciesForVersion
 }
 
 QList<ModPlatform::Dependency> GetModDependenciesTask::verifiedRequirements(const ModPlatform::IndexedVersion& version,
-                                                                               ModPlatform::ResourceProvider provider)
+                                                                            ModPlatform::ResourceProvider provider)
 {
     static const QRegularExpression idPattern(QStringLiteral("\\A[A-Za-z0-9_-]{1,64}\\z"));
     QList<ModPlatform::Dependency> requirements;
@@ -235,9 +235,7 @@ QList<ModPlatform::Dependency> GetModDependenciesTask::verifiedRequirements(cons
     return requirements;
 }
 
-void GetModDependenciesTask::queueRequirement(const ModPlatform::Dependency& requirement,
-                                              ModPlatform::ResourceProvider provider,
-                                              int level)
+void GetModDependenciesTask::queueRequirement(const ModPlatform::Dependency& requirement, ModPlatform::ResourceProvider provider, int level)
 {
     auto task = prepareDependencyTask(requirement, provider, level);
     if (m_verifyCandidates && !requirement.version.isEmpty()) {
@@ -269,7 +267,9 @@ void GetModDependenciesTask::acceptVerifiedVersion(const std::shared_ptr<PackDep
     if (auto existing = m_verifiedVersions.constFind(project); existing != m_verifiedVersions.cend()) {
         m_packDependencies.removeOne(dep);
         if (!dep->dependency.version.isEmpty() && *existing != dep->dependency.version) {
-            emitFailed(tr("Required dependencies specify conflicting versions of project %1.").arg(project));
+            const auto name = dep->pack->name.simplified().left(128);
+            emitFailed(name.isEmpty() ? tr("Required dependencies specify conflicting versions of the same mod.")
+                                      : tr("Required dependencies specify conflicting versions of %1.").arg(name));
         }
         return;
     }
@@ -364,7 +364,7 @@ Task::Ptr GetModDependenciesTask::prepareDependencyTask(const ModPlatform::Depen
             if (auto existing = m_verifiedVersions.constFind(project); existing != m_verifiedVersions.cend()) {
                 return ModPlatform::IndexedVersion{ .addonId = project, .fileId = *existing };
             }
-            auto choice = m_verifyCandidates(pDep->dependency, candidates);
+            auto choice = m_verifyCandidates(pDep->dependency, *pDep->pack, candidates);
             if (!choice) {
                 m_verificationError = choice.error();
                 return ModPlatform::IndexedVersion{};

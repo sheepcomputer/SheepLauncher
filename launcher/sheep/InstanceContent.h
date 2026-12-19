@@ -3,6 +3,7 @@
 
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <functional>
 
 #include "minecraft/MinecraftInstance.h"
@@ -11,6 +12,7 @@ class QObject;
 
 namespace Sheep {
 
+QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error);
 QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error);
 QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& params, QString& error);
 QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* instance, const QJsonObject& params, QString& error);

@@ -4,7 +4,6 @@
 import re
 import shlex
 import subprocess
-from ax import AXError
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
@@ -18,6 +17,22 @@ SODIUM_PROJECT = "AANobbMI"
 SODIUM_RELEASE = "u1OEbNKx"
 
 
+def launch_verification(ui, ax, index=0, *, select_all=False):
+    if select_all:
+        ax.get_by_id("mod-select-all").click()
+        ax.get_by_id("mod-select-all").expect_checked()
+    ax.get_by_id(f"mod-row/{index}").focus()
+    ui.key("shift-f10")
+    menu = ax.get_by_id("mod-row-menu")
+    menu.wait_until_visible()
+    launch = ax.get_by_id("mod-verify-dependencies-open", name="Verify Dependencies…")
+    if not {"AXMenuItem", "AXPress", "id"}.issubset(launch.inspect()):
+        raise AssertionError("Missing accessible dependency action")
+    launch.click()
+    menu.expect_absent()
+    ax.get_by_id("mod-verify-dependencies", name="Verify mod dependencies").wait_until_visible()
+
+
 def exercise(ui, app):
     with fixture(ui, app, "mod_no_loader", unique=True) as root:
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
@@ -28,8 +43,7 @@ def exercise(ui, app):
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Mods").click()
-        ax.get_by_id("mod-verify-dependencies-open").click()
-        ax.get_by_id("mod-verify-dependencies-check").click()
+        launch_verification(ui, ax, select_all=True)
         ax.get_by_id("mod-verify-dependencies-status", name="Select a supported mod loader before browsing Modrinth mods.").wait_until_visible()
         guest_check(ui, base + 'test "$(cat mods/Willow.jar)" = tagged', "No-loader check wrote mod data")
         print("Verify QA no loader", flush=True)
@@ -54,23 +68,17 @@ def verify_unrecognized(ui, app):
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Mods", name="Mods").click()
-        launch = ax.get_by_id("mod-verify-dependencies-open", name="Verify Dependencies…")
+        launch_verification(ui, ax)
         panel = ax.get_by_id("mod-verify-dependencies", name="Verify mod dependencies")
-        check = ax.get_by_id("mod-verify-dependencies-check", name="Check on Modrinth")
-        launch.click()
-        panel.wait_until_visible()
-        cancel = ax.get_by_id("mod-verify-dependencies-close", name="Cancel")
-        for button in (check, cancel):
-            if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
-                raise AssertionError("Missing accessible dependency action")
         if not {"AXGroup", "id"}.issubset(panel.inspect()):
             raise AssertionError("Missing dependency group")
-        cancel.click()
+        close = ax.get_by_id("mod-verify-dependencies-close")
+        if not {"AXButton", "AXPress", "id"}.issubset(close.inspect()):
+            raise AssertionError("Missing accessible dependency close action")
+        close.click()
         panel.expect_absent()
-
         ax.get_by_id("mod-row/1", name="Wool Yarrow").click()
-        launch.click()
-        check.click()
+        launch_verification(ui, ax, 1)
         print("Verify QA selected unknown", flush=True)
         ax.get_by_id("mod-verify-dependencies-summary", name="0 checked · 1 unverified").wait_until_visible(35)
         ax.get_by_id("mod-verify-dependencies-status", name="Modrinth could not verify any of these mods.").wait_until_visible()
@@ -82,8 +90,7 @@ def verify_unrecognized(ui, app):
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Mods", name="Mods").click()
-        ax.get_by_id("mod-verify-dependencies-open", name="Verify Dependencies…").click()
-        ax.get_by_id("mod-verify-dependencies-check", name="Check on Modrinth").click()
+        launch_verification(ui, ax, select_all=True)
         ax.get_by_id("mod-verify-dependencies-summary", name="0 checked · 2 unverified").wait_until_visible(45)
         ax.get_by_id("mod-verify-dependencies-unchecked/0", name="Unverified · Juniper.jar").wait_until_visible()
         ax.get_by_id("mod-verify-dependencies-unchecked/1", name="Unverified · Yarrow.jar.disabled").wait_until_visible()
@@ -135,21 +142,12 @@ def check_iris_dependencies(ui, app, status):
     iris.click(30)
     iris.expect_selected()
     print("Verify QA selected Iris", flush=True)
-    ax.get_by_id("mod-verify-dependencies-open", name="Verify Dependencies…").click(30)
-    check = ax.get_by_id("mod-verify-dependencies-check", name="Check on Modrinth")
+    launch_verification(ui, ax)
     if status.startswith("1 missing"):
-        check.click()
-        try:
-            check.run("actionable", 0)
-        except AXError as error:
-            if error.reason != "disabled":
-                raise
-            print("Verify QA checking disabled", flush=True)
-        ax.get_by_id("mod-verify-dependencies-close", name="Close").click()
+        ax.get_by_id("mod-verify-dependencies-close").click()
         ax.get_by_id("mod-verify-dependencies").expect_absent()
-        ax.get_by_id("mod-verify-dependencies-open").click()
+        launch_verification(ui, ax)
         print("Verify QA reopened", flush=True)
-    check.click()
     ax.get_by_id("mod-verify-dependencies-summary", name="1 checked · 0 unverified").wait_until_visible(60)
     ax.get_by_id("mod-verify-dependencies-status", name=status).wait_until_visible()
     ax.get_by_id("mod-verify-dependencies-unchecked/0").expect_absent()
@@ -213,8 +211,7 @@ def verify_recognized(ui, app):
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Mods").click()
-        ax.get_by_id("mod-verify-dependencies-open").click()
-        ax.get_by_id("mod-verify-dependencies-check").click()
+        launch_verification(ui, ax, select_all=True)
         ax.get_by_id("mod-verify-dependencies-summary", name="2 checked · 0 unverified").wait_until_visible(60)
         ax.get_by_id("mod-verify-dependencies-status", name="All required dependencies for the checked mods are installed.").wait_until_visible()
         ui.stop(app, menu=False)

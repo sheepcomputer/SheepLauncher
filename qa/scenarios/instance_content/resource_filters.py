@@ -3,13 +3,49 @@ from .online_resource_common import LEGACY, content_fixture, expect_absent, late
 from .world_refresh import guest_check
 
 
-def controls(ax, mods=False):
+def exercise(ui, app):
+    with content_fixture(ui, app, "resource_filter_loader", fabric=True) as base:
+        version = latest(ui, "sodium", loader="fabric")
+        ax = open_section(ui, app, "Mods")
+        search(ui, ax, "Sodium")
+        result = ax.get_by_id(f"download-version/{version['project']}")
+        result.wait_until_visible(35)
+        toggle = ax.get_by_id("download-filters", name="Filters")
+        panel = ax.get_by_id("download-filter-panel", name="Search filters")
+        panel.expect_absent()
+        toggle.click()
+        panel.wait_until_visible()
+        ax.get_by_id("download-filter-client").wait_until_visible()
+        ax.get_by_id("download-filter-server").wait_until_visible()
+        ax.get_by_id("download-filter-hide-installed").wait_until_visible()
+        ax.get_by_id("download-filter-open-source").wait_until_visible()
+        fabric = ax.get_by_id("download-filter/loader/fabric")
+        fabric.expect_checked(35)
+        forge = ax.get_by_id("download-filter/loader/forge")
+        if not {"id", "AXCheckBox", "AXPress"}.issubset(forge.inspect()):
+            raise AssertionError("Missing accessible loader checkbox")
+        forge.click()
+        forge.expect_checked()
+        fabric.click()
+        result.expect_absent(35)
+        fabric.click()
+        fabric.expect_checked()
+        result.wait_until_visible(35)
+        ui.key("esc")
+        panel.expect_absent()
+        ax.get_by_id("download-search-query").run("value", value="Sodium")
+        expect_absent(ui, base, "mods", version)
+        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat mods/check)" = original',
+                    "Filtering altered local content")
+
+
+def controls(ax):
     toggle = ax.get_by_id("download-filters", name="Filters")
     toggle.wait_until_actionable(40)
     group = ax.get_by_id("download-filter-panel", name="Search filters")
     group.expect_absent()
     toggle.click()
-    expanded = ax.get_by_id("download-filters", name="Filters, expanded")
+    expanded = toggle
     expanded.wait_until_actionable()
     group.wait_until_visible()
     if not {"id", "AXGroup"}.issubset(group.inspect()):
@@ -17,9 +53,8 @@ def controls(ax, mods=False):
     game = ax.get_by_id("download-filter-game", name="Minecraft version")
     category = ax.get_by_id("download-filter-category", name="Modrinth category")
     loader = ax.get_by_id("download-filter-loader", name="Mod loader")
-    if not mods:
-        loader.expect_absent()
-    for field in ([game, category, loader] if mods else [game, category]):
+    loader.expect_absent()
+    for field in (game, category):
         field.run("value", value="")
         traits = field.inspect()
         if "id" not in traits or not {"AXTextArea", "AXTextField"}.intersection(traits):
@@ -36,7 +71,7 @@ def controls(ax, mods=False):
     return game, category, loader, submit
 
 
-def exercise(ui, app):
+def resource_pack(ui, app):
     with content_fixture(ui, app, "resource_filters") as base:
         version = latest(ui, "bare-bones")
         ax = open_section(ui, app, "Resource Packs")
@@ -75,20 +110,25 @@ def exercise(ui, app):
         query.fill("pack")
         apply()
         query.run("value", value="pack")
-        ax.get_by_id("download-next").click(35)
-        ax.get_by_id("download-previous").wait_until_actionable(35)
+        # Sorting now uses a dropdown. Shared infinite scrolling is covered
+        # by resource_search_sort, which compares the next page to Modrinth.
+        ax.get_by_id("download-filters").click()
+        ax.get_by_id("download-sort").click()
         ax.get_by_id("download-sort/downloads").click()
-        ax.get_by_id("download-sort/downloads", name="Downloads, selected").wait_until_actionable(35)
-        ax.get_by_id("download-previous").expect_disabled()
+        ax.get_by_id("download-filters").click()
         category.run("value", value="simplistic")
-        print("Filters QA paging", flush=True)
+        game.run("value", value="1.20.1")
+        print("Filters QA retained applied category and version", flush=True)
         query.fill("Bare Bones")
         apply()
         result.wait_until_visible(35)
         category.fill("nonexistent-category-test")
-        ax.get_by_id("download-search").click()
-        ax.get_by_id("download-search").wait_until_actionable(35)
-        result.wait_until_visible()
+        # An unsubmitted category draft must not affect automatic searches.
+        query.fill("wool-no-such-pack-78290")
+        result.expect_absent(35)
+        query.fill("Bare Bones")
+        result.wait_until_visible(35)
+        category.run("value", value="nonexistent-category-test")
         apply(True)
         result.wait_until_visible(35)
         game.run("value", value="")
@@ -97,6 +137,7 @@ def exercise(ui, app):
         print("Filters QA reset", flush=True)
         game.fill("1.21.1")
         apply()
+        ax.get_by_id("download-filters").click()
         result.click(35)
         ax.get_by_id("modrinth-install/" + version["id"]).wait_until_actionable(45)
         ax.get_by_id("editor-nav-Resource Packs").click()
@@ -105,30 +146,9 @@ def exercise(ui, app):
         guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat resourcepacks/check)" = original', "Filtering altered local content")
         print("Filters QA instance versions", flush=True)
 
-    with content_fixture(ui, app, "resource_filter_loader", fabric=True) as base:
-        version = latest(ui, "sodium", loader="fabric")
-        ax = open_section(ui, app, "Mods")
-        search(ui, ax, "Sodium")
-        result = ax.get_by_id(f"modrinth-versions/{version['project']}")
-        result.wait_until_visible(35)
-        _, _, loader, apply = controls(ax, True)
-        loader.fill("invalid-loader")
-        apply()
-        ax.get_by_id("download-status", name="Choose a Modrinth loader for mod searches.").wait_until_visible(35)
-        result.expect_absent()
-        loader.fill("forge")
-        apply()
-        result.expect_absent()
-        ax.get_by_id("download-status").expect_absent()
-        loader.fill("fabric")
-        apply()
-        result.wait_until_visible(35)
-        apply(True)
-        loader.run("value", value="")
-        result.wait_until_visible(35)
-        expect_absent(ui, base, "mods", version)
-        print("Filters QA loader", flush=True)
 
+
+def texture_pack(ui, app):
     with content_fixture(ui, app, "legacy_filter", game=LEGACY) as base:
         ax = open_section(ui, app, "Texture Packs")
         game, _, _, apply = controls(ax)

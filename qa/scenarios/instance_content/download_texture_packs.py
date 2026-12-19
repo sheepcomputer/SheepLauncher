@@ -37,6 +37,6 @@ def exercise(ui, app):
         ax.get_by_id("texture-pack-row/0", name=version["file"]).wait_until_visible(30)
         ax.get_by_id("editor-nav-Resource Packs").click()
         ax.get_by_id("instance-content-browse-downloads").click()
-        ax.get_by_id("download-search", name="Search").wait_until_actionable(45)
+        ax.get_by_id("download-search-query").wait_until_visible(45)
         ui.stop(app, menu=False)
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json", "Texture download modified the profile")

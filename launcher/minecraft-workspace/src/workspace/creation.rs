@@ -112,15 +112,24 @@ pub(super) enum PackLogo {
 }
 
 #[derive(Default)]
-struct PackLogos {
+pub(super) struct PackLogos {
     images: BTreeMap<String, PackLogo>,
     pending: VecDeque<String>,
     workers: Vec<gpui::Task<()>>,
     visible: std::ops::Range<usize>,
+    retain_results: bool,
 }
 
 impl PackLogos {
     fn new(cx: &mut Context<Workspace>) -> Entity<Self> {
+        Self::with_retention(cx, false)
+    }
+
+    pub(super) fn for_downloads<T: 'static>(cx: &mut Context<T>) -> Entity<Self> {
+        Self::with_retention(cx, true)
+    }
+
+    fn with_retention<T: 'static>(cx: &mut Context<T>, retain_results: bool) -> Entity<Self> {
         let logos = cx.new(|cx: &mut Context<Self>| {
             cx.on_release(|page, cx| {
                 for logo in page.images.values() {
@@ -130,28 +139,49 @@ impl PackLogos {
                 }
             })
             .detach();
-            Self::default()
+            Self {
+                retain_results,
+                ..Self::default()
+            }
         });
         cx.observe(&logos, |_, _, cx| cx.notify()).detach();
         logos
     }
 
-    fn show(
+    pub(super) fn image(&self, key: &str) -> Option<Arc<RenderImage>> {
+        match self.images.get(key)? {
+            PackLogo::Ready(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn show<P>(
         &mut self,
-        projects: &[Project],
+        projects: &[P],
+        logo_key: fn(&P) -> Option<&String>,
         visible: std::ops::Range<usize>,
         backend: Arc<Backend>,
         cx: &mut Context<Self>,
     ) {
-        if visible == self.visible {
+        if visible == self.visible
+            && projects[visible.clone()]
+                .iter()
+                .filter_map(logo_key)
+                .all(|key| self.images.contains_key(key))
+        {
             return;
         }
         let start = visible.start.saturating_sub(12);
         let end = (visible.end + 12).min(projects.len());
         let nearby = &projects[start..end];
-        let keys = nearby
+        let retained = if self.retain_results {
+            projects
+        } else {
+            nearby
+        };
+        let keys = retained
             .iter()
-            .filter_map(|p| p.logo_key.as_ref())
+            .filter_map(logo_key)
             .collect::<BTreeSet<_>>();
         self.pending.retain(|key| keys.contains(key));
         self.images.retain(|key, logo| {
@@ -166,7 +196,7 @@ impl PackLogos {
         for key in projects[visible.clone()]
             .iter()
             .chain(nearby)
-            .filter_map(|p| p.logo_key.as_ref())
+            .filter_map(logo_key)
         {
             if !key.is_empty() && !self.images.contains_key(key) {
                 self.images.insert(key.clone(), PackLogo::Loading);
@@ -177,9 +207,10 @@ impl PackLogos {
         self.workers.retain(|task| !task.is_ready());
         for _ in 0..self.pending.len().min(4 - self.workers.len()) {
             let backend = backend.clone();
+            let max_size = if self.retain_results { 96 } else { 256 };
             self.workers.push(cx.spawn(async move |page, cx| {
                 while let Ok(Some(key)) = page.update(cx, |page, _| page.pending.pop_front()) {
-                    let image = Self::fetch(&backend, &key, cx).await;
+                    let image = Self::fetch(&backend, &key, max_size, cx).await;
                     if page
                         .update(cx, |page, cx| {
                             if let Some(slot @ PackLogo::Loading) = page.images.get_mut(&key) {
@@ -205,7 +236,7 @@ impl PackLogos {
         path.is_absolute().then_some(path)
     }
 
-    fn decode_logo(path: PathBuf) -> Option<image::DynamicImage> {
+    fn decode_logo(path: PathBuf, max_size: u32) -> Option<image::DynamicImage> {
         let mut reader = image::ImageReader::open(path)
             .ok()?
             .with_guessed_format()
@@ -216,17 +247,22 @@ impl PackLogos {
         limits.max_alloc = Some(64 * 1024 * 1024);
         reader.limits(limits);
         let mut artwork = reader.decode().ok()?;
-        if artwork.width().max(artwork.height()) > 256 {
-            artwork = artwork.thumbnail(256, 256);
+        if artwork.width().max(artwork.height()) > max_size {
+            artwork = artwork.thumbnail(max_size, max_size);
         }
         Some(artwork)
     }
 
-    async fn fetch(backend: &Backend, key: &str, cx: &gpui::AsyncApp) -> Option<Arc<RenderImage>> {
+    async fn fetch(
+        backend: &Backend,
+        key: &str,
+        max_size: u32,
+        cx: &gpui::AsyncApp,
+    ) -> Option<Arc<RenderImage>> {
         let path = Self::logo_path(backend, key).await?;
         cx.background_executor()
             .spawn(async move {
-                let artwork = Self::decode_logo(path)?;
+                let artwork = Self::decode_logo(path, max_size)?;
                 let mut pixels = artwork.into_rgba8();
                 for pixel in pixels.pixels_mut() {
                     pixel.0.swap(0, 2);
@@ -293,7 +329,7 @@ pub(super) struct PackOptions {
     pub categories: Vec<PackOption>,
     pub loaders: Vec<PackOption>,
     pub disclosure_types: Vec<PackOption>,
-    exclude_disclosure_types: BTreeSet<String>,
+    pub exclude_disclosure_types: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -1267,7 +1303,13 @@ impl Workspace {
         };
         if visible.end <= creation.projects.len() && visible != logos.read(cx).visible {
             logos.update(cx, |page, cx| {
-                page.show(&creation.projects, visible, backend.clone(), cx)
+                page.show(
+                    &creation.projects,
+                    |project| project.logo_key.as_ref(),
+                    visible,
+                    backend.clone(),
+                    cx,
+                )
             });
         }
     }
