@@ -77,6 +77,7 @@ fn pane_units(pixels: f32) -> gpui::Rems {
 
 const INSTANCE_CORNER_RADIUS: f32 = 8.;
 const INSTANCE_TILE_PADDING: f32 = 8.;
+const INSTANCE_ARTWORK_MAX_SIZE: f32 = 120.;
 
 fn instance_hover_background() -> impl IntoElement {
     canvas(
@@ -1778,6 +1779,8 @@ impl Workspace {
                         })
                     })
                     .w_full()
+                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .max_h(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .aspect_square()
                     .flex_none()
                     .rounded(pane_units(INSTANCE_CORNER_RADIUS))
@@ -1794,6 +1797,7 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
+                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .min_w_0()
                     .flex_none()
                     .text_sm()
