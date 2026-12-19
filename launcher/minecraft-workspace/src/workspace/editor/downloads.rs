@@ -1789,20 +1789,22 @@ impl Editor {
             212.,
         )
         .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.dismiss_download_menu(cx)))
-        .child(download_control(
-            context_menu::row(selection_id, selection_label, true).child(selection_label),
-            selection_id,
-            true,
-            cx,
-            move |editor, _, cx| {
-                if checked {
-                    editor.downloads.checked_projects.remove(&project_id);
-                } else {
-                    editor.downloads.checked_projects.insert(project_id.clone());
-                }
-                editor.dismiss_download_menu(cx);
-            },
-        ))
+        .when(state.section == "mods", |menu| {
+            menu.child(download_control(
+                context_menu::row(selection_id, selection_label, true).child(selection_label),
+                selection_id,
+                true,
+                cx,
+                move |editor, _, cx| {
+                    if checked {
+                        editor.downloads.checked_projects.remove(&project_id);
+                    } else {
+                        editor.downloads.checked_projects.insert(project_id.clone());
+                    }
+                    editor.dismiss_download_menu(cx);
+                },
+            ))
+        })
         .child(download_control(
             item,
             action_id,
@@ -2398,7 +2400,9 @@ impl Editor {
                         .gap_2()
                         .min_w_0()
                         .flex_1()
-                        .child(self.download_project_checkbox(Some(project), cx))
+                        .when(inline_versions, |cell| {
+                            cell.child(self.download_project_checkbox(Some(project), cx))
+                        })
                         .child(artwork)
                         .child(
                             div()
@@ -2965,8 +2969,10 @@ impl Editor {
                                 .gap_2()
                                 .flex_1()
                                 .min_w_0()
-                                .child(self.download_project_checkbox(None, cx))
-                                .child("Mod"),
+                                .when(inline_versions, |heading| {
+                                    heading.child(self.download_project_checkbox(None, cx))
+                                })
+                                .child(if inline_versions { "Mod" } else { "Project" }),
                             div().flex_1().min_w_0().child(if inline_versions {
                                 "Version"
                             } else {
