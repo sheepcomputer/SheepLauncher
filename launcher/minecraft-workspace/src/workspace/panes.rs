@@ -697,8 +697,12 @@ mod tests {
     fn toolbar_geometry_reserves_fullscreen_inset_in_addition_to_the_chosen_edge() {
         let viewport = gpui::size(px(800.), px(600.));
         assert_eq!(
-            Workspace::pane_area(viewport, [164., 0., 0., 0.], 24.),
-            [634., 575.]
+            Workspace::pane_area(
+                viewport,
+                [164., super::super::view::LEFT_PANE_TOP_OFFSET, 0., 0.],
+                24.
+            ),
+            [634., 569.]
         );
         assert_eq!(
             Workspace::pane_area(viewport, [0., 32., 0., 44.], 24.),

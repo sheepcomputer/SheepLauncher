@@ -41,7 +41,6 @@ impl Workspace {
             .w(px(5.))
             .occlude()
             .cursor(CursorStyle::ResizeColumn)
-            .hover(|handle| handle.bg(color("controls.focus")))
             .focus_visible(|handle| handle.bg(color("controls.focus")))
             .on_mouse_down(
                 MouseButton::Left,

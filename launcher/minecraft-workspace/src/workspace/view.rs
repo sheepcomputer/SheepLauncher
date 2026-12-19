@@ -66,6 +66,7 @@ const TAB_PADDING: Pixels = px(8.);
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
+pub(super) const LEFT_PANE_TOP_OFFSET: f32 = INSTANCE_PANEL_INSET + 1. - INSTANCE_PANEL_TOP_INSET;
 const WINDOW_CONTROLS_GROUP: &str = "fullscreen-window-controls";
 
 fn pane_units(pixels: f32) -> gpui::Rems {
@@ -201,7 +202,7 @@ impl Render for Workspace {
                 0.
             };
         if left_layout {
-            insets[1] = compact_header_inset;
+            insets[1] += compact_header_inset;
         }
         self.update_pane_size(window, fullscreen_inset, insets);
         self.selected_instances
@@ -439,7 +440,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .mt(px(compact_header_inset))
+                            .when(left_layout, |row| row.mt(px(insets[1])))
                             .map(|row| {
                                 if game_only {
                                     row
@@ -635,7 +636,12 @@ fn toolbar_insets(
     let vertical = if visible { TAB_RAIL_WIDTH } else { collapsed };
     match layout {
         Layout::Above => [0., horizontal.max(WINDOW_CHROME_HEIGHT), 0., 0.],
-        Layout::Left => [if visible { left_width } else { collapsed }, 0., 0., 0.],
+        Layout::Left => [
+            if visible { left_width } else { collapsed },
+            LEFT_PANE_TOP_OFFSET,
+            0.,
+            0.,
+        ],
         Layout::Right => [0., WINDOW_CHROME_HEIGHT, vertical, 0.],
         Layout::Below => [0., WINDOW_CHROME_HEIGHT, 0., horizontal],
     }
@@ -674,7 +680,7 @@ const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
 const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
-    + 2. * LEFT_TOOLBAR_BUTTON_SIZE
+    + LEFT_TOOLBAR_BUTTON_SIZE
     + LEFT_TOOLBAR_DRAG_SPACE
     + LEFT_TOOLBAR_END_PADDING;
 
@@ -820,7 +826,7 @@ impl Workspace {
             .pl(px(TRAFFIC_LIGHTS_SPACE))
             .pr(px(LEFT_TOOLBAR_END_PADDING))
             .child(self.left_sidebar_button(expanded, dim, cx).size(size))
-            .when(!overflow.is_empty(), |header| {
+            .when(expanded && !overflow.is_empty(), |header| {
                 header.child(self.left_toolbar_overflow(overflow, dim, cx))
             })
             .child(window_drag_space())
@@ -3172,7 +3178,7 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Left, Behavior::Always, true, false, TAB_RAIL_WIDTH),
-            [164., 0., 0., 0.]
+            [164., LEFT_PANE_TOP_OFFSET, 0., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Right, Behavior::Always, true, false, TAB_RAIL_WIDTH),
@@ -3190,7 +3196,11 @@ mod toolbar_tests {
             let collapsed = toolbar_insets(Layout::Left, behavior, false, false, TAB_RAIL_WIDTH);
             for width in [140., TAB_RAIL_WIDTH, 280.] {
                 let expanded = toolbar_insets(Layout::Left, behavior, true, false, width);
-                assert_eq!(expanded[..2], [width, 0.]);
+                assert_eq!(expanded[0], width);
+                assert_eq!(
+                    expanded[1] + INSTANCE_PANEL_TOP_INSET,
+                    INSTANCE_PANEL_INSET + 1.,
+                );
                 assert_eq!(expanded[1], collapsed[1]);
             }
         }
@@ -3209,7 +3219,16 @@ mod toolbar_tests {
         for layout in [Layout::Above, Layout::Left, Layout::Right, Layout::Below] {
             assert_eq!(
                 toolbar_insets(layout, Behavior::Hidden, false, false, TAB_RAIL_WIDTH),
-                [0., if layout == Layout::Left { 0. } else { 32. }, 0., 0.]
+                [
+                    0.,
+                    if layout == Layout::Left {
+                        LEFT_PANE_TOP_OFFSET
+                    } else {
+                        32.
+                    },
+                    0.,
+                    0.
+                ]
             );
             assert_eq!(
                 toolbar_insets(layout, Behavior::Hidden, true, false, TAB_RAIL_WIDTH),
@@ -3222,7 +3241,7 @@ mod toolbar_tests {
         );
         assert_eq!(
             toolbar_insets(Layout::Left, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
-            [8., 0., 0., 0.]
+            [8., LEFT_PANE_TOP_OFFSET, 0., 0.]
         );
         assert_eq!(
             toolbar_insets(Layout::Right, Behavior::Hover, false, false, TAB_RAIL_WIDTH),
