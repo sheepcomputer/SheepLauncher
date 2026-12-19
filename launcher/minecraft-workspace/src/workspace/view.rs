@@ -866,6 +866,7 @@ impl Workspace {
             .pl(px(TRAFFIC_LIGHTS_SPACE))
             .pr(px(LEFT_TOOLBAR_END_PADDING))
             .child(self.left_sidebar_button(expanded, dim, cx).size(size))
+            .child(window_drag_space())
             .children(inline.iter().map(|action| {
                 match *action {
                     LeftToolbarAction::Shortcut(id, label, icon, shortcut) => {
@@ -880,7 +881,6 @@ impl Workspace {
             .when(expanded && !overflow.is_empty(), |header| {
                 header.child(self.left_toolbar_overflow(overflow, dim, cx))
             })
-            .child(window_drag_space())
     }
 
     fn left_toolbar_overflow(
@@ -1111,6 +1111,7 @@ impl Workspace {
         let vertical = self.vertical_tab_bar();
         let above = self.toolbar.layout == Layout::Above;
         let left = self.toolbar.layout == Layout::Left;
+        let reserve_scrollbar = !left || self.tab_scroll_handle.max_offset().y > px(0.);
         let axis = if vertical {
             scrollbar::Axis::Vertical
         } else {
@@ -1164,7 +1165,9 @@ impl Workspace {
             .items_center()
             .gap_1()
             .when(vertical, |tabs| {
-                tabs.flex_col().pr(px(scrollbar::TRACK_WIDTH))
+                tabs.flex_col().when(reserve_scrollbar, |tabs| {
+                    tabs.pr(px(scrollbar::TRACK_WIDTH))
+                })
             })
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
@@ -1178,7 +1181,17 @@ impl Workspace {
                     .map(|(index, entry)| self.tab_item(index, entry, cx)),
             );
         let tabs = if vertical {
-            with_scrollbar("workspace-tab-scrollbar", &self.tab_scroll_handle, tabs)
+            with_scrollbar("workspace-tab-scrollbar", &self.tab_scroll_handle, tabs).when(
+                left,
+                |viewport| {
+                    let scroll = self.tab_scroll_handle.clone();
+                    viewport.on_children_prepainted(move |_, window, _| {
+                        if (scroll.max_offset().y > px(0.)) != reserve_scrollbar {
+                            window.request_animation_frame();
+                        }
+                    })
+                },
+            )
         } else {
             scrollbar::horizontal_viewport(&self.tab_scroll_handle, tabs)
                 .h_full()
@@ -1203,6 +1216,7 @@ impl Workspace {
                     bar.flex_col()
                         .h_full()
                         .w(px(if left { left_width } else { TAB_RAIL_WIDTH }))
+                        .when(left, |bar| bar.pb(px(INSTANCE_PANEL_INSET + 1.)))
                         .when(!left, |bar| bar.py_2())
                 } else {
                     bar.h(px(TAB_BAR_HEIGHT))
