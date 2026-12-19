@@ -1057,12 +1057,28 @@ impl Editor {
                 );
             });
         }
+        let preloads: Vec<_> = if state.section == "mods" && !state.busy {
+            state.projects[start..end]
+                .iter()
+                .filter(|project| {
+                    !state.version_catalogs.contains_key(&project.id)
+                        && !state.loading_versions.contains(&project.id)
+                })
+                .take(4usize.saturating_sub(state.loading_versions.len()))
+                .map(|project| project.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !state.busy
             && state.search.read(cx).value().trim() == state.query
             && handle.max_offset().y + handle.offset().y <= px(120.)
             && let Some(offset) = state.next_offset
         {
             self.search_downloads(state.query.clone(), offset, cx);
+        }
+        for id in preloads {
+            self.load_inline_versions(id, cx);
         }
     }
 
@@ -1727,7 +1743,14 @@ impl Editor {
                     .and_then(|id| versions.iter().find(|version| &version.id == id))
                     .or_else(|| versions.first())
             })
-            .map_or("Latest compatible", |version| version.name.as_str());
+            .map_or_else(
+                || match catalog {
+                    Some(Ok(_)) => "No compatible versions",
+                    Some(Err(_)) if !state.loading_versions.contains(&project.id) => "Unavailable",
+                    _ => "Loading…",
+                },
+                |version| version.name.as_str(),
+            );
         let id = format!("download-version/{}", project.id);
         let project_id = project.id.clone();
         let trigger = download_control(

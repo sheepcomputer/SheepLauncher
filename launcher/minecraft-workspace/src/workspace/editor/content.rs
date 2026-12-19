@@ -230,7 +230,11 @@ struct ModToggleChange {
 
 enum ModEditConfirmation {
     Trash(String),
-    Related { enable: bool, details: String },
+    Related {
+        enable: bool,
+        names: Vec<String>,
+        remaining: usize,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1014,14 +1018,9 @@ impl Editor {
                         .iter()
                         .filter_map(Value::as_str)
                         .take(12)
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                        .map(str::to_owned)
+                        .collect();
                     let remaining = related.len().saturating_sub(12);
-                    let details = if remaining > 0 {
-                        format!("{names}\n…and {remaining} more")
-                    } else {
-                        names
-                    };
                     let prompt = view
                         .update(cx, |editor, cx| {
                             if editor.content.generation != generation
@@ -1031,7 +1030,11 @@ impl Editor {
                                 return None;
                             }
                             Some(editor.open_mod_edit_prompt(
-                                ModEditConfirmation::Related { enable, details },
+                                ModEditConfirmation::Related {
+                                    enable,
+                                    names,
+                                    remaining,
+                                },
                                 cx,
                             ))
                         })
@@ -2267,8 +2270,12 @@ impl Editor {
     fn mod_edit_prompt_body(&self, prompt: &ModEditPrompt, cx: &Context<Self>) -> Div {
         let (details, related_action) = match &prompt.confirmation {
             ModEditConfirmation::Trash(_) => (None, None),
-            ModEditConfirmation::Related { enable, details } => (
-                Some(details),
+            ModEditConfirmation::Related {
+                enable,
+                names,
+                remaining,
+            } => (
+                Some((names, *remaining)),
                 Some(if *enable {
                     "Enable Required Mods"
                 } else {
@@ -2293,17 +2300,30 @@ impl Editor {
                     "One or more mods are dependent on your selection. Are you sure you want to disable these mods?",
                 )))
             })
-            .when_some(details, |body, details| {
+            .when_some(details, |body, (names, remaining)| {
                 body.child(
                     div()
                         .id("mod-edit-related-mods")
                         .accessibility_id("mod-edit-related-mods")
-                        .role(Role::Label)
-                        .aria_label(details.clone())
+                        .role(Role::List)
+                        .aria_label(translate("Related mods"))
                         .overflow_y_scroll()
                         .max_h(px(174.))
                         .text_color(color("window.mutedText"))
-                        .child(details.clone()),
+                        .children(names.iter().enumerate().map(|(index, name)| {
+                            div()
+                                .id(("mod-edit-related-item", index))
+                                .accessibility_id(format!("mod-edit-related-item/{index}"))
+                                .role(Role::ListItem)
+                                .aria_label(name.clone())
+                                .flex()
+                                .gap_2()
+                                .child(div().flex_none().child("•"))
+                                .child(div().min_w_0().child(name.clone()))
+                        }))
+                        .when(remaining > 0, |list| {
+                            list.child(div().pl_4().child(format!("…and {remaining} more")))
+                        }),
                 )
             })
             .child(
@@ -3268,22 +3288,33 @@ impl Editor {
             .child(
                 shell::preferences_card()
                     .when(section == Mods, |card| {
-                        card.child(
-                            shell::card_row(false).child(
-                                shell::setting_row()
-                                    .child(translate("Download mods"))
-                                    .child(super::downloads::download_control(
-                                        button("browse-downloads", "Download All", change)
-                                            .w(px(96.)),
-                                        download_id,
-                                        change,
-                                        cx,
-                                        |editor, _, cx| {
-                                            editor.browse_downloads(Mods.key(), None, cx)
-                                        },
-                                    )),
-                            ),
-                        )
+                        card.child(super::downloads::download_control(
+                            shell::card_row(false)
+                                .id("browse-downloads")
+                                .role(Role::Button)
+                                .aria_label(translate("Download mods"))
+                                .mx(gpui::rems(-0.75))
+                                .px_3()
+                                .when(change, |row| {
+                                    row.focusable()
+                                        .tab_stop(true)
+                                        .cursor_pointer()
+                                        .active(|style| style.opacity(0.55))
+                                        .focus_visible(|style| style.underline())
+                                })
+                                .child(
+                                    shell::setting_row()
+                                        .child(translate("Download mods"))
+                                        .child(
+                                            crate::icons::inherited_glyph("chevron-right")
+                                                .size(px(16.)),
+                                        ),
+                                ),
+                            download_id,
+                            change,
+                            cx,
+                            |editor, _, cx| editor.browse_downloads(Mods.key(), None, cx),
+                        ))
                     })
                     .when(section == Mods, |card| {
                         card.child(
