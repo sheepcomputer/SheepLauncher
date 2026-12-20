@@ -542,6 +542,7 @@ pub(in crate::workspace) fn header(
         .child(
             div()
                 .min_w_0()
+                .mt(px(6.))
                 .truncate()
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(15.))

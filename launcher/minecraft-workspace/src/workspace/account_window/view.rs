@@ -517,6 +517,7 @@ impl AccountsWindow {
             .child(
                 div()
                     .id("accounts-heading")
+                    .mt(px(6.))
                     .flex_none()
                     .role(Role::Heading)
                     .font_weight(FontWeight::BOLD)

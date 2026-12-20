@@ -1800,6 +1800,7 @@ impl Editor {
         let can_apply = loaded && self.editable() && !busy;
         let can_save = dirty && can_apply;
         let content = section_scroll("instance-settings-sections", &s.scroll)
+            .text_size(px(12.))
             .when(!loaded, |d| {
                 let label = if s.loading {
                     "Loading instance settings…"
