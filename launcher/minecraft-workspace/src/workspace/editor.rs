@@ -851,6 +851,7 @@ impl Render for Editor {
         .children(self.version_notification_popup(cx).map(gpui::deferred))
         .children(self.metadata_reset_notification(cx).map(gpui::deferred))
         .children(self.empty_component_popup(cx).map(gpui::deferred))
+        .children(self.world_edit_popup(cx).map(gpui::deferred))
         .children(loader_conflicts.map(gpui::deferred))
         .children(mod_popup.map(|popup| gpui::deferred(popup).with_priority(2)))
         .children(

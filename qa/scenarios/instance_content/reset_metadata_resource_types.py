@@ -7,7 +7,7 @@ import time
 from ax import AXError
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
-from .world_refresh import guest_check, world_file
+from .world_refresh import guest_check, open_world_menu, world_file
 
 
 SCOPES = {
@@ -110,14 +110,7 @@ def open_scope(ui, app, kind):
     except AXError as error:
         raise AssertionError(f"Reset QA could not observe selected {nav}: {error.reason}") from None
     if kind == "world_data_packs":
-        world = ax.get_by_role("AXButton", name="Canopy World").wait_until_visible()
-        try:
-            world.click(timeout=0)
-        except AXError as error:
-            if error.reason != "unsupported":
-                raise
-            ui.click("Canopy World", exact=True)
-            print("Used a visual click to select the synthetic world because AXPress is unavailable.", flush=True)
+        open_world_menu(ui, ax, "Canopy World")
         ax.get_by_id("world-data-packs").click()
     elif kind in ("core_mods", "nil_mods"):
         ax.get_by_id(f"{prefix}-tab", name=title).click()
@@ -275,9 +268,11 @@ def exercise(ui, app, kind):
             row(ax, prefix, 1, "Birch Tracked").focus()
             ui.key("shift-f10")
             ax.get_by_id("texture-pack-row-menu").wait_until_visible()
+        if prefix == "data-pack":
+            mod_menu(ui, ax, prefix, "data-pack-row-menu")
         if kind == "mods":
             ax.get_by_id("mod-open-modrinth").wait_until_actionable()
-        role = "AXMenuItem" if mod_scope or kind in ("shader_packs", "texture_packs") else "AXButton"
+        role = "AXMenuItem" if mod_scope or prefix in ("shader-pack", "texture-pack", "data-pack") else "AXButton"
         if not {role, "AXPress", "id"}.issubset(reset.inspect()):
             raise AssertionError("Reset should be an identified AX action with AXPress.")
         reset.click()

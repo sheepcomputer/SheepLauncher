@@ -63,7 +63,11 @@ impl Section {
         }
     }
     fn uses_file_table(self) -> bool {
-        self.is_mod() || self.uses_pack_table()
+        self.is_mod() || self.uses_pack_rows()
+    }
+
+    fn uses_pack_rows(self) -> bool {
+        self.uses_pack_table() || self == DataPacks
     }
 
     pub(super) fn uses_pack_table(self) -> bool {
@@ -276,6 +280,12 @@ struct Draft {
     original: [String; 3],
 }
 
+impl Draft {
+    fn is_world_dialog(&self) -> bool {
+        self.section == Worlds && matches!(self.action, "copy" | "rename")
+    }
+}
+
 mod export_metadata;
 mod logs;
 mod servers;
@@ -303,6 +313,7 @@ pub(super) struct Content {
     servers: ServerView,
     upload: Upload,
     notice: Option<String>,
+    no_world_tools: bool,
     metadata_removed: Option<u64>,
     updates: updates::Updates,
     mod_updates: updates::ModUpdates,
@@ -374,6 +385,7 @@ impl Content {
             servers: ServerView::default(),
             upload: Upload::Idle,
             notice: None,
+            no_world_tools: false,
             metadata_removed: None,
             updates: updates::Updates::Closed,
             mod_updates: updates::ModUpdates::default(),
@@ -528,7 +540,7 @@ impl Content {
             .iter()
             .enumerate()
             .filter(|(_, column)| column.shown && column.available_in(self.section));
-        let status_at_end = self.section.uses_pack_table();
+        let status_at_end = self.section.uses_pack_rows();
         columns
             .clone()
             .filter(move |(_, column)| !status_at_end || column.key != "Enable")
@@ -648,6 +660,20 @@ pub(super) fn resource_checkbox(
                         })
                 }),
         )
+}
+
+fn world_table_cells(labels: [String; 4]) -> [Div; 4] {
+    let [name, mode, last_played, actions] = labels.map(|label| {
+        div()
+            .truncate()
+            .when(!label.is_empty(), |cell| cell.child(label))
+    });
+    [
+        name.min_w_0().flex_1(),
+        mode.w(px(96.)).flex_none(),
+        last_played.w(px(96.)).flex_none(),
+        actions.w(px(96.)).flex_none().text_right(),
+    ]
 }
 
 fn resource_table_cell(column: &ResourceColumn, flexible_name: bool) -> Div {
@@ -860,6 +886,7 @@ impl Editor {
         c.pending_resource_toggles.clear();
         c.dependency_verification = None;
         c.notice = None;
+        c.no_world_tools = false;
         c.metadata_removed = None;
         c.updates = updates::Updates::Closed;
         c.mod_updates = updates::ModUpdates::default();
@@ -1280,7 +1307,14 @@ impl Editor {
         let section = self.content.section;
         let installed_content = self.page == Page::Files(section);
         let installed_mods = installed_content && section.is_mod();
-        let installed_packs = installed_content && section.uses_pack_table();
+        let installed_packs = installed_content && section.uses_pack_rows();
+        let no_world_tools = installed_content && section == Worlds && self.content.no_world_tools;
+        if no_world_tools {
+            messages.push(Notification::status(
+                "world-tools-unconfigured",
+                translate("No world tools configured"),
+            ));
+        }
         if (installed_mods || installed_packs)
             && let Some(message) = &self.content.notice
         {
@@ -1336,6 +1370,8 @@ impl Editor {
                 TexturePacks if installed_packs => "Texture Packs notification",
                 ShaderPacks if installed_packs => "Shader Packs notification",
                 ResourcePacks if installed_packs => "Resource Packs notification",
+                DataPacks if installed_packs => "Data Packs notification",
+                Worlds if no_world_tools => "Worlds notification",
                 _ => "Mods notification",
             },
             |notice| notice.title,
@@ -1362,6 +1398,8 @@ impl Editor {
                     for message in &dismissed {
                         if message.id.as_ref() == "download-status" {
                             editor.downloads.notice = None;
+                        } else if message.id.as_ref() == "world-tools-unconfigured" {
+                            editor.content.no_world_tools = false;
                         } else if (installed_mods || installed_packs)
                             && message.id == section.resource_accessibility_id("error")
                         {
@@ -1542,7 +1580,10 @@ impl Editor {
             let menu = cx
                 .update(|window, app| {
                     view.update(app, |editor, cx| {
-                        if !editor.content.current_world(&id, generation) || !editor.editable() {
+                        if editor.page != Page::Files(Worlds)
+                            || !editor.content.current_world(&id, generation)
+                            || !editor.editable()
+                        {
                             return None;
                         }
                         let command_map = match result {
@@ -1565,11 +1606,13 @@ impl Editor {
                             })
                             .map(|(name, _)| name)
                             .collect();
-                        let entries: Vec<_> = if names.is_empty() {
-                            vec![("No world tools configured", false)]
-                        } else {
-                            names.iter().map(|name| (name.as_str(), true)).collect()
-                        };
+                        editor.content.no_world_tools = names.is_empty();
+                        cx.notify();
+                        if names.is_empty() {
+                            return None;
+                        }
+                        let entries: Vec<_> =
+                            names.iter().map(|name| (name.as_str(), true)).collect();
                         let choice = crate::macos::show_context_menu(window, position, &entries)?;
                         Some((choice, names))
                     })
@@ -1651,9 +1694,17 @@ impl Editor {
     }
 
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self
+            .content
+            .selection()
+            .map(|item| item.id.clone())
+            .collect();
+        self.trash_items(ids, window, cx);
+    }
+
+    fn trash_items(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let c = &self.content;
         let generation = c.generation;
-        let ids = c.selection().map(|i| i.id.clone()).collect::<Vec<_>>();
         if ids.is_empty() {
             return;
         }
@@ -1661,13 +1712,18 @@ impl Editor {
             self.change_resources(json!({"action":"trash","ids":ids}), window, cx);
             return;
         }
-        let title = if ids.len() == 1 {
-            format!("“{}”", c.selection().next().unwrap().name)
+        let title = if let [id] = ids.as_slice() {
+            let Some(item) = c.listing.items.iter().find(|item| item.id == *id) else {
+                return;
+            };
+            format!("“{}”", item.name)
         } else {
             format!("{} items", ids.len())
         };
         let (question, confirm) = if c.section == Servers {
             (format!("Remove {title} from the server list?"), "Remove")
+        } else if c.section == Worlds {
+            (format!("Delete {title}?"), "Delete")
         } else {
             (format!("Move {title} to the Trash?"), "Move to Trash")
         };
@@ -1675,7 +1731,7 @@ impl Editor {
             PromptLevel::Warning,
             &question,
             (c.section == Worlds)
-                .then_some("This includes all saves and player data in the selected worlds."),
+                .then_some("The selected worlds and their player data will be moved to the Trash."),
             &["Cancel", confirm],
             cx,
         );
@@ -1722,7 +1778,14 @@ impl Editor {
         } else {
             return;
         };
-        let name = cx.new(|cx| TextInput::new(&old, "Name", cx).accessible_label("Name"));
+        let name = cx.new(|cx| {
+            let input = TextInput::new(&old, "Name", cx).accessible_label("Name");
+            match (section, action) {
+                (Worlds, "copy") => input.inset().accessible_id("world-copy-name"),
+                (Worlds, "rename") => input.inset().accessible_id("world-rename-name"),
+                _ => input,
+            }
+        });
         let address = cx.new(|cx| {
             TextInput::new(&addr, "Server address", cx).accessible_label("Server address")
         });
@@ -1754,27 +1817,138 @@ impl Editor {
             && !self.content.loading
             && !d.name.read(cx).value().trim().is_empty()
             && (d.section != Servers || !d.address.read(cx).value().trim().is_empty());
-        card().p_4().gap_3().child(section_title(title)).child("Name").child(d.name.clone())
-            .when(d.section==Servers,|col|col.child("Server address").child(d.address.clone())
-                .child(div().flex().items_center().gap_2().child("Resource packs")
-                    .children([("ask","Ask"),("always","Always download"),("never","Never download")].map(|(key,label)|{
-                        button(key,label,true).aria_selected(d.policy==key)
-                            .when(d.policy==key,|b|b.bg(color("window.selection")).border_color(color("window.accent")))
-                            .on_click(cx.listener(move|e,_,_,cx|{
-                                if let Some(draft)=&mut e.content.draft {draft.policy=key.into();cx.notify();}
-                            }))
-                    }))))
-            .when(d.section==Worlds,|col|col.child(muted("This name is also used for the world folder.")))
-            .child(div().flex().gap_2().justify_end()
-                .child(button("cancel-file-edit","Cancel",!self.content.saving)
-                    .on_click(cx.listener(|e,_,_,cx|{e.content.draft=None;e.content.notice=None;cx.notify();})))
-                .child(primary("save-file-edit",title,can_save)
-                    .on_click(cx.listener(|e,_,_,cx|{
-                        if let Some(d)=&e.content.draft {
-                            let patch=json!({"action":d.action,"id":d.id,"name":d.name.read(cx).value(),"address":d.address.read(cx).value(),"resourcePolicy":d.policy});
-                            e.change_files(patch,cx);
-                        }
-                    }))))
+        card()
+            .p_4()
+            .gap_3()
+            .child(section_title(title))
+            .when(!d.is_world_dialog(), |form| {
+                form.child("Name").child(d.name.clone())
+            })
+            .when(d.is_world_dialog(), |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(translate("Name"))
+                        .child(d.name.clone()),
+                )
+            })
+            .when(d.is_world_dialog(), |form| {
+                form.children(self.content.notice.as_ref().map(|message| {
+                    div()
+                        .id("world-edit-error")
+                        .accessibility_id("world-edit-error")
+                        .role(Role::Alert)
+                        .text_color(color("window.danger"))
+                        .child(message.clone())
+                }))
+            })
+            .when(d.section == Servers, |col| {
+                col.child("Server address").child(d.address.clone()).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child("Resource packs")
+                        .children(
+                            [
+                                ("ask", "Ask"),
+                                ("always", "Always download"),
+                                ("never", "Never download"),
+                            ]
+                            .map(|(key, label)| {
+                                button(key, label, true)
+                                    .aria_selected(d.policy == key)
+                                    .when(d.policy == key, |b| {
+                                        b.bg(color("window.selection"))
+                                            .border_color(color("window.accent"))
+                                    })
+                                    .on_click(cx.listener(move |e, _, _, cx| {
+                                        if let Some(draft) = &mut e.content.draft {
+                                            draft.policy = key.into();
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
+                )
+            })
+            .when(d.section == Worlds, |col| {
+                col.child(muted("This name is also used for the world folder."))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(self.resource_button(
+                        "cancel-file-edit".into(),
+                        "Cancel".into(),
+                        !self.content.saving,
+                        cx,
+                        |editor, _, cx| {
+                            editor.content.draft = None;
+                            editor.content.notice = None;
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.resource_control(
+                        primary("save-file-edit", title, can_save),
+                        "save-file-edit".into(),
+                        can_save,
+                        cx,
+                        |editor, _, cx| {
+                            if let Some(draft) = &editor.content.draft {
+                                let patch = json!({
+                                    "action": draft.action,
+                                    "id": draft.id,
+                                    "name": draft.name.read(cx).value(),
+                                    "address": draft.address.read(cx).value(),
+                                    "resourcePolicy": draft.policy,
+                                });
+                                editor.change_files(patch, cx);
+                            }
+                        },
+                    )),
+            )
+    }
+
+    pub(super) fn world_edit_popup(&self, cx: &Context<Self>) -> Option<Div> {
+        let draft = self.content.draft.as_ref()?;
+        if self.page != Page::Files(Worlds) || !draft.is_world_dialog() {
+            return None;
+        }
+        let (id, title) = if draft.action == "rename" {
+            ("world-rename-dialog", "Rename World")
+        } else {
+            ("world-copy-dialog", "Copy World")
+        };
+        let dialog = self
+            .file_form(draft, cx)
+            .w(px(420.))
+            .max_w_full()
+            .bg(color("window.surface"))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .id(id)
+            .accessibility_id(id)
+            .role(Role::Dialog)
+            .aria_label(translate(title))
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+            .tab_group()
+            .on_key_down(
+                cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !editor.content.saving {
+                        editor.content.draft = None;
+                        editor.content.notice = None;
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            );
+        Some(super::versions::version_modal(dialog))
     }
 
     fn select_file(
@@ -2442,7 +2616,7 @@ impl Editor {
     ) {
         let c = &self.content;
         if self.page != Page::Files(c.section)
-            || !c.section.uses_file_table()
+            || (!c.section.uses_file_table() && c.section != Worlds)
             || c.loading
             || c.saving
             || index >= c.listing.items.len()
@@ -2470,6 +2644,32 @@ impl Editor {
         let section = c.section;
         let id = item.id.clone();
         let can_change = self.editable() && !c.loading && !c.saving;
+        let single_world = section == Worlds && c.current_world(&id, menu.generation);
+        let generation = menu.generation;
+        let position = menu.position;
+        let world_actions = [
+            ("world-tools", "World Tools…", can_change && single_world),
+            ("world-rename", "Rename", can_change && single_world),
+            ("world-copy", "Copy", can_change && single_world),
+            ("world-export", "Export ZIP", can_change && single_world),
+            ("world-data-packs", "Data Packs", single_world),
+            (
+                "world-reveal",
+                "Open in Folder",
+                single_world && item.path.is_some(),
+            ),
+            (
+                "world-reset-icon",
+                "Reset Icon",
+                can_change && single_world && item.icon_path.is_some(),
+            ),
+            (
+                "world-copy-seed",
+                "Copy Seed",
+                single_world && item.seed.is_some(),
+            ),
+            ("remove", "Delete", can_change),
+        ];
         let modrinth_url = item
             .resource_details
             .as_ref()
@@ -2515,12 +2715,14 @@ impl Editor {
             ("reset-metadata", "Reset Update Metadata", can_change),
             ("remove", "Remove", can_change),
         ];
-        let actions: &[_] = if section.uses_pack_table() {
+        let actions: &[_] = if section == Worlds {
+            &world_actions
+        } else if section.uses_pack_rows() {
             &pack_actions
         } else {
             &mod_actions
         };
-        let menu_id = if section.uses_pack_table() {
+        let menu_id = if section == Worlds || section.uses_pack_rows() {
             section.resource_accessibility_id("row-menu")
         } else {
             "mod-row-menu".into()
@@ -2543,14 +2745,21 @@ impl Editor {
                     if section == ResourcePacks && *action == "open-modrinth" {
                         return false;
                     }
-                    section.uses_installed_download_toolbar()
+                    if section == DataPacks {
+                        return *action != "open-modrinth"
+                            && (*action != "check-resource" || c.world.is_none());
+                    }
+                    section == Worlds
+                        || section.uses_installed_download_toolbar()
                         || matches!(*action, "open-modrinth" | "reset-metadata")
                 })
                 .map(|(action, label, enabled)| {
                     let item_id = id.clone();
                     let homepage = modrinth_url.clone();
                     let path = item.path.clone();
-                    let control_id = if section.uses_pack_table()
+                    let world = (section == Worlds).then(|| item.clone());
+                    let control_id = if section.uses_pack_rows()
+                        || (section == Worlds && action == "remove")
                         || matches!(action, "open-modrinth" | "reset-metadata")
                     {
                         section.resource_accessibility_id(action)
@@ -2566,6 +2775,19 @@ impl Editor {
                         cx,
                         move |editor, window, cx| {
                             editor.dismiss_mod_row_menu(cx);
+                            if let Some(world) = &world {
+                                if editor.content.generation == generation
+                                    && editor.page == Page::Files(Worlds)
+                                {
+                                    if action == "remove" {
+                                        editor.trash_selected(window, cx);
+                                    } else if editor.content.current_world(&world.id, generation) {
+                                        editor
+                                            .run_world_action(action, world, position, window, cx);
+                                    }
+                                }
+                                return;
+                            }
                             match action {
                                 "open-modrinth" => {
                                     if let Some(url) = &homepage {
@@ -2581,7 +2803,7 @@ impl Editor {
                                 "mod-verify-dependencies-open" => {
                                     editor.begin_dependency_verification(cx)
                                 }
-                                "check-resource" if section.uses_pack_table() => {
+                                "check-resource" if section.uses_pack_rows() => {
                                     editor.confirm_resource_version_lookup(
                                         section,
                                         item_id.clone(),
@@ -2599,6 +2821,62 @@ impl Editor {
                 }),
         );
         Some(context_menu::at(menu.position, popup))
+    }
+
+    fn run_world_action(
+        &mut self,
+        action: &str,
+        world: &Item,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            "world-tools" => self.choose_world_tool(world.id.clone(), position, window, cx),
+            "world-rename" => self.edit_file("rename", window, cx),
+            "world-copy" => self.edit_file("copy", window, cx),
+            "world-export" => self.change_files(json!({"action":"export","id":world.id}), cx),
+            "world-data-packs" => {
+                self.content.world = Some((
+                    world.id.clone(),
+                    world.name.clone(),
+                    world.world_identity.clone().unwrap_or_default(),
+                ));
+                self.select(Page::Files(DataPacks), cx);
+            }
+            "world-reveal" => {
+                if let Some(path) = &world.path {
+                    cx.reveal_path(path);
+                }
+            }
+            "world-copy-seed" => {
+                if let Some(seed) = &world.seed {
+                    cx.write_to_clipboard(ClipboardItem::new_string(seed.clone()));
+                }
+            }
+            "world-reset-icon" => {
+                let reply = window.prompt(
+                    PromptLevel::Warning,
+                    "Move the world icon to the Trash?",
+                    Some("Minecraft will create a new icon when you play."),
+                    &["Cancel", "Reset Icon"],
+                    cx,
+                );
+                let id = world.id.clone();
+                let generation = self.content.generation;
+                cx.spawn(async move |view, cx| {
+                    if reply.await == Ok(1) {
+                        let _ = view.update(cx, |editor, cx| {
+                            if editor.content.generation == generation {
+                                editor.change_files(json!({"action":"resetIcon","id":id}), cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn dismiss_mod_row_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2961,20 +3239,10 @@ impl Editor {
         let c = &self.content;
         let item = &c.listing.items[index];
         let selected = c.selected.contains(&index);
-        let comfortable = c.section.is_resource() && super::super::table::is_comfortable(cx);
+        let comfortable = (c.section.is_resource() || c.section == Worlds)
+            && super::super::table::is_comfortable(cx);
         let resource_artwork_size = px(MOD_ARTWORK_SIZE + if comfortable { 8. } else { 0. });
         let subtitle = match c.section {
-            Worlds => Some(
-                [
-                    Some(item.id.clone()),
-                    item.detail.clone(),
-                    item.last_played.and_then(last_launch_label),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · "),
-            ),
             Servers | Logs => item.detail.clone(),
             _ if c.section.is_mod() && item.detail.is_some() => item.detail.clone(),
             _ if item.kind == "directory" => Some("Folder".into()),
@@ -2994,11 +3262,11 @@ impl Editor {
             .aria_selected(selected)
             .flex()
             .items_center()
-            .h(if c.section.is_resource() {
+            .h(if c.section.is_resource() || c.section == Worlds {
                 super::super::table::row_size(
                     cx,
                     54.,
-                    if c.section.uses_file_table() {
+                    if c.section.uses_file_table() || c.section == Worlds {
                         42.
                     } else {
                         38.
@@ -3009,7 +3277,7 @@ impl Editor {
             })
             .px_3()
             .when(comfortable, |row| row.text_base())
-            .when(c.section.uses_file_table(), |row| {
+            .when(c.section.uses_file_table() || c.section == Worlds, |row| {
                 row.px(px(super::super::table::CONTENT_INSET))
             })
             .gap_3()
@@ -3023,30 +3291,41 @@ impl Editor {
             )
             .on_click(cx.listener(move |e, event: &gpui::ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                if e.content.section.uses_file_table() && mods.control && !event.is_keyboard() {
+                if (e.content.section.uses_file_table() || e.content.section == Worlds)
+                    && mods.control
+                    && !event.is_keyboard()
+                {
                     e.open_mod_row_menu(index, event.position(), cx);
                 } else {
                     e.select_file(index, mods.shift, mods.platform, cx);
                 }
             }))
-            .when(c.section.is_resource() || c.section == Screenshots, |row| {
-                let editor = cx.weak_entity();
-                let generation = c.generation;
-                row.accessibility_id(c.section.resource_accessibility_id(&format!("row/{index}")))
+            .when(
+                c.section.is_resource() || matches!(c.section, Screenshots | Worlds),
+                |row| {
+                    let editor = cx.weak_entity();
+                    let generation = c.generation;
+                    row.accessibility_id(
+                        c.section.resource_accessibility_id(&format!("row/{index}")),
+                    )
                     .role(Role::ListBoxOption)
                     .focusable()
                     .tab_stop(true)
-                    .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            if editor.content.generation == generation
-                                && !editor.content.show_saving()
-                            {
-                                editor.select_file(index, false, false, cx);
-                            }
-                        });
-                    })
-            });
-        let row = row.when(c.section.uses_file_table(), |row| {
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        move |_, _, cx| {
+                            let _ = editor.update(cx, |editor, cx| {
+                                if editor.content.generation == generation
+                                    && !editor.content.show_saving()
+                                {
+                                    editor.select_file(index, false, false, cx);
+                                }
+                            });
+                        },
+                    )
+                },
+            );
+        let row = row.when(c.section.uses_file_table() || c.section == Worlds, |row| {
             let anchor = std::rc::Rc::new(std::cell::Cell::new(gpui::Point::default()));
             let track = anchor.clone();
             let keyboard_anchor = anchor.clone();
@@ -3137,7 +3416,7 @@ impl Editor {
                         .map(String::as_str)
                         .unwrap_or("—");
                     let cell = resource_table_cell(column, c.section.uses_file_table());
-                    if c.section.uses_pack_table() && column.key == "Enable" {
+                    if c.section.uses_pack_rows() && column.key == "Enable" {
                         return cell
                             .flex()
                             .items_center()
@@ -3167,7 +3446,7 @@ impl Editor {
                                 .items_center()
                                 .justify_center()
                                 .when(
-                                    c.section.uses_pack_table() && item.resource_icon.is_some(),
+                                    c.section.uses_pack_rows() && item.resource_icon.is_some(),
                                     |icon| {
                                         icon.accessibility_id(
                                             c.section.resource_accessibility_id(&format!(
@@ -3206,6 +3485,105 @@ impl Editor {
                 .when(c.section.is_mod(), |row| {
                     row.child(self.mod_row_actions(index, cx))
                 });
+        }
+        if c.section == Worlds {
+            let artwork_size = px(if comfortable { 40. } else { 32. });
+            let artwork = match &item.icon_path {
+                Some(path) => gpui::img(path.clone())
+                    .size(artwork_size)
+                    .rounded_md()
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .into_any_element(),
+                None => glyph("worlds", color("window.mutedText").into())
+                    .size(px(20.))
+                    .into_any_element(),
+            };
+            let [name, mode, last_played, actions] = world_table_cells([
+                String::new(),
+                item.detail.clone().unwrap_or_else(|| "—".into()),
+                item.last_played
+                    .and_then(last_launch_label)
+                    .unwrap_or_else(|| "—".into()),
+                String::new(),
+            ]);
+            let world = item.id.clone();
+            let generation = c.generation;
+            let can_join = self.editable() && !c.loading && !c.saving;
+            let join_id = format!("worlds-join/{index}");
+            let join = self
+                .resource_control(
+                    primary(join_id.clone(), "Join", can_join),
+                    join_id,
+                    can_join,
+                    cx,
+                    move |editor, _, cx| {
+                        if editor.page == Page::Files(Worlds)
+                            && editor.content.generation == generation
+                            && editor.editable()
+                            && !editor.content.loading
+                            && !editor.content.saving
+                        {
+                            editor.play(Some(QuickPlay::World(world.clone())), cx);
+                        }
+                    },
+                )
+                .aria_label(format!("Join {}", item.name));
+            let delete_id = format!("worlds-delete/{index}");
+            let world = item.id.clone();
+            let delete = self.resource_control(
+                super::super::account_window::hint_below(
+                    resource_row_icon_button(
+                        &delete_id,
+                        format!("Delete {}", item.name),
+                        "delete",
+                        can_join,
+                    ),
+                    translate("Delete"),
+                ),
+                delete_id,
+                can_join,
+                cx,
+                move |editor, window, cx| {
+                    if editor.page == Page::Files(Worlds)
+                        && editor.content.generation == generation
+                        && editor.editable()
+                        && !editor.content.loading
+                        && !editor.content.saving
+                    {
+                        editor.trash_items(vec![world.clone()], window, cx);
+                    }
+                },
+            );
+            return row
+                .child(
+                    name.flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id(("world-artwork", index))
+                                .accessibility_id(format!("worlds-artwork/{index}"))
+                                .role(Role::Image)
+                                .aria_label(translate("World icon"))
+                                .w(px(42.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(artwork),
+                        )
+                        .child(div().min_w_0().truncate().child(item.name.clone())),
+                )
+                .child(mode.text_color(color("window.mutedText")))
+                .child(last_played.text_color(color("window.mutedText")))
+                .child(
+                    actions
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(join)
+                        .child(delete),
+                );
         }
         let row = if c.section == Screenshots
             && let Some(path) = &item.path
@@ -3306,7 +3684,7 @@ impl Editor {
     fn installed_resource_details(&self) -> Option<Stateful<Div>> {
         let c = &self.content;
         if !c.section.is_resource()
-            || c.section.uses_file_table()
+            || (c.section.uses_file_table() && c.section != DataPacks)
             || c.loading
             || c.saving
             || c.selected.len() != 1
@@ -3447,92 +3825,7 @@ impl Editor {
         if ids.len() == 1
             && let Some(item) = c.selection().next()
         {
-            if section == Worlds {
-                let world = item.id.clone();
-                row = row.child(
-                    primary("play-world", "Play", can_change).on_click(cx.listener(
-                        move |e, _, _, cx| e.play(Some(QuickPlay::World(world.clone())), cx),
-                    )),
-                );
-                let world = item.id.clone();
-                row = row.child(button("world-tools", "World Tools…", can_change).on_click(
-                    cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
-                        editor.choose_world_tool(world.clone(), event.position(), window, cx);
-                    }),
-                ));
-                for (action, label) in [("rename", "Rename"), ("copy", "Copy")] {
-                    row = row.child(
-                        button(action, label, can_change)
-                            .on_click(cx.listener(move |e, _, w, cx| e.edit_file(action, w, cx))),
-                    );
-                }
-                let id = item.id.clone();
-                row = row.child(button("world-export", "Export ZIP", can_change).on_click(
-                    cx.listener(move |e, _, _, cx| {
-                        e.change_files(json!({"action":"export","id":id}), cx);
-                    }),
-                ));
-                let target = (
-                    item.id.clone(),
-                    item.name.clone(),
-                    item.world_identity.clone().unwrap_or_default(),
-                );
-                let generation = c.generation;
-                let open_world_packs = move |e: &mut Self, cx: &mut Context<Self>| {
-                    if e.content.current_world(&target.0, generation) {
-                        e.content.world = Some(target.clone());
-                        e.select(Page::Files(DataPacks), cx);
-                    }
-                };
-                let press_world_packs = open_world_packs.clone();
-                let editor = cx.weak_entity();
-                row = row.child(
-                    button("world-packs", "Data Packs", true)
-                        .accessibility_id("world-data-packs")
-                        .on_click(cx.listener(move |e, _, _, cx| open_world_packs(e, cx)))
-                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                            let _ = editor.update(cx, |e, cx| press_world_packs(e, cx));
-                        }),
-                );
-                if item.icon_path.is_some() {
-                    let id = item.id.clone();
-                    let revision = c.generation;
-                    row = row.child(button("reset-icon", "Reset Icon", can_change).on_click(
-                        cx.listener(move |_, _, w, cx| {
-                            let reply = w.prompt(
-                                PromptLevel::Warning,
-                                "Move the world icon to the Trash?",
-                                Some("Minecraft will create a new icon when you play."),
-                                &["Cancel", "Reset Icon"],
-                                cx,
-                            );
-                            let id = id.clone();
-                            cx.spawn(async move |view, cx| {
-                                if reply.await == Ok(1) {
-                                    let _ = view.update(cx, |e, cx| {
-                                        if e.content.generation == revision {
-                                            e.change_files(
-                                                json!({"action":"resetIcon","id":id}),
-                                                cx,
-                                            )
-                                        }
-                                    });
-                                }
-                            })
-                            .detach();
-                        }),
-                    ));
-                }
-                if let Some(seed) = item.seed.clone() {
-                    row = row.child(
-                        button("world-seed", "Copy Seed", true).on_click(cx.listener(
-                            move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(seed.clone()));
-                            },
-                        )),
-                    );
-                }
-            } else if section == Servers {
+            if section == Servers {
                 let address = item.address.clone().unwrap_or_default();
                 row = row
                     .child(
@@ -3586,22 +3879,6 @@ impl Editor {
                             .on_click(cx.listener(|e, _, _, cx| e.copy_pictures(true, cx))),
                     );
             }
-            if item.can_toggle
-                && c.world.is_none()
-                && !section.uses_pack_table()
-                && matches!(section, TexturePacks | DataPacks)
-            {
-                let id = item.id.clone();
-                row = row.child(super::downloads::download_control(
-                    button("check-resource", "Check Version…", can_change),
-                    "check-resource",
-                    can_change,
-                    cx,
-                    move |editor, window, cx| {
-                        editor.confirm_resource_version_lookup(section, id.clone(), window, cx);
-                    },
-                ));
-            }
             if !section.uses_file_table()
                 && let Some(path) = item.path.clone()
             {
@@ -3635,7 +3912,7 @@ impl Editor {
             );
         }
         if !section.is_mod()
-            && (!section.uses_pack_table() || ids.len() > 1)
+            && (!section.uses_pack_rows() || ids.len() > 1)
             && c.selection().all(|item| item.can_toggle)
         {
             for (enabled, label) in [(true, "Enable"), (false, "Disable")] {
@@ -3689,26 +3966,43 @@ impl Editor {
     fn installed_file_actions(&self, section: Section, change: bool, cx: &Context<Self>) -> Div {
         let directory = &self.content.listing.directory;
         let config = self.content.listing.config_directory.as_deref();
-        let is_pack = section.uses_pack_table();
+        let is_pack = section.uses_pack_rows();
+        let can_browse = section.uses_installed_download_toolbar() || section == DataPacks;
+        let world = if section == DataPacks {
+            self.content.world.clone()
+        } else {
+            None
+        };
         let download_label = match section {
             ResourcePacks => "Download resource packs",
             TexturePacks => "Download texture packs",
             ShaderPacks => "Download shader packs",
+            DataPacks => "Download data packs",
             _ => "Download mods",
         };
         let folders = [
             (
-                if is_pack { section.info().1 } else { "mods" },
+                if is_pack || section == Worlds {
+                    section.info().1
+                } else {
+                    "mods"
+                },
                 match section {
                     CoreMods => "Core Mods folder",
                     NilMods => "Nil Mods folder",
                     ResourcePacks => "Resource packs folder",
                     TexturePacks => "Texture packs folder",
                     ShaderPacks => "Shader packs folder",
+                    DataPacks => "Data packs folder",
+                    Worlds => "Worlds folder",
                     _ => "Mods folder",
                 },
                 Some(directory.as_path()),
-                section.key(),
+                if section == Worlds {
+                    "saves"
+                } else {
+                    section.key()
+                },
             ),
             ("config", "Config folder", config, "config"),
         ];
@@ -3721,7 +4015,7 @@ impl Editor {
             .child(super::section_title("Files"))
             .child(
                 shell::preferences_card()
-                    .when(section.uses_installed_download_toolbar(), |card| {
+                    .when(can_browse, |card| {
                         card.child(super::downloads::download_control(
                             shell::card_row(false)
                                 .id("browse-downloads")
@@ -3745,7 +4039,9 @@ impl Editor {
                             download_id,
                             change,
                             cx,
-                            move |editor, _, cx| editor.browse_downloads(section.key(), None, cx),
+                            move |editor, _, cx| {
+                                editor.browse_downloads(section.key(), world.clone(), cx)
+                            },
                         ))
                     })
                     .when(section.uses_installed_download_toolbar(), |card| {
@@ -3760,7 +4056,7 @@ impl Editor {
                     .children(
                         folders
                             .into_iter()
-                            .take(if is_pack { 1 } else { 2 })
+                            .take(if is_pack || section == Worlds { 1 } else { 2 })
                             .enumerate()
                             .map(|(index, (key, label, path, fallback))| {
                                 let path = path.filter(|path| !path.as_os_str().is_empty());
@@ -3781,10 +4077,7 @@ impl Editor {
                                     .unwrap_or(fallback);
                                 let path = path.map(std::path::Path::to_path_buf);
                                 let enabled = path.is_some() && self.available;
-                                shell::card_row(
-                                    index > 0 || section.uses_installed_download_toolbar(),
-                                )
-                                .child(
+                                shell::card_row(index > 0 || can_browse).child(
                                     shell::setting_row()
                                         .child(div().min_w_0().child(translate(label)))
                                         .child(
@@ -3890,6 +4183,7 @@ impl Editor {
             .pt_2()
             .pb_4();
         if !section.uses_file_table()
+            && !c.draft.as_ref().is_some_and(Draft::is_world_dialog)
             && let Some(message) = &c.notice
         {
             panel = panel.child(
@@ -3931,6 +4225,7 @@ impl Editor {
         }
         if let Some(d) = &c.draft
             && d.section == section
+            && !d.is_world_dialog()
         {
             return panel.child(self.file_form(d, cx));
         }
@@ -3974,37 +4269,19 @@ impl Editor {
                 ),
             );
         }
-        if section.uses_file_table() {
+        if section.uses_file_table() || section == Worlds {
             panel = panel.child(self.installed_file_actions(section, change, cx));
         }
-        if section == DataPacks {
-            panel = panel.child(if let Some((_, name, _)) = &c.world {
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(muted(format!("World · {name}")))
-                    .when(self.instance.global_data_packs_enabled, |row| {
-                        let editor = cx.weak_entity();
-                        row.child(
-                            button("all-data-packs", "Global Packs", true)
-                                .accessibility_id("all-data-packs")
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.select_global_data_packs(cx);
-                                }))
-                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                                    let _ = editor.update(cx, Self::select_global_data_packs);
-                                }),
-                        )
-                    })
-            } else {
-                muted("Global packs · To edit one world’s packs, select it in Worlds and choose Data Packs.")
-            });
+        let world_name = if section == DataPacks {
+            c.world.as_ref().map(|(_, name, _)| name.as_str())
+        } else {
+            None
+        };
+        if section == DataPacks && world_name.is_none() {
+            panel = panel.child(muted(
+                "Global packs · To edit one world’s packs, select it in Worlds and choose Data Packs.",
+            ));
         }
-        let can_download = matches!(
-            section,
-            Mods | ResourcePacks | TexturePacks | ShaderPacks | DataPacks
-        );
         let mut column_control = section.is_resource().then(|| {
             let enabled = !c.listing.column_preferences.resource_columns.is_empty()
                 && !c.loading
@@ -4058,24 +4335,28 @@ impl Editor {
             .flex_none()
             .items_center()
             .gap_2()
-            .child(if section.uses_installed_download_toolbar() {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .child(shell::search_field(c.query.clone()).flex_1().min_w_0())
-                    .child(self.resource_update_button(change, cx))
-                    .child(super::super::table::padding_button(
-                        "instance-resources",
-                        cx,
-                    ))
-            } else if section.is_resource() {
-                super::super::table::search("instance-resources", c.query.clone(), cx)
-            } else {
-                shell::search_field(c.query.clone()).flex_1().min_w_0()
-            })
+            .child(
+                if section.uses_installed_download_toolbar() || section == DataPacks {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .min_w(px(120.))
+                        .child(shell::search_field(c.query.clone()).flex_1().min_w_0())
+                        .child(self.resource_update_button(change, cx))
+                        .child(super::super::table::padding_button(
+                            "instance-resources",
+                            cx,
+                        ))
+                } else if section == Worlds {
+                    super::super::table::search("instance-worlds", c.query.clone(), cx)
+                } else if section.is_resource() {
+                    super::super::table::search("instance-resources", c.query.clone(), cx)
+                } else {
+                    shell::search_field(c.query.clone()).flex_1().min_w_0()
+                },
+            )
             .when(matches!(section, Worlds | Servers), |r| {
                 let enabled = self.can_refresh_content(section);
                 let editor = cx.weak_entity();
@@ -4116,24 +4397,28 @@ impl Editor {
                         }),
                 )
             })
-            .when(section != Servers && !section.uses_file_table(), |r| {
-                r.child(
-                    button(
-                        "open-dir",
-                        "Folder",
-                        !c.listing.directory.as_os_str().is_empty(),
+            .when(
+                !matches!(section, Worlds | Servers) && !section.uses_file_table(),
+                |r| {
+                    r.child(
+                        button(
+                            "open-dir",
+                            "Folder",
+                            !c.listing.directory.as_os_str().is_empty(),
+                        )
+                        .on_click(cx.listener(|e, _, _, cx| {
+                            let path = &e.content.listing.directory;
+                            if path.is_dir() {
+                                cx.open_with_system(path);
+                            } else if !path.as_os_str().is_empty() {
+                                e.content.notice =
+                                    Some("Add an item to create this folder.".into());
+                                cx.notify();
+                            }
+                        })),
                     )
-                    .on_click(cx.listener(|e, _, _, cx| {
-                        let path = &e.content.listing.directory;
-                        if path.is_dir() {
-                            cx.open_with_system(path);
-                        } else if !path.as_os_str().is_empty() {
-                            e.content.notice = Some("Add an item to create this folder.".into());
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
+                },
+            )
             .when(section != Logs, |r| {
                 let editor = cx.weak_entity();
                 let add = button(
@@ -4145,15 +4430,18 @@ impl Editor {
                     },
                     change,
                 )
-                .when(section.is_resource(), |add| {
-                    add.accessibility_id("installed-resource-add")
-                        .when(!change, disabled_control)
-                        .when(change, |add| {
-                            add.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                                let _ =
-                                    editor.update(cx, |editor, cx| editor.add_files(window, cx));
-                            })
+                .when(section.is_resource() || section == Worlds, |add| {
+                    add.accessibility_id(if section == Worlds {
+                        "instance-worlds-import"
+                    } else {
+                        "installed-resource-add"
+                    })
+                    .when(!change, disabled_control)
+                    .when(change, |add| {
+                        add.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                            let _ = editor.update(cx, |editor, cx| editor.add_files(window, cx));
                         })
+                    })
                 });
                 r.child(add.on_click(cx.listener(move |e, _, window, cx| {
                     if section == Servers {
@@ -4207,20 +4495,6 @@ impl Editor {
                     )),
                 )
             })
-            .when(
-                can_download && !section.uses_installed_download_toolbar(),
-                |row| row.child(self.resource_update_button(change, cx)),
-            )
-            .when(can_download && !section.uses_file_table(), |r| {
-                let world = c.world.clone();
-                r.child(super::downloads::download_control(
-                    primary("browse-downloads", "Download…", change),
-                    "instance-content-browse-downloads",
-                    change,
-                    cx,
-                    move |editor, _, cx| editor.browse_downloads(section.key(), world.clone(), cx),
-                ))
-            })
             .when(section.uses_file_table(), |r| {
                 r.children(column_control.take())
             });
@@ -4231,7 +4505,7 @@ impl Editor {
             .min_h_0()
             .flex()
             .flex_col()
-            .when(!section.uses_file_table(), |body| {
+            .when(!section.uses_file_table() && section != Worlds, |body| {
                 body.border_1()
                     .border_color(color("controls.divider"))
                     .rounded(px(9.))
@@ -4297,13 +4571,15 @@ impl Editor {
             )
             .track_scroll(&c.scroll)
             .size_full();
-            if section.uses_file_table() {
+            if section.uses_file_table() || section == Worlds {
                 body.child(
                     super::super::scrollbar::with_inset_scrollbar(
                         match section {
                             TexturePacks => "instance-texture-packs-scrollbar",
                             ShaderPacks => "instance-shader-packs-scrollbar",
                             ResourcePacks => "instance-resource-packs-scrollbar",
+                            Worlds => "instance-worlds-scrollbar",
+                            DataPacks => "instance-data-packs-scrollbar",
                             _ => "instance-mod-scrollbar",
                         },
                         &c.scroll.0.borrow().base_handle,
@@ -4317,7 +4593,7 @@ impl Editor {
         };
         let mut bar = Some(bar);
         let panel = panel
-            .when(!section.uses_file_table(), |panel| {
+            .when(!section.uses_file_table() && section != Worlds, |panel| {
                 panel.children(bar.take())
             })
             .when(section == Servers, |panel| {
@@ -4344,7 +4620,7 @@ impl Editor {
                 RESOURCE_SELECTION_WIDTH
                     + f32::from(mod_actions_width(section))
                     + super::super::scrollbar::TRACK_WIDTH
-            } else if section.uses_pack_table() {
+            } else if section.uses_pack_rows() {
                 RESOURCE_SELECTION_WIDTH + super::super::scrollbar::TRACK_WIDTH
             } else {
                 0.
@@ -4395,7 +4671,14 @@ impl Editor {
                             .flex_none()
                             .items_baseline()
                             .gap_2()
-                            .child(super::section_title(section.info().0))
+                            .child(
+                                super::section_title(world_name.map_or_else(
+                                    || section.info().0.to_owned(),
+                                    |name| format!("{} {name}", translate("Data Packs for")),
+                                ))
+                                .min_w_0()
+                                .truncate(),
+                            )
                             .when(
                                 !replacing_rows && !c.listing.directory.as_os_str().is_empty(),
                                 |row| {
@@ -4405,6 +4688,22 @@ impl Editor {
                                         c.resource_count(visible_count, cx)
                                     };
                                     row.child(resource_count_status(count))
+                                },
+                            )
+                            .when(
+                                world_name.is_some() && self.instance.global_data_packs_enabled,
+                                |row| {
+                                    row.child(
+                                        self.resource_button(
+                                            "all-data-packs".into(),
+                                            "Global Packs".into(),
+                                            true,
+                                            cx,
+                                            |editor, _, cx| editor.select_global_data_packs(cx),
+                                        )
+                                        .ml_auto()
+                                        .flex_none(),
+                                    )
                                 },
                             ),
                     )
@@ -4425,6 +4724,32 @@ impl Editor {
             } else {
                 panel.child(table)
             }
+        } else if section == Worlds {
+            use super::super::{scrollbar, table};
+
+            panel.child(super::section_title("Worlds")).child(
+                table::card()
+                    .children(bar.take().map(|bar| {
+                        bar.w_full()
+                            .py_2()
+                            .pl(px(table::CONTENT_INSET))
+                            .pr(px(scrollbar::TRACK_WIDTH))
+                            .flex_wrap()
+                    }))
+                    .child(
+                        table::header(world_table_cells(
+                            ["Name", "Game Mode", "Last Played", "Actions"]
+                                .map(|label| translate(label).to_string()),
+                        ))
+                        .mr(px(scrollbar::TRACK_WIDTH))
+                        .min_h(px(32.))
+                        .border_color(color("controls.divider"))
+                        .border_0()
+                        .border_b_1()
+                        .id("worlds-table-header"),
+                    )
+                    .child(body),
+            )
         } else {
             panel.child(body)
         };
@@ -4433,7 +4758,7 @@ impl Editor {
                 panel.child(details)
             })
             .when(
-                !section.uses_pack_table() || c.selected.len() > 1,
+                section != Worlds && (!section.uses_pack_rows() || c.selected.len() > 1),
                 |panel| panel.child(self.content_actions(section, visible_count, cx)),
             )
     }

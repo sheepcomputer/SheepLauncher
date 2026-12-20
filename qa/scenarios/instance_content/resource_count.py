@@ -5,7 +5,7 @@
 from ax import AXError
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
-from .world_refresh import guest_check, set_filter, world_file
+from .world_refresh import guest_check, open_world_menu, set_filter, world_file
 
 
 def press(ui, locator, label):
@@ -166,13 +166,13 @@ def exercise(ui, app):
             ax.get_by_id("resource-count").expect_absent()
         visit("Worlds")
         ax.get_by_id("resource-count").expect_absent()
-        press(ui, button("Canopy World").wait_until_visible(), "Canopy World")
+        open_world_menu(ui, ax, "Canopy World")
         ax.get_by_id("world-data-packs").click()
         count("1 installed, 0 enabled")
         ax.get_by_id("all-data-packs").click()
         count("1 installed and enabled")
         visit("Worlds")
-        press(ui, button("Canopy World").wait_until_visible(), "Canopy World")
+        open_world_menu(ui, ax, "Canopy World")
         ax.get_by_id("world-data-packs").click()
         count("1 installed, 0 enabled")
         ax.get_by_id("editor-nav-Data Packs").click()

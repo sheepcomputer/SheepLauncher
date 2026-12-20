@@ -1304,7 +1304,7 @@ QString defaultResourceVisibility(const ResourceFolderModel& model)
     if (dynamic_cast<const ModFolderModel*>(&model)) {
         return Json::fromMap({ { "Version", true } });
     }
-    if (usesPackTable(model.id())) {
+    if (usesPackTable(model.id()) || model.id() == "datapacks") {
         return Json::fromMap({ { "Size", true } });
     }
     return ResourceFolderModel::defaultColumnVisibility();
@@ -1687,7 +1687,7 @@ QJsonObject resourceListing(const Folder& folder, const ResourceSnapshot& snapsh
     QJsonArray result;
     auto iconBudget = qMin(remaining, qsizetype{ 1024 } * 1024);
     constexpr qsizetype iconFieldBytes = sizeof(R"(,"resourceIcon":"")") - 1;
-    const bool hasPackArtwork = model.id() == "resourcepacks" || model.id() == "texturepacks";
+    const bool hasPackArtwork = model.id() == "resourcepacks" || model.id() == "texturepacks" || model.id() == "datapacks";
     for (int index = 0; index < items.size(); ++index) {
         auto& item = items[index];
         if (iconBudget > iconFieldBytes) {
@@ -1930,7 +1930,7 @@ QJsonObject editResources(const Folder& folder, ResourceSnapshot& snapshot, cons
         error = tr("Could not change whether the selected content is enabled.");
         return {};
     }
-    const bool packTable = usesPackTable(model.id());
+    const bool packTable = usesPackTable(model.id()) || model.id() == "datapacks";
     if (!trash && (packTable || dynamic_cast<const ModFolderModel*>(&model))) {
         QJsonArray changes;
         for (const auto& [from, to] : moved) {

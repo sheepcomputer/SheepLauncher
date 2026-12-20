@@ -48,8 +48,17 @@ def set_filter(ui, field, before, after):
     field.run("value", value=after)
 
 
+def open_world_menu(ui, ax, name):
+    row = ax.get_by_name(name)
+    row.focus()
+    ui.key("shift-f10")
+    ax.get_by_id("worlds-row-menu").wait_until_visible()
+
+
 def exercise(ui, app):
-    with fixture(ui, app, "world_refresh") as root:
+    from .online_resource_common import confirm_prompt
+
+    with fixture(ui, app, "world_refresh", unique=True) as root:
         base = root + r'''
             set -o pipefail
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
@@ -76,21 +85,91 @@ def exercise(ui, app):
             raise AssertionError("Expected an identified item filter.")
 
         def row(name):
-            return ax.get_by_role("AXButton", name=name)
+            return ax.get_by_name(name)
 
         for name in (before, removed, hidden):
             row(name).wait_until_visible()
+        ax.get_by_id("instance-worlds-row-padding").wait_until_actionable()
+        for index in range(3):
+            ax.get_by_id(f"worlds-artwork/{index}", name="World icon").wait_until_visible()
+            for control in ("join", "delete"):
+                button = ax.get_by_id(f"worlds-{control}/{index}")
+                button.wait_until_actionable()
+                if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
+                    raise AssertionError(f"Expected a labeled, actionable {control} button per world.")
         set_filter(ui, field, "", "canopy")
         row(hidden).expect_absent()
-        try:
-            row(removed).click(timeout=0)
-        except AXError as error:
-            if error.reason != "unsupported":
-                raise
-            ui.click(removed, exact=True)
-            print("Selected the synthetic row visually because it has no AXPress.", flush=True)
-        rename = ax.get_by_role("AXButton", name="Rename")
-        rename.wait_until_visible()
+        guest_check(ui, base + "echo marker > saves/Removed/check && cp -R saves original-saves", "Could not snapshot synthetic worlds")
+        row(removed).click()
+        row(removed).expect_selected()
+        for action in ("rename", "copy"):
+            open_world_menu(ui, ax, removed)
+            ax.get_by_id(f"world-{action}").click()
+            dialog = ax.get_by_id(f"world-{action}-dialog")
+            dialog.wait_until_visible()
+            ax.get_by_id(f"world-{action}-name").wait_until_visible()
+            ax.get_by_id("cancel-file-edit").click()
+            dialog.expect_absent()
+        open_world_menu(ui, ax, removed)
+        ax.get_by_id("world-tools").click()
+        ax.get_by_id("world-tools-unconfigured").wait_until_visible()
+        ax.get_by_role("AXButton", name=f"Join {removed}").wait_until_actionable()
+        ax.get_by_role("AXButton", name=f"Delete {removed}").click()
+        confirm_prompt(ui, ax, "Cancel")
+        row(removed).expect_selected()
+        guest_check(ui, base + "diff -qr original-saves saves >/dev/null",
+                    "Cancelling world actions changed the saves")
+        print("Verified keyboard menus, Rename and Copy cancellation, World Tools notice, "
+              "Join availability and Delete cancellation.", flush=True)
+
+        # Sheep uses the entered name for both the save folder and level.dat.
+        for action, source, target in (("copy", removed, "CanopyCopy"),
+                                       ("rename", "CanopyCopy", "CanopyRenamed")):
+            open_world_menu(ui, ax, source)
+            ax.get_by_id(f"world-{action}").click()
+            name = ax.get_by_id(f"world-{action}-name").wait_until_visible()
+            save = ax.get_by_id("save-file-edit")
+            print(f"Checking {action} collision and retry", flush=True)
+            name.fill("Survivor")
+            save.click()
+            error = ax.get_by_id("world-edit-error")
+            error.wait_until_visible()
+            name.run("value", value="Survivor")
+            guest_check(ui, base + "diff -qr original-saves saves >/dev/null",
+                        f"Rejected {action} changed a save")
+            name.fill(target)
+            save.click()
+            ax.get_by_id(f"world-{action}-dialog").expect_absent()
+            error.expect_absent()
+            row(target).wait_until_visible()
+            expected = ""
+            if action == "rename":
+                row(source).expect_absent()
+                expected += "mv original-saves/CanopyCopy original-saves/CanopyRenamed\n"
+            else:
+                expected += "cp -R original-saves/Removed original-saves/CanopyCopy\n"
+            expected += "mkdir -p expected && cd expected\n" + world_file(target, target)
+            expected += f"""
+                cd ..
+                /usr/bin/gzip -dc expected/saves/{target}/level.dat > expected.dat
+                /usr/bin/gzip -dc saves/{target}/level.dat | cmp -s - expected.dat
+                [[ ! saves/{target}/check -ef saves/Removed/check ]]
+                cp saves/{target}/level.dat original-saves/{target}/level.dat
+                diff -qr original-saves saves >/dev/null
+            """
+            guest_check(ui, base + expected, f"Unexpected {action} result or modified sibling")
+        row(removed).click()
+        row(removed).expect_selected()
+        ax.get_by_role("AXButton", name="Delete CanopyRenamed").click()
+        confirm_prompt(ui, ax, "Delete")
+        row("CanopyRenamed").expect_absent()
+        guest_check(ui, base + """
+            mv original-saves/CanopyRenamed expected/deleted
+            diff -qr original-saves saves >/dev/null
+        """, "Row Delete did not remove exactly the renamed copy")
+        print("Verified collision retries, saved names, independent copy and row Delete.", flush=True)
+        row(removed).click()
+        row(removed).expect_selected()
 
         guest_check(ui, base + "mv saves/Removed removed-world\n" + world_file("Survivor", after)
                     + world_file("Added", added) + r'''
@@ -126,7 +205,14 @@ def exercise(ui, app):
             row(name).expect_absent()
         refresh.wait_until_actionable()
         field.run("value", value="canopy")
-        rename.expect_absent()
+        for name in (after, added):
+            try:
+                row(name).run("selected", timeout=0)
+            except AXError as error:
+                if error.reason != "unselected":
+                    raise
+            else:
+                raise AssertionError("Refresh transferred stale selection to another world.")
         set_filter(ui, field, "canopy", "")
         row(hidden).wait_until_visible()
         verify_disk = 'diff -qr saves-baseline saves >/dev/null && cmp -s instance-baseline ../instance.cfg'
