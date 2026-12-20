@@ -1842,6 +1842,7 @@ impl Workspace {
             front_grayscale: prefs.color.grayscale(active, true),
             rear_grayscale: prefs.color.grayscale(active, false),
             behind,
+            animate_appearance: true,
         }
     }
 
@@ -3014,6 +3015,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
                                 .into_iter()
                                 .take(prefs.count.saturating_sub(1))
                                 .collect(),
+                            animate_appearance: true,
                         })
                 }),
         )
