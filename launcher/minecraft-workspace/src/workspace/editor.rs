@@ -480,11 +480,11 @@ impl Workspace {
                                     editor.load_content(section, false, cx);
                                 }
                             }
-                            if !editor.active_page().pack_supported(current) {
+                            if !editor.active_page().pack_supported(&editor.instance) {
                                 editor.show_page(Page::Overview, cx);
                             }
-                            editor.back.retain(|page| page.pack_supported(current));
-                            editor.forward.retain(|page| page.pack_supported(current));
+                            editor.back.retain(|page| page.pack_supported(&editor.instance));
+                            editor.forward.retain(|page| page.pack_supported(&editor.instance));
                             if data_packs_disabled {
                                 editor.hide_global_data_packs(cx);
                             }
