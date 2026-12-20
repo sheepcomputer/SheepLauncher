@@ -788,7 +788,7 @@ void Library::editor(const QString& method, const QJsonObject& params, Reply rep
         return;
     }
     if (method == "instances.servers.status") {
-        pingInstanceServers(instance, this, std::move(serverProgress), std::move(reply));
+        pingInstanceServers(instance, this, serverProgress, std::move(reply));
         return;
     }
     if (method == "instances.content.uploadOptions" || method == "instances.content.upload") {

@@ -2699,7 +2699,7 @@ QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* insta
 
 void pingInstanceServers(MinecraftInstance* instance,
                          QObject* owner,
-                         std::function<void(QJsonObject)> progress,
+                         const std::function<void(QJsonObject)>& progress,
                          std::function<void(QJsonObject, QString)> reply)
 {
     const auto jobName = QStringLiteral("Sheep server status");

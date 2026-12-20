@@ -23,7 +23,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
 QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* instance, const QJsonObject& params, QString& error);
 void pingInstanceServers(MinecraftInstance* instance,
                          QObject* owner,
-                         std::function<void(QJsonObject)> progress,
+                         const std::function<void(QJsonObject)>& progress,
                          std::function<void(QJsonObject, QString)> reply);
 
 }  // namespace Sheep
