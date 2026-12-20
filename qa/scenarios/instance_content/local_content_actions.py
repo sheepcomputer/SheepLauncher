@@ -3,7 +3,6 @@ import base64
 import gzip
 import struct
 
-from ax import AXError
 from .online_resource_common import content_fixture, open_section, confirm_prompt
 from .world_refresh import guest_check, open_world_menu
 from .server_refresh import servers_dat, icon_data
@@ -73,21 +72,7 @@ def server(ui, app, act):
                 ax.get_by_id("server-edit").click()
                 if act in ("name", "address"):
                     title, value = ("Name", "Cedar") if act == "name" else ("Server address", "127.0.0.1:4")
-                    field = ax.get_by_role("AXTextField", name=title)
-                    field.wait_until_visible()
-                    try:
-                        field.fill(value)
-                    except AXError as error:
-                        if error.reason not in ("unsupported", "different"):
-                            raise
-                        # The edit form initially focuses Name. Move one standard tab stop to Address.
-                        if act == "address":
-                            ui.key("tab")
-                        ui.key("meta-a")
-                        guest_check(ui, base + f"printf %s {value} | pbcopy", "Cannot stage synthetic edit input")
-                        ui.key("meta-v")
-                        ui.wait(value, exact=True)
-                        print("Used keyboard focus, select-all and paste; guest display confirmed the edited value.", flush=True)
+                    ax.get_by_id(f"server-edit-{act}", name=title).fill(value)
                 else:
                     ax.get_by_id("server-resource-packs/" + policy).click()
                 ax.get_by_id("save-file-edit").click()

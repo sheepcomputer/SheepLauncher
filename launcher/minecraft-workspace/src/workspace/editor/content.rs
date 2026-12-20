@@ -1869,6 +1869,7 @@ impl Editor {
                 (Worlds, "copy") => input.inset().accessible_id("world-copy-name"),
                 (Worlds, "rename") => input.inset().accessible_id("world-rename-name"),
                 (Servers, "add") => input.inset().accessible_id("server-add-name"),
+                (Servers, "edit") => input.accessible_id("server-edit-name"),
                 (Screenshots, "rename") => input.inset().accessible_id("screenshot-rename-name"),
                 _ => input,
             }
@@ -1876,10 +1877,10 @@ impl Editor {
         let address = cx.new(|cx| {
             let input =
                 TextInput::new(&addr, "Server address", cx).accessible_label("Server address");
-            if section == Servers && action == "add" {
-                input.inset().accessible_id("server-add-address")
-            } else {
-                input
+            match (section, action) {
+                (Servers, "add") => input.inset().accessible_id("server-add-address"),
+                (Servers, "edit") => input.accessible_id("server-edit-address"),
+                _ => input,
             }
         });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
