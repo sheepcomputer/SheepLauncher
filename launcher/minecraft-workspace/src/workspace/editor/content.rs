@@ -667,7 +667,6 @@ fn resource_directory_snapshot(
     path: &Path,
     section: Section,
 ) -> std::io::Result<ResourceDirectorySnapshot> {
-    // Inspect only the content directory and its immediate children.
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_dir() => return Ok(BTreeMap::new()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -738,7 +737,6 @@ impl Editor {
                             .iter()
                             .map(|item| item.id.as_str())
                             .collect();
-                        // Launcher mutations already reflected in the rows need no refresh.
                         let changed: Vec<_> = current
                             .iter()
                             .filter_map(|(name, stamp)| {
