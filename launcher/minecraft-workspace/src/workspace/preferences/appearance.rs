@@ -9,6 +9,7 @@ use super::{Preferences, translate};
 use crate::{
     macos::dock_icon,
     workspace::{
+        pane_appearance,
         preferences::shell,
         scrollbar,
         theme::{color, glass},
@@ -132,7 +133,12 @@ impl Preferences {
         let set_accessible = cx.weak_entity();
         let increment = set_accessible.clone();
         let decrement = set_accessible.clone();
-        let readout = format!("{value}%");
+        let show_markers = key == crate::workspace::tab_icons::COUNT.key;
+        let readout = if show_markers {
+            value.to_string()
+        } else {
+            format!("{value}%")
+        };
         let slider = div()
             .id(key)
             .accessibility_id(key)
@@ -198,6 +204,26 @@ impl Preferences {
                             .bg(color("window.text")),
                     ),
             )
+            .when(show_markers, |slider| {
+                slider.child(
+                    div()
+                        .absolute()
+                        .left(px(7.))
+                        .right(px(7.))
+                        .top(px(22.))
+                        .children((control.min..=control.max).map(|stop| {
+                            let fraction =
+                                (stop - control.min) as f32 / (control.max - control.min) as f32;
+                            div()
+                                .absolute()
+                                .left(relative(fraction))
+                                .ml(px(-1.))
+                                .size(px(2.))
+                                .rounded_full()
+                                .bg(color("controls.secondary"))
+                        })),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |prefs, event: &gpui::MouseDownEvent, _, cx| {
@@ -390,6 +416,41 @@ impl Preferences {
         )
     }
 
+    pub(in crate::workspace::preferences) fn pane_animation(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = crate::workspace::pane_animation::KEY;
+        self.appearance_row(
+            "Animation style",
+            key,
+            &self.get(key, cx),
+            &[
+                ("snappy", "Snappy", None),
+                ("natural", "Natural", None),
+                ("off", "Off", None),
+            ],
+            window,
+            cx,
+        )
+    }
+
+    pub(in crate::workspace::preferences) fn pane_style(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.appearance_row(
+            "Pane style",
+            pane_appearance::STYLE,
+            &self.get(pane_appearance::STYLE, cx),
+            pane_appearance::Style::OPTIONS,
+            window,
+            cx,
+        )
+    }
+
     fn appearance_row(
         &self,
         title: &'static str,
@@ -402,17 +463,19 @@ impl Preferences {
         let group_id = format!("preferences-appearance/{key}");
         let label = translate(title);
         let interface = key == "InterfaceStyle";
-        let toolbar = key == toolbar::LAYOUT_KEY;
-        let track = if toolbar { 2 } else { usize::from(interface) };
         let selected_index = options.iter().position(|&(value, _, _)| value == current);
-        let slide = self.appearance_slides[track];
+        let slide = self.appearance_slides.get(key).copied();
         let moving = slide
             .filter(|slide| Some(slide.to) == selected_index)
             .and_then(SelectionSlide::position);
         if moving.is_some() {
             window.request_animation_frame();
         }
-        let segment_width = px(if toolbar { 66. } else { 74. });
+        let segment_width = px(match key {
+            toolbar::LAYOUT_KEY => 66.,
+            "PaneStyle" => 94.,
+            _ => 74.,
+        });
         let segment_height = px(25.);
         let segment_gap = px(4.);
         let track_padding = px(4.);
@@ -454,15 +517,19 @@ impl Preferences {
                                 if selected {
                                     return;
                                 }
-                                prefs.appearance_slides[track] =
-                                    selected_index.map(|previous| SelectionSlide {
-                                        from: slide
-                                            .filter(|slide| slide.to == previous)
-                                            .and_then(SelectionSlide::position)
-                                            .unwrap_or(previous as f32),
-                                        to: index,
-                                        started: Instant::now(),
-                                    });
+                                if let Some(previous) = selected_index {
+                                    prefs.appearance_slides.insert(
+                                        key,
+                                        SelectionSlide {
+                                            from: slide
+                                                .filter(|slide| slide.to == previous)
+                                                .and_then(SelectionSlide::position)
+                                                .unwrap_or(previous as f32),
+                                            to: index,
+                                            started: Instant::now(),
+                                        },
+                                    );
+                                }
                                 if key == "ColorScheme" {
                                     prefs.choose_scheme(value, cx);
                                 } else {
@@ -524,10 +591,10 @@ impl Preferences {
                     }),
             );
         let row = shell::setting_row().child(label).child(segments);
-        if toolbar {
-            row
-        } else {
+        if interface || key == "ColorScheme" {
             shell::card_row(interface).child(row)
+        } else {
+            row
         }
     }
 }

@@ -10,7 +10,7 @@ from .instance_management import copy_options, groups, library, creation_flow
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
 from . import settings_scroll
-from .launcher_settings import profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
+from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
 from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, platform_archives, real_archive_import
 from .accounts import avatar, offline, skins
@@ -448,6 +448,9 @@ CASES = (
     Scenario("workspace.library_icon", "Check library and General artwork in light and dark appearances", workspace.library_icon, manages_app=True),
     Scenario("workspace.clear_metadata", "Clear metadata, preserve other caches and reject a linked root", clear_metadata.exercise, manages_app=True),
     Scenario("workspace.library_background_menu", "Open the pane menu, cancel instance creation and persist only a confirmed empty group", library_actions.exercise, manages_app=True),
+    Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
+    Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
+    Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
     Scenario("workspace.new_tab", "Sheep only, open and close a second library tab", workspace.new_tab),
     Scenario("instance_management.group_remove_icon", "Hide group icon removal and retain saved built-in artwork across restart", group_icon.remove, manages_app=True),
     Scenario("instance_management.group_change_icon", "Hide group icon customization and retain saved custom artwork across restart", group_icon.exercise, manages_app=True),

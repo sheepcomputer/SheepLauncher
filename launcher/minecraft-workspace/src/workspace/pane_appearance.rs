@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::client::setting;
 
+pub(super) const STYLE: &str = "PaneStyle";
+pub(super) const HEADER_BEHAVIOR: &str = "PaneHeaderBehavior";
 pub(super) const PADDING_X: &str = "PanePaddingX";
 pub(super) const PADDING_Y: &str = "PanePaddingY";
 pub(super) const PROGRAM_FILL: &str = "PaneProgramFill";
@@ -10,7 +12,9 @@ pub(super) const CONTENT_OPACITY: &str = "InactivePaneContentOpacity";
 pub(super) const SURFACE_OPACITY: &str = "InactivePaneSurfaceOpacity";
 pub(super) const MAX_PADDING: u32 = 64;
 
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 8] = [
+    STYLE,
+    HEADER_BEHAVIOR,
     PADDING_X,
     PADDING_Y,
     PROGRAM_FILL,
@@ -18,6 +22,51 @@ const KEYS: [&str; 6] = [
     CONTENT_OPACITY,
     SURFACE_OPACITY,
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Style {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Style {
+    pub const OPTIONS: &[(&str, &str, Option<&str>)] = &[
+        ("comfortable", "Comfortable", None),
+        ("compact", "Compact", None),
+    ];
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum HeaderBehavior {
+    #[default]
+    Always,
+    Hover,
+    Never,
+}
+
+impl HeaderBehavior {
+    pub const OPTIONS: &[(&str, &str)] = &[
+        ("always", "Always show"),
+        ("hover", "Show on hover"),
+        ("never", "Never"),
+    ];
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Hover => "hover",
+            Self::Never => "never",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ProgramFill {
@@ -37,6 +86,8 @@ impl ProgramFill {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
+    pub style: Style,
+    pub header_behavior: HeaderBehavior,
     pub padding: [u32; 2],
     pub fill: ProgramFill,
     pub active_edges: bool,
@@ -74,6 +125,15 @@ impl Preferences {
             _ => ProgramFill::Automatic,
         };
         Self {
+            style: match values.get(STYLE).map(String::as_str) {
+                Some("compact") => Style::Compact,
+                _ => Style::Comfortable,
+            },
+            header_behavior: match values.get(HEADER_BEHAVIOR).map(String::as_str) {
+                Some("hover") => HeaderBehavior::Hover,
+                Some("never") => HeaderBehavior::Never,
+                _ => HeaderBehavior::Always,
+            },
             padding: [
                 number(PADDING_X, 6, MAX_PADDING),
                 number(PADDING_Y, 6, MAX_PADDING),
@@ -87,8 +147,10 @@ impl Preferences {
         }
     }
 
-    pub fn values(self) -> [(&'static str, String); 6] {
+    pub fn values(self) -> [(&'static str, String); 8] {
         [
+            (STYLE, self.style.value().into()),
+            (HEADER_BEHAVIOR, self.header_behavior.value().into()),
             (PADDING_X, self.padding[0].to_string()),
             (PADDING_Y, self.padding[1].to_string()),
             (
@@ -104,6 +166,28 @@ impl Preferences {
             (CONTENT_OPACITY, self.content_opacity.to_string()),
             (SURFACE_OPACITY, self.surface_opacity.to_string()),
         ]
+    }
+
+    pub fn chrome_header_height(self) -> f32 {
+        match self.style {
+            Style::Comfortable => 34.,
+            Style::Compact => 28.,
+        }
+    }
+
+    pub fn header_height(self) -> f32 {
+        if self.header_behavior == HeaderBehavior::Always {
+            self.chrome_header_height()
+        } else {
+            0.
+        }
+    }
+
+    pub fn content_padding(self) -> [u32; 2] {
+        match self.style {
+            Style::Comfortable => self.padding,
+            Style::Compact => [0, 0],
+        }
     }
 
     pub fn content_alpha(self, active: bool) -> f32 {
@@ -153,6 +237,35 @@ mod tests {
         assert_eq!(
             Preferences::from_values(&prefs.values().into_iter().collect()),
             prefs
+        );
+    }
+
+    #[test]
+    fn pane_style_and_header_behavior_preserve_configured_content_padding() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.style, Style::Comfortable);
+        assert_eq!(defaults.header_behavior, HeaderBehavior::Always);
+        assert_eq!(defaults.header_height(), 34.);
+
+        let compact = Preferences::from_config(
+            "PaneStyle=compact\nPaneHeaderBehavior=hover\nPanePaddingX=12\nPanePaddingY=4\n",
+        );
+        assert_eq!(compact.header_behavior, HeaderBehavior::Hover);
+        assert_eq!(compact.header_height(), 0.);
+        assert_eq!(compact.chrome_header_height(), 28.);
+        assert_eq!(compact.content_padding(), [0, 0]);
+        assert_eq!(defaults.content_padding(), [6, 6]);
+        assert_eq!(compact.padding, [12, 4]);
+        assert_eq!(
+            Preferences::from_values(&compact.values().into_iter().collect()),
+            compact
+        );
+
+        let hidden = Preferences::from_config("PaneHeaderBehavior=never\n");
+        assert_eq!(hidden.header_height(), 0.);
+        assert_eq!(
+            hidden.chrome_header_height(),
+            defaults.chrome_header_height()
         );
     }
 

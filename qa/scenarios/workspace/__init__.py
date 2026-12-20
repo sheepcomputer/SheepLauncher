@@ -56,13 +56,13 @@ def window_controls(ui):
 
 
 def tab_count(ui, expected):
+    tabs = ui.ax("sheep").within("workspace-tabs")
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
-        _, y = window_controls(ui)
-        ui.words()
-        count = sum("sheep launcher" in label.casefold() and abs(row - y) < 14
-                    for label, _, row in ui.labels)
+        count = sum(",AXRadioButton,id" in row for row in tabs.tree())
         if count == expected:
+            for index in range(expected):
+                tabs.get_by_id(f"workspace-tab/{index}", name="Sheep Launcher").wait_until_visible()
             return
         time.sleep(.25)
     raise AssertionError(f"Expected {expected} library tabs, found {count}")

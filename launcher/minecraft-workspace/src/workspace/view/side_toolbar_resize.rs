@@ -49,7 +49,9 @@ impl Workspace {
             .tab_stop(true)
             .absolute()
             .top(px(pane_top))
-            .bottom(px(super::INSTANCE_PANEL_INSET + 1.))
+            .bottom(px(crate::workspace::panes::frame_insets(
+                self.pane_appearance,
+            )[0] + 1.))
             .when(right, |handle| handle.left_0())
             .when(!right, |handle| handle.right_0())
             .w(px(5.))

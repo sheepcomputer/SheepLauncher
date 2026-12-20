@@ -305,8 +305,11 @@ impl TabPreview {
                         Tab::Game(path) => ElementId::Path(path.as_path().into()),
                     };
                     let [x, y] = super::super::pane_appearance::fit_padding(
-                        [rect.width * source_width, rect.height * source_height],
-                        workspace.pane_appearance.padding,
+                        [
+                            rect.width * source_width,
+                            rect.height * source_height - workspace.pane_appearance.header_height(),
+                        ],
+                        workspace.pane_appearance.content_padding(),
                     );
                     let body = match leaf {
                         Tab::Library(id) => workspace
@@ -347,7 +350,14 @@ impl TabPreview {
                     );
                     let pane =
                         pane_frame(rect, false, split, active, leaf, workspace.pane_appearance)
-                            .child(workspace.pane_heading(leaf, PREVIEW_SCALE))
+                            .when(
+                                workspace.pane_appearance.style
+                                    == super::super::pane_appearance::Style::Compact,
+                                |pane| super::super::panes::compact_pane_borders(pane, rect),
+                            )
+                            .when(workspace.pane_appearance.header_height() > 0., |pane| {
+                                pane.child(workspace.pane_heading(leaf, PREVIEW_SCALE))
+                            })
                             .child(
                                 div()
                                     .flex_1()

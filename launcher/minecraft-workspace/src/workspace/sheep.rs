@@ -109,7 +109,13 @@ impl Workspace {
                 super::toolbar::width_from_config(&config, super::toolbar::LEFT_WIDTH_KEY);
             self.right_toolbar_width =
                 super::toolbar::width_from_config(&config, super::toolbar::RIGHT_WIDTH_KEY);
+            self.tab_icon_preferences = super::tab_icons::Preferences::from_config(&config);
             self.set_toolbar_preferences(super::toolbar::Preferences::from_config(&config), cx);
+            let animation = crate::client::setting(&config, super::pane_animation::KEY);
+            self.pane_motion
+                .set_style(super::pane_animation::Style::from_value(
+                    animation.as_deref().unwrap_or_default(),
+                ));
             self.set_pane_appearance(
                 super::pane_appearance::Preferences::from_config(&config),
                 cx,

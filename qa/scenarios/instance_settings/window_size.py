@@ -128,10 +128,8 @@ def play(ui, app, base, *, split=False):
             verify_live_size(ui, base)
             print("The real embedded Minecraft window used both saved dimensions.", flush=True)
     finally:
-        ui.click("Quit Game")
-        game.wait_for(ui, base, r"""grep -q 'Stopping!' "$log" &&
-            ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1""",
-            "Minecraft did not exit cleanly.", 60)
+        from .window_layout_guards import quit_game
+        quit_game(ui, base)
     ui.stop(app, menu=False)
 
 

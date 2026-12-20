@@ -1,9 +1,11 @@
 mod header;
 
+use std::time::Instant;
+
 use gpui::{
-    Context, CursorStyle, DispatchPhase, Div, ElementId, HoverListenerMode, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Window, canvas, div, prelude::*, px,
-    relative,
+    AccessibleAction, Context, CursorStyle, DispatchPhase, Div, ElementId, HoverListenerMode,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Stateful, Window, canvas, div,
+    prelude::*, px, relative,
 };
 
 use super::{
@@ -11,15 +13,13 @@ use super::{
     pane_appearance::{self, ProgramFill},
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
-    view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, instance_panel},
+    view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, disabled_control, instance_panel},
 };
 use crate::{
     keybindings::{PaneAction, PaneDirection},
     launch::RunningGame,
     macos,
 };
-
-pub(super) use header::HEADER_HEIGHT;
 
 const BORDER: f32 = 1.;
 pub(super) const GAME_RADIUS: f32 = 13.;
@@ -121,11 +121,19 @@ fn corner_span(start: f32, gutter: f32, extent: f32, leading: bool) -> (f32, f32
     }
 }
 
-pub(super) fn layout_size([width, height]: [f32; 2]) -> [f32; 2] {
-    [
-        (width - 2. * INSTANCE_PANEL_INSET).max(1.),
-        (height - INSTANCE_PANEL_TOP_INSET - INSTANCE_PANEL_INSET).max(1.),
-    ]
+pub(super) fn frame_insets(appearance: pane_appearance::Preferences) -> [f32; 2] {
+    match appearance.style {
+        pane_appearance::Style::Comfortable => [INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET],
+        pane_appearance::Style::Compact => [0., 0.],
+    }
+}
+
+pub(super) fn layout_size(
+    [width, height]: [f32; 2],
+    appearance: pane_appearance::Preferences,
+) -> [f32; 2] {
+    let [edge, top] = frame_insets(appearance);
+    [(width - 2. * edge).max(1.), (height - top - edge).max(1.)]
 }
 
 impl Divider {
@@ -133,12 +141,14 @@ impl Divider {
         let mut zone = self.rect;
         match self.axis {
             Axis::Horizontal => {
-                zone.x -= BORDER / width;
-                zone.width += 2. * BORDER / width;
+                let reach = if zone.width == 0. { 5. } else { BORDER };
+                zone.x -= reach / width;
+                zone.width += 2. * reach / width;
             }
             Axis::Vertical => {
-                zone.y -= BORDER / height;
-                zone.height += 2. * BORDER / height;
+                let reach = if zone.height == 0. { 5. } else { BORDER };
+                zone.y -= reach / height;
+                zone.height += 2. * reach / height;
             }
         }
         zone
@@ -176,8 +186,9 @@ impl Workspace {
     }
 
     pub(super) fn preferred_viewport_size(&self, [width, height]: [u32; 2]) -> [f32; 2] {
-        let [pad_x, pad_y] = self.pane_appearance.padding;
-        let pane_width = width as f32 + 2. * (BORDER + INSTANCE_PANEL_INSET + pad_x as f32);
+        let [pad_x, pad_y] = self.pane_appearance.content_padding();
+        let [edge, top_edge] = frame_insets(self.pane_appearance);
+        let pane_width = width as f32 + 2. * (BORDER + edge + pad_x as f32);
         let mut content_width = pane_width;
         if self.game_sidebar_open {
             for _ in 0..5 {
@@ -189,9 +200,9 @@ impl Workspace {
             content_width + left + right + 2.,
             height as f32
                 + 2. * (BORDER + pad_y as f32)
-                + HEADER_HEIGHT
-                + INSTANCE_PANEL_TOP_INSET
-                + INSTANCE_PANEL_INSET
+                + self.pane_appearance.header_height()
+                + top_edge
+                + edge
                 + top
                 + bottom
                 + 1.,
@@ -258,7 +269,7 @@ impl Workspace {
                         rect,
                         [w, h],
                         self.pane_size,
-                        self.pane_appearance.padding,
+                        self.pane_appearance,
                         left_sidebar,
                     ),
                 ))
@@ -306,24 +317,61 @@ impl Workspace {
     ) {
         let [w, h] = self.content_size();
         let selected = self.tabs.selected().clone();
+        let split = match action {
+            PaneAction::Split(direction) => Some(direction.into()),
+            PaneAction::SplitAuto => Some(self.tabs.layout(w, h).rect(&selected).map_or(
+                Direction::Right,
+                |rect| {
+                    if rect.width * w >= rect.height * h {
+                        Direction::Right
+                    } else {
+                        Direction::Down
+                    }
+                },
+            )),
+            _ => None,
+        };
+        let animates = split.is_some()
+            || matches!(
+                action,
+                PaneAction::Close
+                    | PaneAction::CloseOthers
+                    | PaneAction::Move(_)
+                    | PaneAction::Resize(_)
+                    | PaneAction::Zoom
+                    | PaneAction::Balance
+                    | PaneAction::MoveToNewTab
+            );
+        let tab_id = self.tabs.tab_id(&selected);
+        let now = Instant::now();
+        let previous = (animates && self.pane_motion.enabled(macos::reduce_motion()))
+            .then(|| {
+                let layout = self.tabs.layout(w, h);
+                if layout.panes.iter().any(|(pane, _)| {
+                    self.pane_session(pane)
+                        .is_some_and(|session| session.game.is_some())
+                }) {
+                    return None;
+                }
+                let tab_id = tab_id?;
+                let progress = self.pane_motion.progress(tab_id, now);
+                Some(
+                    layout
+                        .panes
+                        .into_iter()
+                        .map(|(pane, rect)| {
+                            let rect = progress.map_or(rect, |progress| {
+                                self.pane_motion.rect(pane, rect, progress)
+                            });
+                            (pane.clone(), rect)
+                        })
+                        .collect(),
+                )
+            })
+            .flatten();
         let changed = match action {
-            PaneAction::Split(direction) => {
-                self.tabs.split(direction.into());
-                true
-            }
-            PaneAction::SplitAuto => {
-                let direction =
-                    self.tabs
-                        .layout(w, h)
-                        .rect(&selected)
-                        .map_or(Direction::Right, |r| {
-                            if r.width * w >= r.height * h {
-                                Direction::Right
-                            } else {
-                                Direction::Down
-                            }
-                        });
-                self.tabs.split(direction);
+            PaneAction::Split(_) | PaneAction::SplitAuto => {
+                self.tabs.split(split.expect("split direction"));
                 true
             }
             PaneAction::Close => {
@@ -355,6 +403,13 @@ impl Workspace {
             PaneAction::Balance => self.tabs.balance(),
         };
         self.cancel_pane_resize();
+        if changed
+            && let Some(tab_id) = tab_id
+            && self.tabs.tab_id(self.tabs.selected()) == Some(tab_id)
+            && let Some(previous) = previous
+        {
+            self.pane_motion.begin(tab_id, previous, split, now);
+        }
         if changed && self.tabs.selected() != &selected {
             if matches!(self.tabs.selected(), Tab::Library(_)) {
                 cx.activate(true);
@@ -380,10 +435,15 @@ impl Workspace {
     }
 
     pub(super) fn workspace_panes(
-        &self,
+        &mut self,
         [top_left_header_space, top_right_header_space]: [f32; 2],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let now = Instant::now();
+        self.pane_header_focus
+            .borrow_mut()
+            .retain(|pane, _| self.tabs.tab_id(pane).is_some());
         self.library_keyboard
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
@@ -393,7 +453,24 @@ impl Workspace {
         let [w, h] = self.content_size();
         let layout = self.tabs.layout(w, h);
         let split = layout.panes.len() > 1;
-        let targets = resize_targets(&layout, [w, h]);
+        let progress = if self.pane_motion.enabled(macos::reduce_motion())
+            && !layout.panes.iter().any(|(pane, _)| {
+                self.pane_session(pane)
+                    .is_some_and(|session| session.game.is_some())
+            }) {
+            self.tabs
+                .tab_id(self.tabs.selected())
+                .and_then(|id| self.pane_motion.progress(id, now))
+        } else {
+            None
+        };
+        let targets = if progress.is_some() {
+            window.request_animation_frame();
+            Vec::new()
+        } else {
+            self.pane_motion.clear();
+            resize_targets(&layout, [w, h])
+        };
         let resizing = self.dragging_divider.is_some();
         let mut area = div()
             .relative()
@@ -402,6 +479,7 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden();
         for (leaf, rect) in layout.panes {
+            let frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
             let key = leaf.clone();
             let focused = leaf == self.tabs.selected();
             let pid = self
@@ -425,17 +503,17 @@ impl Workspace {
                 }));
             let [x, y] = pane_appearance::fit_padding(
                 [
-                    rect.width * w - 2. * BORDER,
-                    rect.height * h - 2. * BORDER - HEADER_HEIGHT,
+                    frame.width * w - 2. * BORDER,
+                    frame.height * h - 2. * BORDER - self.pane_appearance.header_height(),
                 ],
-                self.pane_appearance.padding,
+                self.pane_appearance.content_padding(),
             );
             let opacity = self.pane_appearance.content_alpha(focused);
             let body = match leaf {
                 Tab::Library(id) => body.px(px(x)).py(px(y)).child(
                     div().size_full().opacity(opacity).child(self.library(
                         *id,
-                        (rect.width * w - 2. * x).max(1.),
+                        (frame.width * w - 2. * x).max(1.),
                         cx,
                     )),
                 ),
@@ -481,28 +559,39 @@ impl Workspace {
                     0.
                 },
             ];
+            let header = || {
+                self.pane_header(leaf, show_controls, header_space, window, cx)
+                    .when(
+                        super::theme::full_workspace_glass() && !transparent,
+                        |header| header.bg(gpui::transparent_black()),
+                    )
+            };
             area = area.child(
                 pane_frame(
-                    rect,
+                    frame,
                     transparent,
                     split,
                     focused,
                     leaf,
                     self.pane_appearance,
                 )
+                .when(
+                    self.pane_appearance.style == pane_appearance::Style::Compact,
+                    |pane| compact_pane_borders(pane, rect),
+                )
                 .when(pid.is_some(), |pane| {
                     pane.rounded_b(px(GAME_RADIUS + BORDER))
                 })
                 .id(id)
                 .group("workspace-pane")
-                .child(
-                    self.pane_header(leaf, show_controls, header_space, cx)
-                        .when(
-                            super::theme::full_workspace_glass() && !transparent,
-                            |header| header.bg(gpui::transparent_black()),
-                        ),
-                )
-                .child(body),
+                .when(self.pane_appearance.header_height() > 0., |pane| {
+                    pane.child(header())
+                })
+                .child(body)
+                .when(
+                    self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover,
+                    |pane| pane.child(header().absolute().top_0().left_0().right_0()),
+                ),
             );
         }
         for (id, target) in targets.into_iter().enumerate() {
@@ -510,7 +599,9 @@ impl Workspace {
             area = area.child(
                 position(div(), target.rect)
                     .id(("pane-gutter", id))
-                    .aria_label("Resize panes")
+                    .when(target.secondary.is_none(), |handle| {
+                        self.accessible_pane_divider(handle, target.primary, cx)
+                    })
                     .occlude()
                     .cursor(cursor)
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -551,18 +642,117 @@ impl Workspace {
         if resizing {
             area = area.child(div().absolute().inset_0().occlude());
         }
+        let [edge, top] = frame_insets(self.pane_appearance);
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .p(px(INSTANCE_PANEL_INSET))
-            .pt(px(INSTANCE_PANEL_TOP_INSET))
+            .p(px(edge))
+            .pt(px(top))
             .border_l_1()
             .border_r_1()
             .border_b_1()
             .border_color(gpui::transparent_black())
             .child(area)
+    }
+
+    fn accessible_pane_divider(
+        &self,
+        handle: Stateful<Div>,
+        divider: Divider,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        const STEP_PERCENT: f64 = 5.;
+        let id = divider.id;
+        let horizontal = divider.axis == Axis::Horizontal;
+        let handle = handle
+            .accessibility_id(format!("pane-divider/{id}"))
+            .role(gpui::Role::Slider)
+            .aria_label(if horizontal {
+                "Resize columns"
+            } else {
+                "Resize rows"
+            })
+            .aria_orientation(if horizontal {
+                accesskit::Orientation::Horizontal
+            } else {
+                accesskit::Orientation::Vertical
+            });
+        let Some((min, max)) = divider.resize_bounds().filter(|(min, max)| min < max) else {
+            return disabled_control(handle);
+        };
+        let owner = cx.weak_entity();
+        let increase = owner.clone();
+        let decrease = owner.clone();
+        let percent = f64::from(divider.ratio) * 100.;
+        handle
+            .aria_numeric_value(percent)
+            .aria_min_numeric_value(f64::from(min) * 100.)
+            .aria_max_numeric_value(f64::from(max) * 100.)
+            .aria_numeric_value_step(STEP_PERCENT)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|handle| handle.bg(color("controls.focus")))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let next = match (horizontal, event.keystroke.key.as_str()) {
+                        (true, "left") | (false, "up") => percent - STEP_PERCENT,
+                        (true, "right") | (false, "down") => percent + STEP_PERCENT,
+                        _ => return,
+                    };
+                    this.set_accessible_pane_size(id, next, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
+                let _ = increase.update(cx, |this, cx| {
+                    this.set_accessible_pane_size(id, percent + STEP_PERCENT, cx);
+                });
+            })
+            .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
+                let _ = decrease.update(cx, |this, cx| {
+                    this.set_accessible_pane_size(id, percent - STEP_PERCENT, cx);
+                });
+            })
+            .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+                let next = match data {
+                    Some(accesskit::ActionData::NumericValue(value)) => Some(*value),
+                    Some(accesskit::ActionData::Value(value)) => value.parse().ok(),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    let _ =
+                        owner.update(cx, |this, cx| this.set_accessible_pane_size(id, next, cx));
+                }
+            })
+    }
+
+    fn set_accessible_pane_size(&mut self, id: u64, percent: f64, cx: &mut Context<Self>) {
+        if !percent.is_finite() || self.game_overlay_open() || self.dragging_divider.is_some() {
+            return;
+        }
+        let [width, height] = self.content_size();
+        let bounds = self
+            .tabs
+            .layout(width, height)
+            .dividers
+            .iter()
+            .find(|divider| divider.id == id)
+            .and_then(|divider| divider.resize_bounds());
+        if let Some((min, max)) = bounds
+            && self.tabs.resize(
+                id,
+                (percent / 100.).clamp(f64::from(min), f64::from(max)) as f32,
+            )
+        {
+            self.publish_launcher_focus();
+            cx.notify();
+        }
     }
 
     fn resize_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -633,12 +823,18 @@ impl Workspace {
     }
 }
 
-fn game_bounds(rect: PaneRect, [w, h]: [f32; 2], padding: [u32; 2]) -> [f32; 4] {
-    let left = (INSTANCE_PANEL_INSET + rect.x * w + BORDER).round();
-    let top = (INSTANCE_PANEL_TOP_INSET + rect.y * h + BORDER + HEADER_HEIGHT).round();
-    let right = (INSTANCE_PANEL_INSET + (rect.x + rect.width) * w - BORDER).round();
-    let bottom = (INSTANCE_PANEL_TOP_INSET + (rect.y + rect.height) * h - BORDER).round();
-    let [x, y] = pane_appearance::fit_padding([right - left, bottom - top], padding);
+fn game_bounds(
+    rect: PaneRect,
+    [w, h]: [f32; 2],
+    appearance: pane_appearance::Preferences,
+) -> [f32; 4] {
+    let [edge, top_edge] = frame_insets(appearance);
+    let left = (edge + rect.x * w + BORDER).round();
+    let top = (top_edge + rect.y * h + BORDER + appearance.header_height()).round();
+    let right = (edge + (rect.x + rect.width) * w - BORDER).round();
+    let bottom = (top_edge + (rect.y + rect.height) * h - BORDER).round();
+    let [x, y] =
+        pane_appearance::fit_padding([right - left, bottom - top], appearance.content_padding());
     [
         left + x,
         top + y,
@@ -647,8 +843,12 @@ fn game_bounds(rect: PaneRect, [w, h]: [f32; 2], padding: [u32; 2]) -> [f32; 4] 
     ]
 }
 
-pub(super) fn game_size(rect: PaneRect, area: [f32; 2], padding: [u32; 2]) -> [f32; 2] {
-    let [_, _, width, height] = game_bounds(rect, area, padding);
+pub(super) fn game_size(
+    rect: PaneRect,
+    area: [f32; 2],
+    appearance: pane_appearance::Preferences,
+) -> [f32; 2] {
+    let [_, _, width, height] = game_bounds(rect, area, appearance);
     [width, height]
 }
 
@@ -656,10 +856,10 @@ fn native_pane_rect(
     rect: PaneRect,
     area: [f32; 2],
     [full_w, full_h]: [f32; 2],
-    padding: [u32; 2],
+    appearance: pane_appearance::Preferences,
     left_sidebar: f32,
 ) -> [f32; 4] {
-    let [x, y, width, height] = game_bounds(rect, area, padding);
+    let [x, y, width, height] = game_bounds(rect, area, appearance);
     [
         (x + left_sidebar).min(full_w - width) / full_w,
         y.min(full_h - height) / full_h,
@@ -689,6 +889,11 @@ pub(super) fn pane_frame(
     appearance: pane_appearance::Preferences,
 ) -> Div {
     position(instance_panel(), rect)
+        .overflow_hidden()
+        .when(
+            appearance.style == pane_appearance::Style::Compact,
+            |pane| pane.rounded_none(),
+        )
         .bg(pane_background(leaf).opacity(appearance.surface_alpha(focused)))
         .when(matches!(leaf, Tab::Library(_)), |pane| {
             pane.border_color(preset_color("workspace.libraryBorder", "sidebar.border"))
@@ -698,6 +903,11 @@ pub(super) fn pane_frame(
         .when(focused && appearance.active_edges, |pane| {
             pane.border_color(color("panes.activeBorder"))
         })
+}
+
+pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {
+    pane.when(rect.x > 0., |pane| pane.border_l(px(0.)).pl(px(BORDER)))
+        .when(rect.y > 0., |pane| pane.border_t(px(0.)).pt(px(BORDER)))
 }
 
 fn position(pane: Div, rect: PaneRect) -> Div {
@@ -713,6 +923,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_splits_touch_and_keep_a_resize_target() {
+        let mut tabs = Tabs::new();
+        tabs.split(Direction::Right);
+        let size = [800., 600.];
+        assert!(tabs.layout(size[0], size[1]).dividers[0].rect.width > 0.);
+
+        tabs.set_compact(true);
+        let layout = tabs.layout(size[0], size[1]);
+        let [(_, left), (_, right)] = layout.panes[..] else {
+            panic!("expected two panes");
+        };
+        assert_eq!(left.x + left.width, right.x);
+        assert_eq!(layout.dividers[0].rect.width, 0.);
+        assert!(resize_targets(&layout, size)[0].rect.width * size[0] >= 9.);
+    }
+
+    #[test]
+    fn compact_removes_pane_insets_and_hover_matches_hidden_bounds() {
+        let comfortable = pane_appearance::Preferences::default();
+        let hover = pane_appearance::Preferences {
+            style: pane_appearance::Style::Compact,
+            header_behavior: pane_appearance::HeaderBehavior::Hover,
+            ..comfortable
+        };
+        let hidden = pane_appearance::Preferences {
+            header_behavior: pane_appearance::HeaderBehavior::Never,
+            ..hover
+        };
+        let size = [600., 500.];
+        let rect = PaneRect {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+        };
+        assert_ne!(layout_size(size, comfortable), size);
+        assert_eq!(layout_size(size, hover), size);
+        assert_eq!(game_bounds(rect, size, hover), [1., 1., 598., 498.]);
+        assert_eq!(
+            game_bounds(rect, size, hover),
+            game_bounds(rect, size, hidden)
+        );
+    }
+
+    #[test]
     fn left_instance_sidebar_offsets_native_games_without_resizing_them() {
         let rect = PaneRect {
             x: 0.5,
@@ -721,9 +976,13 @@ mod tests {
             height: 1.,
         };
         let full_size = [800., 600.];
-        let content = layout_size([600., 600.]);
-        let right = native_pane_rect(rect, content, full_size, [8, 12], 0.);
-        let left = native_pane_rect(rect, content, full_size, [8, 12], 200.);
+        let content = layout_size([600., 600.], pane_appearance::Preferences::default());
+        let appearance = pane_appearance::Preferences {
+            padding: [8, 12],
+            ..Default::default()
+        };
+        let right = native_pane_rect(rect, content, full_size, appearance, 0.);
+        let left = native_pane_rect(rect, content, full_size, appearance, 200.);
         assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
         assert_eq!(left[1..], right[1..]);
     }
