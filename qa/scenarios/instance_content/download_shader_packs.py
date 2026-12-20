@@ -2,7 +2,7 @@
 from ..instance_management.create_template import unchecked
 from .mod_table import choose
 from .online_resource_common import (
-    GAME, confirm_prompt, content_fixture, exact_file, expect_absent, install, open_section, public_json,
+    GAME, confirm_prompt, content_fixture, exact_file, expect_absent, install, open_section, public_json, search,
 )
 from .resource_updates import expect_backup, expect_index, two_versions
 from .world_refresh import guest_check
@@ -12,11 +12,14 @@ def exercise(ui, app):
     with content_fixture(ui, app, "download_shader_packs") as base:
         replacement, version = two_versions(ui, "complementary-reimagined", GAME, None)
         ax = open_section(ui, app, "Shader Packs")
+        title = public_json(ui, "project/" + version["project"])["title"]
+        search(ui, ax, title)
         ax.get_by_id("download-source/curseforge").click()
         ax.get_by_id("shader-packs-curseforge-unavailable").wait_until_visible()
         ax.get_by_id("download-source/modrinth").click()
-        title = public_json(ui, "project/" + version["project"])["title"]
-        choose(ui, ax, title, version, auto_select=True)
+        ax.get_by_id("download-search-query").run("value", value=title)
+        # Returning to Modrinth submits the retained query before the picker can open.
+        choose(ui, ax, title, version, before=title, auto_select=True)
         review = ax.get_by_id("download-review-install", name="Review and Install")
         tree = ax.get_by_id("download-review-tree", name="Shader packs and dependencies")
         submit = ax.get_by_id("download-queue-install", name="Install 1 Shader Pack")

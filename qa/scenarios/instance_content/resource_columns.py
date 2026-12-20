@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Persist resource columns and verify a scoped global change with disposable instances."""
 
-from ..instance_management.copy import fixture
+from ..instance_management.copy import destination, fixture
 from ..instance_management.create_template import unchecked
 from .reset_metadata_resource_packs import open_resource_packs, row
 from .world_refresh import guest_check
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "resource_columns") as root:
-        base = root + r'''
+    with fixture(ui, app, "resource_columns", unique=True) as root:
+        peer = destination(root)
+        base = root + f"peer={peer}\n" + r'''
             test -f "WoolSource/$tag" && test ! -L WoolSource
             prefs=../sheeplauncher.cfg
             test -f "$prefs" && test ! -L "$prefs"
@@ -17,15 +18,15 @@ def exercise(ui, app):
             key='^resourcepacks_Page\\ColumnsVisibility='
         '''
         guest_check(ui, base + r'''
-            mkdir wooltwin
-            touch "wooltwin/$tag"
-            cp WoolSource/mmc-pack.json wooltwin/
-            sed 's/name=WoolSource/name=WoolPeer/' WoolSource/instance.cfg > wooltwin/instance.cfg
-            printf '\nUI/resourcepacks_Page/ColumnsOverride=true\n' >> wooltwin/instance.cfg
-            mkdir -p wooltwin/.minecraft/resourcepacks
+            mkdir "$peer"
+            touch "$peer/$tag"
+            cp WoolSource/mmc-pack.json "$peer/"
+            sed 's/name=WoolSource/name=WoolPeer/' WoolSource/instance.cfg > "$peer/instance.cfg"
+            printf '\nUI/resourcepacks_Page/ColumnsOverride=true\n' >> "$peer/instance.cfg"
+            mkdir -p "$peer/.minecraft/resourcepacks"
             mkdir WoolSource/.minecraft/resourcepacks/Willow
-            mkdir wooltwin/.minecraft/resourcepacks/Meadow
-            for target in WoolSource/.minecraft/resourcepacks/Willow wooltwin/.minecraft/resourcepacks/Meadow; do
+            mkdir "$peer/.minecraft/resourcepacks/Meadow"
+            for target in WoolSource/.minecraft/resourcepacks/Willow "$peer/.minecraft/resourcepacks/Meadow"; do
                 printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic columns"}}' > "$target/pack.mcmeta"
             done
             grep -E "$key" "$prefs" > "$original" || test $? = 1
@@ -33,7 +34,7 @@ def exercise(ui, app):
         ''', "Could not prepare synthetic column peers")
         try:
             guest_check(ui, base + r'''sed -E -i '' "/$key/d" "$prefs"''', "Could not prepare scoped global preference")
-            check_columns(ui, app, base)
+            check_columns(ui, app, base, peer)
         finally:
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
@@ -49,7 +50,7 @@ def exercise(ui, app):
             print("Columns QA restored global setting", flush=True)
 
 
-def check_columns(ui, app, base):
+def check_columns(ui, app, base, peer):
     ax = open_resource_packs(ui, app)
     columns = ax.get_by_id("installed-resource-columns", name="Columns")
     picker = ax.get_by_id("installed-resource-column-picker", name="Installed resource columns")
@@ -92,7 +93,7 @@ def check_columns(ui, app, base):
 
     ui.launch(app)
     ax = ui.ax(app)
-    ax.get_by_id("instance/wooltwin").click(45)
+    ax.get_by_id(f"instance/{peer}").click(45)
     ax.get_by_id("instance-sidebar", name="Selected instance: WoolPeer").wait_until_visible()
     ax.get_by_id("sidebar-overview").click()
     ax.get_by_id("editor-nav-Resource Packs").click()
@@ -104,5 +105,5 @@ def check_columns(ui, app, base):
     guest_check(ui, base + r'''
         grep -Eq "$key" "$prefs"
         test "$(cat WoolSource/.minecraft/resourcepacks/check)" = original
-        cmp -s WoolSource/.minecraft/resourcepacks/Willow/pack.mcmeta wooltwin/.minecraft/resourcepacks/Meadow/pack.mcmeta
+        cmp -s WoolSource/.minecraft/resourcepacks/Willow/pack.mcmeta "$peer/.minecraft/resourcepacks/Meadow/pack.mcmeta"
     ''', "Expected persisted shared columns and unchanged pack files")
