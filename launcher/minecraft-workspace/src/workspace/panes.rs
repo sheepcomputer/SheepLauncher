@@ -806,7 +806,6 @@ pub(super) fn pane_frame(
 }
 
 pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {
-    // The pane above or to the left already paints the shared edge.
     pane.when(rect.x > 0., |pane| pane.border_l(px(0.)).pl(px(BORDER)))
         .when(rect.y > 0., |pane| pane.border_t(px(0.)).pt(px(BORDER)))
 }
