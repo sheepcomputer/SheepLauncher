@@ -21,7 +21,7 @@ def exercise(ui, app):
             touch "wooltwin/$tag"
             cp WoolSource/mmc-pack.json wooltwin/
             sed 's/name=WoolSource/name=WoolPeer/' WoolSource/instance.cfg > wooltwin/instance.cfg
-            printf '\n[UI]\nresourcepacks_Page\\ColumnsOverride=true\n' >> wooltwin/instance.cfg
+            printf '\nUI/resourcepacks_Page/ColumnsOverride=true\n' >> wooltwin/instance.cfg
             mkdir -p wooltwin/.minecraft/resourcepacks
             mkdir WoolSource/.minecraft/resourcepacks/Willow
             mkdir wooltwin/.minecraft/resourcepacks/Meadow

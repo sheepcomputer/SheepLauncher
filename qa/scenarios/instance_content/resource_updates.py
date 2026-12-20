@@ -147,12 +147,52 @@ def type_update(ui, app, kind):
             mod_channel(ax, "release")
             open_mod_update(ax)
         elif resource_packs:
-            ax.get_by_id("resource-pack-update-channel").click()
-            ax.get_by_id("resource-pack-update-channel-release", name="Release Only").click()
-            ax.get_by_id("resource-pack-update-channel", name="Check for updates: Release Only").wait_until_actionable()
+            channel = "resource-pack-update-channel"
+            for key, label in (("beta", "Release and Beta"), ("alpha", "Release, Beta and Alpha"),
+                               ("configured", "Use Launcher Settings"), ("release", "Release Only")):
+                ax.get_by_id(channel).click()
+                choice = ax.get_by_id(channel + "-" + key, name=label)
+                traits(choice, "AXRadioButton")
+                choice.click()
+                ax.get_by_id(channel, name="Check for updates: " + label).wait_until_actionable()
+            ui.stop(app, menu=False)
+            guest_check(ui, base + """
+                grep -qx 'SheepResourcePackUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+            """, "Resource pack channel did not persist independently")
+            ax = open_section(ui, app, section, browse=False)
+            ax.get_by_id(channel, name="Check for updates: Release Only").wait_until_actionable()
+            print("Pack channel persisted without changing Mods", flush=True)
+            ax.get_by_id("resource-pack-select/0").click()
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            selected = review(ax, resource_packs=True)
+            selected.click()
+            ax.get_by_id("resource-update-apply").expect_disabled()
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, old, filename=filename)
+            ax.get_by_id("resource-pack-select/0").expect_checked()
+            ax.get_by_id("resource-pack-select/0").click()
+            print("Selected review canceled before checking all", flush=True)
+            guest_check(ui, base + "printf synthetic-unknown > resourcepacks/Untracked.zip",
+                        "Could not add a pack without a matching release")
+            ax.get_by_id("resource-count", name="2 installed and enabled").wait_until_visible(20)
             ax.get_by_id("resource-update-open", name="Check for Updates").click()
             ax.get_by_id("resource-pack-updates-popup", name="Check for Updates").wait_until_visible()
             ax.get_by_id("resource-update-channels").expect_absent()
+            ax.get_by_id("resource-update-status", name="Some resources could not be checked.").wait_until_visible(80)
+            ax.get_by_id("resource-update-failures").wait_until_visible()
+            ax.get_by_id("resource-update-continue").click()
+            review(ax, resource_packs=True)
+            ax.get_by_id("resource-update-row-1").expect_absent()
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, old, filename=filename)
+            guest_check(ui, base + """
+                test "$(cat resourcepacks/Untracked.zip)" = synthetic-unknown
+                mv resourcepacks/Untracked.zip ../untracked.zip
+            """, "The unrecognized pack changed during partial review")
+            ax.get_by_id("resource-count", name="1 installed and enabled").wait_until_visible(20)
+            print("All-pack review reported unknown pack and continued without it", flush=True)
+            ax.get_by_id("resource-update-open").click()
         else:
             start(ax)
         control = review(ax, checked=kind != "texture_packs", resource_packs=resource_packs)
@@ -180,6 +220,13 @@ def type_update(ui, app, kind):
         exact_file(ui, base, folder, new, filename=filename)
         expect_index(ui, base, folder, new, filename, tracked)
         expect_backup(ui, base, old)
+        if resource_packs:
+            ax = open_section(ui, app, section, browse=False)
+            ax.get_by_id("resource-update-open").click()
+            ax.get_by_id("resource-update-status", name=title.replace("&", "") + " is up to date.").wait_until_visible(80)
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, new, filename=filename)
+            expect_backup(ui, base, old)
         if kind == "mods":
             ax = open_section(ui, app, section, browse=False)
             ax.get_by_id("mod-update-channel", name="Check for updates: Release Only").wait_until_actionable()

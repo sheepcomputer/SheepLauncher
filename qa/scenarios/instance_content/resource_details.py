@@ -14,7 +14,7 @@ def exercise(ui, app):
         guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
                     "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + r'''
-            printf '\n[UI]\nmods_Page\\ColumnsOverride=true\n' >> ../instance.cfg
+            printf '\nUI/mods_Page/ColumnsOverride=true\n' >> ../instance.cfg
             mkdir details-fixture texturepacks datapacks
             printf '%s' '{"schemaVersion":1,"id":"wooltest","name":"Wool Details","version":"2.4.1","description":"Synthetic mod","authors":["Willow","Juniper"],"license":"MIT"}' > details-fixture/fabric.mod.json
             (cd details-fixture && /usr/bin/zip -q Atlas.jar fabric.mod.json)

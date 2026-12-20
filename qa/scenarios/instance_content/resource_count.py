@@ -128,6 +128,11 @@ def exercise(ui, app):
         second.expect_checked()
         all_packs.expect_checked()
         ax.get_by_id("resource-pack-disable-selected").click()
+        count("2 items selected")
+        for index in (0, 1):
+            unchecked(ax.get_by_id(f"resource-pack-status/{index}").wait_until_actionable())
+        all_packs.expect_checked()
+        all_packs.click()
         count("2 installed, 0 enabled")
         guest_check(ui, base + r'''
             for pack in CountResource CountResourceOff; do
@@ -137,6 +142,11 @@ def exercise(ui, app):
         ''', "Bulk disable changed the selected resource pack archives")
         all_packs.click()
         ax.get_by_id("resource-pack-enable-selected").click()
+        count("2 items selected")
+        for index in (0, 1):
+            ax.get_by_id(f"resource-pack-status/{index}").wait_until_actionable().expect_checked()
+        all_packs.expect_checked()
+        all_packs.click()
         count("2 installed and enabled")
         guest_check(ui, base + r'''
             for pack in CountResource CountResourceOff; do

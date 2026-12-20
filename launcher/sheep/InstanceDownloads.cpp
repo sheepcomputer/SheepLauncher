@@ -1035,7 +1035,9 @@ void downloadInstallPlan(const Catalog& catalog,
                 { "installedProjects", count },
                 { "installedDependencies", artifacts.size() - count },
             };
-            if ((catalog.updating || catalog.type == ModPlatform::ResourceType::Mod) &&
+            const bool indexed = catalog.updating || catalog.type == ModPlatform::ResourceType::Mod ||
+                                 catalog.type == ModPlatform::ResourceType::ResourcePack;
+            if (indexed &&
                 !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
                 for (const auto& artifact : std::as_const(artifacts)) {
                     if (!saveModIndex(catalog, QDir(temporary->path()), artifact.resource, artifact.filename)) {

@@ -15,15 +15,15 @@ def exercise(ui, app):
         guest_check(ui, base + r'''
             mkdir sort-fixture
             # Use this fixture's own default visibility independently of inherited preferences.
-            printf '\n[UI]\nresourcepacks_Page\\ColumnsOverride=true\n' >> ../instance.cfg
+            printf '\nUI/resourcepacks_Page/ColumnsOverride=true\n' >> ../instance.cfg
             grep 'resourcepacks_Page.*ColumnsVisibility=' ../../../sheeplauncher.cfg > sort-fixture/before || test $? = 1
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic sort fixture"}}' > sort-fixture/pack.mcmeta
             (cd sort-fixture && /usr/bin/zip -q Clover.zip pack.mcmeta)
             cp sort-fixture/Clover.zip resourcepacks/Clover.zip
-            cp sort-fixture/Clover.zip resourcepacks/Juniper.zip
+            cp sort-fixture/Clover.zip resourcepacks/Lime.zip
             cp sort-fixture/Clover.zip resourcepacks/Maple.zip.disabled
             touch -t 202301010000 resourcepacks/Maple.zip.disabled
-            touch -t 202201010000 resourcepacks/Juniper.zip
+            touch -t 202201010000 resourcepacks/Lime.zip
             touch -t 202401010000 resourcepacks/Clover.zip
         ''', "Could not seed the tagged archives")
 
@@ -67,7 +67,7 @@ def exercise(ui, app):
         descending = ax.get_by_id(name_id, name="Name, descending")
         date_ascending = ax.get_by_id(date_id, name="Last Modified, ascending")
         ascending.wait_until_actionable()
-        assert_order("Clover.zip", "Juniper.zip")
+        assert_order("Clover.zip", "Lime.zip")
         selected = row(ax, 0, "Clover.zip")
         if not {"AXButton", "AXPress", "id"}.issubset(ascending.inspect()):
             raise AssertionError("Missing accessible sort header")
@@ -82,13 +82,13 @@ WoolSortCheck=external
             ascending.click()
             ax.get_by_id("resource-pack-error", name="Could not save the resource sort order. Check the instance configuration and try again.").wait_until_visible()
             ascending.wait_until_actionable()
-            assert_order("Clover.zip", "Juniper.zip")
+            assert_order("Clover.zip", "Lime.zip")
         finally:
             guest_check(ui, base + "chmod 644 ../instance.cfg", "Could not restore the tagged config")
         print("Sort QA retry", flush=True)
         ascending.click()
         descending.wait_until_actionable()
-        assert_order("Juniper.zip", "Clover.zip")
+        assert_order("Lime.zip", "Clover.zip")
         for key, title in (("version", "Version"), ("provider", "Provider"), ("pack-format", "Pack Format"), ("enable", "Status")):
             header_id = "installed-resource-sort-" + key
             header = ax.get_by_id(header_id, name=title)
@@ -111,7 +111,7 @@ WoolSortCheck=external
             { grep 'resourcepacks_Page.*ColumnsVisibility=' ../../../sheeplauncher.cfg || test $? = 1; } | cmp -s - sort-fixture/before || exit 73
             cmp -s sort-fixture/Clover.zip resourcepacks/Maple.zip.disabled
             cmp -s sort-fixture/Clover.zip resourcepacks/Clover.zip
-            cmp -s sort-fixture/Clover.zip resourcepacks/Juniper.zip
+            cmp -s sort-fixture/Clover.zip resourcepacks/Lime.zip
             test "$(cat resourcepacks/check)" = original
         ''', "Sorting changed installed resources")
         print("Sort QA section", flush=True)
@@ -120,10 +120,19 @@ WoolSortCheck=external
         ui.stop(app, menu=False)
         ax = open_resource_packs(ui, app)
         ax.get_by_id(date_id, name="Last Modified, ascending").wait_until_actionable()
-        row(ax, 1, "Juniper.zip").wait_until_visible()
-        assert_order("Juniper.zip", "Clover.zip")
+        row(ax, 1, "Lime.zip").wait_until_visible()
+        # Collapse optional columns to give the sorted filenames room on narrow screens.
+        columns = ax.get_by_id("installed-resource-columns")
+        columns.click()
+        for key in ("provider", "version", "pack-format"):
+            option = ax.get_by_id("installed-resource-column-" + key)
+            option.expect_checked()
+            option.click()
+        columns.click()
+        ax.get_by_id(date_id, name="Last Modified, ascending").wait_until_actionable()
+        assert_order("Lime.zip", "Clover.zip")
         print("Sort QA range", flush=True)
-        row(ax, 1, "Juniper.zip").click()
+        row(ax, 1, "Lime.zip").click()
         position = ui.wait("Clover")
         ui.screen.mouseMove(*position)
         time.sleep(.25)
@@ -136,7 +145,7 @@ WoolSortCheck=external
             time.sleep(.25)
         finally:
             ui.screen.keyUp("shift")
-        for index, title in enumerate(("Clover.zip", "Juniper.zip", "Maple.zip")):
+        for index, title in enumerate(("Clover.zip", "Lime.zip", "Maple.zip")):
             row(ax, index, title).expect_selected()
         guest_check(ui, base + "grep -q '^WoolSortCheck=external' ../instance.cfg", "An unrelated setting was lost")
         print("Observed row order visually because the AX helper does not expose geometry.", flush=True)
