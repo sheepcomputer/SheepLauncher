@@ -87,6 +87,7 @@ registry! {
         "log" => "Log", "file-text", ["logs"];
         "log-upload" => "Upload log", "file-up", ["log", "logs"];
         "workarounds" => "Workarounds", "wrench", ["externaltools"];
+        "console" => "Console", "square-terminal", ["external-tools"];
         "external-tools" => "External tools", "terminal", ["externaltools", "workarounds"];
         "import" => "Import", "upload";
         "download" => "Download", "download", ["export"];

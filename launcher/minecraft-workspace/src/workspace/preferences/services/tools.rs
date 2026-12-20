@@ -19,7 +19,7 @@ const WORLD_TOOLS: &str = "World Tools";
 
 pub(in crate::workspace::preferences) static TOOLS_PAGE: PageSpec = PageSpec {
     label: "Tools",
-    icon: "external-tools",
+    icon: "workarounds",
     sections: &[
         Group {
             label: "Editors",

@@ -22,7 +22,7 @@ impl Page {
             Self::Downloads => ("Download content", "download"),
             Self::ModExport => ("Export Mod Metadata", "export"),
             Self::Notes => ("Notes", "notes"),
-            Self::Logs => ("Console", "external-tools"),
+            Self::Logs => ("Console", "console"),
             Self::Files(section) => section.info(),
         }
     }

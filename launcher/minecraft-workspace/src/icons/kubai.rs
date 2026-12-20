@@ -95,7 +95,7 @@ kubai_icons! {
     "upgrade" | "checkupdate" => "circle-arrow-up",
     "java" => "coffee",
     "game-windows" => "app-window",
-    "custom-commands" | "external-tools" | "externaltools" => "terminal",
+    "console" | "custom-commands" | "external-tools" | "externaltools" => "terminal",
     "workarounds" => "wrench",
     "miscellaneous" => "sliders",
     "language" => "languages" (line),
