@@ -45,6 +45,7 @@ pub(super) struct Review {
     rows: Vec<Replacement>,
     failures: Vec<FileFailure>,
     locked: usize,
+    current_message: Option<String>,
 }
 
 pub(super) struct FileFailure {
@@ -161,16 +162,22 @@ impl Candidate {
 }
 
 impl Editor {
+    pub(super) fn can_start_resource_update(&self) -> bool {
+        self.editable()
+            && !self.content.saving
+            && !self.content.loading
+            && !self.content.mod_updates.saving
+            && self.content.mod_updates.saving_locks.is_empty()
+            && matches!(self.content.updates, Updates::Closed)
+    }
+
     pub(super) fn open_update_options(&mut self, cx: &mut Context<Self>) {
-        if !self.editable()
-            || self.content.saving
-            || self.content.loading
-            || !matches!(self.content.updates, Updates::Closed)
-        {
+        if !self.can_start_resource_update() {
             return;
         }
-        let content = &mut self.content;
-        let files: Vec<_> = if content.selected.is_empty() {
+        let content = &self.content;
+        let check_all = content.selected.is_empty();
+        let files: Vec<_> = if check_all {
             content.listing.items.iter().collect()
         } else {
             content.selection().collect()
@@ -184,23 +191,50 @@ impl Editor {
                 enabled: item.enabled,
             })
             .collect::<Vec<_>>();
-        if !files.is_empty() {
-            content.updates = Updates::Options { files, channel: 0 };
+        if files.is_empty() {
+            return;
+        }
+        if content.section.uses_installed_download_toolbar() {
+            let noun = content.section.info().0.to_lowercase();
+            let current_message = if files.len() == 1 {
+                format!("{} is up to date.", files[0].name)
+            } else if check_all {
+                format!("All {noun} are up to date.")
+            } else {
+                format!("All selected {noun} are up to date.")
+            };
+            let channel = CHANNELS
+                .iter()
+                .position(|(key, _)| *key == self.update_channel())
+                .unwrap_or(0);
+            self.check_update_candidates(files, channel, Some(current_message), cx);
+        } else {
+            self.content.updates = Updates::Options { files, channel: 0 };
             cx.notify();
         }
     }
 
     fn start_update_check(&mut self, cx: &mut Context<Self>) {
-        if !self.editable() {
+        if !self.editable() || self.backend.is_none() {
             return;
         }
-        let Some(backend) = self.backend.clone() else {
-            return;
-        };
         if !matches!(self.content.updates, Updates::Options { .. }) {
             return;
         }
         let Updates::Options { files, channel } = std::mem::take(&mut self.content.updates) else {
+            return;
+        };
+        self.check_update_candidates(files, channel, None, cx);
+    }
+
+    fn check_update_candidates(
+        &mut self,
+        files: Vec<Candidate>,
+        channel: usize,
+        current_message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.backend.clone() else {
             return;
         };
         let mut request = self.content.params(&self.instance.id);
@@ -209,12 +243,19 @@ impl Editor {
         }
         request["provider"] = json!("modrinth");
         request["updateChannel"] = json!(CHANNELS[channel].0);
+        if self.content.section == Mods {
+            self.content.mod_updates.scan = None;
+            self.content.mod_updates.scanning = false;
+        }
         self.content.generation = self.content.generation.wrapping_add(1);
         let ticket = self.content.generation;
         self.content.updates = Updates::Checking;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let mut review = Review::default();
+            let mut review = Review {
+                current_message,
+                ..Review::default()
+            };
             for file in files {
                 let active = view
                     .update(cx, |editor, _| editor.checking_updates(ticket))
@@ -259,10 +300,10 @@ impl Editor {
         .detach();
     }
 
-    fn mod_update_channel(&self) -> &str {
+    fn update_channel(&self) -> &str {
         self.content
             .listing
-            .mod_update_channel
+            .update_channel
             .as_deref()
             .unwrap_or(CHANNELS[0].0)
     }
@@ -298,7 +339,7 @@ impl Editor {
         request["updateChannel"] = json!(
             content
                 .listing
-                .mod_update_channel
+                .update_channel
                 .as_deref()
                 .unwrap_or(CHANNELS[0].0)
         );
@@ -331,9 +372,9 @@ impl Editor {
         }));
     }
 
-    fn save_mod_update_channel(&mut self, channel: &'static str, cx: &mut Context<Self>) {
+    fn save_update_channel(&mut self, channel: &'static str, cx: &mut Context<Self>) {
         self.content.mod_updates.open = false;
-        if self.mod_update_channel() == channel
+        if self.update_channel() == channel
             || self.content.mod_updates.saving
             || self.content.saving
         {
@@ -345,7 +386,7 @@ impl Editor {
         };
         let generation = self.content.generation;
         let mut request = self.content.params(&self.instance.id);
-        request["action"] = json!("setModUpdateChannel");
+        request["action"] = json!("setUpdateChannel");
         request["channel"] = json!(channel);
         self.content.mod_updates.saving = true;
         cx.spawn(async move |view, cx| {
@@ -357,8 +398,10 @@ impl Editor {
                 editor.content.mod_updates.saving = false;
                 match response {
                     Ok(_) => {
-                        editor.content.listing.mod_update_channel = Some(channel.into());
-                        editor.check_mod_updates(cx);
+                        editor.content.listing.update_channel = Some(channel.into());
+                        if editor.content.section == Mods {
+                            editor.check_mod_updates(cx);
+                        }
                     }
                     Err(error) => editor.content.notice = Some(error),
                 }
@@ -369,9 +412,9 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn mod_update_dropdown(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn update_channel_dropdown(&self, cx: &Context<Self>) -> Div {
         let state = &self.content.mod_updates;
-        let channel = self.mod_update_channel();
+        let channel = self.update_channel();
         let options = CHANNELS.map(|(key, label)| {
             (
                 key,
@@ -391,9 +434,12 @@ impl Editor {
             && !self.content.loading
             && !self.content.show_saving()
             && !state.saving;
-        let id = "mod-update-channel";
+        let id = self
+            .content
+            .section
+            .resource_accessibility_id("update-channel");
         let trigger = self.resource_control(
-            button(id, "", enabled)
+            button(id.clone(), "", enabled)
                 .w(px(width))
                 .justify_start()
                 .child(
@@ -409,7 +455,7 @@ impl Editor {
                 )
                 .aria_label(format!("Check for updates: {label}"))
                 .aria_expanded(state.open),
-            id.into(),
+            id.clone(),
             enabled,
             cx,
             |editor, _, cx| {
@@ -425,7 +471,7 @@ impl Editor {
                     .flex_col()
                     .gap_1()
                     .children(options.map(|(key, label)| {
-                        let id = format!("mod-update-channel-{key}");
+                        let id = format!("{id}-{key}");
                         self.resource_control(
                             menu_choice(id.clone(), translate(label), key == channel)
                                 .focusable()
@@ -434,7 +480,7 @@ impl Editor {
                             id,
                             true,
                             cx,
-                            move |editor, _, cx| editor.save_mod_update_channel(key, cx),
+                            move |editor, _, cx| editor.save_update_channel(key, cx),
                         )
                     }))
             }),
@@ -544,7 +590,7 @@ impl Editor {
         } else {
             "Lock updates"
         };
-        let control = super::mod_row_icon_button(
+        let control = super::resource_row_icon_button(
             &id,
             format!("{label} for {}", item.name),
             if locked { "lock" } else { "lock-open" },
@@ -638,7 +684,7 @@ impl Editor {
         let file_name = file.label();
         let mut request = self.content.params(&self.instance.id);
         request["provider"] = json!("modrinth");
-        request["updateChannel"] = json!(self.mod_update_channel());
+        request["updateChannel"] = json!(self.update_channel());
         let generation = self.content.generation;
         self.content.mod_updates.review_ticket += 1;
         let ticket = self.content.mod_updates.review_ticket;
@@ -710,7 +756,13 @@ impl Editor {
             let mut count = 0;
             let mut failures = review.failures;
             let mut retry = false;
+            let mut mod_ids = Vec::new();
             for mut row in review.rows.into_iter().filter(|row| row.checked) {
+                if section == Mods
+                    && let Some(filename) = row.request["source"]["filename"].as_str()
+                {
+                    mod_ids.push(filename.to_owned());
+                }
                 row.request["action"] = json!("replace");
                 row.request["confirmedPlan"] = row.plan;
                 match backend
@@ -739,7 +791,11 @@ impl Editor {
             }
             let _ = view.update(cx, |editor, cx| {
                 editor.content.applying_updates = false;
-                editor.load_content(section, false, cx);
+                if section.uses_installed_download_toolbar() {
+                    editor.refresh_resources_in_place(mod_ids, cx);
+                } else {
+                    editor.load_content(section, false, cx);
+                }
                 editor.content.updates = Updates::Finished {
                     message: match count {
                         0 => "No resources were updated.".into(),
@@ -758,7 +814,7 @@ impl Editor {
         .detach();
     }
 
-    fn close_updates(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_updates(&mut self, cx: &mut Context<Self>) {
         if self.applying_resource_updates() {
             return;
         }
@@ -777,6 +833,9 @@ impl Editor {
             .role(Role::Group)
             .aria_label("Resource updates");
         let editable = self.editable();
+        let resource_packs = self.content.section.uses_pack_table();
+        let resource = self.content.section.info().0.to_lowercase();
+        let resource = resource.strip_suffix('s').unwrap_or(&resource);
         let panel = match &self.content.updates {
             Updates::Closed => return None,
             Updates::Options { files, channel } => {
@@ -838,7 +897,7 @@ impl Editor {
                     ))
             }
             Updates::Checking => panel
-                .child(status("Checking for updates…"))
+                .child(status(if resource_packs { format!("Checking for {resource} updates…") } else { "Checking for updates…".into() }))
                 .child(cancel("Cancel", cx)),
             Updates::Problems(review) => {
                 panel
@@ -862,7 +921,7 @@ impl Editor {
                 let selected = review.rows.iter().filter(|row| row.checked).count();
                 let apply = editable && selected > 0;
                 panel
-                    .child(status("Review resource updates"))
+                    .child(status(if resource_packs { format!("Review {resource} updates") } else { "Review resource updates".into() }))
                     .child(muted("Replacements keep the current filename and enabled state. Original files are backed up in the instance."))
                     .child(info("resource-update-selection", format!("{selected} of {} selected", review.rows.len())))
                     .when(review.locked > 0, |panel| {
@@ -874,11 +933,15 @@ impl Editor {
                             .role(Role::Group)
                             .aria_label("Available updates")
                             .overflow_y_scroll().flex_1().flex().flex_col().gap_3()
-                            .children(review.rows.iter().enumerate().map(|(index, row)| replacement_row(index, row, editable, cx))),
+                            .children(review.rows.iter().enumerate().map(|(index, row)| replacement_row(index, row, editable, resource_packs, cx))),
                     )
                     .child(
                         div().flex().gap_2().child(cancel("Cancel", cx)).child(download_control(
-                            primary("resource-update-apply", "Update Checked Files", apply),
+                            primary(
+                                "resource-update-apply",
+                                if resource_packs { "Update Checked Packs" } else { "Update Checked Files" },
+                                apply,
+                            ),
                             "resource-update-apply",
                             apply,
                             cx,
@@ -911,7 +974,8 @@ impl Review {
             } else if self.locked > 0 {
                 format!("No updates found. {}", skipped_locked(self.locked))
             } else {
-                "The checked resources are up to date.".into()
+                self.current_message
+                    .unwrap_or_else(|| "The checked resources are up to date.".into())
             };
             Updates::Finished {
                 message,
@@ -967,7 +1031,13 @@ fn info(
         .aria_label(label)
 }
 
-fn replacement_row(index: usize, row: &Replacement, editable: bool, cx: &Context<Editor>) -> Div {
+fn replacement_row(
+    index: usize,
+    row: &Replacement,
+    editable: bool,
+    resource_pack: bool,
+    cx: &Context<Editor>,
+) -> Div {
     let id = format!("resource-update-row-{index}");
     let update = &row.update;
     let channel = match update.release_type.as_str() {
@@ -985,18 +1055,34 @@ fn replacement_row(index: usize, row: &Replacement, editable: bool, cx: &Context
         row.file, update.current_version, update.new_version
     );
     let state = if row.enabled { "Enabled" } else { "Disabled" };
+    let toggle = if resource_pack {
+        super::resource_checkbox(&id, toggled(row.checked), editable)
+            .p_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().child(update.name.clone()))
+                    .child(muted(format!(
+                        "{} → {} · {channel} · Modrinth",
+                        update.current_version, update.new_version
+                    ))),
+            )
+    } else {
+        button(id.clone(), label, editable)
+            .role(Role::CheckBox)
+            .aria_toggled(toggled(row.checked))
+            .when(row.checked, |element| {
+                element.bg(super::color("window.selection"))
+            })
+    };
     div()
         .flex()
         .flex_col()
         .gap_1()
         .child(download_control(
-            button(id.clone(), label, editable)
-                .role(Role::CheckBox)
-                .aria_label(accessible_label)
-                .aria_toggled(toggled(row.checked))
-                .when(row.checked, |element| {
-                    element.bg(super::color("window.selection"))
-                }),
+            toggle.aria_label(accessible_label),
             id,
             editable,
             cx,

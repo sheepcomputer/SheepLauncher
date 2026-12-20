@@ -71,7 +71,7 @@ def installed(ui, app):
                     "Selection changed installed mod files")
 
 
-def choose(ui, ax, query, version, before=""):
+def choose(ui, ax, query, version, before="", *, auto_select=False):
     search(ui, ax, query, before)
     project = version["project"]
     picker = ax.get_by_id("download-version/" + project)
@@ -85,7 +85,8 @@ def choose(ui, ax, query, version, before=""):
     ax.get_by_id("download-version-close").click()
     selection = ax.get_by_id("download-project-select/" + project)
     print("Mods QA select project", flush=True)
-    selection.click()
+    if not auto_select:
+        selection.click()
     selection.expect_checked()
 
 

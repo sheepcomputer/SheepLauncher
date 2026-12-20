@@ -5,7 +5,10 @@ use super::*;
 use gpui::AccessibleAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::workspace) enum Section {
@@ -59,6 +62,18 @@ impl Section {
             Logs => "logs",
         }
     }
+    fn uses_file_table(self) -> bool {
+        self.is_mod() || self.uses_pack_table()
+    }
+
+    pub(super) fn uses_pack_table(self) -> bool {
+        matches!(self, ResourcePacks | TexturePacks | ShaderPacks)
+    }
+
+    fn uses_installed_download_toolbar(self) -> bool {
+        self == Mods || self.uses_pack_table()
+    }
+
     pub(super) fn is_mod(self) -> bool {
         matches!(self, Mods | CoreMods | NilMods)
     }
@@ -95,8 +110,8 @@ struct Item {
     icon_path: Option<PathBuf>,
     #[serde(default, deserialize_with = "servers::server_icon")]
     server_icon: Option<std::sync::Arc<gpui::Image>>,
-    #[serde(default, deserialize_with = "servers::server_icon")]
-    mod_icon: Option<std::sync::Arc<gpui::Image>>,
+    #[serde(default, alias = "modIcon", deserialize_with = "servers::server_icon")]
+    resource_icon: Option<std::sync::Arc<gpui::Image>>,
     seed: Option<String>,
     world_identity: Option<String>,
     size: Option<u64>,
@@ -184,8 +199,8 @@ struct Listing {
     items: Vec<Item>,
     #[serde(rename = "modFolders")]
     mod_folders: Option<ModFolders>,
-    #[serde(rename = "modUpdateChannel")]
-    mod_update_channel: Option<String>,
+    #[serde(rename = "updateChannel", alias = "modUpdateChannel")]
+    update_channel: Option<String>,
     #[serde(default, rename = "modUpdateChecksEnabled")]
     mod_update_checks_enabled: bool,
     #[serde(flatten)]
@@ -216,13 +231,16 @@ struct ModRowMenu {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ModToggleResult {
-    mod_changes: Vec<ModToggleChange>,
+struct ResourceToggleResult {
+    #[serde(alias = "modChanges")]
+    resource_changes: Vec<ResourceToggleChange>,
     filename_order: Vec<String>,
+    #[serde(default)]
+    status_order: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct ModToggleChange {
+struct ResourceToggleChange {
     from: String,
     to: String,
     enabled: bool,
@@ -292,6 +310,7 @@ pub(super) struct Content {
     loading: bool,
     resource_view_saving: bool,
     resource_columns_open: bool,
+    resource_directory_watch: Option<Task<()>>,
     mod_export: Option<ModExport>,
     export_generation: u64,
     dependency_verification: Option<DependencyVerification>,
@@ -299,16 +318,20 @@ pub(super) struct Content {
     mod_popup_return_focus: Option<gpui::FocusHandle>,
     verification_generation: u64,
     pub(super) saving: bool,
-    in_place_mod_edit: bool,
-    pending_mod_toggles: BTreeMap<String, bool>,
+    in_place_resource_edit: bool,
+    pending_resource_toggles: BTreeMap<String, bool>,
     generation: u64,
     scroll: UniformListScrollHandle,
     resource_scroll: gpui::ScrollHandle,
 }
 
 impl Content {
+    pub(super) fn viewing_world_data_packs(&self) -> bool {
+        self.world.is_some()
+    }
+
     pub(super) fn show_saving(&self) -> bool {
-        self.saving && !self.in_place_mod_edit
+        self.saving && !self.in_place_resource_edit
     }
 
     fn current_world(&self, id: &str, generation: u64) -> bool {
@@ -358,6 +381,7 @@ impl Content {
             loading: false,
             resource_view_saving: false,
             resource_columns_open: false,
+            resource_directory_watch: None,
             mod_export: None,
             export_generation: 0,
             dependency_verification: None,
@@ -365,8 +389,8 @@ impl Content {
             mod_popup_return_focus: None,
             verification_generation: 0,
             saving: false,
-            in_place_mod_edit: false,
-            pending_mod_toggles: BTreeMap::new(),
+            in_place_resource_edit: false,
+            pending_resource_toggles: BTreeMap::new(),
             generation: 0,
             scroll: Default::default(),
             resource_scroll: gpui::ScrollHandle::new(),
@@ -416,8 +440,8 @@ impl Content {
         self.installed_count()
     }
 
-    fn displayed_mod_enabled(&self, item: &Item) -> bool {
-        self.pending_mod_toggles
+    fn displayed_resource_enabled(&self, item: &Item) -> bool {
+        self.pending_resource_toggles
             .get(&item.id)
             .copied()
             .unwrap_or(item.enabled)
@@ -429,7 +453,7 @@ impl Content {
             .listing
             .items
             .iter()
-            .filter(|item| self.displayed_mod_enabled(item))
+            .filter(|item| self.displayed_resource_enabled(item))
             .count();
         if installed_count == enabled_count {
             format!("{installed_count} installed and enabled")
@@ -497,12 +521,18 @@ impl Content {
     }
 
     fn shown_columns(&self) -> impl Iterator<Item = (usize, &ResourceColumn)> {
-        self.listing
+        let columns = self
+            .listing
             .column_preferences
             .resource_columns
             .iter()
             .enumerate()
-            .filter(|(_, column)| column.shown && column.available_in(self.section))
+            .filter(|(_, column)| column.shown && column.available_in(self.section));
+        let status_at_end = self.section.uses_pack_table();
+        columns
+            .clone()
+            .filter(move |(_, column)| !status_at_end || column.key != "Enable")
+            .chain(columns.filter(move |(_, column)| status_at_end && column.key == "Enable"))
     }
 }
 
@@ -526,7 +556,7 @@ fn mod_order_key(id: &str) -> &str {
     id.strip_suffix(".disabled").unwrap_or(id)
 }
 
-const MOD_SELECTION_WIDTH: f32 = 32.;
+const RESOURCE_SELECTION_WIDTH: f32 = 32.;
 const MOD_ARTWORK_SIZE: f32 = 28.;
 const MOD_NAME_GAP: f32 = 8.;
 const MOD_ACTIONS_WIDTH: f32 = 92.;
@@ -541,7 +571,7 @@ fn mod_actions_width(section: Section) -> Pixels {
         })
 }
 
-fn mod_row_icon_button(
+fn resource_row_icon_button(
     id: &str,
     label: impl Into<SharedString>,
     icon: &'static str,
@@ -620,13 +650,13 @@ pub(super) fn resource_checkbox(
         )
 }
 
-fn resource_table_cell(column: &ResourceColumn, mods: bool) -> Div {
+fn resource_table_cell(column: &ResourceColumn, flexible_name: bool) -> Div {
     div()
         .pr_2()
-        .when(mods && column.key == "Name", |cell| {
+        .when(flexible_name && column.key == "Name", |cell| {
             cell.flex_1().min_w(column.width())
         })
-        .when(!mods || column.key != "Name", |cell| {
+        .when(!flexible_name || column.key != "Name", |cell| {
             cell.w(column.width()).flex_none()
         })
 }
@@ -639,7 +669,119 @@ fn resource_count_status(text: String) -> Stateful<Div> {
         .aria_label(text)
 }
 
+type ResourceDirectorySnapshot = BTreeMap<String, (u64, Option<SystemTime>)>;
+
+fn resource_directory_snapshot(
+    path: &Path,
+    section: Section,
+) -> std::io::Result<ResourceDirectorySnapshot> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_dir() => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let lower = name.to_ascii_lowercase();
+        let enabled_name = lower.strip_suffix(".disabled").unwrap_or(&lower);
+        let supported_file = enabled_name.ends_with(".zip")
+            || (section.is_mod()
+                && [".jar", ".litemod", ".nilmod"]
+                    .iter()
+                    .any(|suffix| enabled_name.ends_with(suffix)));
+        if metadata.is_dir() || (metadata.is_file() && supported_file) {
+            files.insert(name, (metadata.len(), metadata.modified().ok()));
+        }
+    }
+    Ok(files)
+}
+
 impl Editor {
+    pub(super) fn stop_resource_directory_watch(&mut self) {
+        self.content.resource_directory_watch = None;
+    }
+
+    fn watch_resource_directory(&mut self, section: Section, cx: &mut Context<Self>) {
+        let directory = self.instance.game_root.join(section.key());
+        self.content.resource_directory_watch = Some(cx.spawn(async move |editor, cx| {
+            let mut previous: Option<ResourceDirectorySnapshot> = None;
+            loop {
+                let path = directory.clone();
+                let current = cx
+                    .background_executor()
+                    .spawn(async move { resource_directory_snapshot(&path, section) })
+                    .await;
+                let Ok(active) = editor.update(cx, |editor, cx| {
+                    let content = &editor.content;
+                    if editor.page != Page::Files(section) {
+                        return false;
+                    }
+                    if !content.loading
+                        && !content.saving
+                        && !content.resource_view_saving
+                        && content.mod_row_menu.is_none()
+                        && content.dependency_verification.is_none()
+                        && !editor.downloads.version_popup
+                        && matches!(content.updates, updates::Updates::Closed)
+                        && let Ok(current) = current
+                        && previous.as_ref() != Some(&current)
+                    {
+                        let visible_names: BTreeSet<_> = content
+                            .listing
+                            .items
+                            .iter()
+                            .map(|item| item.id.as_str())
+                            .collect();
+                        let changed: Vec<_> = current
+                            .iter()
+                            .filter_map(|(name, stamp)| {
+                                let changed = if let Some(old) =
+                                    previous.as_ref().and_then(|files| files.get(name))
+                                {
+                                    old != stamp
+                                } else {
+                                    !visible_names.contains(name.as_str())
+                                };
+                                changed.then_some(name.as_str())
+                            })
+                            .chain(
+                                visible_names
+                                    .iter()
+                                    .copied()
+                                    .filter(|name| !current.contains_key(*name)),
+                            )
+                            .map(str::to_owned)
+                            .collect();
+                        if !changed.is_empty() {
+                            editor.refresh_resources_in_place(changed, cx);
+                        }
+                        previous = Some(current);
+                    }
+                    true
+                }) else {
+                    return;
+                };
+                if !active {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        }));
+    }
+
     pub(super) fn applying_resource_updates(&self) -> bool {
         self.content.applying_updates
     }
@@ -665,12 +807,34 @@ impl Editor {
         }
     }
 
+    pub(super) fn select_global_data_packs(&mut self, cx: &mut Context<Self>) {
+        if !self.instance.global_data_packs_enabled || self.applying_resource_updates() {
+            return;
+        }
+        if self.content.world.take().is_some() && self.page == Page::Files(DataPacks) {
+            self.load_content(DataPacks, true, cx);
+        } else {
+            self.select(Page::Files(DataPacks), cx);
+        }
+    }
+
     pub(super) fn load_content(&mut self, section: Section, changed: bool, cx: &mut Context<Self>) {
         if self.applying_resource_updates() {
             return;
         }
         self.cancel_upload_confirmation(cx);
         self.dismissed_mod_status.clear();
+        if !changed
+            && section.uses_pack_table()
+            && self.content.section == section
+            && !self.content.listing.directory.as_os_str().is_empty()
+        {
+            if !self.content.loading && !self.content.saving {
+                self.content.notice = None;
+                self.refresh_resources_in_place(Vec::new(), cx);
+            }
+            return;
+        }
         if section == Logs
             && !changed
             && let Some(log) = self.content.log.as_ref()
@@ -693,7 +857,7 @@ impl Editor {
         c.section = section;
         c.mod_row_menu = None;
         c.mod_edit_prompt = None;
-        c.pending_mod_toggles.clear();
+        c.pending_resource_toggles.clear();
         c.dependency_verification = None;
         c.notice = None;
         c.metadata_removed = None;
@@ -711,6 +875,9 @@ impl Editor {
         };
         let params = c.params(&self.instance.id);
         c.loading = true;
+        if section.uses_file_table() && self.content.resource_directory_watch.is_none() {
+            self.watch_resource_directory(section, cx);
+        }
         cx.spawn(async move |view, cx| {
             let result = backend
                 .request("instances.content", params)
@@ -765,12 +932,19 @@ impl Editor {
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
         let section = self.content.section;
+        let generation = self.content.generation;
         self.content.saving = true;
+        self.content.in_place_resource_edit = section.uses_pack_table();
         self.content.notice = None;
         cx.spawn(async move |view, cx| {
             let result = backend.request("instances.content.update", params).await;
             let _ = view.update(cx, |e, cx| {
                 e.content.saving = false;
+                e.content.in_place_resource_edit = false;
+                if section.uses_pack_table() && e.content.generation != generation {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(result) => {
                         if let Some(path) = result.get("path").and_then(Value::as_str) {
@@ -781,7 +955,11 @@ impl Editor {
                             e.content.draft = None;
                         }
                         if e.content.section == section {
-                            e.load_content(section, false, cx);
+                            if section.uses_pack_table() {
+                                e.refresh_resources_in_place(Vec::new(), cx);
+                            } else {
+                                e.load_content(section, false, cx);
+                            }
                         }
                     }
                     Err(error) => e.content.notice = Some(error),
@@ -793,25 +971,28 @@ impl Editor {
         cx.notify();
     }
 
-    fn finish_mod_toggle(&mut self, result: ModToggleResult, cx: &mut Context<Self>) {
+    fn finish_resource_toggle(&mut self, result: ResourceToggleResult, cx: &mut Context<Self>) {
         let c = &mut self.content;
         let changed: BTreeMap<_, _> = result
-            .mod_changes
+            .resource_changes
             .into_iter()
             .map(|change| (change.from.clone(), change))
             .collect();
-        let filename_column = c
-            .listing
-            .column_preferences
-            .resource_columns
-            .iter()
-            .position(|column| column.key == "File Name");
-        let filenames: BTreeMap<_, _> = result
-            .filename_order
-            .iter()
-            .enumerate()
-            .map(|(rank, name)| (name.as_str(), rank as i32))
-            .collect();
+        let columns = &c.listing.column_preferences.resource_columns;
+        let filename_column = columns.iter().position(|column| column.key == "File Name");
+        let ranked_columns = [
+            ("File Name", &result.filename_order),
+            ("Enable", &result.status_order),
+        ];
+        let ranks = ranked_columns.map(|(key, order)| {
+            let column = columns.iter().position(|column| column.key == key);
+            let ranks: BTreeMap<_, _> = order
+                .iter()
+                .enumerate()
+                .map(|(rank, name)| (name.as_str(), rank as i32))
+                .collect();
+            (column, ranks)
+        });
         for item in &mut c.listing.items {
             if let Some(change) = changed.get(&item.id) {
                 item.id.clone_from(&change.to);
@@ -825,11 +1006,13 @@ impl Editor {
                     cell.clone_from(&change.to);
                 }
             }
-            if let Some((rank, value)) = filename_column
-                .and_then(|column| item.resource_ranks.get_mut(column))
-                .zip(filenames.get(item.id.as_str()))
-            {
-                *rank = *value;
+            for (column, order) in &ranks {
+                if let Some((rank, value)) = column
+                    .and_then(|column| item.resource_ranks.get_mut(column))
+                    .zip(order.get(item.id.as_str()))
+                {
+                    *rank = *value;
+                }
             }
         }
         if c.section == Mods && !changed.is_empty() {
@@ -840,7 +1023,7 @@ impl Editor {
         }
     }
 
-    fn refresh_mods_in_place(&mut self, reset_ids: Vec<String>, cx: &mut Context<Self>) {
+    fn refresh_resources_in_place(&mut self, reset_ids: Vec<String>, cx: &mut Context<Self>) {
         let Some(backend) = self.backend.clone() else {
             return;
         };
@@ -848,7 +1031,7 @@ impl Editor {
         let generation = c.generation;
         let params = c.params(&self.instance.id);
         c.saving = true;
-        c.in_place_mod_edit = true;
+        c.in_place_resource_edit = true;
         cx.spawn(async move |view, cx| {
             let result = backend
                 .request("instances.content", params)
@@ -859,7 +1042,7 @@ impl Editor {
             let _ = view.update(cx, |editor, cx| {
                 let c = &mut editor.content;
                 c.saving = false;
-                c.in_place_mod_edit = false;
+                c.in_place_resource_edit = false;
                 if c.generation != generation {
                     cx.notify();
                     return;
@@ -879,17 +1062,20 @@ impl Editor {
                             .anchor
                             .and_then(|index| c.listing.items.get(index))
                             .map(|item| &item.id);
-                        let icons: BTreeMap<_, _> = c
-                            .listing
-                            .items
-                            .iter()
-                            .filter_map(|item| Some((&item.id, item.mod_icon.as_ref()?)))
-                            .collect();
-                        for item in &mut listing.items {
-                            if item.mod_icon.is_some()
-                                && let Some(icon) = icons.get(&item.id)
-                            {
-                                item.mod_icon = Some((*icon).clone());
+                        if c.section.is_mod() {
+                            let icons: BTreeMap<_, _> = c
+                                .listing
+                                .items
+                                .iter()
+                                .filter_map(|item| Some((&item.id, item.resource_icon.as_ref()?)))
+                                .collect();
+                            for item in &mut listing.items {
+                                if let Some(incoming) = &item.resource_icon
+                                    && let Some(icon) = icons.get(&item.id)
+                                    && incoming.bytes == icon.bytes
+                                {
+                                    item.resource_icon = Some((*icon).clone());
+                                }
                             }
                         }
                         c.anchor = anchor
@@ -936,7 +1122,7 @@ impl Editor {
         let section = self.content.section;
         let generation = self.content.generation;
         let trash = patch["action"] == "trash";
-        let update_mod_rows = section.is_mod() && !trash;
+        let update_resource_rows = section.uses_file_table() && !trash;
         let mut mod_trash_prompt = None;
         let initial_prompt = if trash {
             let Some(ids) = patch["ids"].as_array().filter(|ids| !ids.is_empty()) else {
@@ -977,18 +1163,18 @@ impl Editor {
         } else {
             None
         };
-        if update_mod_rows
+        if update_resource_rows
             && let (Some(ids), Some(enabled)) =
                 (patch["ids"].as_array(), patch["enabled"].as_bool())
         {
-            self.content.pending_mod_toggles.extend(
+            self.content.pending_resource_toggles.extend(
                 ids.iter()
                     .filter_map(Value::as_str)
                     .map(|id| (id.to_owned(), enabled)),
             );
         }
         self.content.saving = true;
-        self.content.in_place_mod_edit = section.is_mod();
+        self.content.in_place_resource_edit = section.uses_file_table();
         self.content.notice = None;
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
@@ -1055,24 +1241,24 @@ impl Editor {
             .await;
             let _ = view.update(cx, |editor, cx| {
                 editor.content.saving = false;
-                editor.content.in_place_mod_edit = false;
-                editor.content.pending_mod_toggles.clear();
+                editor.content.in_place_resource_edit = false;
+                editor.content.pending_resource_toggles.clear();
                 if editor.content.generation == generation {
                     match result {
-                        Ok(Some(value)) if update_mod_rows => {
-                            match serde_json::from_value::<ModToggleResult>(value) {
-                                Ok(result) => editor.finish_mod_toggle(result, cx),
-                                Err(_) => editor.refresh_mods_in_place(Vec::new(), cx),
+                        Ok(Some(value)) if update_resource_rows => {
+                            match serde_json::from_value::<ResourceToggleResult>(value) {
+                                Ok(result) => editor.finish_resource_toggle(result, cx),
+                                Err(_) => editor.refresh_resources_in_place(Vec::new(), cx),
                             }
                         }
-                        Ok(Some(_)) if section.is_mod() => {
-                            editor.refresh_mods_in_place(Vec::new(), cx)
+                        Ok(Some(_)) if section.uses_file_table() => {
+                            editor.refresh_resources_in_place(Vec::new(), cx)
                         }
                         Ok(Some(_)) => editor.load_content(section, false, cx),
                         Ok(None) => {}
                         Err(error) => {
-                            if section.is_mod() {
-                                editor.refresh_mods_in_place(Vec::new(), cx);
+                            if section.uses_file_table() {
+                                editor.refresh_resources_in_place(Vec::new(), cx);
                             } else {
                                 editor.load_content(section, false, cx);
                             }
@@ -1092,15 +1278,19 @@ impl Editor {
 
         let mut messages = self.download_notification_messages();
         let section = self.content.section;
-        let installed_mods = section.is_mod() && self.page == Page::Files(section);
+        let installed_content = self.page == Page::Files(section);
+        let installed_mods = installed_content && section.is_mod();
+        let installed_packs = installed_content && section.uses_pack_table();
+        if (installed_mods || installed_packs)
+            && let Some(message) = &self.content.notice
+        {
+            messages.push(Notification::new(
+                section.resource_accessibility_id("error"),
+                message.clone(),
+            ));
+        }
         if installed_mods {
             let content = &self.content;
-            if let Some(message) = &content.notice {
-                messages.push(Notification::new(
-                    section.resource_accessibility_id("error"),
-                    message.clone(),
-                ));
-            }
             if let Some(count) = content.metadata_removed {
                 let text = if count == 0 {
                     "No saved update metadata to reset."
@@ -1113,12 +1303,11 @@ impl Editor {
                 ));
             }
             let status = if content.loading
-                || (content.saving && !content.in_place_mod_edit)
+                || (content.saving && !content.in_place_resource_edit)
                 || content.notice.is_some()
+                || content.listing.items.is_empty()
             {
                 None
-            } else if content.listing.items.is_empty() {
-                Some("No mods installed.")
             } else if !content.query.read(cx).value().trim().is_empty()
                 && content.visible(cx).is_empty()
             {
@@ -1142,11 +1331,15 @@ impl Editor {
             && messages
                 .iter()
                 .any(|message| message.id.as_ref() == "download-missing-loader");
-        let label = self
-            .downloads
-            .notice
-            .as_ref()
-            .map_or("Mods notification", |notice| notice.title);
+        let label = self.downloads.notice.as_ref().map_or(
+            match section {
+                TexturePacks if installed_packs => "Texture Packs notification",
+                ShaderPacks if installed_packs => "Shader Packs notification",
+                ResourcePacks if installed_packs => "Resource Packs notification",
+                _ => "Mods notification",
+            },
+            |notice| notice.title,
+        );
         let dismissed = messages.clone();
         let actions = div()
             .flex()
@@ -1169,7 +1362,7 @@ impl Editor {
                     for message in &dismissed {
                         if message.id.as_ref() == "download-status" {
                             editor.downloads.notice = None;
-                        } else if installed_mods
+                        } else if (installed_mods || installed_packs)
                             && message.id == section.resource_accessibility_id("error")
                         {
                             editor.content.notice = None;
@@ -1250,7 +1443,7 @@ impl Editor {
         params["action"] = json!("resetMetadata");
         params["ids"] = json!(ids);
         self.content.saving = true;
-        self.content.in_place_mod_edit = section.is_mod();
+        self.content.in_place_resource_edit = section.uses_file_table();
         self.content.notice = None;
         self.content.metadata_removed = None;
         cx.spawn_in(window, async move |view, cx| {
@@ -1299,13 +1492,13 @@ impl Editor {
             .await;
             let _ = view.update(cx, |editor, cx| {
                 editor.content.saving = false;
-                editor.content.in_place_mod_edit = false;
+                editor.content.in_place_resource_edit = false;
                 if editor.content.generation == generation {
                     match result {
                         Ok(Some(count)) => {
-                            if section.is_mod() {
+                            if section.uses_file_table() {
                                 if count > 0 {
-                                    editor.refresh_mods_in_place(ids, cx);
+                                    editor.refresh_resources_in_place(ids, cx);
                                 }
                             } else {
                                 editor.load_content(section, false, cx);
@@ -1314,8 +1507,8 @@ impl Editor {
                         }
                         Ok(None) => {}
                         Err(error) => {
-                            if section.is_mod() {
-                                editor.refresh_mods_in_place(ids, cx);
+                            if section.uses_file_table() {
+                                editor.refresh_resources_in_place(ids, cx);
                             } else {
                                 editor.load_content(section, false, cx);
                             }
@@ -1850,13 +2043,18 @@ impl Editor {
             && !self.content.saving
             && !self.content.loading
             && !self.content.resource_view_saving;
+        let show_enabled = enabled
+            || (self.content.section.uses_pack_table()
+                && self.editable()
+                && !self.content.loading
+                && !self.content.show_saving());
         let state = if checked {
             accesskit::Toggled::True
         } else {
             accesskit::Toggled::False
         };
-        let control = if self.content.section.is_mod() {
-            resource_checkbox(&id, state, enabled)
+        let control = if self.content.section.uses_file_table() {
+            resource_checkbox(&id, state, show_enabled)
                 .px_2()
                 .py_1()
                 .child(div().min_w_0().truncate().child(translate(&label)))
@@ -1880,10 +2078,10 @@ impl Editor {
             .aria_label("Installed resource columns")
             .flex()
             .flex_none()
-            .when(self.content.section.is_mod(), |menu| {
+            .when(self.content.section.uses_file_table(), |menu| {
                 menu.flex_col().gap_1()
             })
-            .when(!self.content.section.is_mod(), |picker| {
+            .when(!self.content.section.uses_file_table(), |picker| {
                 picker
                     .flex_wrap()
                     .items_center()
@@ -1893,7 +2091,7 @@ impl Editor {
                     .bg(color("controls.card"))
                     .rounded_md()
             })
-            .when(!self.content.section.is_mod(), |picker| {
+            .when(!self.content.section.uses_file_table(), |picker| {
                 picker.child(self.column_toggle(
                     "installed-resource-columns-override".into(),
                     "Only in this instance".into(),
@@ -1928,7 +2126,7 @@ impl Editor {
             )
     }
 
-    fn mod_selection_checkbox(&self, index: Option<usize>, cx: &Context<Self>) -> Div {
+    fn resource_selection_checkbox(&self, index: Option<usize>, cx: &Context<Self>) -> Div {
         use accesskit::Toggled;
         let c = &self.content;
         let section = c.section;
@@ -1958,7 +2156,11 @@ impl Editor {
             };
             (
                 section.resource_accessibility_id("select-all"),
-                "Select all visible mods".to_owned(),
+                if section.is_mod() {
+                    "Select all visible mods".to_owned()
+                } else {
+                    format!("Select all visible {}", section.info().0.to_lowercase())
+                },
                 state,
                 !visible.is_empty(),
             )
@@ -1969,13 +2171,13 @@ impl Editor {
             .aria_label(label)
             .p_1();
         div()
-            .w(px(MOD_SELECTION_WIDTH))
+            .w(px(RESOURCE_SELECTION_WIDTH))
             .flex_none()
             .flex()
             .items_center()
             .child(
                 self.resource_control(control, id, enabled, cx, move |editor, _, cx| {
-                    if editor.content.generation != generation || editor.content.saving {
+                    if editor.content.generation != generation || editor.content.show_saving() {
                         return;
                     }
                     if let Some(index) = index {
@@ -1997,7 +2199,7 @@ impl Editor {
             )
     }
 
-    fn mod_row_actions(&self, index: usize, cx: &Context<Self>) -> Div {
+    fn resource_status_toggle(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let c = &self.content;
         let item = &c.listing.items[index];
         let editable = self.editable() && !c.show_saving() && !c.loading;
@@ -2010,65 +2212,74 @@ impl Editor {
         let status = shell::launcher_toggle(
             status_id.clone(),
             format!("Enabled: {}", item.name).into(),
-            c.displayed_mod_enabled(item),
+            c.displayed_resource_enabled(item),
             toggle_available,
-        )
-        .when(!can_toggle, |control| control.tab_stop(false));
+        );
         let item_id = item.id.clone();
         let turn_on = !item.enabled;
-        let trash_id = c
+        self.resource_control(
+            status,
+            status_id,
+            can_toggle,
+            cx,
+            move |editor, window, cx| {
+                if editor.content.generation == generation {
+                    editor.change_resources(
+                        json!({"action":"enable","ids":[item_id],"enabled":turn_on}),
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+    }
+
+    fn resource_trash_button(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &self.content;
+        let item = &c.listing.items[index];
+        let visible_enabled = self.editable() && !c.loading && !c.show_saving();
+        let enabled = visible_enabled && !c.saving;
+        let generation = c.generation;
+        let id = c
             .section
             .resource_accessibility_id(&format!("trash/{index}"));
-        let trash_item = item.id.clone();
+        let item_id = item.id.clone();
+        self.resource_control(
+            super::super::account_window::hint_below(
+                resource_row_icon_button(
+                    &id,
+                    format!("Move {} to Trash", item.name),
+                    "delete",
+                    visible_enabled,
+                ),
+                translate("Remove"),
+            ),
+            id,
+            enabled,
+            cx,
+            move |editor, window, cx| {
+                if editor.content.generation == generation {
+                    editor.change_resources(json!({"action":"trash","ids":[item_id]}), window, cx);
+                }
+            },
+        )
+    }
+
+    fn mod_row_actions(&self, index: usize, cx: &Context<Self>) -> Div {
+        let section = self.content.section;
         div()
-            .w(mod_actions_width(c.section))
+            .w(mod_actions_width(section))
             .flex_none()
             .flex()
             .items_center()
             .justify_end()
             .gap_2()
-            .when(c.section == Mods, |row| {
+            .when(section == Mods, |row| {
                 row.child(self.mod_update_icon(index, cx))
                     .child(self.mod_update_lock(index, cx))
             })
-            .child(self.resource_control(
-                status,
-                status_id,
-                can_toggle,
-                cx,
-                move |editor, window, cx| {
-                    if editor.content.generation == generation {
-                        editor.change_resources(
-                            json!({"action":"enable","ids":[item_id],"enabled":turn_on}),
-                            window,
-                            cx,
-                        );
-                    }
-                },
-            ))
-            .child(self.resource_control(
-                super::super::account_window::hint_below(
-                    mod_row_icon_button(
-                        &trash_id,
-                        format!("Move {} to Trash", item.name),
-                        "delete",
-                        editable,
-                    ),
-                    translate("Remove"),
-                ),
-                trash_id,
-                editable,
-                cx,
-                move |editor, window, cx| {
-                    if editor.content.generation == generation {
-                        editor.change_resources(
-                            json!({"action":"trash","ids":[trash_item]}),
-                            window,
-                            cx,
-                        );
-                    }
-                },
-            ))
+            .child(self.resource_status_toggle(index, cx))
+            .child(self.resource_trash_button(index, cx))
     }
 
     fn resource_header(&self, cx: &Context<Self>) -> Div {
@@ -2080,14 +2291,14 @@ impl Editor {
             .h(px(32.))
             .items_center()
             .px_3()
-            .when(c.section.is_mod(), |row| {
+            .when(c.section.uses_file_table(), |row| {
                 row.px(px(super::super::table::CONTENT_INSET))
                     .mr(px(super::super::scrollbar::TRACK_WIDTH))
             })
             .border_b_1()
             .border_color(color("controls.divider"))
-            .when(c.section.is_mod(), |row| {
-                row.child(self.mod_selection_checkbox(None, cx))
+            .when(c.section.uses_file_table(), |row| {
+                row.child(self.resource_selection_checkbox(None, cx))
             })
             .children(c.shown_columns().enumerate().map(|(index, (_, column))| {
                 let sort = c
@@ -2108,7 +2319,7 @@ impl Editor {
                 };
                 let key = column.key.clone();
                 let id = column.control_id("installed-resource-sort");
-                let control = if c.section.is_mod() {
+                let control = if c.section.uses_file_table() {
                     div()
                         .id(id.clone())
                         .role(Role::Button)
@@ -2131,13 +2342,17 @@ impl Editor {
                 } else {
                     button(id.clone(), label, enabled)
                 };
-                resource_table_cell(column, c.section.is_mod())
+                resource_table_cell(column, c.section.uses_file_table())
                     .relative()
                     .when(index > 0, |cell| {
                         cell.child(
                             super::super::table::header_divider()
                                 .absolute()
-                                .left(px(if c.section.is_mod() { -10. } else { -4. }))
+                                .left(px(if c.section.uses_file_table() {
+                                    -10.
+                                } else {
+                                    -4.
+                                }))
                                 .top(px(8.)),
                         )
                     })
@@ -2227,7 +2442,7 @@ impl Editor {
     ) {
         let c = &self.content;
         if self.page != Page::Files(c.section)
-            || !c.section.is_mod()
+            || !c.section.uses_file_table()
             || c.loading
             || c.saving
             || index >= c.listing.items.len()
@@ -2263,13 +2478,19 @@ impl Editor {
             .filter(|url| {
                 url.scheme() == "https"
                     && matches!(url.host_str(), Some("modrinth.com" | "www.modrinth.com"))
-                    && url.path().starts_with("/mod/")
-                    && url.path().len() > "/mod/".len()
+                    && url
+                        .path()
+                        .strip_prefix(match section {
+                            ShaderPacks => "/shader/",
+                            TexturePacks => "/resourcepack/",
+                            _ => "/mod/",
+                        })
+                        .is_some_and(|project| !project.is_empty())
                     && url.username().is_empty()
                     && url.password().is_none()
                     && url.port().is_none()
             });
-        let actions = [
+        let mod_actions = [
             ("open-modrinth", "Open on Modrinth…", modrinth_url.is_some()),
             (
                 "mod-verify-dependencies-open",
@@ -2283,10 +2504,31 @@ impl Editor {
             ),
             ("reset-metadata", "Reset Update Metadata", can_change),
         ];
+        let pack_actions = [
+            ("open-modrinth", "Open on Modrinth…", modrinth_url.is_some()),
+            ("open-folder", "Open in Folder…", item.path.is_some()),
+            (
+                "check-resource",
+                "Check Version…",
+                can_change && item.can_toggle,
+            ),
+            ("reset-metadata", "Reset Update Metadata", can_change),
+            ("remove", "Remove", can_change),
+        ];
+        let actions: &[_] = if section.uses_pack_table() {
+            &pack_actions
+        } else {
+            &mod_actions
+        };
+        let menu_id = if section.uses_pack_table() {
+            section.resource_accessibility_id("row-menu")
+        } else {
+            "mod-row-menu".into()
+        };
         use super::super::view::context_menu;
         let popup = context_menu::surface(
-            "mod-row-menu",
-            "mod-row-menu",
+            menu_id.clone(),
+            menu_id,
             format!("Actions for {}", item.name),
             212.,
         )
@@ -2295,14 +2537,22 @@ impl Editor {
         }))
         .children(
             actions
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|(action, _, _)| {
-                    section == Mods || matches!(*action, "open-modrinth" | "reset-metadata")
+                    if section == ResourcePacks && *action == "open-modrinth" {
+                        return false;
+                    }
+                    section.uses_installed_download_toolbar()
+                        || matches!(*action, "open-modrinth" | "reset-metadata")
                 })
                 .map(|(action, label, enabled)| {
                     let item_id = id.clone();
                     let homepage = modrinth_url.clone();
-                    let control_id = if matches!(action, "open-modrinth" | "reset-metadata") {
+                    let path = item.path.clone();
+                    let control_id = if section.uses_pack_table()
+                        || matches!(action, "open-modrinth" | "reset-metadata")
+                    {
                         section.resource_accessibility_id(action)
                     } else {
                         action.into()
@@ -2322,8 +2572,22 @@ impl Editor {
                                         cx.open_url(url.as_str());
                                     }
                                 }
+                                "open-folder" => {
+                                    if let Some(path) = &path {
+                                        cx.reveal_path(path);
+                                    }
+                                }
+                                "remove" => editor.trash_selected(window, cx),
                                 "mod-verify-dependencies-open" => {
                                     editor.begin_dependency_verification(cx)
+                                }
+                                "check-resource" if section.uses_pack_table() => {
+                                    editor.confirm_resource_version_lookup(
+                                        section,
+                                        item_id.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 }
                                 "check-resource" => {
                                     editor.check_download(section.key(), item_id.clone(), cx);
@@ -2471,8 +2735,14 @@ impl Editor {
     }
 
     pub(super) fn close_mod_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.download_review_busy() || !self.close_mod_version_popup() {
+        if self.applying_resource_updates()
+            || self.download_review_busy()
+            || !self.close_mod_version_popup()
+        {
             return;
+        }
+        if matches!(self.page, Page::Files(section) if section.uses_installed_download_toolbar()) {
+            self.close_updates(cx);
         }
         self.close_download_review();
         self.close_download_version_picker();
@@ -2492,9 +2762,14 @@ impl Editor {
         let checking_version = self.downloads.version_popup;
         let confirming_edit = self.content.mod_edit_prompt.is_some()
             && self.page == Page::Files(self.content.section);
-        let reviewing_downloads = self.reviewing_selected_mods();
+        let reviewing_downloads = self.reviewing_selected_downloads();
         let choosing_download_version = self.download_version_picker_body(cx);
+        let resource_updates =
+            matches!(self.page, Page::Files(section) if section.uses_installed_download_toolbar())
+                .then(|| self.updates_panel(cx))
+                .flatten();
         let visible = choosing_download_version.is_some()
+            || resource_updates.is_some()
             || reviewing_downloads
             || confirming_edit
             || (self.page == Page::MODS
@@ -2534,12 +2809,24 @@ impl Editor {
                 520.,
                 version_picker,
             )
+        } else if let Some(updates) = resource_updates {
+            (
+                match self.content.section {
+                    TexturePacks => "texture-pack-updates-popup",
+                    ShaderPacks => "shader-pack-updates-popup",
+                    ResourcePacks => "resource-pack-updates-popup",
+                    _ => "mod-updates-popup",
+                },
+                "Check for Updates",
+                620.,
+                updates,
+            )
         } else if reviewing_downloads {
             (
                 "download-review-popup",
                 "Review Downloads",
                 620.,
-                self.selected_mods_review_body(cx),
+                self.selected_downloads_review_body(cx),
             )
         } else if checking_version {
             (
@@ -2675,7 +2962,7 @@ impl Editor {
         let item = &c.listing.items[index];
         let selected = c.selected.contains(&index);
         let comfortable = c.section.is_resource() && super::super::table::is_comfortable(cx);
-        let mod_artwork_size = px(MOD_ARTWORK_SIZE + if comfortable { 8. } else { 0. });
+        let resource_artwork_size = px(MOD_ARTWORK_SIZE + if comfortable { 8. } else { 0. });
         let subtitle = match c.section {
             Worlds => Some(
                 [
@@ -2708,13 +2995,21 @@ impl Editor {
             .flex()
             .items_center()
             .h(if c.section.is_resource() {
-                super::super::table::row_size(cx, 54., if c.section.is_mod() { 42. } else { 38. })
+                super::super::table::row_size(
+                    cx,
+                    54.,
+                    if c.section.uses_file_table() {
+                        42.
+                    } else {
+                        38.
+                    },
+                )
             } else {
                 px(if c.section == Screenshots { 78. } else { 54. })
             })
             .px_3()
             .when(comfortable, |row| row.text_base())
-            .when(c.section.is_mod(), |row| {
+            .when(c.section.uses_file_table(), |row| {
                 row.px(px(super::super::table::CONTENT_INSET))
             })
             .gap_3()
@@ -2723,12 +3018,12 @@ impl Editor {
             .border_color(color("controls.divider"))
             .when(selected, |row| row.bg(color("window.selection")))
             .when(
-                !selected && (!c.section.is_resource() || c.section.is_mod()),
+                !selected && (!c.section.is_resource() || c.section.uses_file_table()),
                 |row| row.hover(|s| s.bg(color("controls.rowHover"))),
             )
             .on_click(cx.listener(move |e, event: &gpui::ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                if e.content.section.is_mod() && mods.control && !event.is_keyboard() {
+                if e.content.section.uses_file_table() && mods.control && !event.is_keyboard() {
                     e.open_mod_row_menu(index, event.position(), cx);
                 } else {
                     e.select_file(index, mods.shift, mods.platform, cx);
@@ -2743,13 +3038,15 @@ impl Editor {
                     .tab_stop(true)
                     .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                         let _ = editor.update(cx, |editor, cx| {
-                            if editor.content.generation == generation && !editor.content.saving {
+                            if editor.content.generation == generation
+                                && !editor.content.show_saving()
+                            {
                                 editor.select_file(index, false, false, cx);
                             }
                         });
                     })
             });
-        let row = row.when(c.section.is_mod(), |row| {
+        let row = row.when(c.section.uses_file_table(), |row| {
             let anchor = std::rc::Rc::new(std::cell::Cell::new(gpui::Point::default()));
             let track = anchor.clone();
             let keyboard_anchor = anchor.clone();
@@ -2829,8 +3126,8 @@ impl Editor {
             });
             return row
                 .gap_0()
-                .when(c.section.is_mod(), |row| {
-                    row.child(self.mod_selection_checkbox(Some(index), cx))
+                .when(c.section.uses_file_table(), |row| {
+                    row.child(self.resource_selection_checkbox(Some(index), cx))
                 })
                 .children(c.shown_columns().map(|(column_index, column)| {
                     let value = item
@@ -2839,12 +3136,20 @@ impl Editor {
                         .filter(|value| !value.is_empty())
                         .map(String::as_str)
                         .unwrap_or("—");
-                    let cell = resource_table_cell(column, c.section.is_mod());
+                    let cell = resource_table_cell(column, c.section.uses_file_table());
+                    if c.section.uses_pack_table() && column.key == "Enable" {
+                        return cell
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.resource_status_toggle(index, cx))
+                            .child(self.resource_trash_button(index, cx));
+                    }
                     let text = div().min_w_0().flex_1().truncate().child(value.to_owned());
-                    let cell = if c.section.is_mod() && column.key == "Name" {
-                        let image = if let Some(icon) = &item.mod_icon {
+                    let cell = if c.section.uses_file_table() && column.key == "Name" {
+                        let image = if let Some(icon) = &item.resource_icon {
                             gpui::img(gpui::ImageSource::Image(icon.clone()))
-                                .size(mod_artwork_size)
+                                .size(resource_artwork_size)
                                 .rounded_md()
                                 .object_fit(gpui::ObjectFit::Contain)
                                 .into_any_element()
@@ -2855,11 +3160,24 @@ impl Editor {
                         };
                         cell.flex().items_center().gap(px(MOD_NAME_GAP)).child(
                             div()
-                                .size(mod_artwork_size)
+                                .id(("resource-artwork", index))
+                                .size(resource_artwork_size)
                                 .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .when(
+                                    c.section.uses_pack_table() && item.resource_icon.is_some(),
+                                    |icon| {
+                                        icon.accessibility_id(
+                                            c.section.resource_accessibility_id(&format!(
+                                                "artwork/{index}"
+                                            )),
+                                        )
+                                        .role(Role::Image)
+                                        .aria_label(translate("Pack artwork"))
+                                    },
+                                )
                                 .child(image),
                         )
                     } else {
@@ -2988,7 +3306,7 @@ impl Editor {
     fn installed_resource_details(&self) -> Option<Stateful<Div>> {
         let c = &self.content;
         if !c.section.is_resource()
-            || c.section.is_mod()
+            || c.section.uses_file_table()
             || c.loading
             || c.saving
             || c.selected.len() != 1
@@ -3089,10 +3407,10 @@ impl Editor {
             .collect::<Vec<_>>();
         let mut row = div().flex().flex_none().flex_wrap().gap_2().items_center();
         let resource = section.is_resource();
-        if resource && !section.is_mod() && !c.loading && !c.saving {
+        if resource && !section.uses_file_table() && !c.loading && !c.saving {
             row = row.child(resource_count_status(c.resource_count(visible_count, cx)));
         }
-        if resource && !section.is_mod() {
+        if resource && (!section.uses_file_table() || (section == ShaderPacks && ids.len() > 1)) {
             let enabled = !c.loading && !c.saving && !self.resource_homepages().is_empty();
             row = row.child(self.resource_button(
                 "installed-resource-open-homepages".into(),
@@ -3111,7 +3429,7 @@ impl Editor {
         if ids.is_empty() {
             if resource {
                 return row.when(
-                    !section.is_mod() && visible_count > 1 && !c.loading && !c.saving,
+                    !section.uses_file_table() && visible_count > 1 && !c.loading && !c.saving,
                     |row| row.child(muted("Use ⌘ or ⇧ to select multiple items")),
                 );
             }
@@ -3270,10 +3588,8 @@ impl Editor {
             }
             if item.can_toggle
                 && c.world.is_none()
-                && matches!(
-                    section,
-                    ResourcePacks | TexturePacks | ShaderPacks | DataPacks
-                )
+                && !section.uses_pack_table()
+                && matches!(section, TexturePacks | DataPacks)
             {
                 let id = item.id.clone();
                 row = row.child(super::downloads::download_control(
@@ -3286,7 +3602,7 @@ impl Editor {
                     },
                 ));
             }
-            if !section.is_mod()
+            if !section.uses_file_table()
                 && let Some(path) = item.path.clone()
             {
                 row = row.child(
@@ -3297,7 +3613,7 @@ impl Editor {
         } else if !resource {
             row = row.child(muted(format!("{} selected", ids.len())));
         }
-        if resource && can_change && !section.is_mod() {
+        if resource && can_change && !section.uses_file_table() {
             let editor = cx.weak_entity();
             row = row.child(
                 button("reset-update-metadata", "Reset Update Metadata", true)
@@ -3318,27 +3634,42 @@ impl Editor {
                     .on_click(cx.listener(|e, _, _, cx| e.copy_pictures(false, cx))),
             );
         }
-        if !section.is_mod() && c.selection().all(|item| item.can_toggle) {
+        if !section.is_mod()
+            && (!section.uses_pack_table() || ids.len() > 1)
+            && c.selection().all(|item| item.can_toggle)
+        {
             for (enabled, label) in [(true, "Enable"), (false, "Disable")] {
                 let changed = c
                     .selection()
                     .filter(|item| item.enabled != enabled)
                     .map(|item| item.id.clone())
                     .collect::<Vec<_>>();
-                row = row.child(
-                    button(label, label, can_change && !changed.is_empty()).on_click(cx.listener(
-                        move |e, _, window, cx| {
-                            e.change_resources(
-                                json!({"action":"enable","ids":changed,"enabled":enabled}),
-                                window,
-                                cx,
-                            );
-                        },
-                    )),
-                );
+                let id = section.resource_accessibility_id(if enabled {
+                    "enable-selected"
+                } else {
+                    "disable-selected"
+                });
+                let show_enabled = if section.uses_pack_table() {
+                    self.editable() && !c.loading && !c.show_saving()
+                } else {
+                    can_change
+                } && !changed.is_empty();
+                row = row.child(self.resource_control(
+                    button(id.clone(), label, show_enabled),
+                    id,
+                    can_change && !changed.is_empty(),
+                    cx,
+                    move |editor, window, cx| {
+                        editor.change_resources(
+                            json!({"action":"enable","ids":changed,"enabled":enabled}),
+                            window,
+                            cx,
+                        );
+                    },
+                ));
             }
         }
-        row.when(!section.is_mod(), |row| {
+        row.when(!section.uses_file_table(), |row| {
             row.child(
                 button(
                     "remove-files",
@@ -3355,15 +3686,25 @@ impl Editor {
         })
     }
 
-    fn mod_file_actions(&self, section: Section, change: bool, cx: &Context<Self>) -> Div {
+    fn installed_file_actions(&self, section: Section, change: bool, cx: &Context<Self>) -> Div {
         let directory = &self.content.listing.directory;
         let config = self.content.listing.config_directory.as_deref();
+        let is_pack = section.uses_pack_table();
+        let download_label = match section {
+            ResourcePacks => "Download resource packs",
+            TexturePacks => "Download texture packs",
+            ShaderPacks => "Download shader packs",
+            _ => "Download mods",
+        };
         let folders = [
             (
-                "mods",
+                if is_pack { section.info().1 } else { "mods" },
                 match section {
                     CoreMods => "Core Mods folder",
                     NilMods => "Nil Mods folder",
+                    ResourcePacks => "Resource packs folder",
+                    TexturePacks => "Texture packs folder",
+                    ShaderPacks => "Shader packs folder",
                     _ => "Mods folder",
                 },
                 Some(directory.as_path()),
@@ -3380,12 +3721,12 @@ impl Editor {
             .child(super::section_title("Files"))
             .child(
                 shell::preferences_card()
-                    .when(section == Mods, |card| {
+                    .when(section.uses_installed_download_toolbar(), |card| {
                         card.child(super::downloads::download_control(
                             shell::card_row(false)
                                 .id("browse-downloads")
                                 .role(Role::Button)
-                                .aria_label(translate("Download mods"))
+                                .aria_label(translate(download_label))
                                 .mx(gpui::rems(-0.75))
                                 .px_3()
                                 .when(change, |row| {
@@ -3396,111 +3737,143 @@ impl Editor {
                                         .focus_visible(|style| style.underline())
                                 })
                                 .child(
-                                    shell::setting_row()
-                                        .child(translate("Download mods"))
-                                        .child(
-                                            crate::icons::inherited_glyph("chevron-right")
-                                                .size(px(16.)),
-                                        ),
+                                    shell::setting_row().child(translate(download_label)).child(
+                                        crate::icons::inherited_glyph("chevron-right")
+                                            .size(px(16.)),
+                                    ),
                                 ),
                             download_id,
                             change,
                             cx,
-                            |editor, _, cx| editor.browse_downloads(Mods.key(), None, cx),
+                            move |editor, _, cx| editor.browse_downloads(section.key(), None, cx),
                         ))
                     })
-                    .when(section == Mods, |card| {
+                    .when(section.uses_installed_download_toolbar(), |card| {
                         card.child(
                             shell::card_row(true).child(
                                 shell::setting_row()
-                                    .child(translate("Check for updates"))
-                                    .child(self.mod_update_dropdown(cx)),
+                                    .child(translate("Update channel"))
+                                    .child(self.update_channel_dropdown(cx)),
                             ),
                         )
                     })
-                    .children(folders.into_iter().enumerate().map(
-                        |(index, (key, label, path, fallback))| {
-                            let path = path.filter(|path| !path.as_os_str().is_empty());
-                            let display = path.map_or_else(
-                                || fallback.to_owned(),
-                                |path| {
-                                    std::env::home_dir()
-                                        .and_then(|home| path.strip_prefix(home).ok())
-                                        .map_or_else(
-                                            || path.to_string_lossy().into_owned(),
-                                            |relative| format!("~/{}", relative.display()),
-                                        )
-                                },
-                            );
-                            let name = path
-                                .and_then(|path| path.file_name())
-                                .and_then(|name| name.to_str())
-                                .unwrap_or(fallback);
-                            let path = path.map(std::path::Path::to_path_buf);
-                            let enabled = path.is_some() && self.available;
-                            shell::card_row(index > 0 || section == Mods).child(
-                                shell::setting_row()
-                                    .child(div().min_w_0().child(translate(label)))
-                                    .child(
-                                        div()
-                                            .w(gpui::relative(0.70))
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(shell::folder_path(
-                                                format!("instance-{key}-path"),
-                                                &display,
-                                                name,
-                                            ))
-                                            .child(
-                                                self.resource_button(
-                                                    format!("instance-{key}-open-folder"),
-                                                    "Open Folder".into(),
-                                                    enabled,
-                                                    cx,
-                                                    move |editor, _, cx| {
-                                                        if let Some(path) = path
-                                                            .as_ref()
-                                                            .filter(|path| path.is_dir())
-                                                        {
-                                                            cx.open_with_system(path);
-                                                        } else {
-                                                            editor.content.notice = Some(
+                    .children(
+                        folders
+                            .into_iter()
+                            .take(if is_pack { 1 } else { 2 })
+                            .enumerate()
+                            .map(|(index, (key, label, path, fallback))| {
+                                let path = path.filter(|path| !path.as_os_str().is_empty());
+                                let display = path.map_or_else(
+                                    || fallback.to_owned(),
+                                    |path| {
+                                        std::env::home_dir()
+                                            .and_then(|home| path.strip_prefix(home).ok())
+                                            .map_or_else(
+                                                || path.to_string_lossy().into_owned(),
+                                                |relative| format!("~/{}", relative.display()),
+                                            )
+                                    },
+                                );
+                                let name = path
+                                    .and_then(|path| path.file_name())
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or(fallback);
+                                let path = path.map(std::path::Path::to_path_buf);
+                                let enabled = path.is_some() && self.available;
+                                shell::card_row(
+                                    index > 0 || section.uses_installed_download_toolbar(),
+                                )
+                                .child(
+                                    shell::setting_row()
+                                        .child(div().min_w_0().child(translate(label)))
+                                        .child(
+                                            div()
+                                                .w(gpui::relative(0.70))
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(shell::folder_path(
+                                                    format!("instance-{key}-path"),
+                                                    &display,
+                                                    name,
+                                                ))
+                                                .child(
+                                                    self.resource_button(
+                                                        format!("instance-{key}-open-folder"),
+                                                        "Open Folder".into(),
+                                                        enabled,
+                                                        cx,
+                                                        move |editor, _, cx| {
+                                                            if let Some(path) = path
+                                                                .as_ref()
+                                                                .filter(|path| path.is_dir())
+                                                            {
+                                                                cx.open_with_system(path);
+                                                            } else {
+                                                                editor.content.notice = Some(
                                                                 "This folder does not exist yet."
                                                                     .into(),
                                                             );
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                )
-                                                .aria_description(translate(label))
-                                                .w(px(96.)),
-                                            ),
+                                                                cx.notify();
+                                                            }
+                                                        },
+                                                    )
+                                                    .aria_description(translate(label))
+                                                    .w(px(96.)),
+                                                ),
+                                        ),
+                                )
+                            }),
+                    )
+                    .when(section.is_mod(), |card| {
+                        card.child(
+                            shell::card_row(true).child(
+                                shell::setting_row()
+                                    .child(translate("Export mod metadata"))
+                                    .child(
+                                        self.resource_button(
+                                            "mod-metadata-export-open".into(),
+                                            "Export".into(),
+                                            self.available
+                                                && !self.content.loading
+                                                && !self.content.show_saving()
+                                                && !self.content.listing.items.is_empty(),
+                                            cx,
+                                            |editor, _, cx| editor.begin_mod_export(cx),
+                                        )
+                                        .w(px(96.)),
                                     ),
-                            )
-                        },
-                    ))
-                    .child(
-                        shell::card_row(true).child(
-                            shell::setting_row()
-                                .child(translate("Export mod metadata"))
-                                .child(
-                                    self.resource_button(
-                                        "mod-metadata-export-open".into(),
-                                        "Export".into(),
-                                        self.available
-                                            && !self.content.loading
-                                            && !self.content.show_saving()
-                                            && !self.content.listing.items.is_empty(),
-                                        cx,
-                                        |editor, _, cx| editor.begin_mod_export(cx),
-                                    )
-                                    .w(px(96.)),
-                                ),
-                        ),
-                    ),
+                            ),
+                        )
+                    }),
             )
+    }
+
+    fn resource_update_button(&self, change: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &self.content;
+        let enabled = change
+            && self.can_start_resource_update()
+            && if c.selected.is_empty() {
+                c.listing.items.iter().any(|item| item.can_toggle)
+            } else {
+                c.selection().any(|item| item.can_toggle)
+            };
+        let label = if c.section.uses_installed_download_toolbar() {
+            "Check for Updates"
+        } else if c.selected.is_empty() {
+            "Check All Updates…"
+        } else {
+            "Check Selected Updates…"
+        };
+        super::downloads::download_control(
+            button("resource-update-open", label, enabled),
+            "resource-update-open",
+            enabled,
+            cx,
+            |editor, _, cx| editor.open_update_options(cx),
+        )
     }
 
     pub(super) fn content_panel(&self, section: Section, width: f32, cx: &Context<Self>) -> Div {
@@ -3516,7 +3889,7 @@ impl Editor {
             .px_5()
             .pt_2()
             .pb_4();
-        if !section.is_mod()
+        if !section.uses_file_table()
             && let Some(message) = &c.notice
         {
             panel = panel.child(
@@ -3551,7 +3924,9 @@ impl Editor {
             );
         }
         panel = panel.children(self.upload_panel(section, cx));
-        if let Some(updates) = self.updates_panel(cx) {
+        if !section.uses_installed_download_toolbar()
+            && let Some(updates) = self.updates_panel(cx)
+        {
             return panel.child(updates);
         }
         if let Some(d) = &c.draft
@@ -3599,16 +3974,32 @@ impl Editor {
                 ),
             );
         }
-        if section.is_mod() {
-            panel = panel.child(self.mod_file_actions(section, change, cx));
+        if section.uses_file_table() {
+            panel = panel.child(self.installed_file_actions(section, change, cx));
         }
         if section == DataPacks {
-            panel=panel.child(if let Some((_,name,_))=&c.world {
-                div().flex().gap_2().items_center().child(muted(format!("World · {name}")))
-                    .child(button("all-data-packs","Global Packs",true).on_click(cx.listener(|e,_,_,cx|{
-                        e.content.world=None;e.load_content(DataPacks,true,cx);
-                    })))
-            }else{muted("Global packs · To edit one world’s packs, select it in Worlds and choose Data Packs.")});
+            panel = panel.child(if let Some((_, name, _)) = &c.world {
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted(format!("World · {name}")))
+                    .when(self.instance.global_data_packs_enabled, |row| {
+                        let editor = cx.weak_entity();
+                        row.child(
+                            button("all-data-packs", "Global Packs", true)
+                                .accessibility_id("all-data-packs")
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.select_global_data_packs(cx);
+                                }))
+                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                                    let _ = editor.update(cx, Self::select_global_data_packs);
+                                }),
+                        )
+                    })
+            } else {
+                muted("Global packs · To edit one world’s packs, select it in Worlds and choose Data Packs.")
+            });
         }
         let can_download = matches!(
             section,
@@ -3619,7 +4010,7 @@ impl Editor {
                 && !c.loading
                 && !c.show_saving();
             let id = "installed-resource-columns";
-            let trigger = if section.is_mod() {
+            let trigger = if section.uses_file_table() {
                 button(id, "", enabled)
                     .w(px(29.))
                     .px_0()
@@ -3634,7 +4025,7 @@ impl Editor {
                 })
                 .aria_label(translate("Columns"))
                 .aria_expanded(c.resource_columns_open);
-            if section.is_mod() {
+            if section.uses_file_table() {
                 super::super::view::add::dropdown_menu(
                     trigger,
                     c.resource_columns_open
@@ -3646,7 +4037,7 @@ impl Editor {
                         cx.notify();
                     },
                 )
-                .id("mod-columns-popup")
+                .id("installed-resource-columns-popup")
                 .on_key_down(
                     cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                         if editor.content.resource_columns_open && event.keystroke.key == "escape" {
@@ -3667,7 +4058,20 @@ impl Editor {
             .flex_none()
             .items_center()
             .gap_2()
-            .child(if section.is_resource() {
+            .child(if section.uses_installed_download_toolbar() {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(shell::search_field(c.query.clone()).flex_1().min_w_0())
+                    .child(self.resource_update_button(change, cx))
+                    .child(super::super::table::padding_button(
+                        "instance-resources",
+                        cx,
+                    ))
+            } else if section.is_resource() {
                 super::super::table::search("instance-resources", c.query.clone(), cx)
             } else {
                 shell::search_field(c.query.clone()).flex_1().min_w_0()
@@ -3712,7 +4116,7 @@ impl Editor {
                         }),
                 )
             })
-            .when(section != Servers && !section.is_mod(), |r| {
+            .when(section != Servers && !section.uses_file_table(), |r| {
                 r.child(
                     button(
                         "open-dir",
@@ -3762,31 +4166,35 @@ impl Editor {
             .when(section == Screenshots, |r| {
                 r.child(self.upload_button(Screenshots, cx))
             })
-            .when(!section.is_mod(), |r| r.children(column_control.take()))
+            .when(!section.uses_file_table(), |r| {
+                r.children(column_control.take())
+            })
             .when(
-                !c.listing.items.is_empty() && section.is_resource() && !section.is_mod(),
+                !c.listing.items.is_empty() && section.is_resource() && !section.uses_file_table(),
                 |r| {
-                    r.child(
-                        button("copy-items", "Copy List", true).on_click(cx.listener(
-                            |e, _, _, cx| {
-                                let names = e
-                                    .content
-                                    .listing
-                                    .items
-                                    .iter()
-                                    .map(|i| {
-                                        format!(
-                                            "{}{}",
-                                            i.name,
-                                            if i.enabled { "" } else { " (disabled)" }
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                cx.write_to_clipboard(ClipboardItem::new_string(names));
-                            },
-                        )),
-                    )
+                    r.child(self.resource_button(
+                        "copy-items".into(),
+                        "Copy List".into(),
+                        true,
+                        cx,
+                        |editor, _, cx| {
+                            let names = editor
+                                .content
+                                .listing
+                                .items
+                                .iter()
+                                .map(|item| {
+                                    format!(
+                                        "{}{}",
+                                        item.name,
+                                        if item.enabled { "" } else { " (disabled)" }
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            cx.write_to_clipboard(ClipboardItem::new_string(names));
+                        },
+                    ))
                 },
             )
             .when(section == Logs && !c.listing.items.is_empty(), |r| {
@@ -3799,28 +4207,11 @@ impl Editor {
                     )),
                 )
             })
-            .when(can_download && section != Mods, |r| {
-                let enabled = change
-                    && !c.applying_updates
-                    && if c.selected.is_empty() {
-                        c.listing.items.iter().any(|item| item.can_toggle)
-                    } else {
-                        c.selection().any(|item| item.can_toggle)
-                    };
-                let label = if c.selected.is_empty() {
-                    "Check All Updates…"
-                } else {
-                    "Check Selected Updates…"
-                };
-                r.child(super::downloads::download_control(
-                    button("resource-update-open", label, enabled),
-                    "resource-update-open",
-                    enabled,
-                    cx,
-                    |editor, _, cx| editor.open_update_options(cx),
-                ))
-            })
-            .when(can_download && !section.is_mod(), |r| {
+            .when(
+                can_download && !section.uses_installed_download_toolbar(),
+                |row| row.child(self.resource_update_button(change, cx)),
+            )
+            .when(can_download && !section.uses_file_table(), |r| {
                 let world = c.world.clone();
                 r.child(super::downloads::download_control(
                     primary("browse-downloads", "Download…", change),
@@ -3830,7 +4221,9 @@ impl Editor {
                     move |editor, _, cx| editor.browse_downloads(section.key(), world.clone(), cx),
                 ))
             })
-            .when(section.is_mod(), |r| r.children(column_control.take()));
+            .when(section.uses_file_table(), |r| {
+                r.children(column_control.take())
+            });
         let visible = c.visible(cx);
         let visible_count = visible.len();
         let body = div()
@@ -3838,7 +4231,7 @@ impl Editor {
             .min_h_0()
             .flex()
             .flex_col()
-            .when(!section.is_mod(), |body| {
+            .when(!section.uses_file_table(), |body| {
                 body.border_1()
                     .border_color(color("controls.divider"))
                     .rounded(px(9.))
@@ -3857,9 +4250,9 @@ impl Editor {
                     },
                 ))
             });
-        let replacing_rows = c.loading || (c.saving && !c.in_place_mod_edit);
+        let replacing_rows = c.loading || (c.saving && !c.in_place_resource_edit);
         let body = if visible.is_empty() || replacing_rows {
-            let text = if c.saving && !c.in_place_mod_edit {
+            let text = if c.saving && !c.in_place_resource_edit {
                 "Saving changes…".into()
             } else if c.loading {
                 "Loading…".into()
@@ -3904,10 +4297,15 @@ impl Editor {
             )
             .track_scroll(&c.scroll)
             .size_full();
-            if section.is_mod() {
+            if section.uses_file_table() {
                 body.child(
                     super::super::scrollbar::with_inset_scrollbar(
-                        "instance-mod-scrollbar",
+                        match section {
+                            TexturePacks => "instance-texture-packs-scrollbar",
+                            ShaderPacks => "instance-shader-packs-scrollbar",
+                            ResourcePacks => "instance-resource-packs-scrollbar",
+                            _ => "instance-mod-scrollbar",
+                        },
                         &c.scroll.0.borrow().base_handle,
                         rows,
                     )
@@ -3919,32 +4317,39 @@ impl Editor {
         };
         let mut bar = Some(bar);
         let panel = panel
-            .when(!section.is_mod(), |panel| panel.children(bar.take()))
+            .when(!section.uses_file_table(), |panel| {
+                panel.children(bar.take())
+            })
             .when(section == Servers, |panel| {
                 panel.children(c.servers.summary())
             })
             .when(
-                section.is_resource() && !section.is_mod() && c.resource_columns_open,
+                section.is_resource() && !section.uses_file_table() && c.resource_columns_open,
                 |panel| panel.child(self.resource_column_picker(cx)),
             )
-            .when(c.resource_view_saving && !section.is_mod(), |panel| {
-                panel.child(
-                    muted("Saving table preferences…")
-                        .id("installed-resource-view-status")
-                        .accessibility_id("installed-resource-view-status")
-                        .role(Role::Status)
-                        .aria_label("Saving table preferences…"),
-                )
-            });
+            .when(
+                c.resource_view_saving && !section.uses_file_table(),
+                |panel| {
+                    panel.child(
+                        muted("Saving table preferences…")
+                            .id("installed-resource-view-status")
+                            .accessibility_id("installed-resource-view-status")
+                            .role(Role::Status)
+                            .aria_label("Saving table preferences…"),
+                    )
+                },
+            );
         let panel = if section.is_resource() {
             let side_controls = if section.is_mod() {
-                MOD_SELECTION_WIDTH
+                RESOURCE_SELECTION_WIDTH
                     + f32::from(mod_actions_width(section))
                     + super::super::scrollbar::TRACK_WIDTH
+            } else if section.uses_pack_table() {
+                RESOURCE_SELECTION_WIDTH + super::super::scrollbar::TRACK_WIDTH
             } else {
                 0.
             };
-            let horizontal_padding = if section.is_mod() {
+            let horizontal_padding = if section.uses_file_table() {
                 2. * super::super::table::CONTENT_INSET
             } else {
                 24.
@@ -3982,7 +4387,7 @@ impl Editor {
                 "installed-resource-horizontal",
                 scroll,
             ));
-            if section.is_mod() {
+            if section.uses_file_table() {
                 panel
                     .child(
                         div()
@@ -3993,7 +4398,14 @@ impl Editor {
                             .child(super::section_title(section.info().0))
                             .when(
                                 !replacing_rows && !c.listing.directory.as_os_str().is_empty(),
-                                |row| row.child(resource_count_status(c.installed_count())),
+                                |row| {
+                                    let count = if section.is_mod() {
+                                        c.installed_count()
+                                    } else {
+                                        c.resource_count(visible_count, cx)
+                                    };
+                                    row.child(resource_count_status(count))
+                                },
                             ),
                     )
                     .child(
@@ -4020,6 +4432,9 @@ impl Editor {
             .when_some(self.installed_resource_details(), |panel, details| {
                 panel.child(details)
             })
-            .child(self.content_actions(section, visible_count, cx))
+            .when(
+                !section.uses_pack_table() || c.selected.len() > 1,
+                |panel| panel.child(self.content_actions(section, visible_count, cx)),
+            )
     }
 }

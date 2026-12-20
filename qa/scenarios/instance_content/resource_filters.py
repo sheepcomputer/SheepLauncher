@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-from .online_resource_common import LEGACY, content_fixture, expect_absent, latest, open_section, search
+from .online_resource_common import content_fixture, expect_absent, latest, open_section, search
 from .world_refresh import guest_check
 
 
@@ -72,86 +72,49 @@ def controls(ax):
 
 
 def resource_pack(ui, app):
-    with content_fixture(ui, app, "resource_filters") as base:
+    with content_fixture(ui, app, "resource_download_sources") as base:
         version = latest(ui, "bare-bones")
         ax = open_section(ui, app, "Resource Packs")
-        search(ui, ax, "Bare Bones")
-        result = ax.get_by_id(f"modrinth-versions/{version['project']}")
-        result.wait_until_visible(35)
-        print("Filters QA baseline", flush=True)
-        game, category, _, apply = controls(ax)
         query = ax.get_by_id("download-search-query")
-        game.fill("1.5.2")
-        result.wait_until_visible()
-        ax.get_by_id("download-filters").click()
-        ax.get_by_id("download-filter-panel").expect_absent()
-        ax.get_by_id("download-filters", name="Filters").click()
-        game.run("value", value="1.5.2")
-        apply()
-        result.expect_absent()
-        ax.get_by_id("download-status").expect_absent()
-        print("Filters QA legacy", flush=True)
-        game.fill("1.20.1")
-        apply()
+        filters = ax.get_by_id("download-filters")
+        disclaimer = ax.get_by_id(
+            "resource-packs-curseforge-unavailable", name="CurseForge is not available yet.",
+        )
+        filters.expect_absent()
+        search(ui, ax, "Bare Bones")
+        result = ax.get_by_id(f"download-version/{version['project']}")
         result.wait_until_visible(35)
-        category.fill("nonexistent-category-test")
-        apply()
-        result.expect_absent()
-        ax.get_by_id("download-status").expect_absent()
-        category.fill("x" * 65)
-        apply()
-        ax.get_by_id("download-status", name="Use at most 64 bytes per search filter.").wait_until_visible()
-        result.expect_absent()
-        print("Filters QA oversize", flush=True)
-        category.fill("bad/?")
-        apply()
-        ax.get_by_id("download-status", name="Enter a valid Minecraft version or Modrinth category.").wait_until_visible()
-        category.fill("simplistic")
-        query.fill("pack")
-        apply()
-        query.run("value", value="pack")
-        # Sorting now uses a dropdown. Shared infinite scrolling is covered
-        # by resource_search_sort, which compares the next page to Modrinth.
-        ax.get_by_id("download-filters").click()
-        ax.get_by_id("download-sort").click()
-        ax.get_by_id("download-sort/downloads").click()
-        ax.get_by_id("download-filters").click()
-        category.run("value", value="simplistic")
-        game.run("value", value="1.20.1")
-        print("Filters QA retained applied category and version", flush=True)
-        query.fill("Bare Bones")
-        apply()
-        result.wait_until_visible(35)
-        category.fill("nonexistent-category-test")
-        # An unsubmitted category draft must not affect automatic searches.
-        query.fill("wool-no-such-pack-78290")
-        result.expect_absent(35)
-        query.fill("Bare Bones")
-        result.wait_until_visible(35)
-        category.run("value", value="nonexistent-category-test")
-        apply(True)
-        result.wait_until_visible(35)
-        game.run("value", value="")
-        category.run("value", value="")
-        expect_absent(ui, base, "resourcepacks", version)
-        print("Filters QA reset", flush=True)
-        game.fill("1.21.1")
-        apply()
-        ax.get_by_id("download-filters").click()
-        result.click(35)
-        ax.get_by_id("modrinth-install/" + version["id"]).wait_until_actionable(45)
-        ax.get_by_id("editor-nav-Resource Packs").click()
-        ax.get_by_id("instance-content-browse-downloads").click()
-        controls(ax)
-        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat resourcepacks/check)" = original', "Filtering altered local content")
-        print("Filters QA instance versions", flush=True)
 
+        ax.get_by_id("download-source/curseforge").click()
+        disclaimer.wait_until_visible()
+        query.expect_absent()
+        result.expect_absent()
+        filters.expect_absent()
+
+        ax.get_by_id("download-source/modrinth").click()
+        disclaimer.expect_absent()
+        query.run("value", value="Bare Bones")
+        result.wait_until_visible(35)
+        filters.expect_absent()
+        result.click(35)
+        ax.get_by_id("download-version-popup").wait_until_visible()
+        ax.get_by_id(f"download-version/{version['project']}/{version['id']}").wait_until_actionable(45)
+        ax.get_by_id("download-version-close").click()
+        ax.get_by_id("download-version-popup").expect_absent()
+        expect_absent(ui, base, "resourcepacks", version)
+        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat resourcepacks/check)" = original',
+                    "Browsing resource pack sources altered local content")
 
 
 def texture_pack(ui, app):
-    with content_fixture(ui, app, "legacy_filter", game=LEGACY) as base:
+    with content_fixture(ui, app, "legacy_filter", game="b1.7.3") as base:
         ax = open_section(ui, app, "Texture Packs")
+        ax.get_by_id("editor-nav-Resource Packs").expect_absent()
         game, _, _, apply = controls(ax)
+        ax.get_by_id("download-status").expect_absent()
+        game.fill("12w08a")
+        apply()
+        ax.get_by_id("download-status").expect_absent()
         game.fill("1.20.1")
         apply()
         ax.get_by_id("download-status", name="Use Resource Packs for this Minecraft version.").wait_until_visible()

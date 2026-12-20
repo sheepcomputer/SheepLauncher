@@ -1,21 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read a tagged resource pack's archive metadata without changing the file."""
 
+from ax import AXError
+
 from ..instance_management.copy import fixture
 from .reset_metadata_resource_packs import open_resource_packs, row
-from .world_refresh import guest_check, set_filter
+from .world_refresh import guest_check
 
 
 def exercise(ui, app):
     with fixture(ui, app, "resource_details", unique=True) as root:
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
+                    "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + r'''
-            mkdir details-fixture texturepacks datapacks
+            printf '\nUI/mods_Page/ColumnsOverride=true\n' >> ../instance.cfg
+            mkdir details-fixture datapacks
             printf '%s' '{"schemaVersion":1,"id":"wooltest","name":"Wool Details","version":"2.4.1","description":"Synthetic mod","authors":["Willow","Juniper"],"license":"MIT"}' > details-fixture/fabric.mod.json
             (cd details-fixture && /usr/bin/zip -q Atlas.jar fabric.mod.json)
             cp details-fixture/Atlas.jar mods/Atlas.jar.disabled
-            mkdir texturepacks/Meadow
-            printf '%s' 'Synthetic legacy texture' > texturepacks/Meadow/pack.txt
             mkdir datapacks/Maple
             printf '%s' '{"pack":{"pack_format":16,"description":{"text":"Bold ","bold":true,"extra":[{"text":"Willow","italic":true,"extra":[{"text":" tree","underlined":true}]}]}}}' > datapacks/Maple/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic Willow description"}}' > details-fixture/pack.mcmeta
@@ -52,57 +55,39 @@ EOF
         details = ax.get_by_id("installed-resource-details", name="Resource details")
         willow = row(ax, 0, "Willow.zip")
         yarrow = row(ax, 1, "Yarrow.zip")
-        description = ax.get_by_id("installed-resource-details-description",
-                                   name="Synthetic Willow description")
-        pack_format = ax.get_by_id("installed-resource-details-pack-format", name="Pack format 15")
         details.expect_absent()
-        willow.click()
-        willow.expect_selected()
-        details.wait_until_visible()
-        ax.get_by_id("installed-resource-details-name", name="Willow.zip").wait_until_visible()
-        description.wait_until_visible()
-        pack_format.wait_until_visible()
-        if not {"AXGroup", "id"}.issubset(details.inspect()) or "AXPress" in description.inspect():
-            raise AssertionError("Details must be accessible, read-only content")
-        ax.get_by_id("installed-resource-details-filename", name="Willow.zip").wait_until_visible()
-        print("Details QA pack", flush=True)
-        yarrow.click()
-        yarrow.expect_selected()
-        ax.get_by_id("installed-resource-details-name", name="Yarrow.zip").wait_until_visible()
-        description.expect_absent()
-        pack_format.expect_absent()
-        field = ax.get_by_id("instance-content-filter")
-        set_filter(ui, field, "", "willow")
-        details.expect_absent()
-        set_filter(ui, field, "willow", "")
-        print("Details QA malformed and filtering", flush=True)
+        for label, option in (("Willow.zip", willow), ("Yarrow.zip", yarrow)):
+            print("Details QA selecting " + label, flush=True)
+            option.click()
+            option.expect_selected()
+            details.expect_absent()
+
         def selected(label, prefix, index=0):
             option = ax.get_by_id(f"{prefix}-row/{index}", name=label)
-            print("Details QA selecting " + label, flush=True)
             option.click()
             option.expect_selected()
             details.wait_until_visible()
 
         def value(key, label):
-            print("Details QA field " + key, flush=True)
             ax.get_by_id("installed-resource-details-" + key, name=label).wait_until_visible()
-        selected("Zephyr Tracked", "resource-pack", 2)
-        value("provider", "Modrinth")
-        value("version", "Version " + "v" * 255 + "…")
-        value("filename", "Zephyr.zip.disabled")
-        print("Details QA sidecar", flush=True)
-        selected("ZLink", "resource-pack", 3)
-        ax.get_by_id("installed-resource-details-description").expect_absent()
-        selected("Zulu10.zip", "resource-pack", 4)
-        value("description", "x" * 2047 + "…")
-        value("pack-format", "Pack format 18")
-        print("Details QA bounded aggregate and link", flush=True)
+
         ax.get_by_id("editor-nav-Mods").click()
         mod = ax.get_by_id("mod-row/0", name="Wool Details")
         mod.click()
         mod.expect_selected()
         details.expect_absent()
-        ax.get_by_id("installed-resource-sort-version").wait_until_actionable()
+        columns = ax.get_by_id("installed-resource-columns")
+        columns.click()
+        version = ax.get_by_id("installed-resource-column-version").wait_until_actionable()
+        try:
+            version.expect_checked(0)
+        except AXError as error:
+            if error.reason != "unchecked":
+                raise
+            version.click()
+            version.expect_checked()
+        columns.click()
+        ax.get_by_id("installed-resource-sort-version").wait_until_visible()
         # Mods now present metadata in the row and the selected-item export.
         ui.wait("2.4.1", exact=True)
         print("Read the displayed mod version visually because the cell has no separate AX ID.", flush=True)
@@ -120,14 +105,12 @@ EOF
                     "Selected mod metadata did not match its manifest")
         ax.get_by_id("history-back").click()
         print("Details QA disabled mod", flush=True)
-        ax.get_by_id("editor-nav-Texture Packs").click()
-        selected("Meadow", "texture-pack", 0)
-        value("description", "Synthetic legacy texture")
+        ax.get_by_id("editor-nav-Texture Packs").expect_absent()
         ax.get_by_id("editor-nav-Data Packs").click()
         selected("Maple", "data-pack", 0)
         value("description", "Bold Willow tree")
         value("pack-format", "Pack format 16")
-        print("Details QA folder texture and styled data", flush=True)
+        print("Details QA styled data pack", flush=True)
         ax.get_by_id("editor-nav-Resource Packs").click()
         willow.wait_until_visible()
         guest_check(ui, base + r'''

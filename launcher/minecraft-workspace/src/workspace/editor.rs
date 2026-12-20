@@ -466,6 +466,8 @@ impl Workspace {
                                 window
                                     .set_window_title(&format!("Edit Instance — {}", current.name));
                             }
+                            let data_packs_disabled = editor.instance.global_data_packs_enabled
+                                && !current.global_data_packs_enabled;
                             editor.instance = current.clone();
                             editor.running = workspace.session_for(&editor.instance.id).is_some();
                             if show_mod_issues != workspace.sheep.show_mod_issues {
@@ -477,6 +479,14 @@ impl Workspace {
                                 {
                                     editor.load_content(section, false, cx);
                                 }
+                            }
+                            if !editor.active_page().pack_supported(&editor.instance) {
+                                editor.show_page(Page::Overview, cx);
+                            }
+                            editor.back.retain(|page| page.pack_supported(&editor.instance));
+                            editor.forward.retain(|page| page.pack_supported(&editor.instance));
+                            if data_packs_disabled {
+                                editor.hide_global_data_packs(cx);
                             }
                             cx.notify();
                         },
@@ -640,6 +650,24 @@ impl Editor {
         });
     }
 
+    fn hide_global_data_packs(&mut self, cx: &mut Context<Self>) {
+        let global_downloads = self.downloads.section() == Section::DataPacks
+            && !self.downloads.downloading_world_data_packs();
+        let global_page = |page| {
+            page == Page::Files(Section::DataPacks)
+                || (global_downloads
+                    && matches!(
+                        page,
+                        Page::Downloads | Page::DownloadProject | Page::DownloadReview
+                    ))
+        };
+        self.back.retain(|page| !global_page(*page));
+        self.forward.retain(|page| !global_page(*page));
+        if global_page(self.page) && !self.content.viewing_world_data_packs() {
+            self.show_page(Page::MINECRAFT, cx);
+        }
+    }
+
     fn select(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.applying_resource_updates()
             || self.resolving_loader_conflicts()
@@ -659,12 +687,23 @@ impl Editor {
     }
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        let page = if !page.pack_supported(&self.instance) {
+            Page::Overview
+        } else if page == Page::Files(Section::DataPacks)
+            && !self.instance.global_data_packs_enabled
+            && !self.content.viewing_world_data_packs()
+        {
+            Page::Files(Section::Worlds)
+        } else {
+            page
+        };
         let previous = self.page;
         let changed = previous != page;
         if changed && previous == Page::Version && !matches!(page, Page::InstallLoader(_)) {
             self.downloads.resume_after_loader = false;
         }
         if changed {
+            self.stop_resource_directory_watch();
             self.close_download_menu();
             self.close_download_version_picker();
             self.downloads.notice = None;

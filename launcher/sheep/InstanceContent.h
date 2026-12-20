@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QSet>
+#include <cstdint>
 #include <functional>
 
 #include "minecraft/MinecraftInstance.h"
@@ -11,6 +12,10 @@
 class QObject;
 
 namespace Sheep {
+
+enum class PackSupport : std::uint8_t { None, Texture, Resource };
+PackSupport minecraftPackSupport(const QString& version);
+PackSupport instancePackSupport(const MinecraftInstance& instance, const QString& version);
 
 QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error);
 QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error);

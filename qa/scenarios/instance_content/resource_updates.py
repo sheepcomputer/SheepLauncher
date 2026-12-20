@@ -95,8 +95,9 @@ def traits(control, role):
         raise AssertionError("Missing update AX role")
 
 
-def review(ax, *, row=0, checked=True):
-    ax.get_by_id("resource-update-status", name="Review resource updates").wait_until_visible(80)
+def review(ax, *, row=0, checked=True, resource_packs=False, pack_name="resource pack"):
+    heading = f"Review {pack_name} updates" if resource_packs else "Review resource updates"
+    ax.get_by_id("resource-update-status", name=heading).wait_until_visible(80)
     control = ax.get_by_id(f"resource-update-row-{row}").wait_until_actionable()
     traits(control, "AXCheckBox")
     print("Update QA review", row, flush=True)
@@ -105,8 +106,9 @@ def review(ax, *, row=0, checked=True):
     return control
 
 
-def apply(ax, count, ui=None):
-    button = ax.get_by_id("resource-update-apply", name="Update Checked Files")
+def apply(ax, count, ui=None, *, resource_packs=False):
+    label = "Update Checked Packs" if resource_packs else "Update Checked Files"
+    button = ax.get_by_id("resource-update-apply", name=label)
     traits(button, "AXButton")
     button.click()
     if ui is not None:
@@ -140,12 +142,79 @@ def type_update(ui, app, kind):
             seed_index(ui, base, folder, old, filename)
         ax = open_section(ui, app, section, browse=False)
         print("Update QA open", flush=True)
+        resource_packs = kind == "resource_packs"
         if kind == "mods":
             mod_channel(ax, "release")
             open_mod_update(ax)
+        elif resource_packs:
+            channel = "resource-pack-update-channel"
+            for key, label in (("beta", "Release and Beta"), ("alpha", "Release, Beta and Alpha"),
+                               ("configured", "Use Launcher Settings"), ("release", "Release Only")):
+                ax.get_by_id(channel).click()
+                choice = ax.get_by_id(channel + "-" + key, name=label)
+                traits(choice, "AXRadioButton")
+                choice.click()
+                ax.get_by_id(channel, name="Check for updates: " + label).wait_until_actionable()
+            ui.stop(app, menu=False)
+            guest_check(ui, base + """
+                grep -qx 'SheepResourcePackUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+            """, "Resource pack channel did not persist independently")
+            ax = open_section(ui, app, section, browse=False)
+            ax.get_by_id(channel, name="Check for updates: Release Only").wait_until_actionable()
+            print("Pack channel persisted without changing Mods", flush=True)
+            ax.get_by_id("resource-pack-select/0").click()
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            selected = review(ax, resource_packs=True)
+            selected.click()
+            ax.get_by_id("resource-update-apply").expect_disabled()
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, old, filename=filename)
+            ax.get_by_id("resource-pack-select/0").expect_checked()
+            ax.get_by_id("resource-pack-select/0").click()
+            print("Selected review canceled before checking all", flush=True)
+            guest_check(ui, base + "printf synthetic-unknown > resourcepacks/Untracked.zip",
+                        "Could not add a pack without a matching release")
+            ax.get_by_id("resource-count", name="2 installed and enabled").wait_until_visible(20)
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            ax.get_by_id("resource-pack-updates-popup", name="Check for Updates").wait_until_visible()
+            ax.get_by_id("resource-update-channels").expect_absent()
+            ax.get_by_id("resource-update-status", name="Some resources could not be checked.").wait_until_visible(80)
+            ax.get_by_id("resource-update-failures").wait_until_visible()
+            ax.get_by_id("resource-update-continue").click()
+            review(ax, resource_packs=True)
+            ax.get_by_id("resource-update-row-1").expect_absent()
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, old, filename=filename)
+            guest_check(ui, base + """
+                test "$(cat resourcepacks/Untracked.zip)" = synthetic-unknown
+                mv resourcepacks/Untracked.zip ../untracked.zip
+            """, "The unrecognized pack changed during partial review")
+            ax.get_by_id("resource-count", name="1 installed and enabled").wait_until_visible(20)
+            print("All-pack review reported unknown pack and continued without it", flush=True)
+            ax.get_by_id("resource-update-open").click()
+        elif kind in ("shader_packs", "texture_packs"):
+            pack = kind.replace("_packs", "-pack")
+            channel = ax.get_by_id(f"{pack}-update-channel")
+            channel.click()
+            ax.get_by_id(f"{pack}-update-channel-release", name="Release Only").click()
+            channel.wait_until_actionable()
+            ui.stop(app, menu=False)
+            var = "SheepShaderPackUpdateChannel" if kind == "shader_packs" else "SheepTexturePackUpdateChannel"
+            guest_check(ui, base + f"""
+                grep -qx '{var}=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepResourcePackUpdateChannel=release' ../instance.cfg
+            """, f"{section} update channel did not persist independently")
+            ax = open_section(ui, app, section, browse=False)
+            ax.get_by_id(f"{pack}-update-channel", name="Check for updates: Release Only").wait_until_actionable()
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            ax.get_by_id(f"{pack}-updates-popup", name="Check for Updates").wait_until_visible()
         else:
             start(ax)
-        control = review(ax, checked=kind != "texture_packs")
+        pack_table = kind in ("resource_packs", "shader_packs", "texture_packs")
+        pack_name = section.lower().removesuffix("s")
+        control = review(ax, checked=kind != "texture_packs", resource_packs=pack_table, pack_name=pack_name)
         title = public_json(ui, "project/" + new["project"])["title"]
         state = "Disabled" if kind == "texture_packs" else "Enabled"
         for file in (filename, f"{title} · {filename}", f"Wool Tracked · {filename}", f"{old['file']} · {filename}"):
@@ -164,12 +233,19 @@ def type_update(ui, app, kind):
             ax.get_by_id("resource-update-apply").expect_disabled()
             control.click()
             control.expect_checked()
-        apply(ax, 1, ui if kind == "resource_packs" else None)
+        apply(ax, 1, ui if resource_packs else None, resource_packs=pack_table)
         ax.get_by_id("resource-update-failures").expect_absent()
         ui.stop(app, menu=False)
         exact_file(ui, base, folder, new, filename=filename)
         expect_index(ui, base, folder, new, filename, tracked)
         expect_backup(ui, base, old)
+        if resource_packs:
+            ax = open_section(ui, app, section, browse=False)
+            ax.get_by_id("resource-update-open").click()
+            ax.get_by_id("resource-update-status", name=title.replace("&", "") + " is up to date.").wait_until_visible(80)
+            ax.get_by_id("resource-update-close").click()
+            exact_file(ui, base, folder, new, filename=filename)
+            expect_backup(ui, base, old)
         if kind == "mods":
             ax = open_section(ui, app, section, browse=False)
             ax.get_by_id("mod-update-channel", name="Check for updates: Release Only").wait_until_actionable()
@@ -373,11 +449,14 @@ def expect_index(ui, base, folder, version, filename, tracked=False):
     prefix = folder if folder == "shaderpacks" else folder + "/.index"
     pattern = "wool.pw.toml" if tracked else "*.pw.toml"
     guest_check(ui, base + f"""
+        test -d {prefix} && test ! -L {prefix} || exit 60
+        shopt -s nullglob
         set -- {prefix}/{pattern}
-        test "$#" -eq 1 && test -f "$1" && test ! -L "$1"
-        grep -F -- {shlex.quote(version["project"])} "$1" >/dev/null
-        grep -F -- {shlex.quote(version["id"])} "$1" >/dev/null
-        grep -F -- {shlex.quote(filename.removesuffix(".disabled"))} "$1" >/dev/null
-        grep -F -- 'x-prismlauncher-lock-update = false' "$1" >/dev/null
+        test "$#" -eq 1 || exit 61
+        test -f "$1" && test ! -L "$1" || exit 62
+        grep -F -- {shlex.quote(version["project"])} "$1" >/dev/null || exit 63
+        grep -F -- {shlex.quote(version["id"])} "$1" >/dev/null || exit 64
+        grep -F -- {shlex.quote(filename.removesuffix(".disabled"))} "$1" >/dev/null || exit 65
+        grep -F -- 'x-prismlauncher-lock-update = false' "$1" >/dev/null || exit 66
     """, "Updated resource index did not point at the new public release")
     print("Update QA index", flush=True)

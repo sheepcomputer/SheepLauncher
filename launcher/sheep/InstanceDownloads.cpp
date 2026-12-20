@@ -1035,8 +1035,11 @@ void downloadInstallPlan(const Catalog& catalog,
                 { "installedProjects", count },
                 { "installedDependencies", artifacts.size() - count },
             };
-            if ((catalog.updating || catalog.type == ModPlatform::ResourceType::Mod) &&
-                !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
+            const bool indexed = catalog.updating || catalog.type == ModPlatform::ResourceType::Mod ||
+                                 catalog.type == ModPlatform::ResourceType::ResourcePack ||
+                                 catalog.type == ModPlatform::ResourceType::TexturePack ||
+                                 catalog.type == ModPlatform::ResourceType::ShaderPack;
+            if (indexed && !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
                 for (const auto& artifact : std::as_const(artifacts)) {
                     if (!saveModIndex(catalog, QDir(temporary->path()), artifact.resource, artifact.filename)) {
                         result.insert("metadataWarning", true);
@@ -1530,6 +1533,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
 
     Catalog catalog;
     catalog.type = type;
+    catalog.rootIndex = type == ModPlatform::ResourceType::ShaderPack;
     auto* settings = APPLICATION->settings();
     const auto configuredReleases =
         ModPlatform::IndexedVersionType::fromStringList(Json::toStringList(settings->get("ModUpdateReleaseTypes").toString()));
@@ -1563,9 +1567,13 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         reply({}, tr("The instance does not have a supported Minecraft version."));
         return;
     }
-    if (type == ModPlatform::ResourceType::TexturePack && Version(catalog.gameVersion) > Version("1.6")) {
-        reply({}, tr("Use Resource Packs for this Minecraft version."));
-        return;
+    if (type == ModPlatform::ResourceType::TexturePack) {
+        const auto support = instancePackSupport(*instance, catalog.gameVersion);
+        if (support != PackSupport::Texture) {
+            reply({}, support == PackSupport::Resource ? tr("Use Resource Packs for this Minecraft version.")
+                                                       : tr("This Minecraft version does not support texture packs."));
+            return;
+        }
     }
     if (type == ModPlatform::ResourceType::Mod) {
         for (const auto loader : profile->getSupportedModLoadersOrOverride()) {
@@ -1863,9 +1871,17 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
             reply({}, tr("Enter a valid Minecraft version or Modrinth category."));
             return;
         }
-        if (type == ModPlatform::ResourceType::TexturePack && !gameVersion.isEmpty() && Version(gameVersion) > Version("1.6")) {
-            reply({}, tr("Use Resource Packs for this Minecraft version."));
-            return;
+        if (type == ModPlatform::ResourceType::TexturePack) {
+            const auto incompatible = std::ranges::find_if(gameVersions, [&](const auto& version) {
+                const auto value = version.toString();
+                return value != catalog.gameVersion && minecraftPackSupport(value) != PackSupport::Texture;
+            });
+            if (incompatible != gameVersions.end()) {
+                reply({}, minecraftPackSupport(incompatible->toString()) == PackSupport::Resource
+                              ? tr("Use Resource Packs for this Minecraft version.")
+                              : tr("This Minecraft version does not support texture packs."));
+                return;
+            }
         }
         const auto spec = provider().searchProjects({
             .type = providerType(type),
@@ -1930,7 +1946,10 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         browseReleases.push_back(ModPlatform::IndexedVersionType::fromString(entry.toString()));
     }
     const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
-    const bool versionsOnly = catalog.type == ModPlatform::ResourceType::Mod && params.value("versionsOnly").toBool();
+    const bool versionsOnly =
+        (catalog.type == ModPlatform::ResourceType::Mod || catalog.type == ModPlatform::ResourceType::ResourcePack ||
+         catalog.type == ModPlatform::ResourceType::TexturePack || catalog.type == ModPlatform::ResourceType::ShaderPack) &&
+        params.value("versionsOnly").toBool();
     auto respond = [catalog, browseReleases = std::move(browseReleases), browseSide, versionsOnly, reply = std::move(reply)](
                        const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions,
                        const QString& error) {

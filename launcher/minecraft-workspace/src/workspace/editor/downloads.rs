@@ -393,6 +393,14 @@ impl Downloads {
         }
     }
 
+    fn uses_version_picker(&self) -> bool {
+        self.section == "mods" || self.section().uses_pack_table()
+    }
+
+    pub(super) fn downloading_world_data_packs(&self) -> bool {
+        self.world.is_some()
+    }
+
     pub(super) fn section(&self) -> Section {
         match self.section {
             "texturepacks" => Section::TexturePacks,
@@ -400,6 +408,14 @@ impl Downloads {
             "shaderpacks" => Section::ShaderPacks,
             "datapacks" => Section::DataPacks,
             _ => Section::Mods,
+        }
+    }
+
+    fn pack_names(&self) -> (&'static str, &'static str, &'static str) {
+        match self.section() {
+            Section::TexturePacks => ("Texture Pack", "Texture Packs", "Texture packs"),
+            Section::ShaderPacks => ("Shader Pack", "Shader Packs", "Shader packs"),
+            _ => ("Resource Pack", "Resource Packs", "Resource packs"),
         }
     }
 
@@ -791,11 +807,11 @@ impl Editor {
     ) -> Vec<super::super::notification::Notification> {
         use super::super::notification::Notification;
         let state = &self.downloads;
-        if let Some(notice) = state
-            .notice
-            .as_ref()
-            .filter(|_| self.download_dialog_active() || self.page == Page::MODS)
-        {
+        if let Some(notice) = state.notice.as_ref().filter(|_| {
+            self.download_dialog_active()
+                || self.page == Page::MODS
+                || (state.section().uses_pack_table() && self.page == Page::Files(state.section()))
+        }) {
             return vec![if notice.is_error {
                 Notification::new("download-status", notice.message.clone())
             } else {
@@ -846,6 +862,10 @@ impl Editor {
                     return;
                 }
                 editor.downloads.busy = false;
+                if editor.page != page || editor.downloads.curseforge {
+                    cx.notify();
+                    return;
+                }
                 match result.and_then(|reply| {
                     let reviewed_optional: BTreeSet<String> = params
                         .get("optionalProjects")
@@ -867,13 +887,12 @@ impl Editor {
                         })
                         .map_err(|error| error.to_string())
                 }) {
-                    Ok(review) if editor.page == page => {
+                    Ok(review) => {
                         editor.downloads.queue_review = Some(review);
-                        if !editor.reviewing_selected_mods() {
+                        if !editor.reviewing_selected_downloads() {
                             editor.select(Page::DownloadReview, cx);
                         }
                     }
-                    Ok(_) => {}
                     Err(error) => editor.report_download_failure(error),
                 }
                 cx.notify();
@@ -931,7 +950,7 @@ impl Editor {
                         return;
                     }
                     editor.downloads.busy = false;
-                    if !editor.reviewing_selected_mods() {
+                    if !editor.reviewing_selected_downloads() {
                         cx.notify();
                         return;
                     }
@@ -954,7 +973,7 @@ impl Editor {
         if !self.editable() || self.downloads.busy {
             return;
         }
-        if self.reviewing_selected_mods()
+        if self.reviewing_selected_downloads()
             && self.downloads.queue_review.as_ref().is_some_and(|review| {
                 !review.excluded_projects.is_empty()
                     || review.selected_optional != review.reviewed_optional
@@ -1170,6 +1189,12 @@ impl Editor {
                                 let count = installed.installed_projects;
                                 let noun = if count == 1 { "mod" } else { "mods" };
                                 format!("Installed {count} {noun}.")
+                            } else if section.uses_pack_table() {
+                                let count = installed.installed_projects;
+                                let (singular, plural, _) = editor.downloads.pack_names();
+                                let noun =
+                                    if count == 1 { singular } else { plural }.to_lowercase();
+                                format!("Installed {count} {noun}.")
                             } else if installed.installed_projects == 1 {
                                 "Installed 1 queued project.".into()
                             } else {
@@ -1197,7 +1222,9 @@ impl Editor {
                         if section.is_mod() {
                             editor.close_mod_version_popup();
                             editor.select(Page::MODS, cx);
-                        } else if editor.page == Page::Files(section) {
+                        } else if (section.uses_pack_table() && editor.page == Page::Downloads)
+                            || editor.page == Page::Files(section)
+                        {
                             editor.select(Page::Files(section), cx);
                         }
                         editor.downloads.notice = Some(DownloadNotice {
@@ -1860,7 +1887,7 @@ impl Editor {
             212.,
         )
         .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.dismiss_download_menu(cx)))
-        .when(state.section == "mods", |menu| {
+        .when(state.uses_version_picker(), |menu| {
             menu.child(download_control(
                 context_menu::row(selection_id, selection_label, true).child(selection_label),
                 selection_id,
@@ -1899,14 +1926,17 @@ impl Editor {
     }
 
     fn inline_version_params(&self, id: &str) -> Value {
-        json!({
+        let mut params = json!({
             "instanceId": self.instance.id,
             "section": self.downloads.section,
             "projectId": id,
             "versionsOnly": true,
-            "browseReleases": self.downloads.filters.releases,
-            "browseSide": self.downloads.filters.side(),
-        })
+        });
+        if self.downloads.section == "mods" {
+            params["browseReleases"] = json!(self.downloads.filters.releases);
+            params["browseSide"] = json!(self.downloads.filters.side());
+        }
+        params
     }
 
     fn load_inline_versions(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1986,6 +2016,9 @@ impl Editor {
                                     .downloads
                                     .chosen_versions
                                     .insert(project_id.clone(), version_id.clone());
+                                if editor.downloads.section().uses_pack_table() {
+                                    editor.downloads.checked_projects.insert(project_id.clone());
+                                }
                                 editor.close_mod_popup(window, cx);
                             },
                         )
@@ -2041,7 +2074,7 @@ impl Editor {
             .map(|version| version.name.as_str())
     }
 
-    fn choose_mod_version_button(
+    fn choose_download_version_button(
         &self,
         project: &Project,
         enabled: bool,
@@ -2069,9 +2102,13 @@ impl Editor {
         )
     }
 
-    fn review_selected_mods(&mut self, cx: &mut Context<Self>) {
+    fn review_selected_downloads(&mut self, cx: &mut Context<Self>) {
         let state = &self.downloads;
-        if !self.editable() || state.busy || !(1..=12).contains(&state.checked_projects.len()) {
+        if !self.editable()
+            || state.busy
+            || state.curseforge
+            || !(1..=12).contains(&state.checked_projects.len())
+        {
             return;
         }
         let Some(backend) = self.backend.clone() else {
@@ -2125,7 +2162,7 @@ impl Editor {
                     return;
                 }
                 editor.downloads.busy = false;
-                if editor.page != Page::Downloads {
+                if editor.page != Page::Downloads || editor.downloads.curseforge {
                     cx.notify();
                     return;
                 }
@@ -2143,18 +2180,19 @@ impl Editor {
         .detach();
     }
 
-    pub(super) fn reviewing_selected_mods(&self) -> bool {
+    pub(super) fn reviewing_selected_downloads(&self) -> bool {
         self.page == Page::Downloads
-            && self.downloads.section == "mods"
+            && self.downloads.uses_version_picker()
+            && !self.downloads.curseforge
             && self.downloads.queue_review.is_some()
     }
 
     pub(super) fn download_review_busy(&self) -> bool {
-        self.reviewing_selected_mods() && self.downloads.busy
+        self.reviewing_selected_downloads() && self.downloads.busy
     }
 
     pub(super) fn close_download_review(&mut self) {
-        if self.reviewing_selected_mods() {
+        if self.reviewing_selected_downloads() {
             self.downloads.queue_review = None;
         }
     }
@@ -2219,40 +2257,12 @@ impl Editor {
             "alpha" => "Alpha",
             _ => "",
         };
-        div()
+        let content = div()
             .flex()
             .items_center()
             .gap_2()
-            .px_2()
-            .py_1()
-            .when(selectable, |row| {
-                let project = file.project_id.clone();
-                let id = format!("download-review-select/{project}");
-                let name = format!("Include {}", file.name);
-                row.child(download_control(
-                    super::content::resource_checkbox(
-                        &id,
-                        if checked {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        },
-                        enabled,
-                    )
-                    .aria_label(name),
-                    id,
-                    enabled,
-                    cx,
-                    move |editor, _, cx| {
-                        if let Some(review) = &mut editor.downloads.queue_review {
-                            if !review.excluded_projects.remove(&project) {
-                                review.excluded_projects.insert(project.clone());
-                            }
-                            cx.notify();
-                        }
-                    },
-                ))
-            })
+            .min_w_0()
+            .flex_1()
             .child(
                 div()
                     .flex()
@@ -2284,10 +2294,47 @@ impl Editor {
             )
             .when(!channel.is_empty(), |row| {
                 row.child(download_hint(channel).text_xs().flex_none())
-            })
+            });
+        if !selectable {
+            return content.px_2().py_1();
+        }
+
+        let project = file.project_id.clone();
+        let id = format!("download-review-select/{project}");
+        let checkbox = super::content::resource_checkbox(
+            &id,
+            if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            },
+            enabled,
+        )
+        .w_full()
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .aria_label(format!("Include {}", file.name))
+        .child(content);
+        div().w_full().child(download_control(
+            checkbox,
+            id,
+            enabled,
+            cx,
+            move |editor, _, cx| {
+                if !editor.downloads.busy
+                    && let Some(review) = &mut editor.downloads.queue_review
+                {
+                    if !review.excluded_projects.remove(&project) {
+                        review.excluded_projects.insert(project.clone());
+                    }
+                    cx.notify();
+                }
+            },
+        ))
     }
 
-    pub(super) fn selected_mods_review_body(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn selected_downloads_review_body(&self, cx: &Context<Self>) -> Div {
         let Some(review) = &self.downloads.queue_review else {
             return div();
         };
@@ -2298,12 +2345,17 @@ impl Editor {
             .len()
             .saturating_sub(review.excluded_projects.len());
         let install_enabled = !busy && count > 0;
+        let (singular, plural, sentence_plural) = if self.downloads.section().uses_pack_table() {
+            self.downloads.pack_names()
+        } else {
+            ("Mod", "Mods", "Mods")
+        };
+        let item_label = if count == 1 { singular } else { plural };
+        let lower_plural = plural.to_lowercase();
         let install_label = if busy {
             "Preparing…".to_owned()
-        } else if count == 1 {
-            "Install 1 Mod".to_owned()
         } else {
-            format!("Install {count} Mods")
+            format!("Install {count} {item_label}")
         };
         let files = review.plan.queued.iter().enumerate().map(|(index, file)| {
             super::super::table::entry(
@@ -2337,15 +2389,17 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(download_hint(
-                "Choose which mods to install. Required dependencies are included automatically.",
-            ))
+            .child(download_hint(if self.downloads.section().uses_pack_table() {
+                format!("Choose which {lower_plural} to install.")
+            } else {
+                "Choose which mods to install. Required dependencies are included automatically.".into()
+            }))
             .child(
                 div()
                     .id("download-review-tree")
                     .accessibility_id("download-review-tree")
                     .role(Role::Group)
-                    .aria_label("Mods and dependencies")
+                    .aria_label(format!("{sentence_plural} and dependencies"))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -2354,7 +2408,7 @@ impl Editor {
                             .px_2()
                             .py_1()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Mods to install"),
+                            .child(format!("{sentence_plural} to install")),
                     )
                     .children(files)
                     .when(!review.plan.dependencies.is_empty(), |tree| {
@@ -2451,11 +2505,9 @@ impl Editor {
                     .size(artwork_size)
                     .rounded_md(),
             ),
-            None => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::icons::inherited_glyph("mods").size(placeholder_size)),
+            None => div().flex().items_center().justify_center().child(
+                crate::icons::inherited_glyph(state.section().info().1).size(placeholder_size),
+            ),
         }
         .size(artwork_size)
         .flex_none();
@@ -2534,7 +2586,7 @@ impl Editor {
                         .flex_none()
                         .flex()
                         .justify_end()
-                        .child(self.choose_mod_version_button(project, can_search, cx))
+                        .child(self.choose_download_version_button(project, can_search, cx))
                 })),
             )
             .h(super::super::table::row_size(cx, 48., 42.)),
@@ -2552,7 +2604,7 @@ impl Editor {
     pub(super) fn download_panel(&self, cx: &Context<Self>) -> Div {
         let state = &self.downloads;
         let result_page = self.page == Page::Downloads && !state.version_popup;
-        let inline_versions = result_page && state.section == "mods";
+        let inline_versions = result_page && state.uses_version_picker();
         let selected = (!result_page).then_some(state.selected.as_ref()).flatten();
         let result_scroll = state.results_scroll.0.borrow().base_handle.clone();
         let scroll = if result_page {
@@ -2577,12 +2629,36 @@ impl Editor {
                             } else {
                                 button(id, label, true)
                             };
-                            item.on_click(cx.listener(move |editor, _, _, cx| {
-                                if !editor.downloads.installing {
+                            let accessibility_id = if curseforge {
+                                "download-source/curseforge"
+                            } else {
+                                "download-source/modrinth"
+                            };
+                            download_control(
+                                item.aria_selected(selected),
+                                accessibility_id,
+                                !state.installing,
+                                cx,
+                                move |editor, _, cx| {
+                                    let returning_to_modrinth =
+                                        editor.downloads.curseforge && !curseforge;
                                     editor.downloads.curseforge = curseforge;
+                                    editor.close_download_menu();
+                                    if returning_to_modrinth {
+                                        let query = editor
+                                            .downloads
+                                            .search
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        if query != editor.downloads.query {
+                                            editor.search_downloads(query, 0, cx);
+                                        }
+                                    }
                                     cx.notify();
-                                }
-                            }))
+                                },
+                            )
                         },
                     ),
                 ))
@@ -2723,6 +2799,23 @@ impl Editor {
                     ),
             );
         }
+        if state.curseforge && state.section().uses_pack_table() {
+            let id = format!("{}-curseforge-unavailable", state.section().info().1);
+            let label =
+                crate::workspace::preferences::translate("CurseForge is not available yet.");
+            return body.child(
+                div()
+                    .id(id.clone())
+                    .accessibility_id(id)
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(download_hint(label)),
+            );
+        }
         if state.curseforge || state.missing_loader {
             return body;
         }
@@ -2765,7 +2858,9 @@ impl Editor {
                         .min_w(px(120.)),
                 )
                 .child(self.download_sort_menu(cx))
-                .child(self.download_filter_menu(cx))
+                .when(state.section != "resourcepacks", |toolbar| {
+                    toolbar.child(self.download_filter_menu(cx))
+                })
                 .child(super::super::table::padding_button("download-projects", cx))
         };
 
@@ -3043,7 +3138,11 @@ impl Editor {
                                 .when(inline_versions, |heading| {
                                     heading.child(self.download_project_checkbox(None, cx))
                                 })
-                                .child(if inline_versions { "Mod" } else { "Project" }),
+                                .child(match state.section {
+                                    "mods" => "Mod",
+                                    _ if state.section().uses_pack_table() => state.pack_names().0,
+                                    _ => "Project",
+                                }),
                             div().flex_1().min_w_0().child(if inline_versions {
                                 "Version"
                             } else {
@@ -3093,7 +3192,7 @@ impl Editor {
                         "download-review-install",
                         enabled,
                         cx,
-                        |editor, _, cx| editor.review_selected_mods(cx),
+                        |editor, _, cx| editor.review_selected_downloads(cx),
                     )),
             )
         })

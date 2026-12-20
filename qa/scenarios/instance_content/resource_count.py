@@ -25,8 +25,10 @@ def exercise(ui, app):
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft
         '''
+        guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
+                    "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + world_file("CanopyWorld", "Canopy World") + r'''
-            mkdir -p count-fixture coremods nilmods texturepacks datapacks saves/CanopyWorld/datapacks
+            mkdir -p count-fixture coremods nilmods datapacks saves/CanopyWorld/datapacks
             printf '%s\n' '{"pack":{"pack_format":15,"description":"Disposable count fixture"}}' > count-fixture/pack.mcmeta
             (cd count-fixture && /usr/bin/zip -q archive.zip pack.mcmeta)
             cp count-fixture/archive.zip mods/CanopyEast.jar
@@ -36,7 +38,6 @@ def exercise(ui, app):
             cp count-fixture/archive.zip resourcepacks/CountResource.zip
             cp count-fixture/archive.zip resourcepacks/CountResourceOff.zip.disabled
             cp count-fixture/archive.zip shaderpacks/CountShader.zip.disabled
-            cp count-fixture/archive.zip texturepacks/CountTexture.zip
             cp count-fixture/archive.zip datapacks/CountGlobal.zip
             cp count-fixture/archive.zip saves/CanopyWorld/datapacks/CountWorld.zip.disabled
         ''', "Could not prepare tagged resource archives")
@@ -111,10 +112,51 @@ def exercise(ui, app):
         press(ui, button("Core Mods").wait_until_visible(), "Core Mods")
         count("1 installed and enabled")
         ax.get_by_id("nil-mod-tab").expect_absent()
+
+        visit("Resource Packs")
+        count("2 installed, 1 enabled")
+        first = ax.get_by_id("resource-pack-select/0")
+        second = ax.get_by_id("resource-pack-select/1")
+        all_packs = ax.get_by_id("resource-pack-select-all")
+        first.click()
+        first.expect_checked()
+        from ..instance_management.create_template import unchecked
+        unchecked(second)
+        all_packs.click()
+        first.expect_checked()
+        second.expect_checked()
+        all_packs.expect_checked()
+        ax.get_by_id("resource-pack-disable-selected").click()
+        count("2 items selected")
+        for index in (0, 1):
+            unchecked(ax.get_by_id(f"resource-pack-status/{index}").wait_until_actionable())
+        all_packs.expect_checked()
+        all_packs.click()
+        count("2 installed, 0 enabled")
+        guest_check(ui, base + r'''
+            for pack in CountResource CountResourceOff; do
+                test ! -e "resourcepacks/$pack.zip" || exit 61
+                cmp -s "resourcepacks/$pack.zip.disabled" count-fixture/archive.zip || exit 62
+            done
+        ''', "Bulk disable changed the selected resource pack archives")
+        all_packs.click()
+        ax.get_by_id("resource-pack-enable-selected").click()
+        count("2 items selected")
+        for index in (0, 1):
+            ax.get_by_id(f"resource-pack-status/{index}").wait_until_actionable().expect_checked()
+        all_packs.expect_checked()
+        all_packs.click()
+        count("2 installed and enabled")
+        guest_check(ui, base + r'''
+            for pack in CountResource CountResourceOff; do
+                test ! -e "resourcepacks/$pack.zip.disabled" || exit 63
+                cmp -s "resourcepacks/$pack.zip" count-fixture/archive.zip || exit 64
+            done
+        ''', "Bulk enable changed the selected resource pack archives")
+
+        ax.get_by_id("editor-nav-Texture Packs").expect_absent()
         for section, label in (
-            ("Resource Packs", "2 installed, 1 enabled"),
             ("Shader Packs", "1 installed, 0 enabled"),
-            ("Texture Packs", "1 installed and enabled"),
             ("Data Packs", "1 installed and enabled"),
         ):
             visit(section)
@@ -127,7 +169,14 @@ def exercise(ui, app):
         press(ui, button("Canopy World").wait_until_visible(), "Canopy World")
         ax.get_by_id("world-data-packs").click()
         count("1 installed, 0 enabled")
-        press(ui, button("Global Packs").wait_until_visible(), "Global Packs")
+        ax.get_by_id("all-data-packs").click()
+        count("1 installed and enabled")
+        visit("Worlds")
+        press(ui, button("Canopy World").wait_until_visible(), "Canopy World")
+        ax.get_by_id("world-data-packs").click()
+        count("1 installed, 0 enabled")
+        ax.get_by_id("editor-nav-Data Packs").click()
+        ax.get_by_id("editor-nav-Data Packs", name="Data Packs, selected").wait_until_visible()
         count("1 installed and enabled")
         print("Verified the other mods and pack sections, including distinct world and global data-pack counts.", flush=True)
 
@@ -144,7 +193,7 @@ def exercise(ui, app):
             mv count-fixture/mods mods
         ''', "Could not restore the tagged resource folder")
         visit("Resource Packs")
-        count("2 installed, 1 enabled")
+        count("2 installed and enabled")
         visit("Mods")
         count("3 installed, 2 enabled")
         print("Verified unavailable counts on a folder error and recovered counts after reopening.", flush=True)
