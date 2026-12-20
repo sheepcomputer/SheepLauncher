@@ -3056,18 +3056,19 @@ pub(super) enum IconLocation {
 }
 
 pub(super) fn icon_button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     glyph: impl IntoElement,
     location: IconLocation,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
+    let id = id.into();
     let label = label.into();
     let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
     let anchor = bounds.clone();
     div()
         .on_children_prepainted(move |children, _, _| anchor.set(children[0]))
-        .id(id)
+        .id(id.clone())
         .role(Role::Button)
         .accessibility_id(id)
         .aria_label(label.clone())

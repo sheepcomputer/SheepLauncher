@@ -3,9 +3,9 @@ mod header;
 use std::time::Instant;
 
 use gpui::{
-    Context, CursorStyle, DispatchPhase, Div, ElementId, HoverListenerMode, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Window, canvas, div, prelude::*, px,
-    relative,
+    AccessibleAction, Context, CursorStyle, DispatchPhase, Div, ElementId, HoverListenerMode,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Stateful, Window, canvas, div,
+    prelude::*, px, relative,
 };
 
 use super::{
@@ -13,7 +13,7 @@ use super::{
     pane_appearance::{self, ProgramFill},
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
-    view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, instance_panel},
+    view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, disabled_control, instance_panel},
 };
 use crate::{
     keybindings::{PaneAction, PaneDirection},
@@ -599,7 +599,9 @@ impl Workspace {
             area = area.child(
                 position(div(), target.rect)
                     .id(("pane-gutter", id))
-                    .aria_label("Resize panes")
+                    .when(target.secondary.is_none(), |handle| {
+                        self.accessible_pane_divider(handle, target.primary, cx)
+                    })
                     .occlude()
                     .cursor(cursor)
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -653,6 +655,104 @@ impl Workspace {
             .border_b_1()
             .border_color(gpui::transparent_black())
             .child(area)
+    }
+
+    fn accessible_pane_divider(
+        &self,
+        handle: Stateful<Div>,
+        divider: Divider,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        const STEP_PERCENT: f64 = 5.;
+        let id = divider.id;
+        let horizontal = divider.axis == Axis::Horizontal;
+        let handle = handle
+            .accessibility_id(format!("pane-divider/{id}"))
+            .role(gpui::Role::Slider)
+            .aria_label(if horizontal {
+                "Resize columns"
+            } else {
+                "Resize rows"
+            })
+            .aria_orientation(if horizontal {
+                accesskit::Orientation::Horizontal
+            } else {
+                accesskit::Orientation::Vertical
+            });
+        let Some((min, max)) = divider.resize_bounds().filter(|(min, max)| min < max) else {
+            return disabled_control(handle);
+        };
+        let owner = cx.weak_entity();
+        let increase = owner.clone();
+        let decrease = owner.clone();
+        let percent = f64::from(divider.ratio) * 100.;
+        handle
+            .aria_numeric_value(percent)
+            .aria_min_numeric_value(f64::from(min) * 100.)
+            .aria_max_numeric_value(f64::from(max) * 100.)
+            .aria_numeric_value_step(STEP_PERCENT)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|handle| handle.bg(color("controls.focus")))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let next = match (horizontal, event.keystroke.key.as_str()) {
+                        (true, "left") | (false, "up") => percent - STEP_PERCENT,
+                        (true, "right") | (false, "down") => percent + STEP_PERCENT,
+                        _ => return,
+                    };
+                    this.set_accessible_pane_size(id, next, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
+                let _ = increase.update(cx, |this, cx| {
+                    this.set_accessible_pane_size(id, percent + STEP_PERCENT, cx);
+                });
+            })
+            .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
+                let _ = decrease.update(cx, |this, cx| {
+                    this.set_accessible_pane_size(id, percent - STEP_PERCENT, cx);
+                });
+            })
+            .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+                let next = match data {
+                    Some(accesskit::ActionData::NumericValue(value)) => Some(*value),
+                    Some(accesskit::ActionData::Value(value)) => value.parse().ok(),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    let _ =
+                        owner.update(cx, |this, cx| this.set_accessible_pane_size(id, next, cx));
+                }
+            })
+    }
+
+    fn set_accessible_pane_size(&mut self, id: u64, percent: f64, cx: &mut Context<Self>) {
+        if !percent.is_finite() || self.game_overlay_open() || self.dragging_divider.is_some() {
+            return;
+        }
+        let [width, height] = self.content_size();
+        let bounds = self
+            .tabs
+            .layout(width, height)
+            .dividers
+            .iter()
+            .find(|divider| divider.id == id)
+            .and_then(|divider| divider.resize_bounds());
+        if let Some((min, max)) = bounds
+            && self.tabs.resize(
+                id,
+                (percent / 100.).clamp(f64::from(min), f64::from(max)) as f32,
+            )
+        {
+            self.publish_launcher_focus();
+            cx.notify();
+        }
     }
 
     fn resize_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

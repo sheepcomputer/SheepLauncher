@@ -168,6 +168,10 @@ impl Divider {
             && (raw_ratio - Self::SNAP_RATIO).abs() * usable_pixels <= snap_distance
     }
 
+    pub(super) fn resize_bounds(self) -> Option<(f32, f32)> {
+        self.resize_bounds
+    }
+
     fn usable_extent(self) -> f32 {
         let (_, extent) = self.parent.span(self.axis);
         let (_, gutter) = self.rect.span(self.axis);
@@ -590,6 +594,12 @@ impl Tabs {
 
     pub(super) fn tab_id(&self, tab: &Tab) -> Option<u64> {
         self.index(tab).map(|index| self.entries[index].id)
+    }
+
+    pub(super) fn pane_index(&self, tab: &Tab) -> Option<usize> {
+        let mut leaves = Vec::new();
+        self.entries[self.selected].root.leaves(&mut leaves);
+        leaves.iter().position(|candidate| *candidate == tab)
     }
 
     pub(super) fn entry_index(&self, id: u64) -> Option<usize> {

@@ -12,7 +12,10 @@ use super::super::{
     Tab, Workspace,
     pane_appearance::{HeaderBehavior, Style},
     theme::{color, number},
-    view::{CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, icon_button, workspace_action},
+    view::{
+        CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, disabled_control, icon_button,
+        workspace_action,
+    },
 };
 
 struct LibraryTime(String);
@@ -110,6 +113,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let split = self.tabs.has_split();
+        let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
         let (zoom_icon, zoom_label) = if self.tabs.is_zoomed() {
             ("pane-restore", "Restore Pane Layout")
         } else {
@@ -219,7 +223,7 @@ impl Workspace {
                         }
                     })
                     .children(controls.into_iter().map(|(icon, label, action, enabled)| {
-                        pane_control(leaf, icon, label, action, enabled, cx)
+                        pane_control(leaf, pane_index, icon, label, action, enabled, cx)
                     }))
                     .map(|controls| {
                         if overlay {
@@ -291,21 +295,28 @@ impl Workspace {
 
 fn pane_control(
     leaf: &Tab,
+    pane_index: usize,
     icon: &'static str,
     label: &'static str,
     action: PaneAction,
     enabled: bool,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
+    let action_id = action.shortcut_name();
+    let id = if pane_index == 0 {
+        action_id.to_owned()
+    } else {
+        format!("{action_id}/{pane_index}")
+    };
     let button = icon_button(
-        action.shortcut_name(),
+        id,
         label,
         inherited_glyph(icon).size(px(14.)),
         IconLocation::Pane,
         cx,
     );
     if !enabled {
-        return button
+        return disabled_control(button)
             .cursor_default()
             .opacity(crate::workspace::theme::DISABLED_OPACITY);
     }
