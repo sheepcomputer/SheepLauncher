@@ -1037,8 +1037,7 @@ void downloadInstallPlan(const Catalog& catalog,
             };
             const bool indexed = catalog.updating || catalog.type == ModPlatform::ResourceType::Mod ||
                                  catalog.type == ModPlatform::ResourceType::ResourcePack;
-            if (indexed &&
-                !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
+            if (indexed && !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
                 for (const auto& artifact : std::as_const(artifacts)) {
                     if (!saveModIndex(catalog, QDir(temporary->path()), artifact.resource, artifact.filename)) {
                         result.insert("metadataWarning", true);
