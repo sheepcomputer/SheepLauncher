@@ -98,14 +98,7 @@ def open_section(ui, app, section, *, world=False, browse=True):
     nav = "Worlds" if world else section
     ax.get_by_id(f"editor-nav-{nav}").click()
     if world:
-        row = ax.get_by_role("AXButton", name="QA Canopy").wait_until_visible()
-        try:
-            row.click(timeout=0)
-        except AXError as error:
-            if error.reason != "unsupported":
-                raise
-            ui.click("QA Canopy", exact=True)
-            print("Used a visual click for the synthetic world because AXPress was unavailable.", flush=True)
+        ui.click("QA Canopy", exact=True, button=3)
         ax.get_by_id("world-data-packs").click()
     if browse:
         ax.get_by_id("instance-content-browse-downloads").click(30)
