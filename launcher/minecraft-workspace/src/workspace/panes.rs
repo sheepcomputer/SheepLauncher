@@ -880,6 +880,48 @@ fn pane_background(leaf: &Tab) -> Rgba {
     super::theme::workspace_panel_color(fill)
 }
 
+fn pane_border_color(
+    leaf: &Tab,
+    split: bool,
+    focused: bool,
+    appearance: pane_appearance::Preferences,
+) -> Rgba {
+    if focused && appearance.active_edges {
+        color("panes.activeBorder")
+    } else if split {
+        color("panes.divider")
+    } else if matches!(leaf, Tab::Library(_)) {
+        preset_color("workspace.libraryBorder", "sidebar.border")
+    } else {
+        color("sidebar.border")
+    }
+}
+
+pub(super) fn sidebar_seam_color(
+    layout: &PaneLayout<'_>,
+    focused: &Tab,
+    sidebar_on_left: bool,
+    appearance: pane_appearance::Preferences,
+) -> Option<Rgba> {
+    if appearance.style != pane_appearance::Style::Compact {
+        return None;
+    }
+    let (leaf, _) = layout.panes.iter().find(|(_, rect)| {
+        rect.y == 0.
+            && if sidebar_on_left {
+                rect.x == 0.
+            } else {
+                rect.x + rect.width >= 1. - f32::EPSILON
+            }
+    })?;
+    Some(pane_border_color(
+        leaf,
+        layout.panes.len() > 1,
+        *leaf == focused,
+        appearance,
+    ))
+}
+
 pub(super) fn pane_frame(
     rect: PaneRect,
     transparent: bool,
@@ -895,14 +937,8 @@ pub(super) fn pane_frame(
             |pane| pane.rounded_none(),
         )
         .bg(pane_background(leaf).opacity(appearance.surface_alpha(focused)))
-        .when(matches!(leaf, Tab::Library(_)), |pane| {
-            pane.border_color(preset_color("workspace.libraryBorder", "sidebar.border"))
-        })
+        .border_color(pane_border_color(leaf, split, focused, appearance))
         .when(transparent, |pane| pane.bg(gpui::transparent_black()))
-        .when(split, |pane| pane.border_color(color("panes.divider")))
-        .when(focused && appearance.active_edges, |pane| {
-            pane.border_color(color("panes.activeBorder"))
-        })
 }
 
 pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {

@@ -1,24 +1,23 @@
 use super::*;
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
 use InstanceAction::*;
+use gpui::Rgba;
 
 const MIN_INSTANCE_SIDEBAR_WIDTH: f32 = 196.;
 
-fn library_sidebar_panel(compact: bool, on_left: bool) -> Div {
+fn library_sidebar_panel(compact: bool, seam: Option<Rgba>) -> Div {
     instance_panel()
         .when(compact, |panel| {
-            panel
-                .rounded_none()
-                .when(on_left, |panel| panel.border_r(px(0.)).pr(px(1.)))
-                .when(!on_left, |panel| panel.border_l(px(0.)).pl(px(1.)))
+            panel.rounded_none().border_0().border_t(pane_units(1.))
         })
         .bg(theme::workspace_panel_color(
             theme::preset_color("workspace.sidebar", "sidebar.background").alpha(1.),
         ))
-        .border_color(theme::preset_color(
-            "workspace.sidebarBorder",
-            "sidebar.border",
-        ))
+        .border_color(if compact {
+            seam.unwrap_or(gpui::rgba(0))
+        } else {
+            theme::preset_color("workspace.sidebarBorder", "sidebar.border")
+        })
 }
 
 impl Workspace {
@@ -206,10 +205,22 @@ impl Workspace {
         let compact =
             self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact;
         let [edge, top] = crate::workspace::panes::frame_insets(self.pane_appearance);
-        let panel = library_sidebar_panel(compact, self.instance_sidebar_on_left())
+        let sidebar_on_left = self.instance_sidebar_on_left();
+        let seam = compact
+            .then(|| {
+                let [width, height] = self.content_size();
+                crate::workspace::panes::sidebar_seam_color(
+                    &self.tabs.layout(width, height),
+                    self.tabs.selected(),
+                    sidebar_on_left,
+                    self.pane_appearance,
+                )
+            })
+            .flatten();
+        let panel = library_sidebar_panel(compact, None)
             .map(|panel| {
                 let inset = pane_units(edge);
-                if self.instance_sidebar_on_left() {
+                if sidebar_on_left {
                     panel.ml(inset)
                 } else {
                     panel.mr(inset)
@@ -241,6 +252,7 @@ impl Workspace {
                         .role(Role::Group)
                         .aria_label(label)
                         .size_full()
+                        .relative()
                         .flex()
                         .flex_col()
                         .child(theme::dim_inactive_chrome(
@@ -252,16 +264,27 @@ impl Workspace {
                             } else {
                                 theme::number("sidebar.borderRadius")
                             },
-                        )),
+                        ))
+                        .when_some(seam, |sidebar, seam| {
+                            sidebar.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left(px(if sidebar_on_left { 0. } else { -1. }))
+                                    .right(px(if sidebar_on_left { -1. } else { 0. }))
+                                    .h(pane_units(1.))
+                                    .bg(seam),
+                            )
+                        }),
                 ),
         )
     }
 
-    pub(super) fn sidebar_preview(&self, scale: f32) -> Div {
+    pub(super) fn sidebar_preview(&self, scale: f32, seam: Option<Rgba>) -> Div {
         let compact =
             self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact;
         let [edge, _] = crate::workspace::panes::frame_insets(self.pane_appearance);
-        let panel = library_sidebar_panel(compact, self.instance_sidebar_on_left()).map(|panel| {
+        let panel = library_sidebar_panel(compact, seam).map(|panel| {
             let inset = pane_units(if compact { 0. } else { edge + 1. });
             if self.instance_sidebar_on_left() {
                 panel.mr(inset)
