@@ -710,7 +710,7 @@ QJsonObject Library::details(const QString& id, QString& error)
     };
 }
 
-void Library::editor(const QString& method, const QJsonObject& params, Reply reply, std::function<void(QJsonObject)> serverProgress)
+void Library::editor(const QString& method, const QJsonObject& params, Reply reply, const std::function<void(QJsonObject)>& serverProgress)
 {
     const auto id = params.value("instanceId").toString();
     if (method == "instances.versions.downloadStatus" || method == "instances.versions.cancelDownload") {
