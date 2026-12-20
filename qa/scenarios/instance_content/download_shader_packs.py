@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import shlex
+
 from ..instance_management.create_template import unchecked
 from .mod_table import choose
 from .online_resource_common import (
     GAME, confirm_prompt, content_fixture, exact_file, expect_absent, install, open_section, public_json, search,
 )
-from .resource_updates import expect_backup, expect_index, two_versions
+from .resource_updates import expect_backup, expect_index, two_versions, seed, seed_index
 from .world_refresh import guest_check
 
 
@@ -48,30 +50,7 @@ def exercise(ui, app):
         ax = open_section(ui, app, "Shader Packs", browse=False)
         status = ax.get_by_id("shader-pack-status/0")
         unchecked(status.wait_until_actionable())
-        for choice in ("Cancel", "Check Version"):
-            ax.get_by_id("shader-pack-row/0").focus()
-            ui.key("shift-f10")
-            ax.get_by_id("shader-pack-row-menu").wait_until_visible()
-            ax.get_by_id("shader-pack-check-resource").click()
-            confirm_prompt(ui, ax, choice)
-            if choice == "Cancel":
-                exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
-        ax.get_by_id("check-modrinth-versions").click(45)
-        ax.get_by_id(f"modrinth-install/{version['id']}", name="Installed").expect_disabled()
-        ax.get_by_id(f"modrinth-install/{replacement['id']}", name="Replace").wait_until_actionable(60)
-        for choice in ("Cancel", "Replace Version"):
-            install(ax, replacement)
-            confirm_prompt(ui, ax, choice)
-            if choice == "Cancel":
-                exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
-                guest_check(ui, base + "test ! -e ../.sheep-resource-backups",
-                            "Canceled shader version change created a backup")
-        ax.get_by_id("download-status").wait_until_visible(90)
-        ax.get_by_id("download-progress").expect_absent(90)
-        exact_file(ui, base, "shaderpacks", replacement, filename=version["file"] + ".disabled")
-        expect_index(ui, base, "shaderpacks", replacement, version["file"])
-        expect_backup(ui, base, version)
-        ui.stop(app, menu=False)
+        replace(ui, app, base, ax, version, replacement)
 
         ax = open_section(ui, app, "Shader Packs", browse=False)
         status = ax.get_by_id("shader-pack-status/0")
@@ -92,3 +71,52 @@ def exercise(ui, app):
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json",
                     "Managing the shader pack modified the profile")
         ui.stop(app, menu=False)
+
+
+def replace(ui, app, base, ax, version, replacement, *, tracked=False):
+    index_listing = """
+        shopt -s nullglob
+        set -- shaderpacks/*.pw.toml
+        test "$#" = 1 || exit 1
+        printf '%s' "$1"
+    """
+    original_index = ui.shell(base + index_listing)
+    for choice in ("Cancel", "Check Version"):
+        ax.get_by_id("shader-pack-row/0").focus()
+        ui.key("shift-f10")
+        ax.get_by_id("shader-pack-row-menu").wait_until_visible()
+        ax.get_by_id("shader-pack-check-resource").click()
+        confirm_prompt(ui, ax, choice)
+        if choice == "Cancel":
+            exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
+    print("Shader version confirmation completed.", flush=True)
+    ax.get_by_id("check-modrinth-versions").click(45)
+    ax.get_by_id(f"modrinth-install/{version['id']}", name="Installed").expect_disabled()
+    ax.get_by_id(f"modrinth-install/{replacement['id']}", name="Replace").wait_until_actionable(60)
+    for choice in ("Cancel", "Replace Version"):
+        install(ax, replacement)
+        confirm_prompt(ui, ax, choice)
+        if choice == "Cancel":
+            exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
+            guest_check(ui, base + "test ! -e ../.sheep-resource-backups",
+                        "Canceled shader version change created a backup")
+    ax.get_by_id("download-status").wait_until_visible(90)
+    ax.get_by_id("download-progress").expect_absent(90)
+    exact_file(ui, base, "shaderpacks", replacement, filename=version["file"] + ".disabled")
+    expect_backup(ui, base, version)
+    guest_check(
+        ui,
+        base + f'test "$( {index_listing} )" = {shlex.quote(original_index)}',
+        "Shader replacement changed the index filename or left duplicate indexes",
+    )
+    expect_index(ui, base, "shaderpacks", replacement, version["file"], tracked=tracked)
+    ui.stop(app, menu=False)
+
+
+def change_version(ui, app):
+    with content_fixture(ui, app, "shader_version_change") as base:
+        replacement, version = two_versions(ui, "complementary-reimagined", GAME, None)
+        seed(ui, base, "shaderpacks", version, version["file"] + ".disabled")
+        seed_index(ui, base, "shaderpacks", version, version["file"])
+        ax = open_section(ui, app, "Shader Packs", browse=False)
+        replace(ui, app, base, ax, version, replacement, tracked=True)

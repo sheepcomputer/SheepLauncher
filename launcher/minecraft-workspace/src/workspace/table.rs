@@ -65,6 +65,14 @@ pub(super) fn search<T: 'static>(
 }
 
 pub(super) fn padding_button<T: 'static>(id: &'static str, cx: &Context<T>) -> Stateful<Div> {
+    padding_button_enabled(id, true, cx)
+}
+
+pub(super) fn padding_button_enabled<T: 'static>(
+    id: &'static str,
+    enabled: bool,
+    cx: &Context<T>,
+) -> Stateful<Div> {
     use super::{
         preferences::translate,
         view::add::{dropdown_menu, menu_choice},
@@ -73,17 +81,17 @@ pub(super) fn padding_button<T: 'static>(id: &'static str, cx: &Context<T>) -> S
     let owner = (cx.entity_id(), id);
     let state = cx.try_global::<TableDisplay>();
     let padding = state.map_or_else(RowPadding::default, |state| state.padding);
-    let open = state.is_some_and(|state| state.open == Some(owner));
+    let open = enabled && state.is_some_and(|state| state.open == Some(owner));
     let trigger_id = format!("{id}-row-padding");
     let trigger = shell::dropdown_action(
-        super::editor::button(trigger_id.clone(), "", true)
+        super::editor::button(trigger_id.clone(), "", enabled)
             .size(px(29.))
             .px_0()
             .aria_label(format!("Row padding: {}", translate(padding.label())))
             .aria_expanded(open)
             .child(crate::icons::inherited_glyph("miscellaneous").size(px(15.))),
         trigger_id,
-        true,
+        enabled,
         open,
         cx,
         move |_, _, cx| {
@@ -91,7 +99,7 @@ pub(super) fn padding_button<T: 'static>(id: &'static str, cx: &Context<T>) -> S
             cx.refresh_windows();
         },
     );
-    let trigger = trigger.when(!open, |trigger| {
+    let trigger = trigger.when(enabled && !open, |trigger| {
         super::account_window::hint_below(trigger, translate("Row padding"))
     });
 

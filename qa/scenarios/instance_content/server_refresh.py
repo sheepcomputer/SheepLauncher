@@ -39,6 +39,9 @@ while (my $socket = $listener->accept()) {
     open my $state, "<", "status-players" or die;
     my $players = <$state>;
     close $state;
+    open my $observed, ">", "status-observed" or die;
+    print {$observed} $players;
+    close $observed;
     open my $icon_file, "<", "status-icon" or die;
     my $icon = <$icon_file>;
     close $icon_file;
@@ -77,7 +80,7 @@ def servers_dat(entries):
 
 
 def exercise(ui, app, status_only=False):
-    with fixture(ui, app, "server_refresh") as root:
+    with fixture(ui, app, "server_refresh", unique=True) as root:
         base = root + r'''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft
@@ -114,13 +117,13 @@ MOCK
             ax.get_by_id("editor-nav-Servers", name="Servers").click()
             ax.get_by_id("editor-nav-Servers", name="Servers, selected").wait_until_visible()
             refresh = ax.get_by_id("instance-servers-refresh", name="Refresh")
-            ax.get_by_id("instance-servers-status", name="Checking server status…").wait_until_visible(10)
-            refresh.expect_disabled()
-            print("Server checking visible and refresh disabled.", flush=True)
-            ax.get_by_id("instance-server-status/0", name="Online · 2/8 players").wait_until_visible(15)
-            ax.get_by_id("instance-server-status/1", name="Unreachable").wait_until_visible()
+            ax.get_by_id("instance-servers-status", name="Checking server status…").expect_absent(timeout=0)
+            refresh.wait_until_actionable()
+            print("Refresh stays available during the initial check.", flush=True)
+            ax.get_by_id("instance-server-player-count/0", name="2/8").wait_until_visible(15)
+            ax.get_by_id("instance-server-player-count/1", name="...").wait_until_visible()
             ax.get_by_id("instance-server-icon/0", name="Server icon").wait_until_visible()
-            ax.get_by_id("instance-server-latency/0").wait_until_visible()
+            ax.get_by_id("instance-server-latency/0").expect_absent()
             refresh.wait_until_actionable()
             guest_check(ui, base + "cmp -s servers.dat baseline", "Checking server status changed the saved list")
 
@@ -131,11 +134,16 @@ MOCK
                 for state in ("bad", "delay"):
                     guest_check(ui, base + f"printf {state} > status-players", "Could not change the synthetic listener")
                     refresh.click()
-                    ax.get_by_id("instance-servers-status", name="Checking server status…").wait_until_visible()
-                    ax.get_by_id("instance-server-status/0", name="Unreachable").wait_until_visible(15)
+                    guest_check(ui, base + f"""
+                        for attempt in {{1..50}}; do
+                            if test "$(cat status-observed)" = {state}; then exit 0; fi
+                            sleep 0.2
+                        done
+                        exit 81
+                    """, "The synthetic listener did not receive the status check")
+                    ax.get_by_id("instance-server-player-count/0", name="...").wait_until_visible()
                     ax.get_by_id("instance-server-icon/0").expect_absent()
                     ax.get_by_id("instance-server-latency/0").expect_absent()
-                    refresh.wait_until_actionable()
                     guest_check(ui, base + "cmp -s servers.dat baseline", "An unsuccessful status check changed the file")
                     print("Server handled", state, flush=True)
                 ui.stop(app, menu=False)
@@ -145,19 +153,19 @@ MOCK
             guest_check(ui, base + "printf 5 > status-players\n"
                         + servers_dat([("Fixture Silent", unreachable), ("Fixture Birch", reachable)])
                         + "cp servers.dat baseline", "Could not update the synthetic status and saved list")
-            ax.get_by_role("AXButton", name="Fixture Grove").wait_until_visible()
-            ax.get_by_role("AXButton", name="Fixture Birch").expect_absent()
+            ax.get_by_name("Fixture Grove").wait_until_visible()
+            ax.get_by_name("Fixture Birch").expect_absent()
             refresh.click()
-            ax.get_by_role("AXButton", name="Fixture Birch").wait_until_visible()
-            ax.get_by_role("AXButton", name="Fixture Grove").expect_absent()
-            ax.get_by_id("instance-server-status/1", name="Online · 5/8 players").wait_until_visible(15)
-            ax.get_by_id("instance-server-status/0", name="Unreachable").wait_until_visible()
+            ax.get_by_name("Fixture Birch").wait_until_visible()
+            ax.get_by_name("Fixture Grove").expect_absent()
+            ax.get_by_id("instance-server-player-count/1", name="5/8").wait_until_visible(15)
+            ax.get_by_id("instance-server-player-count/0", name="...").wait_until_visible()
             ax.get_by_id("instance-server-icon/1", name="Server icon").wait_until_visible()
-            ax.get_by_id("instance-server-latency/1").wait_until_visible()
+            ax.get_by_id("instance-server-latency/1").expect_absent()
             refresh.wait_until_actionable()
             guest_check(ui, base + "cmp -s servers.dat baseline", "Refreshing wrote to the tagged server list")
             field.run("value", value="Fixture")
-            print("Verified live player counts, response time, live icon, unreachable state, "
+            print("Verified live player counts, live icons, placeholders for unreachable servers, "
                   "and AX refresh after an external list change without rewriting servers.dat.", flush=True)
             ui.stop(app, menu=False)
         finally:

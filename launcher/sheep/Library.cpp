@@ -710,7 +710,7 @@ QJsonObject Library::details(const QString& id, QString& error)
     };
 }
 
-void Library::editor(const QString& method, const QJsonObject& params, Reply reply)
+void Library::editor(const QString& method, const QJsonObject& params, Reply reply, const std::function<void(QJsonObject)>& serverProgress)
 {
     const auto id = params.value("instanceId").toString();
     if (method == "instances.versions.downloadStatus" || method == "instances.versions.cancelDownload") {
@@ -788,7 +788,7 @@ void Library::editor(const QString& method, const QJsonObject& params, Reply rep
         return;
     }
     if (method == "instances.servers.status") {
-        pingInstanceServers(instance, this, std::move(reply));
+        pingInstanceServers(instance, this, serverProgress, std::move(reply));
         return;
     }
     if (method == "instances.content.uploadOptions" || method == "instances.content.upload") {

@@ -68,9 +68,19 @@ while (my $socket = $listener->accept()) {
     open my $counter, ">>", "upload-count" or die;
     print {$counter} "$kind\n";
     close $counter;
+    if (-f "wait-response") {
+        for (1..200) {
+            last if -f "release-response";
+            select undef, undef, undef, 0.1;
+        }
+    }
     my $size = length($answer);
     print {$socket} "HTTP/1.1 $code\r\n${extra}Content-Length: $size\r\nConnection: close\r\n\r\n$answer";
     close $socket;
+    if (-f "wait-response") {
+        open my $done, ">", "finished-response" or die;
+        close $done;
+    }
 }
 '''
 
@@ -283,6 +293,33 @@ def exercise(ui, app):
         ax.get_by_id("instance-upload-cancel", name="Cancel").click()
         upload.wait_until_actionable()
         print("Upload backend still responsive.", flush=True)
+        guest_check(ui, base + "touch wait-response", "Cannot prepare delayed upload")
+        first.click()
+        first.expect_selected()
+        upload.click()
+        confirm(ax, f"Upload the selected screenshot to {host}?")
+        ax.get_by_id("instance-upload-submit").click()
+        guest_check(ui, base + """
+            for attempt in {1..100}; do
+                test "$(wc -l < upload-count)" -gt 8 && break
+                sleep 0.1
+            done
+            test "$(wc -l < upload-count)" -eq 9
+        """, "Mock did not receive the delayed image")
+        ax.get_by_id("editor-nav-Worlds").click()
+        ax.get_by_id("editor-nav-Worlds", name="Worlds, selected").wait_until_visible()
+        guest_check(ui, base + """
+            printf synthetic-next-task | pbcopy
+            touch release-response
+            for attempt in {1..50}; do
+                test -f finished-response && break
+                sleep 0.1
+            done
+            test -f finished-response
+            sleep 2
+            test "$(pbpaste)" = synthetic-next-task
+        """, "Delayed upload replaced the clipboard after leaving Screenshots")
+        ax.get_by_id("instance-upload-result").expect_absent()
         ui.stop(app, menu=False)
         print("Verified cancellation, changed-content rejection, failure without retry, a single upload, and a two-image album "
               "with local clipboard links.",

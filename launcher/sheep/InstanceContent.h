@@ -21,6 +21,9 @@ QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error)
 QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error);
 QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& params, QString& error);
 QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* instance, const QJsonObject& params, QString& error);
-void pingInstanceServers(MinecraftInstance* instance, QObject* owner, std::function<void(QJsonObject, QString)> reply);
+void pingInstanceServers(MinecraftInstance* instance,
+                         QObject* owner,
+                         const std::function<void(QJsonObject)>& progress,
+                         std::function<void(QJsonObject, QString)> reply);
 
 }  // namespace Sheep

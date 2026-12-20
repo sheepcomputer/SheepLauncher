@@ -376,11 +376,8 @@ impl Editor {
                 )
             },
         )
-        .when(page == Page::MINECRAFT, |bar| {
-            bar.child(self.section_menu(Tab::Minecraft, cx))
-        })
         .when(
-            matches!(page, Page::Files(section) if !section.is_mod()),
+            matches!(page, Page::Files(section) if !section.is_mod() && section != Section::Screenshots),
             |row| {
                 row.child(
                     button("editor-refresh", "Refresh", self.available && !applying)
@@ -392,10 +389,6 @@ impl Editor {
             bar.child(self.session_button(InstanceAction::Restart, cx))
                 .child(self.session_button(InstanceAction::Stop, cx))
         })
-        .child(
-            button("editor-folder", "Folder", true)
-                .on_click(cx.listener(|this, _, _, cx| cx.open_with_system(&this.directory))),
-        )
         .child(
             primary(
                 "editor-launch",

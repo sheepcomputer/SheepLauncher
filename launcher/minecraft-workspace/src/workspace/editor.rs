@@ -712,7 +712,11 @@ impl Editor {
             self.dismiss_mod_edit_prompt();
             self.dismiss_mod_row_menu(cx);
             self.switch_catalog_page(previous, page, cx);
-            self.cancel_upload_confirmation(cx);
+            if previous == Page::Files(Section::Screenshots) {
+                self.leave_screenshot_upload(cx);
+            } else {
+                self.cancel_upload_confirmation(cx);
+            }
             self.log.cancel_pending_upload();
         }
         self.page = page;
@@ -753,6 +757,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screenshot_upload_dialog = self.screenshot_upload_dialog(window, cx);
         theme::sync_background(window, &mut self.background);
         let loader_conflicts = self.loader_conflict_popup(window, cx);
         let mod_popup = self.mod_content_popup(window, cx);
@@ -851,7 +856,12 @@ impl Render for Editor {
         .children(self.version_notification_popup(cx).map(gpui::deferred))
         .children(self.metadata_reset_notification(cx).map(gpui::deferred))
         .children(self.empty_component_popup(cx).map(gpui::deferred))
-        .children(self.world_edit_popup(cx).map(gpui::deferred))
+        .children(self.file_edit_popup(cx).map(gpui::deferred))
+        .children(screenshot_upload_dialog.map(gpui::deferred))
+        .children(
+            self.screenshot_upload_notification(cx)
+                .map(|popup| gpui::deferred(popup).with_priority(3)),
+        )
         .children(loader_conflicts.map(gpui::deferred))
         .children(mod_popup.map(|popup| gpui::deferred(popup).with_priority(2)))
         .children(

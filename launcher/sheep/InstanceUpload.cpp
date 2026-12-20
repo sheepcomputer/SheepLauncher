@@ -104,7 +104,15 @@ void instanceUpload(MinecraftInstance* instance,
     const auto target = destination(params.value("section").toString() == "screenshots");
     if (!validDestination(target.base) || !validDestination(target.endpoint()) ||
         (target.screenshots && !target.loopback && target.clientId.isEmpty())) {
-        reply({}, QObject::tr("Configure a supported upload service before uploading."));
+        if (target.screenshots) {
+            if (publish) {
+                reply({}, QObject::tr("The selected files or upload service changed. Review the selection again."));
+            } else {
+                reply(QJsonObject{ { "available", false } }, {});
+            }
+        } else {
+            reply({}, QObject::tr("Configure a supported upload service before uploading."));
+        }
         return;
     }
     QString error;

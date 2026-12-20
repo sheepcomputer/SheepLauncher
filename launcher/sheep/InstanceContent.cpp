@@ -2306,11 +2306,20 @@ void editFiles(const Folder& folder, const Section& section, const QJsonObject& 
             return;
         }
     }
+    const bool allowPermanentDelete = section.key == "screenshots" && params.value("allowPermanentDelete").toBool();
     for (const auto& id : *ids) {
-        if (!trashEntry(folder, id)) {
-            error = tr("Could not move the selected content to the Trash.");
-            return;
+        const auto screenshot = allowPermanentDelete ? fileInfo(folder.fd(), id) : std::nullopt;
+        if (trashEntry(folder, id)) {
+            continue;
         }
+        const auto current = screenshot ? fileInfo(folder.fd(), id) : std::nullopt;
+        if (current && isRegular(*current) && current->st_dev == screenshot->st_dev && current->st_ino == screenshot->st_ino &&
+            isCurrentFolder(folder) && ::unlinkat(folder.fd(), QFile::encodeName(id).constData(), 0) == 0) {
+            continue;
+        }
+        error =
+            allowPermanentDelete ? tr("Could not remove the selected content.") : tr("Could not move the selected content to the Trash.");
+        return;
     }
 }
 
@@ -2537,6 +2546,23 @@ QJsonObject servers(const Folder& game, const QJsonObject& params, QString& erro
             }
         }
         ServerList::Server::edit(entries.at(*index).as<nbt::tag_compound>(), name, address, textures);
+    } else if (action == "reorder") {
+        const auto source = serverIndex(entries, params.value("id").toString());
+        const auto target = serverIndex(entries, params.value("target").toString());
+        if (!source || !target) {
+            error = tr("The server list changed. Select the servers again.");
+            return {};
+        }
+        if (*source == *target) {
+            return {};
+        }
+        const auto from = entries.begin() + static_cast<std::ptrdiff_t>(*source);
+        const auto to = entries.begin() + static_cast<std::ptrdiff_t>(*target);
+        if (*source < *target) {
+            std::rotate(from, from + 1, to + 1);
+        } else {
+            std::rotate(to, from, from + 1);
+        }
     } else if (action == "move") {
         const auto index = serverIndex(entries, params.value("id").toString());
         const auto direction = params.value("direction").toString();
@@ -2671,13 +2697,16 @@ QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* insta
     return files;
 }
 
-void pingInstanceServers(MinecraftInstance* instance, QObject* owner, std::function<void(QJsonObject, QString)> reply)
+void pingInstanceServers(MinecraftInstance* instance,
+                         QObject* owner,
+                         const std::function<void(QJsonObject)>& progress,
+                         std::function<void(QJsonObject, QString)> reply)
 {
     const auto jobName = QStringLiteral("Sheep server status");
-    for (const auto* pending : owner->findChildren<ConcurrentTask*>(jobName, Qt::FindDirectChildrenOnly)) {
+    for (auto* pending : owner->findChildren<ConcurrentTask*>(jobName, Qt::FindDirectChildrenOnly)) {
         if (pending->property("instanceId").toString() == instance->id()) {
-            reply({}, tr("Server status is already being checked."));
-            return;
+            pending->setObjectName({});
+            pending->abort();
         }
     }
 
@@ -2688,7 +2717,7 @@ void pingInstanceServers(MinecraftInstance* instance, QObject* owner, std::funct
         return;
     }
     if (items.isEmpty()) {
-        reply({ { "statuses", QJsonObject{} } }, {});
+        reply({ { "complete", true } }, {});
         return;
     }
 
@@ -2696,22 +2725,20 @@ void pingInstanceServers(MinecraftInstance* instance, QObject* owner, std::funct
     auto* batch = new ConcurrentTask(jobName, concurrency);
     batch->setParent(owner);
     batch->setProperty("instanceId", instance->id());
-    const auto statuses = std::make_shared<QJsonObject>();
-    for (qsizetype i = 0; i < qMin<qsizetype>(items.size(), g_maxBatch); ++i) {
-        const auto item = items.at(i).toObject();
+    for (const auto& value : items) {
+        const auto item = value.toObject();
         const auto id = item.value("id").toString();
         const auto address = item.value("address").toString();
         const auto target = MinecraftTarget::parse(address, false);
         if (target.address.isEmpty() || target.address.size() > 255 || target.port == 0 ||
             std::ranges::any_of(target.address, [](QChar c) { return c.isSpace() || c.category() == QChar::Other_Control; })) {
-            statuses->insert(id, QJsonObject{ { "online", false } });
             continue;
         }
         auto* task = new ServerPingTask(target.address, target.port);
-        const auto collect = [statuses, id, task] {
+        task->setAbortable(true);
+        const auto collect = [progress, id, task] {
             QJsonObject status{ { "online", task->wasSuccessful() } };
             if (task->wasSuccessful()) {
-                status.insert("responseMilliseconds", task->responseMilliseconds);
                 const auto players = task->statusResponse.value("players").toObject();
                 const auto current = players.value("online").toInt(-1);
                 const auto maximum = players.value("max").toInt(-1);
@@ -2732,16 +2759,16 @@ void pingInstanceServers(MinecraftInstance* instance, QObject* owner, std::funct
                     }
                 }
             }
-            statuses->insert(id, status);
+            progress({ { "serverId", id }, { "status", status } });
         };
         QObject::connect(task, &Task::succeeded, batch, collect);
         QObject::connect(task, &Task::failed, batch, collect);
         batch->addTask(Task::Ptr(task));
     }
-    QObject::connect(batch, &Task::finished, batch, [batch, statuses, reply = std::move(reply), limited = items.size() > g_maxBatch] {
+    QObject::connect(batch, &Task::finished, batch, [batch, reply = std::move(reply)] {
         batch->setObjectName({});
         batch->deleteLater();
-        reply({ { "statuses", *statuses }, { "limited", limited } }, {});
+        reply({ { "complete", true } }, {});
     });
     batch->start();
 }
@@ -3033,7 +3060,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
                 folders = relative.split('/');
             }
         }
-        const auto folder = childFolder(game, folders, add, error);
+        const auto folder = childFolder(game, folders, add || (section->key == "screenshots" && action.isEmpty()), error);
         if (!error.isEmpty()) {
             return {};
         }

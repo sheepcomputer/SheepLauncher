@@ -1777,43 +1777,6 @@ impl Editor {
             .child(rows)
     }
 
-    pub(super) fn section_menu(&self, tab: Tab, cx: &Context<Self>) -> Stateful<Div> {
-        button(
-            "instance-sections",
-            "Sections…",
-            !self.settings.data.values.is_empty(),
-        )
-        .on_click(
-            cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
-                let labels: Vec<_> = editor
-                    .settings
-                    .visible_groups(tab)
-                    .map(|group| translate(group.name))
-                    .collect();
-                let items: Vec<_> = labels.iter().map(|label| (label.as_ref(), true)).collect();
-                let selected = active_section_index(&editor.settings.scroll);
-                if let Some(reply) = macos::show_checked_context_menu(
-                    window,
-                    event.position(),
-                    &items,
-                    Some(selected),
-                ) {
-                    cx.spawn(async move |editor, cx| {
-                        if let Ok(index) = reply.recv().await {
-                            let _ = editor.update(cx, |editor, cx| {
-                                if editor.page == Page::Settings(tab) {
-                                    editor.settings.scroll.jump_to(index);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .detach();
-                }
-            }),
-        )
-    }
-
     fn global_settings_link(&self, tab: Tab, cx: &Context<Self>) -> Stateful<Div> {
         let home = self.home;
         let open = move |cx: &mut gpui::App| {

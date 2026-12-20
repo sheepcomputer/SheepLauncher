@@ -36,8 +36,9 @@ def verify_destination(ui, root, directory):
         ".minecraft": "Maple Orchard",
         "libraries": "Willow Library",
         ".minecraft/resourcepacks": "PackOrchard",
+        ".minecraft/screenshots": "ImageOrchard",
     }[directory]
-    if directory == ".minecraft/resourcepacks":
+    if directory in (".minecraft/resourcepacks", ".minecraft/screenshots"):
         ui.key("meta-2")
     try:
         ui.shell(root + f"""

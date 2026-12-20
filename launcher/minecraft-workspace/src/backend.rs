@@ -272,7 +272,23 @@ impl Backend {
         method: &str,
         params: Value,
     ) -> Result<Receiver<Reply>, String> {
-        let (sender, receiver) = async_channel::bounded(1);
+        self.queue_response(method, params, async_channel::bounded(1))
+    }
+
+    pub(crate) fn queue_server_status(&self, params: Value) -> Result<Receiver<Reply>, String> {
+        self.queue_response(
+            "instances.servers.status",
+            params,
+            async_channel::unbounded(),
+        )
+    }
+
+    fn queue_response(
+        &self,
+        method: &str,
+        params: Value,
+        (sender, receiver): (Sender<Reply>, Receiver<Reply>),
+    ) -> Result<Receiver<Reply>, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.pending.lock().unwrap().insert(id, sender);
         if self
@@ -377,6 +393,12 @@ fn read_messages(
                         .to_owned()),
                 };
                 let _ = reply.try_send(response);
+            }
+        } else if message["method"] == "instances.servers.progress" {
+            if let Some(id) = message["params"]["requestId"].as_u64()
+                && let Some(reply) = pending.lock().unwrap().get(&id)
+            {
+                let _ = reply.try_send(Ok(message["params"].take()));
             }
         } else if message["method"] == "instances.changed" {
             let _ = events.try_send(Event::LibraryChanged);
