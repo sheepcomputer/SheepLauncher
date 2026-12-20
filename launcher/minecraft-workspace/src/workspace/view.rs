@@ -1273,6 +1273,7 @@ impl Workspace {
         let new_tab_slot = div()
             .size(TAB_BUTTON_SIZE)
             .flex_none()
+            .opacity(controls_opacity)
             .when(!vertical, |slot| slot.ml_1())
             .when(self.tab_drag.is_none(), |slot| {
                 slot.child(self.tab_bar_action(
@@ -1293,7 +1294,9 @@ impl Workspace {
                 accesskit::Orientation::Horizontal
             })
             .track_focus(&self.tab_bar_focus)
-            .focus_visible(|style| style.border_color(color("window.accent")))
+            .focus_visible(move |style| {
+                style.border_color(color("window.accent").opacity(controls_opacity))
+            })
             .border_1()
             .border_color(gpui::transparent_black())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1335,7 +1338,7 @@ impl Workspace {
                 self.tabs
                     .iter()
                     .enumerate()
-                    .map(|(index, entry)| self.tab_item(index, entry, cx)),
+                    .map(|(index, entry)| self.tab_item(index, entry, controls_opacity, cx)),
             );
         let tabs = if vertical {
             let scroll = self.tab_scroll_handle.clone();
@@ -1344,6 +1347,7 @@ impl Workspace {
                 &self.tab_scroll_handle,
                 tabs,
                 !left,
+                controls_opacity,
             )
             .on_children_prepainted(move |_, window, _| {
                 if (scroll.max_offset().y > px(0.)) != reserve_scrollbar {
@@ -1359,7 +1363,8 @@ impl Workspace {
                             "workspace-tab-scrollbar",
                             &self.tab_scroll_handle,
                         )
-                        .h(px(7.)),
+                        .h(px(7.))
+                        .opacity(controls_opacity),
                     ),
                 )
         };
@@ -1419,7 +1424,6 @@ impl Workspace {
                         }
                     })
                     .items_center()
-                    .opacity(controls_opacity)
                     .child(tabs)
                     .when(!vertical, |row| row.child(new_tab_slot))
                     .when(!vertical, |row| {
@@ -1448,7 +1452,13 @@ impl Workspace {
             )
     }
 
-    fn tab_item(&self, index: usize, entry: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+    fn tab_item(
+        &self,
+        index: usize,
+        entry: &Tab,
+        chrome_opacity: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let id = self.tabs.tab_id(entry).expect("tab in strip");
         let vertical = self.vertical_tab_bar();
         let slot = div()
@@ -1476,8 +1486,14 @@ impl Workspace {
         let active = self.tabs.selected() == entry;
         let strip = self.tab_scroll_handle.clone();
         let drag_owner = cx.weak_entity();
-        let tab = tab_pill(active)
-            .when(active && theme::shadows(), |tab| tab.shadow_sm())
+        let tab = tab_pill(active, chrome_opacity)
+            .when(active && theme::shadows(), |tab| {
+                let mut tab = tab.shadow_sm();
+                for shadow in tab.style().box_shadow.iter_mut().flatten() {
+                    shadow.color = shadow.color.opacity(chrome_opacity);
+                }
+                tab
+            })
             .id(("workspace-tab", id))
             .accessibility_id(format!("workspace-tab/{id}"))
             .group("launcher-tab")
@@ -1488,7 +1504,7 @@ impl Workspace {
             .cursor_pointer()
             .when(!active && self.tab_drag.is_none(), |tab| {
                 tab.when(self.hovered_tab == Some(id), |tab| {
-                    tab.text_color(color("tabs.activeText"))
+                    tab.text_color(color("tabs.activeText").opacity(chrome_opacity))
                 })
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -1505,12 +1521,14 @@ impl Workspace {
                     }
                 }))
             })
-            .focus_visible(|tab| {
-                tab.underline().text_color(if active {
-                    color("window.accent")
+            .focus_visible(move |tab| {
+                let key = if active {
+                    "window.accent"
                 } else {
-                    color("tabs.inactiveText")
-                })
+                    "tabs.inactiveText"
+                };
+                tab.underline()
+                    .text_color(color(key).opacity(chrome_opacity))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -1569,7 +1587,7 @@ impl Workspace {
                     cx,
                 )
                 .opacity(0.)
-                .group_hover("launcher-tab", |button| button.opacity(1.)),
+                .group_hover("launcher-tab", move |button| button.opacity(chrome_opacity)),
                 move |this, window, cx| {
                     cx.stop_propagation();
                     this.request_close_tab(id, window, cx);
@@ -2829,7 +2847,7 @@ struct TabDrag {
     label: TabLabel,
 }
 
-fn tab_pill(active: bool) -> Div {
+fn tab_pill(active: bool, chrome_opacity: f32) -> Div {
     div()
         .h(px(tab_motion::PILL_HEIGHT))
         .flex()
@@ -2841,14 +2859,17 @@ fn tab_pill(active: bool) -> Div {
         .border_1()
         .border_color(gpui::transparent_black())
         .when(active, |pill| {
-            pill.bg(color("tabs.activeBackground"))
-                .border_color(color("tabs.activeBorder"))
+            pill.bg(color("tabs.activeBackground").opacity(chrome_opacity))
+                .border_color(color("tabs.activeBorder").opacity(chrome_opacity))
         })
-        .text_color(color(if active {
-            "tabs.activeText"
-        } else {
-            "tabs.inactiveText"
-        }))
+        .text_color(
+            color(if active {
+                "tabs.activeText"
+            } else {
+                "tabs.inactiveText"
+            })
+            .opacity(chrome_opacity),
+        )
         .text_size(px(number("typography.tabSize")))
 }
 
