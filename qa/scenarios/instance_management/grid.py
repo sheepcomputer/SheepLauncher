@@ -51,6 +51,8 @@ def grid_icon(ui):
     score, x, y, size, ink = min(matches, key=lambda match: match[0])
     if score > 9:
         raise AssertionError(f"The grid icon did not match the grass artwork (pixel error {score:.1f})")
+    if size > 121:
+        raise AssertionError(f"Grid artwork exceeded the 120-point cap: {size} points")
 
     # Corners expose the pane surface while the middle spans the entire square.
     mid = size // 2

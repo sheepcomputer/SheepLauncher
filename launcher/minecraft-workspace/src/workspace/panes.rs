@@ -7,7 +7,8 @@ use gpui::{
 };
 
 use super::{
-    Session, TAB_BAR_HEIGHT, Tab, Workspace,
+    Session, Tab, Workspace,
+    pane_appearance::{self, ProgramFill},
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
     view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, instance_panel},
@@ -18,7 +19,7 @@ use crate::{
     macos,
 };
 
-use header::HEADER_HEIGHT;
+pub(super) use header::HEADER_HEIGHT;
 
 const BORDER: f32 = 1.;
 pub(super) const GAME_RADIUS: f32 = 13.;
@@ -163,39 +164,60 @@ impl From<PaneDirection> for Direction {
 }
 
 impl Workspace {
-    pub(super) fn pane_area(viewport: gpui::Size<gpui::Pixels>, fullscreen_inset: f32) -> [f32; 2] {
+    pub(super) fn pane_area(
+        viewport: gpui::Size<gpui::Pixels>,
+        [left, top, right, bottom]: [f32; 4],
+        fullscreen_inset: f32,
+    ) -> [f32; 2] {
         [
-            (f32::from(viewport.width) - 2.).max(1.),
-            (f32::from(viewport.height) - TAB_BAR_HEIGHT - fullscreen_inset - 1.).max(1.),
+            (f32::from(viewport.width) - left - right - 2.).max(1.),
+            (f32::from(viewport.height) - top - bottom - fullscreen_inset - 1.).max(1.),
         ]
     }
 
     pub(super) fn preferred_viewport_size(&self, [width, height]: [u32; 2]) -> [f32; 2] {
-        let pane_width = width as f32 + 2. * (BORDER + INSTANCE_PANEL_INSET);
+        let [pad_x, pad_y] = self.pane_appearance.padding;
+        let pane_width = width as f32 + 2. * (BORDER + INSTANCE_PANEL_INSET + pad_x as f32);
         let mut content_width = pane_width;
         if self.game_sidebar_open {
             for _ in 0..5 {
                 content_width = pane_width + Self::sidebar_extent(content_width);
             }
         }
+        let [left, top, right, bottom] = self.pane_insets;
         [
-            content_width + 2.,
+            content_width + left + right + 2.,
             height as f32
-                + 2. * BORDER
+                + 2. * (BORDER + pad_y as f32)
                 + HEADER_HEIGHT
                 + INSTANCE_PANEL_TOP_INSET
                 + INSTANCE_PANEL_INSET
-                + TAB_BAR_HEIGHT
+                + top
+                + bottom
                 + 1.,
         ]
     }
 
-    pub(super) fn update_pane_size(&mut self, window: &Window, fullscreen_inset: f32) {
-        let size = Self::pane_area(window.viewport_size(), fullscreen_inset);
-        if self.pane_size != size {
+    pub(super) fn update_pane_size(
+        &mut self,
+        window: &Window,
+        fullscreen_inset: f32,
+        insets: [f32; 4],
+    ) {
+        let insets_changed = self.pane_insets != insets;
+        if insets_changed {
+            self.pane_insets = insets;
+            macos::set_overview_pane_insets(insets);
+        }
+        let size = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+        if insets_changed || self.pane_size != size {
             self.pane_size = size;
             if self.sessions.iter().any(|session| session.game.is_some()) {
-                self.publish_launcher_focus();
+                self.scroll_to_selected_tab();
+                let panes = self.visible_games();
+                if let Ok(selection) = &mut self.selection {
+                    let _ = selection.update_placement(&panes);
+                }
             }
         }
     }
@@ -220,12 +242,26 @@ impl Workspace {
         }
         let [w, h] = self.content_size();
         let layout = self.tabs.layout(w, h);
+        let left_sidebar = if self.instance_sidebar_on_left() {
+            self.sidebar_width()
+        } else {
+            0.
+        };
         layout
             .panes
             .into_iter()
             .filter_map(|(pane, rect)| {
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
-                Some((pid, native_pane_rect(rect, [w, h], self.pane_size)))
+                Some((
+                    pid,
+                    native_pane_rect(
+                        rect,
+                        [w, h],
+                        self.pane_size,
+                        self.pane_appearance.padding,
+                        left_sidebar,
+                    ),
+                ))
             })
             .collect()
     }
@@ -332,7 +368,22 @@ impl Workspace {
         }
     }
 
-    pub(super) fn workspace_panes(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn pane_program_color(&self, pid: Option<u32>) -> Option<Rgba> {
+        let fill = self.pane_appearance.fill;
+        if fill == ProgramFill::Never {
+            return None;
+        }
+        self.selection
+            .as_ref()
+            .ok()?
+            .pane_program_color(pid?, fill == ProgramFill::Automatic)
+    }
+
+    pub(super) fn workspace_panes(
+        &self,
+        [top_left_header_space, top_right_header_space]: [f32; 2],
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.library_keyboard
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
@@ -372,9 +423,34 @@ impl Workspace {
                         this.select_tab(key.clone(), cx);
                     }
                 }));
+            let [x, y] = pane_appearance::fit_padding(
+                [
+                    rect.width * w - 2. * BORDER,
+                    rect.height * h - 2. * BORDER - HEADER_HEIGHT,
+                ],
+                self.pane_appearance.padding,
+            );
+            let opacity = self.pane_appearance.content_alpha(focused);
             let body = match leaf {
-                Tab::Library(id) => body.child(self.library(*id, rect.width * w, cx)),
-                Tab::Game(_) if transparent => body,
+                Tab::Library(id) => body.px(px(x)).py(px(y)).child(
+                    div().size_full().opacity(opacity).child(self.library(
+                        *id,
+                        (rect.width * w - 2. * x).max(1.),
+                        cx,
+                    )),
+                ),
+                Tab::Game(_) if transparent => {
+                    let fill = self
+                        .pane_program_color(pid)
+                        .unwrap_or_else(|| pane_background(leaf))
+                        .opacity(self.pane_appearance.surface_alpha(focused));
+                    body.rounded_b(px(GAME_RADIUS))
+                        .border_l(px(x))
+                        .border_r(px(x))
+                        .border_t(px(y))
+                        .border_b(px(y))
+                        .border_color(fill)
+                }
                 Tab::Game(_) => body
                     .when(pid.is_some(), |body| body.rounded_b(px(GAME_RADIUS)))
                     .when(pid.is_none(), |body| {
@@ -382,25 +458,51 @@ impl Workspace {
                             (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
                         ))
                     })
-                    .when(!super::theme::full_workspace_glass(), |body| {
-                        body.bg(game_pane_background())
-                    })
-                    .child(self.session_body(leaf, Some(cx))),
+                    .px(px(x))
+                    .py(px(y))
+                    .child(
+                        div()
+                            .size_full()
+                            .opacity(opacity)
+                            .child(self.session_body(leaf, Some(cx))),
+                    ),
             };
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
+            let header_space = [
+                if rect.y == 0. && rect.x == 0. {
+                    top_left_header_space
+                } else {
+                    0.
+                },
+                if rect.y == 0. && rect.x + rect.width >= 1. - f32::EPSILON {
+                    top_right_header_space
+                } else {
+                    0.
+                },
+            ];
             area = area.child(
-                pane_frame(rect, transparent, split, focused, leaf)
-                    .when(pid.is_some(), |pane| {
-                        pane.rounded_b(px(GAME_RADIUS + BORDER))
-                    })
-                    .id(id)
-                    .group("workspace-pane")
-                    .child(self.pane_header(leaf, show_controls, cx).when(
-                        super::theme::full_workspace_glass() && !transparent,
-                        |header| header.bg(gpui::transparent_black()),
-                    ))
-                    .child(body),
+                pane_frame(
+                    rect,
+                    transparent,
+                    split,
+                    focused,
+                    leaf,
+                    self.pane_appearance,
+                )
+                .when(pid.is_some(), |pane| {
+                    pane.rounded_b(px(GAME_RADIUS + BORDER))
+                })
+                .id(id)
+                .group("workspace-pane")
+                .child(
+                    self.pane_header(leaf, show_controls, header_space, cx)
+                        .when(
+                            super::theme::full_workspace_glass() && !transparent,
+                            |header| header.bg(gpui::transparent_black()),
+                        ),
+                )
+                .child(body),
             );
         }
         for (id, target) in targets.into_iter().enumerate() {
@@ -531,23 +633,35 @@ impl Workspace {
     }
 }
 
-fn game_bounds(rect: PaneRect, [w, h]: [f32; 2]) -> [f32; 4] {
+fn game_bounds(rect: PaneRect, [w, h]: [f32; 2], padding: [u32; 2]) -> [f32; 4] {
     let left = (INSTANCE_PANEL_INSET + rect.x * w + BORDER).round();
     let top = (INSTANCE_PANEL_TOP_INSET + rect.y * h + BORDER + HEADER_HEIGHT).round();
     let right = (INSTANCE_PANEL_INSET + (rect.x + rect.width) * w - BORDER).round();
     let bottom = (INSTANCE_PANEL_TOP_INSET + (rect.y + rect.height) * h - BORDER).round();
-    [left, top, (right - left).max(1.), (bottom - top).max(1.)]
+    let [x, y] = pane_appearance::fit_padding([right - left, bottom - top], padding);
+    [
+        left + x,
+        top + y,
+        (right - left - 2. * x).max(1.),
+        (bottom - top - 2. * y).max(1.),
+    ]
 }
 
-pub(super) fn game_size(rect: PaneRect, area: [f32; 2]) -> [f32; 2] {
-    let [_, _, width, height] = game_bounds(rect, area);
+pub(super) fn game_size(rect: PaneRect, area: [f32; 2], padding: [u32; 2]) -> [f32; 2] {
+    let [_, _, width, height] = game_bounds(rect, area, padding);
     [width, height]
 }
 
-fn native_pane_rect(rect: PaneRect, area: [f32; 2], [full_w, full_h]: [f32; 2]) -> [f32; 4] {
-    let [x, y, width, height] = game_bounds(rect, area);
+fn native_pane_rect(
+    rect: PaneRect,
+    area: [f32; 2],
+    [full_w, full_h]: [f32; 2],
+    padding: [u32; 2],
+    left_sidebar: f32,
+) -> [f32; 4] {
+    let [x, y, width, height] = game_bounds(rect, area, padding);
     [
-        x.min(full_w - width) / full_w,
+        (x + left_sidebar).min(full_w - width) / full_w,
         y.min(full_h - height) / full_h,
         width / full_w,
         height / full_h,
@@ -572,19 +686,17 @@ pub(super) fn pane_frame(
     split: bool,
     focused: bool,
     leaf: &Tab,
+    appearance: pane_appearance::Preferences,
 ) -> Div {
     position(instance_panel(), rect)
-        .bg(pane_background(leaf))
+        .bg(pane_background(leaf).opacity(appearance.surface_alpha(focused)))
         .when(matches!(leaf, Tab::Library(_)), |pane| {
             pane.border_color(preset_color("workspace.libraryBorder", "sidebar.border"))
         })
         .when(transparent, |pane| pane.bg(gpui::transparent_black()))
-        .when(split, |pane| {
-            pane.border_color(color(if focused {
-                "panes.activeBorder"
-            } else {
-                "panes.divider"
-            }))
+        .when(split, |pane| pane.border_color(color("panes.divider")))
+        .when(focused && appearance.active_edges, |pane| {
+            pane.border_color(color("panes.activeBorder"))
         })
 }
 
@@ -594,4 +706,42 @@ fn position(pane: Div, rect: PaneRect) -> Div {
         .top(relative(rect.y))
         .w(relative(rect.width))
         .h(relative(rect.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn left_instance_sidebar_offsets_native_games_without_resizing_them() {
+        let rect = PaneRect {
+            x: 0.5,
+            y: 0.,
+            width: 0.5,
+            height: 1.,
+        };
+        let full_size = [800., 600.];
+        let content = layout_size([600., 600.]);
+        let right = native_pane_rect(rect, content, full_size, [8, 12], 0.);
+        let left = native_pane_rect(rect, content, full_size, [8, 12], 200.);
+        assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
+        assert_eq!(left[1..], right[1..]);
+    }
+
+    #[test]
+    fn toolbar_geometry_reserves_fullscreen_inset_in_addition_to_the_chosen_edge() {
+        let viewport = gpui::size(px(800.), px(600.));
+        assert_eq!(
+            Workspace::pane_area(
+                viewport,
+                [164., super::super::view::SIDE_PANE_TOP_OFFSET, 0., 0.],
+                24.
+            ),
+            [634., 569.]
+        );
+        assert_eq!(
+            Workspace::pane_area(viewport, [0., 6., 0., 40.], 24.),
+            [798., 529.]
+        );
+    }
 }
