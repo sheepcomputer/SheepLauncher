@@ -169,6 +169,9 @@ def exercise(ui, app, kind):
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft
         '''
+        if kind == "texture_packs":
+            from .online_resource_common import LEGACY, set_game_profile
+            guest_check(ui, base + set_game_profile(LEGACY), "Could not configure a legacy texture pack instance")
         guest_check(ui, paths(base, kind) + PREPARE, f"Could not prepare the tagged fixture for {kind}")
         shadow = {"data_packs": "world_data_packs", "world_data_packs": "data_packs"}.get(kind)
         if kind == "data_packs":
@@ -223,6 +226,7 @@ def exercise(ui, app, kind):
             guest_check(ui, lock + '/usr/bin/chflags uchg "$file"\n', "Could not protect the disposable texture sidecar")
             try:
                 select(ui, ax, prefix, pair=True)
+                mod_menu(ui, ax, prefix, "texture-pack-row-menu")
                 confirm(ax, reset).click()
                 ax.get_by_id(f"{prefix}-error", name="Reset 1 of 2 update metadata files. The remaining files could not be removed.").wait_until_visible()
                 verify(ui, base, kind, "Aster", phase="the partial texture reset")
@@ -240,9 +244,13 @@ def exercise(ui, app, kind):
             mod_menu(ui, ax, prefix)
         if kind == "shader_packs":
             mod_menu(ui, ax, prefix, "shader-pack-row-menu")
+        if kind == "texture_packs":
+            row(ax, prefix, 1, "Birch Tracked").focus()
+            ui.key("shift-f10")
+            ax.get_by_id("texture-pack-row-menu").wait_until_visible()
         if kind == "mods":
             ax.get_by_id("mod-open-modrinth").wait_until_actionable()
-        role = "AXMenuItem" if mod_scope or kind == "shader_packs" else "AXButton"
+        role = "AXMenuItem" if mod_scope or kind in ("shader_packs", "texture_packs") else "AXButton"
         if not {role, "AXPress", "id"}.issubset(reset.inspect()):
             raise AssertionError("Reset should be an identified AX action with AXPress.")
         reset.click()

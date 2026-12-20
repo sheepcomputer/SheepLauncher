@@ -67,7 +67,7 @@ impl Section {
     }
 
     pub(super) fn uses_pack_table(self) -> bool {
-        matches!(self, ResourcePacks | ShaderPacks)
+        matches!(self, ResourcePacks | TexturePacks | ShaderPacks)
     }
 
     fn uses_installed_download_toolbar(self) -> bool {
@@ -1332,10 +1332,11 @@ impl Editor {
                 .iter()
                 .any(|message| message.id.as_ref() == "download-missing-loader");
         let label = self.downloads.notice.as_ref().map_or(
-            if installed_packs {
-                "Resource Packs notification"
-            } else {
-                "Mods notification"
+            match section {
+                TexturePacks if installed_packs => "Texture Packs notification",
+                ShaderPacks if installed_packs => "Shader Packs notification",
+                ResourcePacks if installed_packs => "Resource Packs notification",
+                _ => "Mods notification",
             },
             |notice| notice.title,
         );
@@ -2811,6 +2812,7 @@ impl Editor {
         } else if let Some(updates) = resource_updates {
             (
                 match self.content.section {
+                    TexturePacks => "texture-pack-updates-popup",
                     ShaderPacks => "shader-pack-updates-popup",
                     ResourcePacks => "resource-pack-updates-popup",
                     _ => "mod-updates-popup",
@@ -3165,11 +3167,13 @@ impl Editor {
                                 .items_center()
                                 .justify_center()
                                 .when(
-                                    c.section == ResourcePacks && item.resource_icon.is_some(),
+                                    c.section.uses_pack_table() && item.resource_icon.is_some(),
                                     |icon| {
-                                        icon.accessibility_id(format!(
-                                            "resource-pack-artwork/{index}"
-                                        ))
+                                        icon.accessibility_id(
+                                            c.section.resource_accessibility_id(&format!(
+                                                "artwork/{index}"
+                                            )),
+                                        )
                                         .role(Role::Image)
                                         .aria_label(translate("Pack artwork"))
                                     },
@@ -3688,6 +3692,7 @@ impl Editor {
         let is_pack = section.uses_pack_table();
         let download_label = match section {
             ResourcePacks => "Download resource packs",
+            TexturePacks => "Download texture packs",
             ShaderPacks => "Download shader packs",
             _ => "Download mods",
         };
@@ -3698,6 +3703,7 @@ impl Editor {
                     CoreMods => "Core Mods folder",
                     NilMods => "Nil Mods folder",
                     ResourcePacks => "Resource packs folder",
+                    TexturePacks => "Texture packs folder",
                     ShaderPacks => "Shader packs folder",
                     _ => "Mods folder",
                 },
@@ -4295,6 +4301,7 @@ impl Editor {
                 body.child(
                     super::super::scrollbar::with_inset_scrollbar(
                         match section {
+                            TexturePacks => "instance-texture-packs-scrollbar",
                             ShaderPacks => "instance-shader-packs-scrollbar",
                             ResourcePacks => "instance-resource-packs-scrollbar",
                             _ => "instance-mod-scrollbar",

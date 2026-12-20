@@ -50,9 +50,9 @@
 #include "meta/Version.h"
 #include "minecraft/Component.h"
 #include "minecraft/MinecraftInstance.h"
-#include "minecraft/VersionFile.h"
 #include "minecraft/PackProfile.h"
 #include "minecraft/ServerList.h"
+#include "minecraft/VersionFile.h"
 #include "minecraft/World.h"
 #include "minecraft/launch/MinecraftTarget.h"
 #include "minecraft/mod/DataPack.h"
@@ -1297,7 +1297,7 @@ SettingsObject* resourceVisibilitySettings(const ResourceFolderModel& model)
 
 bool usesPackTable(const QString& section)
 {
-    return section == "resourcepacks" || section == "shaderpacks";
+    return section == "resourcepacks" || section == "texturepacks" || section == "shaderpacks";
 }
 
 QString defaultResourceVisibility(const ResourceFolderModel& model)
@@ -1427,6 +1427,9 @@ QString updateChannelKey(const QString& section)
 {
     if (section == "resourcepacks") {
         return "SheepResourcePackUpdateChannel";
+    }
+    if (section == "texturepacks") {
+        return "SheepTexturePackUpdateChannel";
     }
     if (section == "shaderpacks") {
         return "SheepShaderPackUpdateChannel";
@@ -1685,7 +1688,7 @@ QJsonObject resourceListing(const Folder& folder, const ResourceSnapshot& snapsh
     QJsonArray result;
     auto iconBudget = qMin(remaining, qsizetype{ 1024 } * 1024);
     constexpr qsizetype iconFieldBytes = sizeof(R"(,"resourceIcon":"")") - 1;
-    const bool resourcePacks = model.id() == "resourcepacks";
+    const bool hasPackArtwork = model.id() == "resourcepacks" || model.id() == "texturepacks";
     for (int index = 0; index < items.size(); ++index) {
         auto& item = items[index];
         if (iconBudget > iconFieldBytes) {
@@ -1693,7 +1696,7 @@ QJsonObject resourceListing(const Folder& folder, const ResourceSnapshot& snapsh
             QString icon;
             if (const auto* mod = dynamic_cast<const Mod*>(resource)) {
                 icon = modTableIcon(folder, *mod);
-            } else if (resourcePacks) {
+            } else if (hasPackArtwork) {
                 icon = encodeTableIcon(readPackMetadata(folder, *resource, "pack.png"), true);
             }
             if (!icon.isEmpty() && icon.size() + iconFieldBytes <= iconBudget) {

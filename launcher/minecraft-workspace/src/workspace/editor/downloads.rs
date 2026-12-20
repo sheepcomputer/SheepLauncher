@@ -413,6 +413,7 @@ impl Downloads {
 
     fn pack_names(&self) -> (&'static str, &'static str, &'static str) {
         match self.section() {
+            Section::TexturePacks => ("Texture Pack", "Texture Packs", "Texture packs"),
             Section::ShaderPacks => ("Shader Pack", "Shader Packs", "Shader packs"),
             _ => ("Resource Pack", "Resource Packs", "Resource packs"),
         }

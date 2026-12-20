@@ -28,7 +28,7 @@ def exercise(ui, app):
         guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
                     "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + world_file("CanopyWorld", "Canopy World") + r'''
-            mkdir -p count-fixture coremods nilmods texturepacks datapacks saves/CanopyWorld/datapacks
+            mkdir -p count-fixture coremods nilmods datapacks saves/CanopyWorld/datapacks
             printf '%s\n' '{"pack":{"pack_format":15,"description":"Disposable count fixture"}}' > count-fixture/pack.mcmeta
             (cd count-fixture && /usr/bin/zip -q archive.zip pack.mcmeta)
             cp count-fixture/archive.zip mods/CanopyEast.jar
@@ -38,7 +38,6 @@ def exercise(ui, app):
             cp count-fixture/archive.zip resourcepacks/CountResource.zip
             cp count-fixture/archive.zip resourcepacks/CountResourceOff.zip.disabled
             cp count-fixture/archive.zip shaderpacks/CountShader.zip.disabled
-            cp count-fixture/archive.zip texturepacks/CountTexture.zip
             cp count-fixture/archive.zip datapacks/CountGlobal.zip
             cp count-fixture/archive.zip saves/CanopyWorld/datapacks/CountWorld.zip.disabled
         ''', "Could not prepare tagged resource archives")
@@ -155,9 +154,9 @@ def exercise(ui, app):
             done
         ''', "Bulk enable changed the selected resource pack archives")
 
+        ax.get_by_id("editor-nav-Texture Packs").expect_absent()
         for section, label in (
             ("Shader Packs", "1 installed, 0 enabled"),
-            ("Texture Packs", "1 installed and enabled"),
             ("Data Packs", "1 installed and enabled"),
         ):
             visit(section)

@@ -193,17 +193,18 @@ def type_update(ui, app, kind):
             ax.get_by_id("resource-count", name="1 installed and enabled").wait_until_visible(20)
             print("All-pack review reported unknown pack and continued without it", flush=True)
             ax.get_by_id("resource-update-open").click()
-        elif kind == "shader_packs":
-            channel = ax.get_by_id("shader-pack-update-channel")
+        elif kind in ("shader_packs", "texture_packs"):
+            pack = kind.replace("_packs", "-pack")
+            channel = ax.get_by_id(f"{pack}-update-channel")
             channel.click()
-            ax.get_by_id("shader-pack-update-channel-release", name="Release Only").click()
-            ax.get_by_id("shader-pack-update-channel", name="Check for updates: Release Only").wait_until_actionable()
+            ax.get_by_id(f"{pack}-update-channel-release", name="Release Only").click()
+            ax.get_by_id(f"{pack}-update-channel", name="Check for updates: Release Only").wait_until_actionable()
             ax.get_by_id("resource-update-open", name="Check for Updates").click()
-            ax.get_by_id("shader-pack-updates-popup", name="Check for Updates").wait_until_visible()
+            ax.get_by_id(f"{pack}-updates-popup", name="Check for Updates").wait_until_visible()
         else:
             start(ax)
-        pack_table = resource_packs or kind == "shader_packs"
-        pack_name = "shader pack" if kind == "shader_packs" else "resource pack"
+        pack_table = kind in ("resource_packs", "shader_packs", "texture_packs")
+        pack_name = section.lower().removesuffix("s")
         control = review(ax, checked=kind != "texture_packs", resource_packs=pack_table, pack_name=pack_name)
         title = public_json(ui, "project/" + new["project"])["title"]
         state = "Disabled" if kind == "texture_packs" else "Enabled"
