@@ -101,8 +101,13 @@ static NSWindowCollectionBehavior fullScreenPaneBehavior(NSWindowCollectionBehav
     return behavior;
 }
 
-static BOOL isMinecraftTitle(NSString *title) {
-    return [title localizedCaseInsensitiveContainsString:@"Minecraft"];
+static BOOL isMinecraftWindow(NSWindow *window) {
+    if ([window isKindOfClass:NSPanel.class]) {
+        return NO;
+    }
+    Class glfwWindow = NSClassFromString(@"GLFWWindow");
+    return (glfwWindow && [window isKindOfClass:glfwWindow]) ||
+        [window.title localizedCaseInsensitiveContainsString:@"Minecraft"];
 }
 
 static char savedAlphaKey;
@@ -169,8 +174,7 @@ static void concealStartupWindow(NSWindow *window) {
 }
 
 - (void)mw_makeKeyAndOrderFront:(id)sender {
-    if (objc_getAssociatedObject(self, &paneAccessibilityKey) ||
-        (![self isKindOfClass:NSPanel.class] && isMinecraftTitle(self.title))) {
+    if (objc_getAssociatedObject(self, &paneAccessibilityKey) || isMinecraftWindow(self)) {
         markPaneAccessibility(self);
     }
     if (objc_getAssociatedObject(self, &paletteMouseEventsKey)) {
@@ -263,7 +267,7 @@ static NSWindow *findGameWindow(BOOL includeHidden) {
     for (NSWindow *window in NSApp.windows) {
         CGFloat area = NSWidth(window.frame) * NSHeight(window.frame);
         if ((includeHidden || window.isVisible) && window.canBecomeKeyWindow &&
-            isMinecraftTitle(window.title) && area > largest) {
+            isMinecraftWindow(window) && area > largest) {
             game = window;
             largest = area;
         }
