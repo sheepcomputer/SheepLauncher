@@ -11,7 +11,7 @@ from ax import AXError
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
-from .world_refresh import guest_check, set_filter, world_file
+from .world_refresh import guest_check, open_world_menu, set_filter, world_file
 
 GAME = "1.20.1"
 LEGACY = "1.5.2"
@@ -98,14 +98,7 @@ def open_section(ui, app, section, *, world=False, browse=True):
     nav = "Worlds" if world else section
     ax.get_by_id(f"editor-nav-{nav}").click()
     if world:
-        row = ax.get_by_role("AXButton", name="QA Canopy").wait_until_visible()
-        try:
-            row.click(timeout=0)
-        except AXError as error:
-            if error.reason != "unsupported":
-                raise
-            ui.click("QA Canopy", exact=True)
-            print("Used a visual click for the synthetic world because AXPress was unavailable.", flush=True)
+        open_world_menu(ui, ax, "QA Canopy")
         ax.get_by_id("world-data-packs").click()
     if browse:
         ax.get_by_id("instance-content-browse-downloads").click(30)
