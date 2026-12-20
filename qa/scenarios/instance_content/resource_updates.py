@@ -449,11 +449,14 @@ def expect_index(ui, base, folder, version, filename, tracked=False):
     prefix = folder if folder == "shaderpacks" else folder + "/.index"
     pattern = "wool.pw.toml" if tracked else "*.pw.toml"
     guest_check(ui, base + f"""
+        test -d {prefix} && test ! -L {prefix} || exit 60
+        shopt -s nullglob
         set -- {prefix}/{pattern}
-        test "$#" -eq 1 && test -f "$1" && test ! -L "$1"
-        grep -F -- {shlex.quote(version["project"])} "$1" >/dev/null
-        grep -F -- {shlex.quote(version["id"])} "$1" >/dev/null
-        grep -F -- {shlex.quote(filename.removesuffix(".disabled"))} "$1" >/dev/null
-        grep -F -- 'x-prismlauncher-lock-update = false' "$1" >/dev/null
+        test "$#" -eq 1 || exit 61
+        test -f "$1" && test ! -L "$1" || exit 62
+        grep -F -- {shlex.quote(version["project"])} "$1" >/dev/null || exit 63
+        grep -F -- {shlex.quote(version["id"])} "$1" >/dev/null || exit 64
+        grep -F -- {shlex.quote(filename.removesuffix(".disabled"))} "$1" >/dev/null || exit 65
+        grep -F -- 'x-prismlauncher-lock-update = false' "$1" >/dev/null || exit 66
     """, "Updated resource index did not point at the new public release")
     print("Update QA index", flush=True)

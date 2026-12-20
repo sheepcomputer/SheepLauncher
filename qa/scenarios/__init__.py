@@ -53,6 +53,13 @@ MOVES = tuple(
 )
 
 
+def with_pack_metadata(exercise):
+    def run(ui, app):
+        with mod_behavior.preferences(ui, app, ModMetadataDisabled=False):
+            exercise(ui, app)
+    return run
+
+
 def live_skin_round_trip(ui, app):
     from .accounts import live_skin
     ui.skin_reset_result = live_skin.exercise(ui, app)
@@ -257,8 +264,8 @@ CASES = (
     Scenario("instance_content.mod_metadata_reset", "Reset metadata for mods", partial(reset_metadata_resource_types.exercise, kind="mods"), manages_app=True),
     Scenario("instance_content.reset_metadata_core_mods", "Reset metadata for core mods", partial(reset_metadata_resource_types.exercise, kind="core_mods"), manages_app=True),
     Scenario("instance_content.reset_metadata_nil_mods", "Reset metadata for nil mods", partial(reset_metadata_resource_types.exercise, kind="nil_mods"), manages_app=True),
-    Scenario("instance_content.reset_metadata_shader_packs", "Reset metadata for shader packs", partial(reset_metadata_resource_types.exercise, kind="shader_packs"), manages_app=True),
-    Scenario("instance_content.reset_metadata_texture_packs", "Reset metadata for texture packs", partial(reset_metadata_resource_types.exercise, kind="texture_packs"), manages_app=True),
+    Scenario("instance_content.reset_metadata_shader_packs", "Reset metadata for shader packs", with_pack_metadata(partial(reset_metadata_resource_types.exercise, kind="shader_packs")), manages_app=True),
+    Scenario("instance_content.reset_metadata_texture_packs", "Reset metadata for texture packs", with_pack_metadata(partial(reset_metadata_resource_types.exercise, kind="texture_packs")), manages_app=True),
     Scenario("instance_content.list_global_data_packs", "Show the global data packs page only when enabled for the instance", resource_drag_drop.global_data_pack_visibility, manages_app=True),
     Scenario("instance_content.reset_metadata_data_packs", "Reset metadata for data packs", partial(reset_metadata_resource_types.exercise, kind="data_packs"), manages_app=True),
     Scenario("instance_content.reset_metadata_world_data_packs", "Reset metadata for world data packs", partial(reset_metadata_resource_types.exercise, kind="world_data_packs"), manages_app=True),
@@ -266,9 +273,9 @@ CASES = (
     Scenario("instance_content.local_remove_texture_packs", "Cancel or confirm the removal of a legacy texture pack", texture_pack_table.removal, manages_app=True),
     Scenario("instance_content.list_resource_packs", "Refresh changed pack files in place and verify filtering and row padding", resource_pack_menu.listing, manages_app=True),
     Scenario("instance_content.local_remove_resource_packs", "Reveal the selected pack and cancel or confirm both removal controls", resource_pack_menu.removal, manages_app=True),
-    Scenario("instance_content.change_version_resource_packs", "Cancel and replace an installed pack with a verified backup", resource_pack_menu.replacement, manages_app=True),
-    Scenario("instance_content.download_resource_packs", "Install only the checked pack with a verified archive", partial(resource_bulk_queue.exercise, subset=True), manages_app=True),
-    Scenario("instance_content.reset_metadata_resource_packs", "Reset update metadata for selected resource packs", reset_metadata_resource_packs.exercise, manages_app=True),
+    Scenario("instance_content.change_version_resource_packs", "Cancel and replace an installed pack with a verified backup", with_pack_metadata(resource_pack_menu.replacement), manages_app=True),
+    Scenario("instance_content.download_resource_packs", "Install only the checked pack with a verified archive", with_pack_metadata(partial(resource_bulk_queue.exercise, subset=True)), manages_app=True),
+    Scenario("instance_content.reset_metadata_resource_packs", "Reset update metadata for selected resource packs", with_pack_metadata(reset_metadata_resource_packs.exercise), manages_app=True),
     Scenario("instance_content.notes_view", "Read and copy long notes, and refuse excessively large notes", partial(notes_long.exercise, view=True), manages_app=True),
     Scenario("instance_content.notes_edit", "Save multiline Unicode notes and reject external changes", notes_long.exercise, manages_app=True),
     Scenario("launching.console_upload", "Confirm a live snapshot against a loopback paste service", console_upload.exercise, manages_app=True, game=True),
@@ -284,14 +291,17 @@ CASES = (
                          ("local_add_global_data_packs", "data_packs"), ("world_data_pack_add", "world_data_packs"))),
     Scenario("instance_content.open_resource_target", "Validate a compatible import target before copying an OS-opened resource", open_resource_target.exercise, manages_app=True),
     Scenario("workspace.open_file_event", "Receive resource documents through macOS LaunchServices", open_resource_target.exercise, manages_app=True),
-    *(Scenario("instance_content.update_" + kind, "Review and apply an update to " + kind.replace("_", " "), partial(resource_updates.type_update, kind=kind), manages_app=True)
+    *(Scenario("instance_content.update_" + kind, "Review and apply an update to " + kind.replace("_", " "),
+               with_pack_metadata(partial(resource_updates.type_update, kind=kind))
+               if kind in ("resource_packs", "shader_packs", "texture_packs")
+               else partial(resource_updates.type_update, kind=kind), manages_app=True)
       for kind in resource_updates.TYPES),
     *(Scenario("instance_content." + key, "Choose update scope, channel and provider and review checked files", resource_updates.selection_and_review, manages_app=True)
       for key in ("resource_release_channels", "resource_updates_all", "choose_update_provider", "review_update_list")),
     Scenario("instance_content.continue_update_errors", "Cancel or continue after partial resource identification", resource_updates.failure_recovery, manages_app=True),
     Scenario("instance_content.resource_optional_dependencies", "Select, decline and recheck optional dependencies in mod download review", resource_optional_dependencies.exercise, manages_app=True),
     Scenario("instance_content.resource_dependencies", "Review required dependencies, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
-    Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", resource_bulk_queue.exercise, manages_app=True),
+    Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", with_pack_metadata(resource_bulk_queue.exercise), manages_app=True),
     Scenario("instance_content.resource_install_loader_prompt", "Install a loader from a missing-loader prompt and resume mod browsing", resource_install_loader_prompt.exercise, manages_app=True),
     Scenario("instance_content.resource_project_details", "Open two Modrinth projects from their row menus and verify exact browser URLs", resource_project_details.exercise, manages_app=True),
     Scenario("instance_content.resource_pack_filters", "Browse resource packs without filters and show CurseForge availability", resource_filters.resource_pack, manages_app=True),
@@ -299,9 +309,9 @@ CASES = (
     Scenario("instance_content.resource_filters", "Toggle Fabric and Forge loader filters and verify Sodium results disappear and return", resource_filters.exercise, manages_app=True),
     Scenario("instance_content.resource_search_sort", "Compare all five Modrinth sort choices and reset pagination", resource_search_sort.exercise, manages_app=True),
     Scenario("instance_content.download_world_data_packs", "Download packs to exactly one synthetic world and reject replaced targets", download_world_data_packs.exercise, manages_app=True),
-    Scenario("instance_content.download_shader_packs", "Review, install and manage a Modrinth shader pack", download_shader_packs.exercise, manages_app=True),
-    Scenario("instance_content.download_texture_packs", "Install compatible Modrinth texture packs in the legacy directory", download_texture_packs.exercise, manages_app=True),
-    Scenario("instance_content.change_version_texture_packs", "Change and back up a disabled legacy texture pack", change_version_texture_packs.exercise, manages_app=True),
+    Scenario("instance_content.download_shader_packs", "Review, install and manage a Modrinth shader pack", with_pack_metadata(download_shader_packs.exercise), manages_app=True),
+    Scenario("instance_content.download_texture_packs", "Install compatible Modrinth texture packs in the legacy directory", with_pack_metadata(download_texture_packs.exercise), manages_app=True),
+    Scenario("instance_content.change_version_texture_packs", "Change and back up a disabled legacy texture pack", with_pack_metadata(change_version_texture_packs.exercise), manages_app=True),
     Scenario("instance_content.mod_verify_dependencies", "Verify installed selected or all mod dependencies without modifying archives", mod_verify_dependencies.exercise, manages_app=True),
     *(Scenario("instance_content.mod_dependency_" + operation, "Cancel and confirm " + operation + " with related installed mods",
                partial(mod_table.edit, operation=operation), manages_app=True)
@@ -314,7 +324,7 @@ CASES = (
     Scenario("instance_content.resource_homepage", "Reject invalid installed mod links and open exact Modrinth projects", resource_homepage.exercise, manages_app=True),
     Scenario("instance_content.resource_columns", "Persist resource columns and isolate overrides", resource_columns.exercise, manages_app=True),
     Scenario("instance_content.sort_installed", "Sort installed resources and preserve file identity on restart", sort_installed.exercise, manages_app=True),
-    Scenario("instance_content.resource_details", "Inspect selected pack, mod and folder details and bounded aggregate metadata", resource_details.exercise, manages_app=True),
+    Scenario("instance_content.resource_details", "Inspect selected pack, mod and folder details and bounded aggregate metadata", with_pack_metadata(resource_details.exercise), manages_app=True),
     Scenario("instance_content.resource_drag_drop", "Drag a tagged archive from Finder and verify a distinct installed copy", resource_drag_drop.exercise, manages_app=True),
     Scenario("instance_content.resource_count", "Verify installed and enabled totals with filtered row membership and selection", resource_count.exercise, manages_app=True),
     Scenario("instance_content.world_refresh", "Refresh worlds and recover from missing or invalid saves", world_refresh.exercise, manages_app=True),
