@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Editor, Mods, Page, ResourcePacks, button, color, muted, primary, translate};
+use super::{Editor, Mods, Page, button, color, muted, primary, translate};
 use crate::icons::inherited_glyph;
 use crate::workspace::editor::downloads::{Dependency, InstallPlan, PlannedFile, download_control};
 use crate::workspace::view::add::{dropdown_menu, menu_choice};
@@ -194,12 +194,8 @@ impl Editor {
         if files.is_empty() {
             return;
         }
-        if matches!(content.section, Mods | ResourcePacks) {
-            let noun = if content.section == Mods {
-                "mods"
-            } else {
-                "resource packs"
-            };
+        if content.section.uses_installed_download_toolbar() {
+            let noun = content.section.info().0.to_lowercase();
             let current_message = if files.len() == 1 {
                 format!("{} is up to date.", files[0].name)
             } else if check_all {
@@ -438,13 +434,12 @@ impl Editor {
             && !self.content.loading
             && !self.content.show_saving()
             && !state.saving;
-        let id = if self.content.section == ResourcePacks {
-            "resource-pack-update-channel"
-        } else {
-            "mod-update-channel"
-        };
+        let id = self
+            .content
+            .section
+            .resource_accessibility_id("update-channel");
         let trigger = self.resource_control(
-            button(id, "", enabled)
+            button(id.clone(), "", enabled)
                 .w(px(width))
                 .justify_start()
                 .child(
@@ -460,7 +455,7 @@ impl Editor {
                 )
                 .aria_label(format!("Check for updates: {label}"))
                 .aria_expanded(state.open),
-            id.into(),
+            id,
             enabled,
             cx,
             |editor, _, cx| {
@@ -796,7 +791,7 @@ impl Editor {
             }
             let _ = view.update(cx, |editor, cx| {
                 editor.content.applying_updates = false;
-                if matches!(section, Mods | ResourcePacks) {
+                if section.uses_installed_download_toolbar() {
                     editor.refresh_resources_in_place(mod_ids, cx);
                 } else {
                     editor.load_content(section, false, cx);
@@ -838,7 +833,7 @@ impl Editor {
             .role(Role::Group)
             .aria_label("Resource updates");
         let editable = self.editable();
-        let resource_packs = self.content.section == ResourcePacks;
+        let resource_packs = self.content.section.uses_pack_table();
         let panel = match &self.content.updates {
             Updates::Closed => return None,
             Updates::Options { files, channel } => {
@@ -900,7 +895,7 @@ impl Editor {
                     ))
             }
             Updates::Checking => panel
-                .child(status(if resource_packs { "Checking for resource pack updates…" } else { "Checking for updates…" }))
+                .child(status(if resource_packs { format!("Checking for {} updates…", self.content.section.info().0.to_lowercase()) } else { "Checking for updates…".into() }))
                 .child(cancel("Cancel", cx)),
             Updates::Problems(review) => {
                 panel
@@ -924,7 +919,7 @@ impl Editor {
                 let selected = review.rows.iter().filter(|row| row.checked).count();
                 let apply = editable && selected > 0;
                 panel
-                    .child(status(if resource_packs { "Review resource pack updates" } else { "Review resource updates" }))
+                    .child(status(if resource_packs { format!("Review {} updates", self.content.section.info().0.to_lowercase()) } else { "Review resource updates".into() }))
                     .child(muted("Replacements keep the current filename and enabled state. Original files are backed up in the instance."))
                     .child(info("resource-update-selection", format!("{selected} of {} selected", review.rows.len())))
                     .when(review.locked > 0, |panel| {

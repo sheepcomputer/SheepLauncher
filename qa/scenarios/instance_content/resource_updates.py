@@ -95,8 +95,8 @@ def traits(control, role):
         raise AssertionError("Missing update AX role")
 
 
-def review(ax, *, row=0, checked=True, resource_packs=False):
-    heading = "Review resource pack updates" if resource_packs else "Review resource updates"
+def review(ax, *, row=0, checked=True, resource_packs=False, pack_name="resource pack"):
+    heading = f"Review {pack_name} updates" if resource_packs else "Review resource updates"
     ax.get_by_id("resource-update-status", name=heading).wait_until_visible(80)
     control = ax.get_by_id(f"resource-update-row-{row}").wait_until_actionable()
     traits(control, "AXCheckBox")
@@ -193,9 +193,18 @@ def type_update(ui, app, kind):
             ax.get_by_id("resource-count", name="1 installed and enabled").wait_until_visible(20)
             print("All-pack review reported unknown pack and continued without it", flush=True)
             ax.get_by_id("resource-update-open").click()
+        elif kind == "shader_packs":
+            channel = ax.get_by_id("shader-pack-update-channel")
+            channel.click()
+            ax.get_by_id("shader-pack-update-channel-release", name="Release Only").click()
+            ax.get_by_id("shader-pack-update-channel", name="Check for updates: Release Only").wait_until_actionable()
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            ax.get_by_id("shader-pack-updates-popup", name="Check for Updates").wait_until_visible()
         else:
             start(ax)
-        control = review(ax, checked=kind != "texture_packs", resource_packs=resource_packs)
+        pack_table = resource_packs or kind == "shader_packs"
+        pack_name = "shader pack" if kind == "shader_packs" else "resource pack"
+        control = review(ax, checked=kind != "texture_packs", resource_packs=pack_table, pack_name=pack_name)
         title = public_json(ui, "project/" + new["project"])["title"]
         state = "Disabled" if kind == "texture_packs" else "Enabled"
         for file in (filename, f"{title} · {filename}", f"Wool Tracked · {filename}", f"{old['file']} · {filename}"):
@@ -214,7 +223,7 @@ def type_update(ui, app, kind):
             ax.get_by_id("resource-update-apply").expect_disabled()
             control.click()
             control.expect_checked()
-        apply(ax, 1, ui if resource_packs else None, resource_packs=resource_packs)
+        apply(ax, 1, ui if resource_packs else None, resource_packs=pack_table)
         ax.get_by_id("resource-update-failures").expect_absent()
         ui.stop(app, menu=False)
         exact_file(ui, base, folder, new, filename=filename)

@@ -1036,7 +1036,8 @@ void downloadInstallPlan(const Catalog& catalog,
                 { "installedDependencies", artifacts.size() - count },
             };
             const bool indexed = catalog.updating || catalog.type == ModPlatform::ResourceType::Mod ||
-                                 catalog.type == ModPlatform::ResourceType::ResourcePack;
+                                 catalog.type == ModPlatform::ResourceType::ResourcePack ||
+                                 catalog.type == ModPlatform::ResourceType::ShaderPack;
             if (indexed && !APPLICATION->settings()->get("ModMetadataDisabled").toBool()) {
                 for (const auto& artifact : std::as_const(artifacts)) {
                     if (!saveModIndex(catalog, QDir(temporary->path()), artifact.resource, artifact.filename)) {
@@ -1531,6 +1532,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
 
     Catalog catalog;
     catalog.type = type;
+    catalog.rootIndex = type == ModPlatform::ResourceType::ShaderPack;
     auto* settings = APPLICATION->settings();
     const auto configuredReleases =
         ModPlatform::IndexedVersionType::fromStringList(Json::toStringList(settings->get("ModUpdateReleaseTypes").toString()));
@@ -1931,7 +1933,8 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         browseReleases.push_back(ModPlatform::IndexedVersionType::fromString(entry.toString()));
     }
     const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
-    const bool versionsOnly = (catalog.type == ModPlatform::ResourceType::Mod || catalog.type == ModPlatform::ResourceType::ResourcePack) &&
+    const bool versionsOnly = (catalog.type == ModPlatform::ResourceType::Mod || catalog.type == ModPlatform::ResourceType::ResourcePack ||
+                               catalog.type == ModPlatform::ResourceType::ShaderPack) &&
                               params.value("versionsOnly").toBool();
     auto respond = [catalog, browseReleases = std::move(browseReleases), browseSide, versionsOnly, reply = std::move(reply)](
                        const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions,

@@ -394,7 +394,7 @@ impl Downloads {
     }
 
     fn uses_version_picker(&self) -> bool {
-        matches!(self.section, "mods" | "resourcepacks")
+        self.section == "mods" || self.section().uses_pack_table()
     }
 
     pub(super) fn downloading_world_data_packs(&self) -> bool {
@@ -408,6 +408,13 @@ impl Downloads {
             "shaderpacks" => Section::ShaderPacks,
             "datapacks" => Section::DataPacks,
             _ => Section::Mods,
+        }
+    }
+
+    fn pack_names(&self) -> (&'static str, &'static str, &'static str) {
+        match self.section() {
+            Section::ShaderPacks => ("Shader Pack", "Shader Packs", "Shader packs"),
+            _ => ("Resource Pack", "Resource Packs", "Resource packs"),
         }
     }
 
@@ -802,8 +809,7 @@ impl Editor {
         if let Some(notice) = state.notice.as_ref().filter(|_| {
             self.download_dialog_active()
                 || self.page == Page::MODS
-                || (state.section == "resourcepacks"
-                    && self.page == Page::Files(Section::ResourcePacks))
+                || (state.section().uses_pack_table() && self.page == Page::Files(state.section()))
         }) {
             return vec![if notice.is_error {
                 Notification::new("download-status", notice.message.clone())
@@ -1182,13 +1188,11 @@ impl Editor {
                                 let count = installed.installed_projects;
                                 let noun = if count == 1 { "mod" } else { "mods" };
                                 format!("Installed {count} {noun}.")
-                            } else if section == Section::ResourcePacks {
+                            } else if section.uses_pack_table() {
                                 let count = installed.installed_projects;
-                                let noun = if count == 1 {
-                                    "resource pack"
-                                } else {
-                                    "resource packs"
-                                };
+                                let (singular, plural, _) = editor.downloads.pack_names();
+                                let noun =
+                                    if count == 1 { singular } else { plural }.to_lowercase();
                                 format!("Installed {count} {noun}.")
                             } else if installed.installed_projects == 1 {
                                 "Installed 1 queued project.".into()
@@ -1217,8 +1221,7 @@ impl Editor {
                         if section.is_mod() {
                             editor.close_mod_version_popup();
                             editor.select(Page::MODS, cx);
-                        } else if (section == Section::ResourcePacks
-                            && editor.page == Page::Downloads)
+                        } else if (section.uses_pack_table() && editor.page == Page::Downloads)
                             || editor.page == Page::Files(section)
                         {
                             editor.select(Page::Files(section), cx);
@@ -2012,7 +2015,7 @@ impl Editor {
                                     .downloads
                                     .chosen_versions
                                     .insert(project_id.clone(), version_id.clone());
-                                if editor.downloads.section == "resourcepacks" {
+                                if editor.downloads.section().uses_pack_table() {
                                     editor.downloads.checked_projects.insert(project_id.clone());
                                 }
                                 editor.close_mod_popup(window, cx);
@@ -2341,13 +2344,13 @@ impl Editor {
             .len()
             .saturating_sub(review.excluded_projects.len());
         let install_enabled = !busy && count > 0;
-        let resource_packs = self.downloads.section == "resourcepacks";
-        let item_label = match (resource_packs, count) {
-            (true, 1) => "Resource Pack",
-            (true, _) => "Resource Packs",
-            (false, 1) => "Mod",
-            (false, _) => "Mods",
+        let (singular, plural, sentence_plural) = if self.downloads.section().uses_pack_table() {
+            self.downloads.pack_names()
+        } else {
+            ("Mod", "Mods", "Mods")
         };
+        let item_label = if count == 1 { singular } else { plural };
+        let lower_plural = plural.to_lowercase();
         let install_label = if busy {
             "Preparing…".to_owned()
         } else {
@@ -2385,21 +2388,17 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(download_hint(if resource_packs {
-                "Choose which resource packs to install."
+            .child(download_hint(if self.downloads.section().uses_pack_table() {
+                format!("Choose which {lower_plural} to install.")
             } else {
-                "Choose which mods to install. Required dependencies are included automatically."
+                "Choose which mods to install. Required dependencies are included automatically.".into()
             }))
             .child(
                 div()
                     .id("download-review-tree")
                     .accessibility_id("download-review-tree")
                     .role(Role::Group)
-                    .aria_label(if resource_packs {
-                        "Resource packs and dependencies"
-                    } else {
-                        "Mods and dependencies"
-                    })
+                    .aria_label(format!("{sentence_plural} and dependencies"))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -2408,11 +2407,7 @@ impl Editor {
                             .px_2()
                             .py_1()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if resource_packs {
-                                "Resource packs to install"
-                            } else {
-                                "Mods to install"
-                            }),
+                            .child(format!("{sentence_plural} to install")),
                     )
                     .children(files)
                     .when(!review.plan.dependencies.is_empty(), |tree| {
@@ -2803,13 +2798,14 @@ impl Editor {
                     ),
             );
         }
-        if state.curseforge && state.section == "resourcepacks" {
+        if state.curseforge && state.section().uses_pack_table() {
+            let id = format!("{}-curseforge-unavailable", state.section().info().1);
             let label =
                 crate::workspace::preferences::translate("CurseForge is not available yet.");
             return body.child(
                 div()
-                    .id("resource-packs-curseforge-unavailable")
-                    .accessibility_id("resource-packs-curseforge-unavailable")
+                    .id(id.clone())
+                    .accessibility_id(id)
                     .role(Role::Status)
                     .aria_label(label.clone())
                     .flex_1()
@@ -3143,7 +3139,7 @@ impl Editor {
                                 })
                                 .child(match state.section {
                                     "mods" => "Mod",
-                                    "resourcepacks" => "Resource Pack",
+                                    _ if state.section().uses_pack_table() => state.pack_names().0,
                                     _ => "Project",
                                 }),
                             div().flex_1().min_w_0().child(if inline_versions {

@@ -1295,12 +1295,17 @@ SettingsObject* resourceVisibilitySettings(const ResourceFolderModel& model)
     return overridesResourceVisibility(model) ? model.instance()->settings() : APPLICATION->settings();
 }
 
+bool usesPackTable(const QString& section)
+{
+    return section == "resourcepacks" || section == "shaderpacks";
+}
+
 QString defaultResourceVisibility(const ResourceFolderModel& model)
 {
     if (dynamic_cast<const ModFolderModel*>(&model)) {
         return Json::fromMap({ { "Version", true } });
     }
-    if (model.id() == "resourcepacks") {
+    if (usesPackTable(model.id())) {
         return Json::fromMap({ { "Size", true } });
     }
     return ResourceFolderModel::defaultColumnVisibility();
@@ -1420,7 +1425,13 @@ QJsonArray resourceColumns(const ResourceFolderModel& model, const QVariantMap& 
 
 QString updateChannelKey(const QString& section)
 {
-    return section == "resourcepacks" ? "SheepResourcePackUpdateChannel" : "SheepModUpdateChannel";
+    if (section == "resourcepacks") {
+        return "SheepResourcePackUpdateChannel";
+    }
+    if (section == "shaderpacks") {
+        return "SheepShaderPackUpdateChannel";
+    }
+    return "SheepModUpdateChannel";
 }
 
 QString updateChannel(MinecraftInstance* instance, const QString& section)
@@ -1917,13 +1928,13 @@ QJsonObject editResources(const Folder& folder, ResourceSnapshot& snapshot, cons
         error = tr("Could not change whether the selected content is enabled.");
         return {};
     }
-    const bool resourcePacks = model.id() == "resourcepacks";
-    if (!trash && (resourcePacks || dynamic_cast<const ModFolderModel*>(&model))) {
+    const bool packTable = usesPackTable(model.id());
+    if (!trash && (packTable || dynamic_cast<const ModFolderModel*>(&model))) {
         QJsonArray changes;
         for (const auto& [from, to] : moved) {
             changes.append(QJsonObject{ { "from", from }, { "to", to }, { "enabled", enable } });
         }
-        QJsonObject result{ { resourcePacks ? "resourceChanges" : "modChanges", changes } };
+        QJsonObject result{ { packTable ? "resourceChanges" : "modChanges", changes } };
         if (moved.isEmpty()) {
             result.insert("filenameOrder", QJsonArray{});
             return result;
@@ -1942,7 +1953,7 @@ QJsonObject editResources(const Folder& folder, ResourceSnapshot& snapshot, cons
             return filenames;
         };
         result.insert("filenameOrder", order("File Name"));
-        if (resourcePacks) {
+        if (packTable) {
             result.insert("statusOrder", order("Enable"));
         }
         return result;
@@ -2964,7 +2975,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
     }
     const auto action = params.value("action").toString();
     const bool add = action == "add";
-    if (((section->key == "mods" || section->key == "resourcepacks") && action == "setUpdateChannel") ||
+    if (((section->key == "mods" || usesPackTable(section->key)) && action == "setUpdateChannel") ||
         (section->key == "mods" && action == "setModUpdateChannel")) {
         return saveUpdateChannel(instance, instanceFolder, section->key, params, error);
     }
@@ -3065,7 +3076,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
                 result.insert("modUpdateChannel", updateChannel(instance, section->key));
                 result.insert("modUpdateChecksEnabled", !APPLICATION->settings()->get("ModMetadataDisabled").toBool());
             }
-            if (section->key == "resourcepacks") {
+            if (usesPackTable(section->key)) {
                 result.insert("updateChannel", updateChannel(instance, section->key));
             }
             if (section->key == "mods" || section->key == "coremods" || section->key == "nilmods") {

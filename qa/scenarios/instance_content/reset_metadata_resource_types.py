@@ -156,10 +156,10 @@ def confirm(ax, reset):
     return confirmation
 
 
-def mod_menu(ui, ax, prefix):
+def mod_menu(ui, ax, prefix, menu_id="mod-row-menu"):
     ax.get_by_id(f"{prefix}-row/0").focus()
     ui.key("shift-f10")
-    ax.get_by_id("mod-row-menu").wait_until_visible()
+    ax.get_by_id(menu_id).wait_until_visible()
 
 
 def exercise(ui, app, kind):
@@ -207,6 +207,7 @@ def exercise(ui, app, kind):
 
         if kind == "shader_packs":
             select(ui, ax, prefix, pair=True)
+            mod_menu(ui, ax, prefix, "shader-pack-row-menu")
             confirmation = confirm(ax, reset)
             guest_check(ui, paths(base, kind) + r'''
                 cp "$baseline/Birch.pw.toml" "$target/.index/replaced.tmp"
@@ -237,9 +238,11 @@ def exercise(ui, app, kind):
         mod_scope = kind in ("mods", "core_mods", "nil_mods")
         if mod_scope:
             mod_menu(ui, ax, prefix)
+        if kind == "shader_packs":
+            mod_menu(ui, ax, prefix, "shader-pack-row-menu")
         if kind == "mods":
             ax.get_by_id("mod-open-modrinth").wait_until_actionable()
-        role = "AXMenuItem" if mod_scope else "AXButton"
+        role = "AXMenuItem" if mod_scope or kind == "shader_packs" else "AXButton"
         if not {role, "AXPress", "id"}.issubset(reset.inspect()):
             raise AssertionError("Reset should be an identified AX action with AXPress.")
         reset.click()

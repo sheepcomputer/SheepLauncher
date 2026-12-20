@@ -63,7 +63,15 @@ impl Section {
         }
     }
     fn uses_file_table(self) -> bool {
-        self.is_mod() || self == ResourcePacks
+        self.is_mod() || self.uses_pack_table()
+    }
+
+    pub(super) fn uses_pack_table(self) -> bool {
+        matches!(self, ResourcePacks | ShaderPacks)
+    }
+
+    fn uses_installed_download_toolbar(self) -> bool {
+        self == Mods || self.uses_pack_table()
     }
 
     pub(super) fn is_mod(self) -> bool {
@@ -520,7 +528,7 @@ impl Content {
             .iter()
             .enumerate()
             .filter(|(_, column)| column.shown && column.available_in(self.section));
-        let status_at_end = self.section == ResourcePacks;
+        let status_at_end = self.section.uses_pack_table();
         columns
             .clone()
             .filter(move |(_, column)| !status_at_end || column.key != "Enable")
@@ -817,7 +825,7 @@ impl Editor {
         self.cancel_upload_confirmation(cx);
         self.dismissed_mod_status.clear();
         if !changed
-            && section == ResourcePacks
+            && section.uses_pack_table()
             && self.content.section == section
             && !self.content.listing.directory.as_os_str().is_empty()
         {
@@ -926,14 +934,14 @@ impl Editor {
         let section = self.content.section;
         let generation = self.content.generation;
         self.content.saving = true;
-        self.content.in_place_resource_edit = section == ResourcePacks;
+        self.content.in_place_resource_edit = section.uses_pack_table();
         self.content.notice = None;
         cx.spawn(async move |view, cx| {
             let result = backend.request("instances.content.update", params).await;
             let _ = view.update(cx, |e, cx| {
                 e.content.saving = false;
                 e.content.in_place_resource_edit = false;
-                if section == ResourcePacks && e.content.generation != generation {
+                if section.uses_pack_table() && e.content.generation != generation {
                     cx.notify();
                     return;
                 }
@@ -947,7 +955,7 @@ impl Editor {
                             e.content.draft = None;
                         }
                         if e.content.section == section {
-                            if section == ResourcePacks {
+                            if section.uses_pack_table() {
                                 e.refresh_resources_in_place(Vec::new(), cx);
                             } else {
                                 e.load_content(section, false, cx);
@@ -1272,7 +1280,7 @@ impl Editor {
         let section = self.content.section;
         let installed_content = self.page == Page::Files(section);
         let installed_mods = installed_content && section.is_mod();
-        let installed_packs = installed_content && section == ResourcePacks;
+        let installed_packs = installed_content && section.uses_pack_table();
         if (installed_mods || installed_packs)
             && let Some(message) = &self.content.notice
         {
@@ -2035,7 +2043,7 @@ impl Editor {
             && !self.content.loading
             && !self.content.resource_view_saving;
         let show_enabled = enabled
-            || (self.content.section == ResourcePacks
+            || (self.content.section.uses_pack_table()
                 && self.editable()
                 && !self.content.loading
                 && !self.content.show_saving());
@@ -2147,12 +2155,7 @@ impl Editor {
             };
             (
                 section.resource_accessibility_id("select-all"),
-                if section.is_mod() {
-                    "Select all visible mods"
-                } else {
-                    "Select all visible resource packs"
-                }
-                .to_owned(),
+                format!("Select all visible {}", section.info().0.to_lowercase()),
                 state,
                 !visible.is_empty(),
             )
@@ -2470,8 +2473,14 @@ impl Editor {
             .filter(|url| {
                 url.scheme() == "https"
                     && matches!(url.host_str(), Some("modrinth.com" | "www.modrinth.com"))
-                    && url.path().starts_with("/mod/")
-                    && url.path().len() > "/mod/".len()
+                    && url
+                        .path()
+                        .strip_prefix(match section {
+                            ShaderPacks => "/shader/",
+                            TexturePacks => "/resourcepack/",
+                            _ => "/mod/",
+                        })
+                        .is_some_and(|project| !project.is_empty())
                     && url.username().is_empty()
                     && url.password().is_none()
                     && url.port().is_none()
@@ -2491,6 +2500,7 @@ impl Editor {
             ("reset-metadata", "Reset Update Metadata", can_change),
         ];
         let pack_actions = [
+            ("open-modrinth", "Open on Modrinth…", modrinth_url.is_some()),
             ("open-folder", "Open in Folder…", item.path.is_some()),
             (
                 "check-resource",
@@ -2500,86 +2510,88 @@ impl Editor {
             ("reset-metadata", "Reset Update Metadata", can_change),
             ("remove", "Remove", can_change),
         ];
-        let actions = if section == ResourcePacks {
+        let actions = if section.uses_pack_table() {
             pack_actions
         } else {
             mod_actions
         };
-        let menu_id = if section == ResourcePacks {
-            "resource-pack-row-menu"
+        let menu_id = if section.uses_pack_table() {
+            section.resource_accessibility_id("row-menu")
         } else {
-            "mod-row-menu"
+            "mod-row-menu".into()
         };
         use super::super::view::context_menu;
-        let popup =
-            context_menu::surface(menu_id, menu_id, format!("Actions for {}", item.name), 212.)
-                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                    editor.dismiss_mod_row_menu(cx);
-                }))
-                .children(
-                    actions
-                        .into_iter()
-                        .filter(|(action, _, _)| {
-                            matches!(section, Mods | ResourcePacks)
-                                || matches!(*action, "open-modrinth" | "reset-metadata")
-                        })
-                        .map(|(action, label, enabled)| {
-                            let item_id = id.clone();
-                            let homepage = modrinth_url.clone();
-                            let path = item.path.clone();
-                            let control_id = if section == ResourcePacks
-                                || matches!(action, "open-modrinth" | "reset-metadata")
-                            {
-                                section.resource_accessibility_id(action)
-                            } else {
-                                action.into()
-                            };
-                            let control =
-                                context_menu::row(control_id.clone(), translate(label), enabled)
-                                    .child(translate(label));
-                            self.resource_control(
-                                control,
-                                control_id,
-                                enabled,
-                                cx,
-                                move |editor, window, cx| {
-                                    editor.dismiss_mod_row_menu(cx);
-                                    match action {
-                                        "open-modrinth" => {
-                                            if let Some(url) = &homepage {
-                                                cx.open_url(url.as_str());
-                                            }
-                                        }
-                                        "open-folder" => {
-                                            if let Some(path) = &path {
-                                                cx.reveal_path(path);
-                                            }
-                                        }
-                                        "remove" => editor.trash_selected(window, cx),
-                                        "mod-verify-dependencies-open" => {
-                                            editor.begin_dependency_verification(cx)
-                                        }
-                                        "check-resource" if section == ResourcePacks => {
-                                            editor.confirm_resource_version_lookup(
-                                                section,
-                                                item_id.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                        "check-resource" => {
-                                            editor.check_download(
-                                                section.key(),
-                                                item_id.clone(),
-                                                cx,
-                                            );
-                                        }
-                                        _ => editor.reset_update_metadata(window, cx),
+        let popup = context_menu::surface(
+            menu_id.clone(),
+            menu_id,
+            format!("Actions for {}", item.name),
+            212.,
+        )
+        .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+            editor.dismiss_mod_row_menu(cx);
+        }))
+        .children(
+            actions
+                .into_iter()
+                .filter(|(action, _, _)| {
+                    if section == ResourcePacks && *action == "open-modrinth" {
+                        return false;
+                    }
+                    section.uses_installed_download_toolbar()
+                        || matches!(*action, "open-modrinth" | "reset-metadata")
+                })
+                .map(|(action, label, enabled)| {
+                    let item_id = id.clone();
+                    let homepage = modrinth_url.clone();
+                    let path = item.path.clone();
+                    let control_id = if section.uses_pack_table()
+                        || matches!(action, "open-modrinth" | "reset-metadata")
+                    {
+                        section.resource_accessibility_id(action)
+                    } else {
+                        action.into()
+                    };
+                    let control = context_menu::row(control_id.clone(), translate(label), enabled)
+                        .child(translate(label));
+                    self.resource_control(
+                        control,
+                        control_id,
+                        enabled,
+                        cx,
+                        move |editor, window, cx| {
+                            editor.dismiss_mod_row_menu(cx);
+                            match action {
+                                "open-modrinth" => {
+                                    if let Some(url) = &homepage {
+                                        cx.open_url(url.as_str());
                                     }
-                                },
-                            )
-                        }),
-                );
+                                }
+                                "open-folder" => {
+                                    if let Some(path) = &path {
+                                        cx.reveal_path(path);
+                                    }
+                                }
+                                "remove" => editor.trash_selected(window, cx),
+                                "mod-verify-dependencies-open" => {
+                                    editor.begin_dependency_verification(cx)
+                                }
+                                "check-resource" if section.uses_pack_table() => {
+                                    editor.confirm_resource_version_lookup(
+                                        section,
+                                        item_id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                "check-resource" => {
+                                    editor.check_download(section.key(), item_id.clone(), cx);
+                                }
+                                _ => editor.reset_update_metadata(window, cx),
+                            }
+                        },
+                    )
+                }),
+        );
         Some(context_menu::at(menu.position, popup))
     }
 
@@ -2723,7 +2735,7 @@ impl Editor {
         {
             return;
         }
-        if matches!(self.page, Page::Files(Mods | ResourcePacks)) {
+        if matches!(self.page, Page::Files(section) if section.uses_installed_download_toolbar()) {
             self.close_updates(cx);
         }
         self.close_download_review();
@@ -2746,9 +2758,10 @@ impl Editor {
             && self.page == Page::Files(self.content.section);
         let reviewing_downloads = self.reviewing_selected_downloads();
         let choosing_download_version = self.download_version_picker_body(cx);
-        let resource_updates = matches!(self.page, Page::Files(Mods | ResourcePacks))
-            .then(|| self.updates_panel(cx))
-            .flatten();
+        let resource_updates =
+            matches!(self.page, Page::Files(section) if section.uses_installed_download_toolbar())
+                .then(|| self.updates_panel(cx))
+                .flatten();
         let visible = choosing_download_version.is_some()
             || resource_updates.is_some()
             || reviewing_downloads
@@ -2792,10 +2805,10 @@ impl Editor {
             )
         } else if let Some(updates) = resource_updates {
             (
-                if self.page == Page::Files(Mods) {
-                    "mod-updates-popup"
-                } else {
-                    "resource-pack-updates-popup"
+                match self.content.section {
+                    ShaderPacks => "shader-pack-updates-popup",
+                    ResourcePacks => "resource-pack-updates-popup",
+                    _ => "mod-updates-popup",
                 },
                 "Check for Updates",
                 620.,
@@ -3117,7 +3130,7 @@ impl Editor {
                         .map(String::as_str)
                         .unwrap_or("—");
                     let cell = resource_table_cell(column, c.section.uses_file_table());
-                    if c.section == ResourcePacks && column.key == "Enable" {
+                    if c.section.uses_pack_table() && column.key == "Enable" {
                         return cell
                             .flex()
                             .items_center()
@@ -3566,7 +3579,8 @@ impl Editor {
             }
             if item.can_toggle
                 && c.world.is_none()
-                && matches!(section, TexturePacks | ShaderPacks | DataPacks)
+                && !section.uses_pack_table()
+                && matches!(section, TexturePacks | DataPacks)
             {
                 let id = item.id.clone();
                 row = row.child(super::downloads::download_control(
@@ -3612,7 +3626,7 @@ impl Editor {
             );
         }
         if !section.is_mod()
-            && (section != ResourcePacks || ids.len() > 1)
+            && (!section.uses_pack_table() || ids.len() > 1)
             && c.selection().all(|item| item.can_toggle)
         {
             for (enabled, label) in [(true, "Enable"), (false, "Disable")] {
@@ -3626,7 +3640,7 @@ impl Editor {
                 } else {
                     "disable-selected"
                 });
-                let show_enabled = if section == ResourcePacks {
+                let show_enabled = if section.uses_pack_table() {
                     self.editable() && !c.loading && !c.show_saving()
                 } else {
                     can_change
@@ -3666,19 +3680,20 @@ impl Editor {
     fn installed_file_actions(&self, section: Section, change: bool, cx: &Context<Self>) -> Div {
         let directory = &self.content.listing.directory;
         let config = self.content.listing.config_directory.as_deref();
-        let is_pack = section == ResourcePacks;
-        let download_label = if is_pack {
-            "Download resource packs"
-        } else {
-            "Download mods"
+        let is_pack = section.uses_pack_table();
+        let download_label = match section {
+            ResourcePacks => "Download resource packs",
+            ShaderPacks => "Download shader packs",
+            _ => "Download mods",
         };
         let folders = [
             (
-                if is_pack { "resource-packs" } else { "mods" },
+                if is_pack { section.info().1 } else { "mods" },
                 match section {
                     CoreMods => "Core Mods folder",
                     NilMods => "Nil Mods folder",
                     ResourcePacks => "Resource packs folder",
+                    ShaderPacks => "Shader packs folder",
                     _ => "Mods folder",
                 },
                 Some(directory.as_path()),
@@ -3695,7 +3710,7 @@ impl Editor {
             .child(super::section_title("Files"))
             .child(
                 shell::preferences_card()
-                    .when(matches!(section, Mods | ResourcePacks), |card| {
+                    .when(section.uses_installed_download_toolbar(), |card| {
                         card.child(super::downloads::download_control(
                             shell::card_row(false)
                                 .id("browse-downloads")
@@ -3722,7 +3737,7 @@ impl Editor {
                             move |editor, _, cx| editor.browse_downloads(section.key(), None, cx),
                         ))
                     })
-                    .when(matches!(section, Mods | ResourcePacks), |card| {
+                    .when(section.uses_installed_download_toolbar(), |card| {
                         card.child(
                             shell::card_row(true).child(
                                 shell::setting_row()
@@ -3756,7 +3771,7 @@ impl Editor {
                                 let path = path.map(std::path::Path::to_path_buf);
                                 let enabled = path.is_some() && self.available;
                                 shell::card_row(
-                                    index > 0 || matches!(section, Mods | ResourcePacks),
+                                    index > 0 || section.uses_installed_download_toolbar(),
                                 )
                                 .child(
                                     shell::setting_row()
@@ -3834,7 +3849,7 @@ impl Editor {
             } else {
                 c.selection().any(|item| item.can_toggle)
             };
-        let label = if matches!(c.section, Mods | ResourcePacks) {
+        let label = if c.section.uses_installed_download_toolbar() {
             "Check for Updates"
         } else if c.selected.is_empty() {
             "Check All Updates…"
@@ -3898,7 +3913,7 @@ impl Editor {
             );
         }
         panel = panel.children(self.upload_panel(section, cx));
-        if !matches!(section, Mods | ResourcePacks)
+        if !section.uses_installed_download_toolbar()
             && let Some(updates) = self.updates_panel(cx)
         {
             return panel.child(updates);
@@ -4032,7 +4047,7 @@ impl Editor {
             .flex_none()
             .items_center()
             .gap_2()
-            .child(if matches!(section, Mods | ResourcePacks) {
+            .child(if section.uses_installed_download_toolbar() {
                 div()
                     .flex()
                     .items_center()
@@ -4182,7 +4197,7 @@ impl Editor {
                 )
             })
             .when(
-                can_download && !matches!(section, Mods | ResourcePacks),
+                can_download && !section.uses_installed_download_toolbar(),
                 |row| row.child(self.resource_update_button(change, cx)),
             )
             .when(can_download && !section.uses_file_table(), |r| {
@@ -4274,10 +4289,10 @@ impl Editor {
             if section.uses_file_table() {
                 body.child(
                     super::super::scrollbar::with_inset_scrollbar(
-                        if section == ResourcePacks {
-                            "instance-resource-packs-scrollbar"
-                        } else {
-                            "instance-mod-scrollbar"
+                        match section {
+                            ShaderPacks => "instance-shader-packs-scrollbar",
+                            ResourcePacks => "instance-resource-packs-scrollbar",
+                            _ => "instance-mod-scrollbar",
                         },
                         &c.scroll.0.borrow().base_handle,
                         rows,
@@ -4317,7 +4332,7 @@ impl Editor {
                 RESOURCE_SELECTION_WIDTH
                     + f32::from(mod_actions_width(section))
                     + super::super::scrollbar::TRACK_WIDTH
-            } else if section == ResourcePacks {
+            } else if section.uses_pack_table() {
                 RESOURCE_SELECTION_WIDTH + super::super::scrollbar::TRACK_WIDTH
             } else {
                 0.
@@ -4405,8 +4420,9 @@ impl Editor {
             .when_some(self.installed_resource_details(), |panel, details| {
                 panel.child(details)
             })
-            .when(section != ResourcePacks || c.selected.len() > 1, |panel| {
-                panel.child(self.content_actions(section, visible_count, cx))
-            })
+            .when(
+                !section.uses_pack_table() || c.selected.len() > 1,
+                |panel| panel.child(self.content_actions(section, visible_count, cx)),
+            )
     }
 }
