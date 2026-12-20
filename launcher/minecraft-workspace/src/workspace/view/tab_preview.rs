@@ -100,7 +100,7 @@ impl Render for DraggedTabPill {
             window.pixel_snap_point(pointer - self.cursor_offset)
         };
         let viewport = window.viewport_size();
-        let pill = tab_pill(true)
+        let pill = tab_pill(true, 1.)
             .when_some(theme::font_family(), |pill, font| pill.font_family(font))
             .flex_none()
             .child(self.label.clone());
