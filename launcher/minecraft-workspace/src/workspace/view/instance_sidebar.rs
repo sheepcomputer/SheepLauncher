@@ -4,8 +4,14 @@ use InstanceAction::*;
 
 const MIN_INSTANCE_SIDEBAR_WIDTH: f32 = 196.;
 
-fn library_sidebar_panel() -> Div {
+fn library_sidebar_panel(compact: bool, on_left: bool) -> Div {
     instance_panel()
+        .when(compact, |panel| {
+            panel
+                .rounded_none()
+                .when(on_left, |panel| panel.border_r(px(0.)).pr(px(1.)))
+                .when(!on_left, |panel| panel.border_l(px(0.)).pl(px(1.)))
+        })
         .bg(theme::workspace_panel_color(
             theme::preset_color("workspace.sidebar", "sidebar.background").alpha(1.),
         ))
@@ -63,7 +69,10 @@ impl Workspace {
     }
 
     pub(super) fn content_size_for(&self, [width, height]: [f32; 2]) -> [f32; 2] {
-        crate::workspace::panes::layout_size([width - self.sidebar_width_for(width), height])
+        crate::workspace::panes::layout_size(
+            [width - self.sidebar_width_for(width), height],
+            self.pane_appearance,
+        )
     }
 
     pub(super) fn library_selection(&self, pane: u64) -> Option<&str> {
@@ -194,19 +203,24 @@ impl Workspace {
         if width == 0. {
             return None;
         }
-        let panel = library_sidebar_panel()
+        let compact =
+            self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact;
+        let [edge, top] = crate::workspace::panes::frame_insets(self.pane_appearance);
+        let panel = library_sidebar_panel(compact, self.instance_sidebar_on_left())
             .map(|panel| {
-                let inset = pane_units(INSTANCE_PANEL_INSET);
+                let inset = pane_units(edge);
                 if self.instance_sidebar_on_left() {
                     panel.ml(inset)
                 } else {
                     panel.mr(inset)
                 }
             })
-            .mt(pane_units(INSTANCE_PANEL_TOP_INSET))
-            .mb(pane_units(INSTANCE_PANEL_INSET + 1.))
+            .mt(pane_units(top))
+            .mb(pane_units(edge + 1.))
             .when(leading_chrome, |panel| {
-                panel.pt(px(SIDE_CHROME_HEIGHT - INSTANCE_PANEL_INSET - 1.))
+                panel.pt(px(self.pane_chrome_height()
+                    - top
+                    - self.pane_chrome_top_inset()))
             });
         let panel = self.sidebar_panel(panel, Some(cx), 1.);
         let label = self.sidebar_instance().map_or_else(
@@ -233,15 +247,22 @@ impl Workspace {
                             panel,
                             window,
                             theme::preset_color("workspace.sidebar", "sidebar.background"),
-                            theme::number("sidebar.borderRadius"),
+                            if compact {
+                                0.
+                            } else {
+                                theme::number("sidebar.borderRadius")
+                            },
                         )),
                 ),
         )
     }
 
     pub(super) fn sidebar_preview(&self, scale: f32) -> Div {
-        let panel = library_sidebar_panel().map(|panel| {
-            let inset = pane_units(INSTANCE_PANEL_INSET + 1.);
+        let compact =
+            self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact;
+        let [edge, _] = crate::workspace::panes::frame_insets(self.pane_appearance);
+        let panel = library_sidebar_panel(compact, self.instance_sidebar_on_left()).map(|panel| {
+            let inset = pane_units(if compact { 0. } else { edge + 1. });
             if self.instance_sidebar_on_left() {
                 panel.mr(inset)
             } else {

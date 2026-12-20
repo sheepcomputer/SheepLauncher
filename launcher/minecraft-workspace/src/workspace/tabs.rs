@@ -6,7 +6,7 @@ const KEYBOARD_RESIZE_STEP: f32 = 0.05;
 const SNAP_ENTER_DISTANCE: f32 = 8.0;
 const SNAP_EXIT_DISTANCE: f32 = 14.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum Tab {
     Library(u64),
     Game(PathBuf),
@@ -309,7 +309,14 @@ impl Pane {
         Some(neighbor)
     }
 
-    fn layout<'a>(&'a self, rect: PaneRect, width: f32, height: f32, layout: &mut PaneLayout<'a>) {
+    fn layout<'a>(
+        &'a self,
+        rect: PaneRect,
+        width: f32,
+        height: f32,
+        gutter_width: f32,
+        layout: &mut PaneLayout<'a>,
+    ) {
         match self {
             Self::Leaf(tab) => layout.panes.push((tab, rect)),
             Self::Split {
@@ -324,10 +331,10 @@ impl Pane {
                     Axis::Horizontal => width,
                     Axis::Vertical => height,
                 };
-                let gutter = (GUTTER_WIDTH / viewport_extent).min(extent / 4.0);
+                let gutter = (gutter_width / viewport_extent).min(extent / 4.0);
                 let usable_extent = extent - gutter;
-                let first_min = first.min_extent(*axis) / viewport_extent;
-                let second_min = second.min_extent(*axis) / viewport_extent;
+                let first_min = first.min_extent(*axis, gutter_width) / viewport_extent;
+                let second_min = second.min_extent(*axis, gutter_width) / viewport_extent;
                 let resize_bounds = if usable_extent >= first_min + second_min {
                     let max_ratio = 1.0 - second_min / usable_extent;
                     Some(((first_min / usable_extent).min(max_ratio), max_ratio))
@@ -357,19 +364,21 @@ impl Pane {
                     rect.with_span(*axis, start, first_extent),
                     width,
                     height,
+                    gutter_width,
                     layout,
                 );
                 second.layout(
                     rect.with_span(*axis, divider_start + gutter, usable_extent - first_extent),
                     width,
                     height,
+                    gutter_width,
                     layout,
                 );
             }
         }
     }
 
-    fn min_extent(&self, axis: Axis) -> f32 {
+    fn min_extent(&self, axis: Axis, gutter_width: f32) -> f32 {
         match self {
             Self::Leaf(_) => MIN_PANE_EXTENT,
             Self::Split {
@@ -378,10 +387,10 @@ impl Pane {
                 second,
                 ..
             } => {
-                let first = first.min_extent(axis);
-                let second = second.min_extent(axis);
+                let first = first.min_extent(axis, gutter_width);
+                let second = second.min_extent(axis, gutter_width);
                 if axis == *split_axis {
-                    first + GUTTER_WIDTH + second
+                    first + gutter_width + second
                 } else {
                     first.max(second)
                 }
@@ -476,21 +485,26 @@ impl Entry {
         }
     }
 
-    fn layout(&self, width: f32, height: f32) -> PaneLayout<'_> {
+    fn layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
         let mut layout = PaneLayout::default();
-        self.root
-            .layout(PaneRect::FULL, width.max(1.0), height.max(1.0), &mut layout);
+        self.root.layout(
+            PaneRect::FULL,
+            width.max(1.0),
+            height.max(1.0),
+            gutter_width,
+            &mut layout,
+        );
         layout
     }
 
-    fn visible_layout(&self, width: f32, height: f32) -> PaneLayout<'_> {
+    fn visible_layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
         if self.zoomed {
             PaneLayout {
                 panes: vec![(&self.focused, PaneRect::FULL)],
                 dividers: Vec::new(),
             }
         } else {
-            self.layout(width, height)
+            self.layout(width, height, gutter_width)
         }
     }
 }
@@ -501,6 +515,7 @@ pub(super) struct Tabs {
     next_library: u64,
     next_entry: u64,
     next_divider: u64,
+    gutter_width: f32,
     history: Vec<Tab>,
     history_index: usize,
 }
@@ -513,6 +528,7 @@ impl Tabs {
             next_library: 0,
             next_entry: 0,
             next_divider: 0,
+            gutter_width: GUTTER_WIDTH,
             history: Vec::new(),
             history_index: 0,
         };
@@ -682,12 +698,16 @@ impl Tabs {
         tab
     }
 
+    pub(super) fn set_compact(&mut self, compact: bool) {
+        self.gutter_width = if compact { 0. } else { GUTTER_WIDTH };
+    }
+
     pub(super) fn has_split(&self) -> bool {
         self.entries[self.selected].has_split()
     }
 
     pub(super) fn layout(&self, width: f32, height: f32) -> PaneLayout<'_> {
-        self.entries[self.selected].visible_layout(width, height)
+        self.entries[self.selected].visible_layout(width, height, self.gutter_width)
     }
 
     pub(super) fn layout_for_tab(
@@ -697,7 +717,10 @@ impl Tabs {
         height: f32,
     ) -> Option<(&Tab, PaneLayout<'_>)> {
         let entry = &self.entries[self.entry_index(id)?];
-        Some((&entry.focused, entry.visible_layout(width, height)))
+        Some((
+            &entry.focused,
+            entry.visible_layout(width, height, self.gutter_width),
+        ))
     }
 
     pub(super) fn focus_direction(
@@ -708,7 +731,7 @@ impl Tabs {
     ) -> bool {
         let entry = &mut self.entries[self.selected];
         let neighbor = entry
-            .layout(width, height)
+            .layout(width, height, self.gutter_width)
             .neighbor(&entry.focused, direction, true)
             .cloned();
         neighbor.is_some_and(|tab| self.select(tab))
@@ -773,7 +796,7 @@ impl Tabs {
     pub(super) fn swap_focused(&mut self, direction: Direction, width: f32, height: f32) -> bool {
         let entry = &mut self.entries[self.selected];
         let neighbor = entry
-            .layout(width, height)
+            .layout(width, height, self.gutter_width)
             .neighbor(&entry.focused, direction, false)
             .cloned();
         if let Some(neighbor) = neighbor {

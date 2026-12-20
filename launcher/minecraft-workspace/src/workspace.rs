@@ -14,6 +14,7 @@ mod open_request;
 mod pack_drop;
 mod pack_prompt;
 mod palette;
+mod pane_animation;
 mod pane_appearance;
 mod panes;
 mod preferences;
@@ -352,9 +353,12 @@ pub struct Workspace {
     focus: FocusHandle,
     tab_bar_focus: FocusHandle,
     toolbar_focus: FocusHandle,
+    window_controls_focus: FocusHandle,
     toolbar_keyboard_reveal: bool,
     toolbar: toolbar::Preferences,
     pane_appearance: pane_appearance::Preferences,
+    pane_motion: pane_animation::Motion,
+    tab_icon_preferences: tab_icons::Preferences,
     toolbar_hovered: bool,
     side_toolbar_open: Option<bool>,
     left_toolbar_width: f32,
@@ -368,7 +372,7 @@ pub struct Workspace {
     fullscreen_chrome: Option<(bool, f32)>,
     #[cfg(target_os = "macos")]
     native_titlebar_hidden: bool,
-    native_titlebar_inset_controls: bool,
+    native_titlebar_inset_controls: Option<f32>,
     focus_dialog: bool,
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
@@ -391,6 +395,7 @@ pub struct Workspace {
     pending_imports: std::collections::VecDeque<String>,
     sidebar_scroll: ScrollHandle,
     game_sidebar_open: bool,
+    pane_header_focus: RefCell<HashMap<Tab, FocusHandle>>,
     library_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     library_keyboard: RefCell<HashMap<u64, view::LibraryKeyboard>>,
     library_menu: Option<view::LibraryMenu>,
@@ -564,9 +569,12 @@ impl Workspace {
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
             toolbar_focus: cx.focus_handle(),
+            window_controls_focus: cx.focus_handle(),
             toolbar_keyboard_reveal: false,
             toolbar: toolbar::Preferences::default(),
             pane_appearance: pane_appearance::Preferences::default(),
+            pane_motion: Default::default(),
+            tab_icon_preferences: tab_icons::Preferences::default(),
             toolbar_hovered: false,
             side_toolbar_open: None,
             left_toolbar_width: TAB_RAIL_WIDTH,
@@ -580,7 +588,7 @@ impl Workspace {
             fullscreen_chrome: None,
             #[cfg(target_os = "macos")]
             native_titlebar_hidden: false,
-            native_titlebar_inset_controls: false,
+            native_titlebar_inset_controls: None,
             focus_dialog: false,
             selection: TabSelection::new(),
             sessions: Vec::new(),
@@ -603,6 +611,7 @@ impl Workspace {
             pending_imports: Default::default(),
             sidebar_scroll: ScrollHandle::new(),
             game_sidebar_open: false,
+            pane_header_focus: RefCell::default(),
             library_scrolls: RefCell::default(),
             library_keyboard: RefCell::default(),
             library_menu: None,
@@ -1032,6 +1041,8 @@ impl Workspace {
         if self.pane_appearance == prefs {
             return;
         }
+        self.tabs
+            .set_compact(prefs.style == pane_appearance::Style::Compact);
         self.pane_appearance = prefs;
         let panes = self.visible_games();
         if let Ok(selection) = &mut self.selection
@@ -1378,14 +1389,14 @@ impl Workspace {
         if self.game_sidebar_open && self.instance_sidebar_fits(width) {
             width -= Self::sidebar_extent(width);
         }
-        let [width, height] = panes::layout_size([width, height]);
+        let [width, height] = panes::layout_size([width, height], self.pane_appearance);
         let rect = self
             .tabs
             .layout(width, height)
             .rect(self.tabs.selected())
             .expect("the focused pane is visible");
         let [game_width, game_height] =
-            panes::game_size(rect, [width, height], self.pane_appearance.padding);
+            panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
             window_id,
             top_inset: f64::from(TAB_BAR_HEIGHT),

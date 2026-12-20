@@ -6,7 +6,10 @@ mod services;
 pub(in crate::workspace) mod shell;
 mod shortcuts;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Render, Role, ScrollHandle, SharedString,
@@ -19,7 +22,7 @@ use super::{
     editor,
     input::TextInput,
     notification::{self, Notification},
-    pane_appearance,
+    pane_animation, pane_appearance, tab_icons,
     theme::{self, color},
     toolbar,
 };
@@ -62,6 +65,8 @@ enum Field {
     SectionNotice(&'static str, &'static str),
     Appearance,
     ToolbarLayout,
+    PaneAnimation,
+    PaneStyle,
     AppearanceSlider(theme::glass::Control),
     DockIcon,
     ThemeGallery(bool),
@@ -83,6 +88,8 @@ impl Field {
             Self::NotificationPosition => Some((notifications::POSITION_KEY, "bottom-right")),
             Self::AppearanceSlider(_) => None,
             Self::ToolbarLayout => Some((toolbar::LAYOUT_KEY, "above")),
+            Self::PaneAnimation => Some((pane_animation::KEY, "natural")),
+            Self::PaneStyle => Some((pane_appearance::STYLE, "comfortable")),
             Self::DockIcon => Some(("DockIcon", macos::dock_icon::SYSTEM)),
             _ => None,
         }
@@ -101,6 +108,8 @@ impl Field {
             | Self::Custom(label) => label,
             Self::Appearance => "Color scheme, interface style, glass, theme tint",
             Self::ToolbarLayout => "Toolbar layout",
+            Self::PaneAnimation => "Animation style",
+            Self::PaneStyle => "Pane style",
             Self::AppearanceSlider(control) => control.label,
             Self::DockIcon => "Dock icon",
             Self::IconThemes => "Icons, icon themes",
@@ -119,6 +128,7 @@ const PAGE_GROUPS: &[&[&PageSpec]] = &[
     ],
     &[
         &launcher::APPEARANCE_SETTINGS,
+        &launcher::INTERFACE_SETTINGS,
         &launcher::ICON_THEME_SETTINGS,
         &launcher::LANGUAGE_SETTINGS,
     ],
@@ -166,7 +176,7 @@ pub(super) struct Preferences {
     icon_gallery: launcher::IconGallery,
     dock_icon_scroll: ScrollHandle,
     appearance_slider_drag: Option<&'static str>,
-    appearance_slides: [Option<launcher::appearance::SelectionSlide>; 3],
+    appearance_slides: HashMap<&'static str, launcher::appearance::SelectionSlide>,
     open_choice: Option<&'static str>,
     highlighted_choice: Option<usize>,
     font_choice_scroll: ScrollHandle,
@@ -278,6 +288,11 @@ impl Workspace {
                     );
                     launcher::normalize_preferences(&mut values);
                     values.extend(pane_appearance::Preferences::from_config(&config).values());
+                    let animation = pane_animation::Style::from_value(&values[pane_animation::KEY]);
+                    values.insert(pane_animation::KEY, animation.value().into());
+                    let tab_icons = tab_icons::Preferences::from_config(&config);
+                    values.insert(tab_icons::COUNT.key, tab_icons.count.to_string());
+                    values.insert(tab_icons::COLOR_KEY, tab_icons.color.value().into());
                     let toolbar = toolbar::Preferences::from_config(&config);
                     values.insert(toolbar::LAYOUT_KEY, toolbar.layout.value().into());
                     values.insert(toolbar::BEHAVIOR_KEY, toolbar.behavior.value().into());
@@ -432,7 +447,7 @@ impl Workspace {
                         icon_gallery: launcher::IconGallery::new(cx),
                         dock_icon_scroll,
                         appearance_slider_drag: None,
-                        appearance_slides: [None; 3],
+                        appearance_slides: HashMap::new(),
                         open_choice: None,
                         highlighted_choice: None,
                         font_choice_scroll: ScrollHandle::new(),
@@ -652,9 +667,11 @@ impl Preferences {
             }
             let reload_library = changes.keys().any(|key| {
                 *key != "DockIcon"
+                    && *key != pane_animation::KEY
                     && !theme::glass::is_key(key)
                     && !toolbar::is_key(key)
                     && !pane_appearance::is_key(key)
+                    && !tab_icons::is_key(key)
             });
             let toolbar = changes.keys().any(|key| toolbar::is_key(key)).then(|| {
                 toolbar::Preferences::from_values(
@@ -667,6 +684,17 @@ impl Preferences {
                 .any(|key| pane_appearance::is_key(key))
                 .then(|| pane_appearance::Preferences::from_values(&self.initial));
             let _ = self.owner.update(cx, |workspace, cx| {
+                if changes.keys().any(|key| tab_icons::is_key(key)) {
+                    workspace.tab_icon_preferences = tab_icons::Preferences::from_values(
+                        &self.initial[tab_icons::COUNT.key],
+                        &self.initial[tab_icons::COLOR_KEY],
+                    );
+                }
+                if let Some(value) = changes.get(pane_animation::KEY) {
+                    workspace
+                        .pane_motion
+                        .set_style(pane_animation::Style::from_value(value));
+                }
                 if let Some(prefs) = pane_appearance {
                     workspace.set_pane_appearance(prefs, cx);
                 }
@@ -904,9 +932,18 @@ impl Preferences {
                 return self.appearance_slider(control, cx).into_any_element();
             }
             Field::ToolbarLayout => return self.toolbar_layout(window, cx).into_any_element(),
+            Field::PaneAnimation => return self.pane_animation(window, cx).into_any_element(),
+            Field::PaneStyle => return self.pane_style(window, cx).into_any_element(),
             Field::DockIcon => return self.dock_icon_card(window, cx),
             Field::ThemeTools => return self.theme_tools(cx),
             Field::IconThemes => return self.icon_themes(window, cx).into_any_element(),
+            Field::Custom("tab-icon-preview") => {
+                let prefs = tab_icons::Preferences::from_values(
+                    &self.get(tab_icons::COUNT.key, cx),
+                    &self.get(tab_icons::COLOR_KEY, cx),
+                );
+                return super::view::tab_icon_preview(prefs).into_any_element();
+            }
             Field::Custom("console-preview") => return self.console_preview(cx),
             Field::Custom("sheep-java") => return self.sheep_java_control(cx).into_any_element(),
             Field::Custom(_) | Field::SectionNotice(..) => return div().into_any_element(),

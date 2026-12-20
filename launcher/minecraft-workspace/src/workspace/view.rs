@@ -155,16 +155,22 @@ impl Render for Workspace {
             window.focus(&focus, cx);
         }
         let is_fullscreen = window.is_fullscreen();
-        #[cfg(target_os = "macos")]
-        if is_fullscreen != self.native_titlebar_hidden {
-            window.set_native_titlebar_visibility(!is_fullscreen);
-            self.native_titlebar_hidden = is_fullscreen;
-        }
         let fullscreen = self.fullscreen_chrome.filter(|_| is_fullscreen);
         let fullscreen_inset = fullscreen.map_or(0., |(_, inset)| inset);
         let game_only = self.game_only.is_some();
+        let pane_chrome_height = self.pane_chrome_height();
         let below_layout = !game_only && self.toolbar.layout == Layout::Below;
-        let inset_controls = below_layout || (!game_only && self.vertical_tab_bar());
+        let compact_bottom_bar =
+            below_layout && self.pane_appearance.style == super::pane_appearance::Style::Compact;
+        #[cfg(target_os = "macos")]
+        let hide_native_controls = is_fullscreen || compact_bottom_bar;
+        #[cfg(target_os = "macos")]
+        if hide_native_controls != self.native_titlebar_hidden {
+            window.set_native_titlebar_visibility(!hide_native_controls);
+            self.native_titlebar_hidden = hide_native_controls;
+        }
+        let inset_controls =
+            (below_layout || (!game_only && self.vertical_tab_bar())).then_some(pane_chrome_height);
         if self.native_titlebar_inset_controls != inset_controls {
             window.set_traffic_light_position(window_controls_position(inset_controls));
             self.native_titlebar_inset_controls = inset_controls;
@@ -214,28 +220,39 @@ impl Render for Workspace {
             game_only,
             side_width,
         );
-        let compact_header_fits = if below_layout {
-            let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
-            self.pane_headers_fit(area, [BELOW_WINDOW_CHROME_WIDTH, 0.])
-        } else {
-            !side_layout
-                || self.compact_side_header_fits(
-                    window,
-                    fullscreen_inset,
-                    right_layout,
-                    max_side_width,
-                )
-        };
-        let compact_header_inset = if compact_header_fits {
+        if below_layout || side_layout {
+            insets[1] = self.pane_chrome_top_inset();
+        }
+        let compact_header_fits =
+            if (below_layout || side_layout) && self.pane_appearance.header_height() == 0. {
+                false
+            } else if below_layout {
+                let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+                self.pane_headers_fit(area, [BELOW_WINDOW_CHROME_WIDTH, 0.])
+            } else {
+                !side_layout
+                    || self.compact_side_header_fits(
+                        window,
+                        fullscreen_inset,
+                        right_layout,
+                        max_side_width,
+                    )
+            };
+        let compact_header_inset = if compact_header_fits || compact_bottom_bar {
             0.
         } else {
-            SIDE_CHROME_HEIGHT
+            pane_chrome_height
         };
         insets[1] += compact_header_inset;
+        if compact_bottom_bar && visible_toolbar {
+            insets[3] += BELOW_TAB_BAR_OVERLAP;
+        }
         self.update_pane_size(window, fullscreen_inset, insets);
         let header_space = if compact_header_inset == 0. {
             [
-                if below_layout {
+                if compact_bottom_bar {
+                    0.
+                } else if below_layout {
                     BELOW_WINDOW_CHROME_WIDTH
                 } else if left_layout && !side_rail_open {
                     LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
@@ -499,13 +516,12 @@ impl Render for Workspace {
                                 }
                             })
                             .when(!game_only, |row| {
-                                row.child(self.workspace_panes(header_space, cx)).children(
-                                    self.instance_sidebar(
+                                row.child(self.workspace_panes(header_space, window, cx))
+                                    .children(self.instance_sidebar(
                                         right_layout && compact_header_inset == 0.,
                                         window,
                                         cx,
-                                    ),
-                                )
+                                    ))
                             }),
                     )
                     .when(side_layout, |row| {
@@ -518,14 +534,15 @@ impl Render for Workspace {
                                 cx,
                             )
                             .when(side_rail_open, |slot| {
-                                let pane_edge = px(INSTANCE_PANEL_INSET + 2.);
+                                let [edge, top] = super::panes::frame_insets(self.pane_appearance);
+                                let pane_edge = px(if edge == 0. { 0. } else { edge + 2. });
                                 slot.relative()
                                     .when(left_layout, |slot| slot.pr(pane_edge).mr(-pane_edge))
                                     .when(right_layout, |slot| slot.pl(pane_edge).ml(-pane_edge))
                                     .child(self.side_toolbar_resize_handle(
                                         side_width,
                                         max_side_width,
-                                        insets[1] + INSTANCE_PANEL_TOP_INSET,
+                                        insets[1] + top,
                                         cx,
                                     ))
                             }),
@@ -550,9 +567,17 @@ impl Render for Workspace {
                             .when(right_layout, |header| header.right_0()),
                         )
                     })
-                    .when(below_layout, |row| {
+                    .when(compact_bottom_bar, |row| {
+                        row.child(hover_window_controls(
+                            &self.window_controls_focus,
+                            is_fullscreen,
+                            window,
+                            cx,
+                        ))
+                    })
+                    .when(below_layout && !compact_bottom_bar, |row| {
                         row.child(
-                            inset_window_chrome(show_window_controls)
+                            inset_window_chrome(show_window_controls, pane_chrome_height)
                                 .bg(gpui::transparent_black())
                                 .when(compact_header_fits, |header| {
                                     header.w(px(BELOW_WINDOW_CHROME_WIDTH))
@@ -568,7 +593,7 @@ impl Render for Workspace {
                     })
                     .when(right_layout, |row| {
                         row.child(
-                            inset_window_chrome(show_window_controls)
+                            inset_window_chrome(show_window_controls, pane_chrome_height)
                                 .bg(gpui::transparent_black())
                                 .w(px(LEFT_TOOLBAR_COLLAPSED_WIDTH))
                                 .pl(px(TRAFFIC_LIGHTS_SPACE))
@@ -588,7 +613,9 @@ impl Render for Workspace {
             .when(below_layout, |root| {
                 root.child(
                     self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx)
-                        .when(visible_toolbar, |slot| slot.mt(px(-BELOW_TAB_BAR_OVERLAP))),
+                        .when(visible_toolbar && !compact_bottom_bar, |slot| {
+                            slot.mt(px(-BELOW_TAB_BAR_OVERLAP))
+                        }),
                 )
             })
             .when(self.tab_drag.is_none(), |root| {
@@ -614,6 +641,8 @@ enum FullscreenControl {
     Close,
     Minimize,
     ExitFullscreen,
+    EnterFullscreen,
+    MinimizeWindow,
 }
 
 impl FullscreenControl {
@@ -621,7 +650,8 @@ impl FullscreenControl {
         match self {
             Self::Close => window.remove_window(),
             Self::Minimize => macos::minimize_fullscreen_window(),
-            Self::ExitFullscreen => window.toggle_fullscreen(),
+            Self::ExitFullscreen | Self::EnterFullscreen => window.toggle_fullscreen(),
+            Self::MinimizeWindow => window.minimize_window(),
         }
     }
 
@@ -630,6 +660,8 @@ impl FullscreenControl {
             Self::Close => ("fullscreen-close", "Close Window", 0xff5f57),
             Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0xfebc2e),
             Self::ExitFullscreen => ("fullscreen-exit", "Exit Full Screen", 0x28c840),
+            Self::EnterFullscreen => ("window-enter-fullscreen", "Enter Full Screen", 0x28c840),
+            Self::MinimizeWindow => ("window-minimize", "Minimize Window", 0xfebc2e),
         };
         div()
             .id(id)
@@ -673,9 +705,17 @@ impl FullscreenControl {
                         path.move_to(at(6.5, 1.5));
                         path.line_to(at(1.5, 6.5));
                     }
-                    Self::Minimize => {
+                    Self::Minimize | Self::MinimizeWindow => {
                         path.move_to(at(1.0, 4.0));
                         path.line_to(at(7.0, 4.0));
+                    }
+                    Self::EnterFullscreen => {
+                        path.move_to(at(1.0, 3.0));
+                        path.line_to(at(1.0, 1.0));
+                        path.line_to(at(3.0, 1.0));
+                        path.move_to(at(7.0, 5.0));
+                        path.line_to(at(7.0, 7.0));
+                        path.line_to(at(5.0, 7.0));
                     }
                     Self::ExitFullscreen => {
                         path.move_to(at(1.0, 1.0));
@@ -699,16 +739,19 @@ impl FullscreenControl {
     }
 }
 
-fn window_controls_position(inset: bool) -> Point<Pixels> {
-    if inset {
-        point(px(SIDE_WINDOW_CONTROLS_LEFT), px(SIDE_CHROME_CENTER - 7.))
+fn window_controls_position(pane_chrome_height: Option<f32>) -> Point<Pixels> {
+    if let Some(height) = pane_chrome_height {
+        point(
+            px(SIDE_WINDOW_CONTROLS_LEFT),
+            px(height - LEFT_TOOLBAR_BUTTON_SIZE / 2. - 7.),
+        )
     } else {
         point(px(WINDOW_CONTROLS_LEFT), px(15.))
     }
 }
 
-fn fullscreen_window_controls(inset: bool) -> Stateful<Div> {
-    let position = window_controls_position(inset);
+fn fullscreen_window_controls(pane_chrome_height: Option<f32>) -> Stateful<Div> {
+    let position = window_controls_position(pane_chrome_height);
     div()
         .id(WINDOW_CONTROLS_GROUP)
         .group(WINDOW_CONTROLS_GROUP)
@@ -725,6 +768,50 @@ fn fullscreen_window_controls(inset: bool) -> Stateful<Div> {
             ]
             .map(FullscreenControl::button),
         )
+}
+
+fn hover_window_controls(
+    focus: &gpui::FocusHandle,
+    fullscreen: bool,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    div()
+        .id("compact-window-controls")
+        .group(WINDOW_CONTROLS_GROUP)
+        .track_focus(focus)
+        .tab_stop(false)
+        .absolute()
+        .top_0()
+        .left_0()
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .px(px(7.))
+        .py(px(5.))
+        .rounded_full()
+        .occlude()
+        .bg(color("controls.button").alpha(1.))
+        .when(!focus.contains_focused(window, cx), |controls| {
+            controls.opacity(0.).hover(|style| style.opacity(1.))
+        })
+        .children(
+            if fullscreen {
+                [
+                    FullscreenControl::Close,
+                    FullscreenControl::Minimize,
+                    FullscreenControl::ExitFullscreen,
+                ]
+            } else {
+                [
+                    FullscreenControl::Close,
+                    FullscreenControl::MinimizeWindow,
+                    FullscreenControl::EnterFullscreen,
+                ]
+            }
+            .map(FullscreenControl::button),
+        )
+        .child(window_drag_space().flex_none().w(px(12.)).h(px(14.)))
 }
 
 fn toolbar_insets(
@@ -777,16 +864,16 @@ fn window_chrome(show_window_controls: bool) -> Div {
         .pr_3()
         .bg(theme::launcher_color())
         .when(show_window_controls, |bar| {
-            bar.child(fullscreen_window_controls(false))
+            bar.child(fullscreen_window_controls(None))
         })
 }
 
-fn inset_window_chrome(show_window_controls: bool) -> Div {
+fn inset_window_chrome(show_window_controls: bool, height: f32) -> Div {
     window_chrome(false)
-        .h(px(SIDE_CHROME_HEIGHT))
-        .pt(px(SIDE_CHROME_HEIGHT - LEFT_TOOLBAR_BUTTON_SIZE))
+        .h(px(height))
+        .pt(px(height - LEFT_TOOLBAR_BUTTON_SIZE))
         .when(show_window_controls, |bar| {
-            bar.child(fullscreen_window_controls(true))
+            bar.child(fullscreen_window_controls(Some(height)))
         })
 }
 
@@ -804,8 +891,6 @@ fn window_drag_space() -> Stateful<Div> {
 
 const LEFT_TOOLBAR_BUTTON_SIZE: f32 = 22.;
 const LEFT_TOOLBAR_NAVIGATION_WIDTH: f32 = 26.;
-const SIDE_CHROME_CENTER: f32 = INSTANCE_PANEL_INSET + 2. + super::panes::HEADER_HEIGHT / 2.;
-const SIDE_CHROME_HEIGHT: f32 = SIDE_CHROME_CENTER + LEFT_TOOLBAR_BUTTON_SIZE / 2.;
 const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
@@ -977,6 +1062,22 @@ impl Workspace {
         )
     }
 
+    fn pane_chrome_top_inset(&self) -> f32 {
+        match self.pane_appearance.style {
+            super::pane_appearance::Style::Comfortable => SIDE_PANE_TOP_OFFSET,
+            super::pane_appearance::Style::Compact => 0.,
+        }
+    }
+
+    fn pane_chrome_height(&self) -> f32 {
+        let [_, top] = super::panes::frame_insets(self.pane_appearance);
+        self.pane_chrome_top_inset()
+            + top
+            + 1.
+            + self.pane_appearance.chrome_header_height() / 2.
+            + LEFT_TOOLBAR_BUTTON_SIZE / 2.
+    }
+
     fn side_toolbar_header(
         &self,
         expanded: bool,
@@ -998,7 +1099,7 @@ impl Workspace {
         };
         let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
-        inset_window_chrome(show_window_controls)
+        inset_window_chrome(show_window_controls, self.pane_chrome_height())
             .w(px(width))
             .when(!expanded, |header| header.bg(gpui::transparent_black()))
             .when(right, |header| {
@@ -1193,7 +1294,7 @@ impl Workspace {
             .pr_3()
             .bg(theme::launcher_color())
             .when(show_window_controls, |bar| {
-                bar.child(fullscreen_window_controls(false))
+                bar.child(fullscreen_window_controls(None))
             })
             .child(
                 control("game-only-show-launcher", "Show Launcher", true)
@@ -1273,6 +1374,7 @@ impl Workspace {
         let new_tab_slot = div()
             .size(TAB_BUTTON_SIZE)
             .flex_none()
+            .opacity(controls_opacity)
             .when(!vertical, |slot| slot.ml_1())
             .when(self.tab_drag.is_none(), |slot| {
                 slot.child(self.tab_bar_action(
@@ -1293,7 +1395,9 @@ impl Workspace {
                 accesskit::Orientation::Horizontal
             })
             .track_focus(&self.tab_bar_focus)
-            .focus_visible(|style| style.border_color(color("window.accent")))
+            .focus_visible(move |style| {
+                style.border_color(color("window.accent").opacity(controls_opacity))
+            })
             .border_1()
             .border_color(gpui::transparent_black())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1335,7 +1439,7 @@ impl Workspace {
                 self.tabs
                     .iter()
                     .enumerate()
-                    .map(|(index, entry)| self.tab_item(index, entry, cx)),
+                    .map(|(index, entry)| self.tab_item(index, entry, controls_opacity, cx)),
             );
         let tabs = if vertical {
             let scroll = self.tab_scroll_handle.clone();
@@ -1344,6 +1448,7 @@ impl Workspace {
                 &self.tab_scroll_handle,
                 tabs,
                 !left,
+                controls_opacity,
             )
             .on_children_prepainted(move |_, window, _| {
                 if (scroll.max_offset().y > px(0.)) != reserve_scrollbar {
@@ -1359,7 +1464,8 @@ impl Workspace {
                             "workspace-tab-scrollbar",
                             &self.tab_scroll_handle,
                         )
-                        .h(px(7.)),
+                        .h(px(7.))
+                        .opacity(controls_opacity),
                     ),
                 )
         };
@@ -1389,13 +1495,20 @@ impl Workspace {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .top(px(BELOW_TAB_BAR_OVERLAP))
+                        .top(px(
+                            if self.pane_appearance.style == super::pane_appearance::Style::Compact
+                            {
+                                0.
+                            } else {
+                                BELOW_TAB_BAR_OVERLAP
+                            },
+                        ))
                         .bottom_0()
                         .bg(theme::launcher_color()),
                 )
             })
             .when(show_window_controls && !vertical, |bar| {
-                bar.child(fullscreen_window_controls(false).opacity(controls_opacity))
+                bar.child(fullscreen_window_controls(None).opacity(controls_opacity))
             })
             .when(vertical, |bar| {
                 bar.child(self.side_toolbar_header(true, show_window_controls, dim, side_width, cx))
@@ -1419,7 +1532,6 @@ impl Workspace {
                         }
                     })
                     .items_center()
-                    .opacity(controls_opacity)
                     .child(tabs)
                     .when(!vertical, |row| row.child(new_tab_slot))
                     .when(!vertical, |row| {
@@ -1448,7 +1560,13 @@ impl Workspace {
             )
     }
 
-    fn tab_item(&self, index: usize, entry: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+    fn tab_item(
+        &self,
+        index: usize,
+        entry: &Tab,
+        chrome_opacity: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let id = self.tabs.tab_id(entry).expect("tab in strip");
         let vertical = self.vertical_tab_bar();
         let slot = div()
@@ -1476,8 +1594,14 @@ impl Workspace {
         let active = self.tabs.selected() == entry;
         let strip = self.tab_scroll_handle.clone();
         let drag_owner = cx.weak_entity();
-        let tab = tab_pill(active)
-            .when(active && theme::shadows(), |tab| tab.shadow_sm())
+        let tab = tab_pill(active, chrome_opacity)
+            .when(active && theme::shadows(), |tab| {
+                let mut tab = tab.shadow_sm();
+                for shadow in tab.style().box_shadow.iter_mut().flatten() {
+                    shadow.color = shadow.color.opacity(chrome_opacity);
+                }
+                tab
+            })
             .id(("workspace-tab", id))
             .accessibility_id(format!("workspace-tab/{id}"))
             .group("launcher-tab")
@@ -1488,7 +1612,7 @@ impl Workspace {
             .cursor_pointer()
             .when(!active && self.tab_drag.is_none(), |tab| {
                 tab.when(self.hovered_tab == Some(id), |tab| {
-                    tab.text_color(color("tabs.activeText"))
+                    tab.text_color(color("tabs.activeText").opacity(chrome_opacity))
                 })
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -1505,12 +1629,14 @@ impl Workspace {
                     }
                 }))
             })
-            .focus_visible(|tab| {
-                tab.underline().text_color(if active {
-                    color("window.accent")
+            .focus_visible(move |tab| {
+                let key = if active {
+                    "window.accent"
                 } else {
-                    color("tabs.inactiveText")
-                })
+                    "tabs.inactiveText"
+                };
+                tab.underline()
+                    .text_color(color(key).opacity(chrome_opacity))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -1569,7 +1695,7 @@ impl Workspace {
                     cx,
                 )
                 .opacity(0.)
-                .group_hover("launcher-tab", |button| button.opacity(1.)),
+                .group_hover("launcher-tab", move |button| button.opacity(chrome_opacity)),
                 move |this, window, cx| {
                     cx.stop_propagation();
                     this.request_close_tab(id, window, cx);
@@ -1688,18 +1814,25 @@ impl Workspace {
     }
 
     fn tab_label(&self, pane: &Tab) -> TabLabel {
-        let behind = self
-            .tabs
-            .tab_members(pane)
-            .into_iter()
-            .filter(|member| *member != pane)
-            .take(2)
-            .map(|member| self.tab_artwork(member))
-            .collect();
+        let prefs = &self.tab_icon_preferences;
+        let active = self.tabs.selected() == pane;
+        let behind = if prefs.count > 1 {
+            self.tabs
+                .tab_members(pane)
+                .into_iter()
+                .filter(|member| *member != pane)
+                .take(prefs.count - 1)
+                .map(|member| self.tab_artwork(member))
+                .collect()
+        } else {
+            Vec::new()
+        };
         TabLabel {
             title: self.display_tab_title(pane).into(),
             pane: pane.clone(),
-            front: self.tab_artwork(pane),
+            front: (prefs.count > 0).then(|| self.tab_artwork(pane)),
+            front_grayscale: prefs.color.grayscale(active, true),
+            rear_grayscale: prefs.color.grayscale(active, false),
             behind,
         }
     }
@@ -2829,7 +2962,56 @@ struct TabDrag {
     label: TabLabel,
 }
 
-fn tab_pill(active: bool) -> Div {
+pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(color("controls.divider"))
+        .bg(color("window.background"))
+        .children(
+            ["Library and game", "Game workspace"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, title)| {
+                    let active = index == 0;
+                    let library_art = || {
+                        ImageSource::Custom(Arc::new(|window, _| {
+                            let side = (super::tab_icons::SIDE as f32 * window.scale_factor())
+                                .round() as u32;
+                            Some(Ok(macos::dock_icon::trimmed_preview(side)))
+                        }))
+                    };
+                    tab_pill(active, 1.)
+                        .w_full()
+                        .max_w(px(220.))
+                        .id(("tab-icon-preview", index))
+                        .child(TabLabel {
+                            title: super::preferences::translate(title),
+                            pane: Tab::Library(index as u64),
+                            front: (prefs.count > 0).then(|| {
+                                if active {
+                                    library_art()
+                                } else {
+                                    library_icon_source(None, "grass")
+                                }
+                            }),
+                            front_grayscale: prefs.color.grayscale(active, true),
+                            rear_grayscale: prefs.color.grayscale(active, false),
+                            behind: [library_icon_source(None, "grass"), library_art()]
+                                .into_iter()
+                                .take(prefs.count.saturating_sub(1))
+                                .collect(),
+                        })
+                }),
+        )
+}
+
+fn tab_pill(active: bool, chrome_opacity: f32) -> Div {
     div()
         .h(px(tab_motion::PILL_HEIGHT))
         .flex()
@@ -2841,14 +3023,17 @@ fn tab_pill(active: bool) -> Div {
         .border_1()
         .border_color(gpui::transparent_black())
         .when(active, |pill| {
-            pill.bg(color("tabs.activeBackground"))
-                .border_color(color("tabs.activeBorder"))
+            pill.bg(color("tabs.activeBackground").opacity(chrome_opacity))
+                .border_color(color("tabs.activeBorder").opacity(chrome_opacity))
         })
-        .text_color(color(if active {
-            "tabs.activeText"
-        } else {
-            "tabs.inactiveText"
-        }))
+        .text_color(
+            color(if active {
+                "tabs.activeText"
+            } else {
+                "tabs.inactiveText"
+            })
+            .opacity(chrome_opacity),
+        )
         .text_size(px(number("typography.tabSize")))
 }
 

@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    App, Div, ImageId, ImageSource, IntoElement, RenderImage, SharedString, Window, div, img,
-    prelude::*, px,
+    App, Div, ImageId, ImageSource, IntoElement, RenderImage, SharedString, StyledImage, Window,
+    div, img, prelude::*, px,
 };
 
 use super::Tab;
@@ -21,20 +21,27 @@ const FADE: Duration = Duration::from_millis(150);
 pub(super) struct TabLabel {
     pub(super) title: SharedString,
     pub(super) pane: Tab,
-    pub(super) front: ImageSource,
+    pub(super) front: Option<ImageSource>,
+    pub(super) front_grayscale: bool,
+    pub(super) rear_grayscale: bool,
     pub(super) behind: Vec<ImageSource>,
 }
 
 pub(super) fn card(source: ImageSource, scale: f32) -> Div {
+    render_card(source, scale, false)
+}
+
+fn render_card(source: ImageSource, scale: f32, grayscale: bool) -> Div {
     let side = SIDE as f32 * scale;
     div().relative().flex_none().size(px(side)).child(
         rounded_icon(source, px(CORNER_RADIUS * scale))
+            .grayscale(grayscale)
             .absolute()
             .size_full(),
     )
 }
 
-fn rear_layer(source: ImageSource, depth: usize) -> Div {
+fn rear_layer(source: ImageSource, depth: usize, grayscale: bool) -> Div {
     let d = depth as f32;
     let side = SIDE as f32 - SHRINK * d;
     let scale = side / SIDE as f32;
@@ -43,7 +50,7 @@ fn rear_layer(source: ImageSource, depth: usize) -> Div {
         .left(px(STEP * d))
         .top(px(2. + SHRINK * d / 2.))
         .size(px(side))
-        .child(card(source, scale))
+        .child(render_card(source, scale, grayscale))
 }
 
 fn tilted(source: &RenderImage, scale: u32) -> Arc<RenderImage> {
@@ -141,15 +148,15 @@ impl Front {
 }
 
 impl TabLabel {
-    fn front_layer(&self, window: &mut Window, cx: &mut App) -> Div {
+    fn front_layer(&self, source: &ImageSource, window: &mut Window, cx: &mut App) -> Div {
         let layer = div().absolute().top(px(2.)).size(px(SIDE as f32));
         if self.behind.is_empty() {
-            return layer.child(card(self.front.clone(), 1.));
+            return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         }
-        let Some(source) = artwork(&self.front, window, cx)
+        let Some(source) = artwork(source, window, cx)
             .filter(|s| s.frame_count() == 1 && s.size(0).width.0 > 0 && s.size(0).height.0 > 0)
         else {
-            return layer.child(card(self.front.clone(), 1.));
+            return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         };
         let scale = window.scale_factor().ceil().clamp(1., 3.) as u32;
         let key = (source.id, scale);
@@ -165,7 +172,10 @@ impl TabLabel {
                 });
                 let fade = front.update(&self.pane, key, render, Instant::now(), animate);
                 let icon = |image: Arc<RenderImage>| {
-                    div().absolute().size_full().child(img(image).size_full())
+                    div()
+                        .absolute()
+                        .size_full()
+                        .child(img(image).grayscale(self.front_grayscale).size_full())
                 };
                 let current = icon(front.image.clone());
                 let layer = if let Some((previous, opacity)) = fade {
@@ -184,27 +194,33 @@ impl TabLabel {
 
 impl RenderOnce for TabLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let front = self.front_layer(window, cx);
-        let stack = div()
-            .relative()
-            .w(px(SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32))
-            .h(px(SIDE as f32 + 4.))
-            .flex_none()
-            .children(
-                self.behind
-                    .into_iter()
-                    .enumerate()
-                    .rev()
-                    .map(|(index, icon)| rear_layer(icon, index + 1)),
+        let stack = if let Some(source) = self.front.as_ref() {
+            let front = self.front_layer(source, window, cx);
+            Some(
+                div()
+                    .relative()
+                    .w(px(SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32))
+                    .h(px(SIDE as f32 + 4.))
+                    .flex_none()
+                    .children(
+                        self.behind
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(index, icon)| rear_layer(icon, index + 1, self.rear_grayscale)),
+                    )
+                    .child(front),
             )
-            .child(front);
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
             .gap(px(6.))
-            .child(stack)
+            .children(stack)
             .child(div().flex_1().min_w_0().truncate().child(self.title))
     }
 }
