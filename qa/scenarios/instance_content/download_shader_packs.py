@@ -73,7 +73,14 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
 
-def replace(ui, app, base, ax, version, replacement):
+def replace(ui, app, base, ax, version, replacement, *, tracked=False):
+    index_listing = """
+        shopt -s nullglob
+        set -- shaderpacks/*.pw.toml
+        test "$#" = 1 || exit 1
+        printf '%s' "$1"
+    """
+    original_index = ui.shell(base + index_listing)
     for choice in ("Cancel", "Check Version"):
         ax.get_by_id("shader-pack-row/0").focus()
         ui.key("shift-f10")
@@ -97,17 +104,12 @@ def replace(ui, app, base, ax, version, replacement):
     ax.get_by_id("download-progress").expect_absent(90)
     exact_file(ui, base, "shaderpacks", replacement, filename=version["file"] + ".disabled")
     expect_backup(ui, base, version)
-    counts = ui.shell(base + """
-        shopt -s nullglob
-        set -- shaderpacks/*.pw.toml
-        printf '%d' "$#"
-    """)
-    if counts != "1":
-        stale = ui.shell(base + f"""
-            if test -f shaderpacks/wool.pw.toml && grep -Fq -- {shlex.quote(version["id"])} shaderpacks/wool.pw.toml; then echo yes; else echo no; fi
-        """)
-        raise AssertionError(f"Shader replacement left {counts} indexes for one archive; original tracked version remains: {stale}.")
-    expect_index(ui, base, "shaderpacks", replacement, version["file"], tracked=True)
+    guest_check(
+        ui,
+        base + f'test "$( {index_listing} )" = {shlex.quote(original_index)}',
+        "Shader replacement changed the index filename or left duplicate indexes",
+    )
+    expect_index(ui, base, "shaderpacks", replacement, version["file"], tracked=tracked)
     ui.stop(app, menu=False)
 
 
@@ -117,4 +119,4 @@ def change_version(ui, app):
         seed(ui, base, "shaderpacks", version, version["file"] + ".disabled")
         seed_index(ui, base, "shaderpacks", version, version["file"])
         ax = open_section(ui, app, "Shader Packs", browse=False)
-        replace(ui, app, base, ax, version, replacement)
+        replace(ui, app, base, ax, version, replacement, tracked=True)
