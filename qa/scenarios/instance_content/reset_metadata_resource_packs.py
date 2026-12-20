@@ -112,7 +112,7 @@ def check_disk(ui, base, missing, phase):
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "reset_metadata_resource_packs") as root:
+    with fixture(ui, app, "reset_metadata_resource_packs", unique=True) as root:
         base = root + r'''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft

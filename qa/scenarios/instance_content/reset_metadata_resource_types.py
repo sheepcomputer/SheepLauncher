@@ -105,7 +105,10 @@ def open_scope(ui, app, kind):
     ax.get_by_id("sidebar-overview").click()
     nav = "Worlds" if kind == "world_data_packs" else "Mods" if kind in ("core_mods", "nil_mods") else title
     ax.get_by_id(f"editor-nav-{nav}").click()
-    ax.get_by_id(f"editor-nav-{nav}", name=f"{nav}, selected").wait_until_visible()
+    try:
+        ax.get_by_id(f"editor-nav-{nav}", name=f"{nav}, selected").wait_until_visible()
+    except AXError as error:
+        raise AssertionError(f"Reset QA could not observe selected {nav}: {error.reason}") from None
     if kind == "world_data_packs":
         world = ax.get_by_role("AXButton", name="Canopy World").wait_until_visible()
         try:
@@ -133,6 +136,13 @@ def select(ui, ax, prefix, *, pair=False):
     if pair:
         second = row(ax, prefix, 1, "Birch Tracked")
         second.wait_until_visible()
+        if prefix in ("shader-pack", "texture-pack"):
+            checkbox = ax.get_by_id(f"{prefix}-select/1", name="Select Birch Tracked")
+            checkbox.click()
+            checkbox.expect_checked()
+            first.expect_selected()
+            second.expect_selected()
+            return
         position = ui.wait("Birch Tracked", exact=True)
         ui.screen.mouseMove(*position)
         ui.screen.keyDown("shift")
@@ -156,10 +166,13 @@ def confirm(ax, reset):
     return confirmation
 
 
-def mod_menu(ui, ax, prefix):
+def mod_menu(ui, ax, prefix, menu_id="mod-row-menu"):
     ax.get_by_id(f"{prefix}-row/0").focus()
     ui.key("shift-f10")
-    ax.get_by_id("mod-row-menu").wait_until_visible()
+    try:
+        ax.get_by_id(menu_id).wait_until_visible()
+    except AXError as error:
+        raise AssertionError(f"Reset QA could not observe the row actions menu: {error.reason}") from None
 
 
 def exercise(ui, app, kind):
@@ -169,6 +182,9 @@ def exercise(ui, app, kind):
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource/.minecraft
         '''
+        if kind == "texture_packs":
+            from .online_resource_common import LEGACY, set_game_profile
+            guest_check(ui, base + set_game_profile(LEGACY), "Could not configure a legacy texture pack instance")
         guest_check(ui, paths(base, kind) + PREPARE, f"Could not prepare the tagged fixture for {kind}")
         shadow = {"data_packs": "world_data_packs", "world_data_packs": "data_packs"}.get(kind)
         if kind == "data_packs":
@@ -201,12 +217,27 @@ def exercise(ui, app, kind):
         ax = open_scope(ui, app, kind)
         reset = ax.get_by_id(f"{prefix}-reset-metadata", name="Reset Update Metadata")
         status = ax.get_by_id(f"{prefix}-reset-status", name="Update metadata reset.")
-        row(ax, prefix, 0, "Aster Tracked").wait_until_visible()
+        first = row(ax, prefix, 0, "Aster Tracked")
+        try:
+            first.wait_until_visible()
+        except AXError as error:
+            if kind not in ("shader_packs", "texture_packs"):
+                raise
+            identified = ax.get_by_id(f"{prefix}-row/0")
+            try:
+                identified.run("visible", 0)
+            except AXError:
+                explanation = "the first row ID was missing"
+            else:
+                explanation = "the first row ID exists without the expected tracked name"
+            raise AssertionError(f"Reset QA could not find Aster Tracked: {explanation} ({error.reason})") from None
         reset.expect_absent()
         verify(ui, base, kind, phase="fixture setup")
+        print("Reset QA verified the initial row and sidecars", flush=True)
 
         if kind == "shader_packs":
             select(ui, ax, prefix, pair=True)
+            mod_menu(ui, ax, prefix, "shader-pack-row-menu")
             confirmation = confirm(ax, reset)
             guest_check(ui, paths(base, kind) + r'''
                 cp "$baseline/Birch.pw.toml" "$target/.index/replaced.tmp"
@@ -222,6 +253,7 @@ def exercise(ui, app, kind):
             guest_check(ui, lock + '/usr/bin/chflags uchg "$file"\n', "Could not protect the disposable texture sidecar")
             try:
                 select(ui, ax, prefix, pair=True)
+                mod_menu(ui, ax, prefix, "texture-pack-row-menu")
                 confirm(ax, reset).click()
                 ax.get_by_id(f"{prefix}-error", name="Reset 1 of 2 update metadata files. The remaining files could not be removed.").wait_until_visible()
                 verify(ui, base, kind, "Aster", phase="the partial texture reset")
@@ -237,9 +269,15 @@ def exercise(ui, app, kind):
         mod_scope = kind in ("mods", "core_mods", "nil_mods")
         if mod_scope:
             mod_menu(ui, ax, prefix)
+        if kind == "shader_packs":
+            mod_menu(ui, ax, prefix, "shader-pack-row-menu")
+        if kind == "texture_packs":
+            row(ax, prefix, 1, "Birch Tracked").focus()
+            ui.key("shift-f10")
+            ax.get_by_id("texture-pack-row-menu").wait_until_visible()
         if kind == "mods":
             ax.get_by_id("mod-open-modrinth").wait_until_actionable()
-        role = "AXMenuItem" if mod_scope else "AXButton"
+        role = "AXMenuItem" if mod_scope or kind in ("shader_packs", "texture_packs") else "AXButton"
         if not {role, "AXPress", "id"}.issubset(reset.inspect()):
             raise AssertionError("Reset should be an identified AX action with AXPress.")
         reset.click()

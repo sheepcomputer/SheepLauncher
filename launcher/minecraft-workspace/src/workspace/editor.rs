@@ -480,6 +480,11 @@ impl Workspace {
                                     editor.load_content(section, false, cx);
                                 }
                             }
+                            if !editor.active_page().pack_supported(&editor.instance) {
+                                editor.show_page(Page::Overview, cx);
+                            }
+                            editor.back.retain(|page| page.pack_supported(&editor.instance));
+                            editor.forward.retain(|page| page.pack_supported(&editor.instance));
                             if data_packs_disabled {
                                 editor.hide_global_data_packs(cx);
                             }
@@ -682,7 +687,9 @@ impl Editor {
     }
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        let page = if page == Page::Files(Section::DataPacks)
+        let page = if !page.pack_supported(&self.instance) {
+            Page::Overview
+        } else if page == Page::Files(Section::DataPacks)
             && !self.instance.global_data_packs_enabled
             && !self.content.viewing_world_data_packs()
         {

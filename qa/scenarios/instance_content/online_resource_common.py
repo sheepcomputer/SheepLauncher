@@ -71,15 +71,19 @@ def latest(ui, project, game=GAME, loader=None):
     return versions[0]
 
 
+def set_game_profile(game, *, fabric=False):
+    components = [{"uid": "net.minecraft", "version": game, "important": True}]
+    if fabric:
+        components.append({"uid": FABRIC, "version": "0.16.10", "cachedName": "Fabric Loader"})
+    profile = json.dumps({"formatVersion": 1, "components": components})
+    return f"printf '%s\\n' {shlex.quote(profile)} > ../mmc-pack.json\n"
+
+
 @contextmanager
 def content_fixture(ui, app, mode, *, game=GAME, fabric=False, world=False):
     with fixture(ui, app, mode, unique=True) as root:
-        components = [{"uid": "net.minecraft", "version": game, "important": True}]
-        if fabric:
-            components.append({"uid": FABRIC, "version": "0.16.10", "cachedName": "Fabric Loader"})
-        profile = json.dumps({"formatVersion": 1, "components": components})
         base = root + 'set -o pipefail\ntest -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
-        seed = base + f"printf '%s\\n' {shlex.quote(profile)} > ../mmc-pack.json\n"
+        seed = base + set_game_profile(game, fabric=fabric)
         seed += "mkdir -p texturepacks datapacks\ncp ../mmc-pack.json ../original-profile.json\n"
         if world:
             seed += world_file("Canopy", "QA Canopy") + world_file("Reserve", "QA Reserve")

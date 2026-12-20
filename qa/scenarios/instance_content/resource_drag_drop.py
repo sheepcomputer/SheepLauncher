@@ -127,7 +127,7 @@ def exercise(ui, app):
             mv WoolDrop/Zinnia.txt Zinnia.txt
             ln -s ../original.zip WoolDrop/Zinnia.zip
         ''', "Mixed rejection published part of the batch")
-        ax.get_by_id("editor-nav-Texture Packs").click()
+        ax.get_by_id("editor-nav-Notes").click()
         ax.get_by_id("editor-nav-Resource Packs").click()
         row(ax, 0, "Juniper.zip").wait_until_visible()
         ax.get_by_id("resource-pack-error").expect_absent()
@@ -154,6 +154,7 @@ def exercise(ui, app):
 
 
 def local_add(ui, app, *, kind):
+    from .online_resource_common import LEGACY, set_game_profile
     from .reset_metadata_resource_types import SCOPES, open_scope
     from .world_refresh import world_file
     import uuid
@@ -163,6 +164,8 @@ def local_add(ui, app, *, kind):
         folder = "/private/tmp/wooladd" + uuid.uuid4().hex[:10]
         archive = "juniper." + extension
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft || exit 61\n'
+        if kind == "texture_packs":
+            guest_check(ui, base + set_game_profile(LEGACY), "Could not configure a legacy texture pack instance")
         base += f'src="{folder}"\ntarget="{target}"\narchive="{archive}"\n'
         if kind == "data_packs":
             guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",

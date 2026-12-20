@@ -15,12 +15,10 @@ def exercise(ui, app):
                     "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + r'''
             printf '\nUI/mods_Page/ColumnsOverride=true\n' >> ../instance.cfg
-            mkdir details-fixture texturepacks datapacks
+            mkdir details-fixture datapacks
             printf '%s' '{"schemaVersion":1,"id":"wooltest","name":"Wool Details","version":"2.4.1","description":"Synthetic mod","authors":["Willow","Juniper"],"license":"MIT"}' > details-fixture/fabric.mod.json
             (cd details-fixture && /usr/bin/zip -q Atlas.jar fabric.mod.json)
             cp details-fixture/Atlas.jar mods/Atlas.jar.disabled
-            mkdir texturepacks/Meadow
-            printf '%s' 'Synthetic legacy texture' > texturepacks/Meadow/pack.txt
             mkdir datapacks/Maple
             printf '%s' '{"pack":{"pack_format":16,"description":{"text":"Bold ","bold":true,"extra":[{"text":"Willow","italic":true,"extra":[{"text":" tree","underlined":true}]}]}}}' > datapacks/Maple/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic Willow description"}}' > details-fixture/pack.mcmeta
@@ -107,14 +105,12 @@ EOF
                     "Selected mod metadata did not match its manifest")
         ax.get_by_id("history-back").click()
         print("Details QA disabled mod", flush=True)
-        ax.get_by_id("editor-nav-Texture Packs").click()
-        selected("Meadow", "texture-pack", 0)
-        value("description", "Synthetic legacy texture")
+        ax.get_by_id("editor-nav-Texture Packs").expect_absent()
         ax.get_by_id("editor-nav-Data Packs").click()
         selected("Maple", "data-pack", 0)
         value("description", "Bold Willow tree")
         value("pack-format", "Pack format 16")
-        print("Details QA folder texture and styled data", flush=True)
+        print("Details QA styled data pack", flush=True)
         ax.get_by_id("editor-nav-Resource Packs").click()
         willow.wait_until_visible()
         guest_check(ui, base + r'''
