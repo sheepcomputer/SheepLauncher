@@ -1294,6 +1294,9 @@ QString defaultResourceVisibility(const ResourceFolderModel& model)
     if (dynamic_cast<const ModFolderModel*>(&model)) {
         return Json::fromMap({ { "Version", true } });
     }
+    if (model.id() == "resourcepacks") {
+        return Json::fromMap({ { "Size", true } });
+    }
     return ResourceFolderModel::defaultColumnVisibility();
 }
 
@@ -1409,14 +1412,21 @@ QJsonArray resourceColumns(const ResourceFolderModel& model, const QVariantMap& 
     return columns;
 }
 
-constexpr auto g_modUpdateChannel = "SheepModUpdateChannel";
-
-QString modUpdateChannel(MinecraftInstance* instance)
+QString updateChannelKey(const QString& section)
 {
-    return instance->settings()->getOrRegisterSetting(g_modUpdateChannel, "configured")->get().toString();
+    return section == "resourcepacks" ? "SheepResourcePackUpdateChannel" : "SheepModUpdateChannel";
 }
 
-QJsonObject saveModUpdateChannel(MinecraftInstance* instance, const Folder& folder, const QJsonObject& params, QString& error)
+QString updateChannel(MinecraftInstance* instance, const QString& section)
+{
+    return instance->settings()->getOrRegisterSetting(updateChannelKey(section), "configured")->get().toString();
+}
+
+QJsonObject saveUpdateChannel(MinecraftInstance* instance,
+                              const Folder& folder,
+                              const QString& section,
+                              const QJsonObject& params,
+                              QString& error)
 {
     const auto channel = params.value("channel").toString();
     if (channel != "configured" && channel != "release" && channel != "beta" && channel != "alpha") {
@@ -1424,12 +1434,13 @@ QJsonObject saveModUpdateChannel(MinecraftInstance* instance, const Folder& fold
         return {};
     }
     auto* settings = instance->settings();
-    settings->getOrRegisterSetting(g_modUpdateChannel, "configured");
-    if (!saveResourcePreference(settings, folder, "instance.cfg", [&](INIFile& config) { config.set(g_modUpdateChannel, channel); })) {
-        error = tr("Could not save the mod update channel.");
+    const auto key = updateChannelKey(section);
+    settings->getOrRegisterSetting(key, "configured");
+    if (!saveResourcePreference(settings, folder, "instance.cfg", [&](INIFile& config) { config.set(key, channel); })) {
+        error = tr("Could not save the update channel.");
         return {};
     }
-    return { { "modUpdateChannel", modUpdateChannel(instance) } };
+    return { { section == "mods" ? "modUpdateChannel" : "updateChannel", updateChannel(instance, section) } };
 }
 
 QJsonObject saveModUpdateLock(MinecraftInstance* instance,
@@ -1529,26 +1540,16 @@ QJsonObject saveResourceVisibility(const ResourceFolderModel& model,
     return resourceColumnPreferences(model);
 }
 
-QString modTableIcon(const Folder& folder, const Mod& mod)
+QString encodeTableIcon(QByteArray bytes, bool pngOnly = false)
 {
-    constexpr qsizetype maxIconBytes = qsizetype{ 512 } * 1024;
-    if (mod.iconPath().isEmpty() || mod.type() != ResourceType::ZIPFILE) {
-        return {};
-    }
-    const auto descriptor = openRegular(folder.fd(), mod.internalId());
-    if (!descriptor) {
-        return {};
-    }
-    MMCZip::ArchiveReader archive(descriptor.get(), maxIconBytes);
-    auto bytes = archive.readFile(mod.iconPath());
-    if (!bytes) {
-        return {};
-    }
-    QBuffer source(&bytes.value());
-    if (!source.open(QIODevice::ReadOnly)) {
+    QBuffer source(&bytes);
+    if (bytes.isEmpty() || !source.open(QIODevice::ReadOnly)) {
         return {};
     }
     QImageReader reader(&source);
+    if (pngOnly && reader.format() != "png") {
+        return {};
+    }
     const auto size = reader.size();
     if (!size.isValid() || size.isEmpty() || size.width() > 1024 || size.height() > 1024) {
         return {};
@@ -1561,6 +1562,21 @@ QString modTableIcon(const Folder& folder, const Mod& mod)
         return {};
     }
     return QString::fromLatin1(png.toBase64());
+}
+
+QString modTableIcon(const Folder& folder, const Mod& mod)
+{
+    constexpr qsizetype maxIconBytes = qsizetype{ 512 } * 1024;
+    if (mod.iconPath().isEmpty() || mod.type() != ResourceType::ZIPFILE) {
+        return {};
+    }
+    const auto descriptor = openRegular(folder.fd(), mod.internalId());
+    if (!descriptor) {
+        return {};
+    }
+    MMCZip::ArchiveReader archive(descriptor.get(), maxIconBytes);
+    auto bytes = archive.readFile(mod.iconPath());
+    return bytes ? encodeTableIcon(std::move(bytes.value())) : QString{};
 }
 
 QJsonObject resourceListing(const Folder& folder, const ResourceSnapshot& snapshot)
@@ -1651,13 +1667,20 @@ QJsonObject resourceListing(const Folder& folder, const ResourceSnapshot& snapsh
 
     QJsonArray result;
     auto iconBudget = qMin(remaining, qsizetype{ 1024 } * 1024);
-    constexpr qsizetype iconFieldBytes = sizeof(R"(,"modIcon":"")") - 1;
+    constexpr qsizetype iconFieldBytes = sizeof(R"(,"resourceIcon":"")") - 1;
+    const bool resourcePacks = model.id() == "resourcepacks";
     for (int index = 0; index < items.size(); ++index) {
         auto& item = items[index];
-        if (const auto* mod = dynamic_cast<const Mod*>(listed.at(index)); mod && iconBudget > iconFieldBytes) {
-            const auto icon = modTableIcon(folder, *mod);
+        if (iconBudget > iconFieldBytes) {
+            const auto* resource = listed.at(index);
+            QString icon;
+            if (const auto* mod = dynamic_cast<const Mod*>(resource)) {
+                icon = modTableIcon(folder, *mod);
+            } else if (resourcePacks) {
+                icon = encodeTableIcon(readPackMetadata(folder, *resource, "pack.png"), true);
+            }
             if (!icon.isEmpty() && icon.size() + iconFieldBytes <= iconBudget) {
-                item.insert("modIcon", icon);
+                item.insert("resourceIcon", icon);
                 iconBudget -= icon.size() + iconFieldBytes;
             }
         }
@@ -1888,22 +1911,35 @@ QJsonObject editResources(const Folder& folder, ResourceSnapshot& snapshot, cons
         error = tr("Could not change whether the selected content is enabled.");
         return {};
     }
-    if (!trash && dynamic_cast<const ModFolderModel*>(&model)) {
+    const bool resourcePacks = model.id() == "resourcepacks";
+    if (!trash && (resourcePacks || dynamic_cast<const ModFolderModel*>(&model))) {
         QJsonArray changes;
         for (const auto& [from, to] : moved) {
             changes.append(QJsonObject{ { "from", from }, { "to", to }, { "enabled", enable } });
         }
-        QJsonArray filenameOrder;
-        if (!moved.isEmpty()) {
-            std::unique_ptr<QSortFilterProxyModel> proxy(ResourceFolderModel::createFilterProxyModel(nullptr));
-            proxy->setSourceModel(&model);
-            proxy->setSortCaseSensitivity(Qt::CaseInsensitive);
-            proxy->sort(static_cast<int>(model.columnNames(false).indexOf("File Name")), Qt::AscendingOrder);
-            for (int row = 0; row < proxy->rowCount(); ++row) {
-                filenameOrder.append(model.at(proxy->mapToSource(proxy->index(row, 0)).row()).internalId());
-            }
+        QJsonObject result{ { resourcePacks ? "resourceChanges" : "modChanges", changes } };
+        if (moved.isEmpty()) {
+            result.insert("filenameOrder", QJsonArray{});
+            return result;
         }
-        return { { "modChanges", changes }, { "filenameOrder", filenameOrder } };
+
+        std::unique_ptr<QSortFilterProxyModel> proxy(ResourceFolderModel::createFilterProxyModel(nullptr));
+        proxy->setSourceModel(&model);
+        proxy->setSortCaseSensitivity(Qt::CaseInsensitive);
+        const auto columns = model.columnNames(false);
+        const auto order = [&](const QString& column) {
+            QJsonArray filenames;
+            proxy->sort(static_cast<int>(columns.indexOf(column)), Qt::AscendingOrder);
+            for (int row = 0; row < proxy->rowCount(); ++row) {
+                filenames.append(model.at(proxy->mapToSource(proxy->index(row, 0)).row()).internalId());
+            }
+            return filenames;
+        };
+        result.insert("filenameOrder", order("File Name"));
+        if (resourcePacks) {
+            result.insert("statusOrder", order("Enable"));
+        }
+        return result;
     }
     if (trash) {
         bool trashed = false;
@@ -2882,8 +2918,9 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
     }
     const auto action = params.value("action").toString();
     const bool add = action == "add";
-    if (section->key == "mods" && action == "setModUpdateChannel") {
-        return saveModUpdateChannel(instance, instanceFolder, params, error);
+    if (((section->key == "mods" || section->key == "resourcepacks") && action == "setUpdateChannel") ||
+        (section->key == "mods" && action == "setModUpdateChannel")) {
+        return saveUpdateChannel(instance, instanceFolder, section->key, params, error);
     }
     if (add && params.contains("sourceRevision")) {
         const auto identity = params.value("targetIdentity").toString();
@@ -2979,8 +3016,11 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
                 return {};
             }
             if (section->key == "mods") {
-                result.insert("modUpdateChannel", modUpdateChannel(instance));
+                result.insert("modUpdateChannel", updateChannel(instance, section->key));
                 result.insert("modUpdateChecksEnabled", !APPLICATION->settings()->get("ModMetadataDisabled").toBool());
+            }
+            if (section->key == "resourcepacks") {
+                result.insert("updateChannel", updateChannel(instance, section->key));
             }
             if (section->key == "mods" || section->key == "coremods" || section->key == "nilmods") {
                 QString ignored;

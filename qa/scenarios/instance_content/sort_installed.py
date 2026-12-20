@@ -15,6 +15,7 @@ def exercise(ui, app):
         guest_check(ui, base + r'''
             mkdir sort-fixture
             # Use this fixture's own default visibility independently of inherited preferences.
+            printf '\n[UI]\nresourcepacks_Page\\ColumnsOverride=true\n' >> ../instance.cfg
             grep 'resourcepacks_Page.*ColumnsVisibility=' ../../../sheeplauncher.cfg > sort-fixture/before || test $? = 1
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic sort fixture"}}' > sort-fixture/pack.mcmeta
             (cd sort-fixture && /usr/bin/zip -q Clover.zip pack.mcmeta)
@@ -27,17 +28,27 @@ def exercise(ui, app):
         ''', "Could not seed the tagged archives")
 
         def assert_order(first, second):
-            first_y = ui.wait(first, exact=True)[1]
-            second_y = ui.wait(second, exact=True)[1]
-            if first_y >= second_y:
+            first_name = first.removesuffix(".zip")
+            second_name = second.removesuffix(".zip")
+            first_position = ui.wait(first_name)
+            ui.screen.mouseMove(*first_position)
+            for attempt in range(4):
+                try:
+                    second_position = ui.wait(second_name, timeout=2)
+                    first_position = ui.wait(first_name, timeout=2)
+                    break
+                except TimeoutError:
+                    if attempt == 3:
+                        raise
+                    ui.screen.mousePress(5)
+                    time.sleep(.35)
+            if first_position[1] >= second_position[1]:
                 raise AssertionError("The synthetic rows did not appear in the expected order")
 
         ax = open_resource_packs(ui, app)
         columns = ax.get_by_id("installed-resource-columns")
         columns.click()
-        local = ax.get_by_id("installed-resource-columns-override")
-        local.click()
-        local.expect_checked()
+        ax.get_by_id("installed-resource-columns-override").expect_absent()
         for key in ["version", "provider", "pack-format", "last-modified"]:
             option = ax.get_by_id("installed-resource-column-" + key)
             try:
@@ -109,10 +120,11 @@ WoolSortCheck=external
         ui.stop(app, menu=False)
         ax = open_resource_packs(ui, app)
         ax.get_by_id(date_id, name="Last Modified, ascending").wait_until_actionable()
+        row(ax, 1, "Juniper.zip").wait_until_visible()
         assert_order("Juniper.zip", "Clover.zip")
         print("Sort QA range", flush=True)
         row(ax, 1, "Juniper.zip").click()
-        position = ui.wait("Clover.zip", exact=True)
+        position = ui.wait("Clover")
         ui.screen.mouseMove(*position)
         time.sleep(.25)
         ui.screen.keyDown("shift")

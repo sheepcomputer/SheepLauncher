@@ -369,6 +369,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "minMiB", memoryValue("MinMemAlloc") },
             { "windowSize", windowSize },
             { "launchMaximized", launchMaximized },
+            { "globalDataPacksEnabled", settings->get("GlobalDataPacksEnabled").toBool() },
             { "overrideConsole", settings->get("OverrideConsole").toBool() },
             { "showConsole", settings->get("ShowConsole").toBool() },
             { "showConsoleOnError", settings->get("ShowConsoleOnError").toBool() },

@@ -31,7 +31,14 @@ def verify_destination(ui, root, directory):
     # Verify the actual displayed directory, not just a matching title.
     # Only the exact tagged target gets this visible marker. Finder must
     # reflect both the insertion and removal without clipboard access.
-    marker = {"minecraft": "Canopy Meadow", ".minecraft": "Maple Orchard", "libraries": "Willow Library"}[directory]
+    marker = {
+        "minecraft": "Canopy Meadow",
+        ".minecraft": "Maple Orchard",
+        "libraries": "Willow Library",
+        ".minecraft/resourcepacks": "PackOrchard",
+    }[directory]
+    if directory == ".minecraft/resourcepacks":
+        ui.key("meta-2")
     try:
         ui.shell(root + f"""
             test -f "WoolSource/$tag" && test -d "WoolSource/{directory}" && test ! -L "WoolSource/{directory}"

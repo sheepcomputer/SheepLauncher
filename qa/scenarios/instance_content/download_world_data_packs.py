@@ -7,6 +7,8 @@ from .world_refresh import guest_check
 
 def exercise(ui, app):
     with content_fixture(ui, app, "download_world_data_packs", game="1.21.1", world=True) as base:
+        guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
+                    "Could not enable global data packs for the tagged instance")
         version = latest(ui, "afk-display", "1.21.1", "datapack")
         ax = open_section(ui, app, "Data Packs", world=True)
         target = ax.get_by_id("download-world-target", name="World · QA Canopy")

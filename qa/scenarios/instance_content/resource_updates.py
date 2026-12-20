@@ -95,8 +95,9 @@ def traits(control, role):
         raise AssertionError("Missing update AX role")
 
 
-def review(ax, *, row=0, checked=True):
-    ax.get_by_id("resource-update-status", name="Review resource updates").wait_until_visible(80)
+def review(ax, *, row=0, checked=True, resource_packs=False):
+    heading = "Review resource pack updates" if resource_packs else "Review resource updates"
+    ax.get_by_id("resource-update-status", name=heading).wait_until_visible(80)
     control = ax.get_by_id(f"resource-update-row-{row}").wait_until_actionable()
     traits(control, "AXCheckBox")
     print("Update QA review", row, flush=True)
@@ -105,8 +106,9 @@ def review(ax, *, row=0, checked=True):
     return control
 
 
-def apply(ax, count, ui=None):
-    button = ax.get_by_id("resource-update-apply", name="Update Checked Files")
+def apply(ax, count, ui=None, *, resource_packs=False):
+    label = "Update Checked Packs" if resource_packs else "Update Checked Files"
+    button = ax.get_by_id("resource-update-apply", name=label)
     traits(button, "AXButton")
     button.click()
     if ui is not None:
@@ -140,12 +142,20 @@ def type_update(ui, app, kind):
             seed_index(ui, base, folder, old, filename)
         ax = open_section(ui, app, section, browse=False)
         print("Update QA open", flush=True)
+        resource_packs = kind == "resource_packs"
         if kind == "mods":
             mod_channel(ax, "release")
             open_mod_update(ax)
+        elif resource_packs:
+            ax.get_by_id("resource-pack-update-channel").click()
+            ax.get_by_id("resource-pack-update-channel-release", name="Release Only").click()
+            ax.get_by_id("resource-pack-update-channel", name="Check for updates: Release Only").wait_until_actionable()
+            ax.get_by_id("resource-update-open", name="Check for Updates").click()
+            ax.get_by_id("resource-pack-updates-popup", name="Check for Updates").wait_until_visible()
+            ax.get_by_id("resource-update-channels").expect_absent()
         else:
             start(ax)
-        control = review(ax, checked=kind != "texture_packs")
+        control = review(ax, checked=kind != "texture_packs", resource_packs=resource_packs)
         title = public_json(ui, "project/" + new["project"])["title"]
         state = "Disabled" if kind == "texture_packs" else "Enabled"
         for file in (filename, f"{title} · {filename}", f"Wool Tracked · {filename}", f"{old['file']} · {filename}"):
@@ -164,7 +174,7 @@ def type_update(ui, app, kind):
             ax.get_by_id("resource-update-apply").expect_disabled()
             control.click()
             control.expect_checked()
-        apply(ax, 1, ui if kind == "resource_packs" else None)
+        apply(ax, 1, ui if resource_packs else None, resource_packs=resource_packs)
         ax.get_by_id("resource-update-failures").expect_absent()
         ui.stop(app, menu=False)
         exact_file(ui, base, folder, new, filename=filename)

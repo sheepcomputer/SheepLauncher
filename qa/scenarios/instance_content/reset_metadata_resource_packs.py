@@ -126,13 +126,21 @@ def exercise(ui, app):
         reset_name = "Reset Update Metadata"
         reset = ax.get_by_id(reset_id, name=reset_name)
         status_id = "resource-pack-reset-status"
+
+        def open_menu(index, label):
+            row(ax, index, label).focus()
+            ui.key("shift-f10")
+            ax.get_by_id("resource-pack-row-menu").wait_until_visible()
+            reset.wait_until_actionable()
+
         row(ax, 0, "Aster Tracked").wait_until_visible()
         reset.expect_absent()
         print("Reset phase initial selection", flush=True)
         select_row(ax, 0, "Aster Tracked")
-        ax.get_by_id("installed-resource-open-homepages").wait_until_actionable()
-        if not {"AXButton", "id", "AXPress"}.issubset(reset.inspect()):
-            raise AssertionError("Reset Update Metadata must be an identified AX button with AXPress.")
+        open_menu(0, "Aster Tracked")
+        ax.get_by_id("installed-resource-open-homepages").expect_absent()
+        if not {"AXMenuItem", "id", "AXPress"}.issubset(reset.inspect()):
+            raise AssertionError("Reset Update Metadata must be an identified menu item with AXPress.")
         print("Reset phase reset action", flush=True)
         reset.click()
         ax.get_by_id(status_id, name="Update metadata reset.").wait_until_visible()
@@ -141,7 +149,7 @@ def exercise(ui, app):
         check_disk(ui, base, "Aster", "the single reset")
 
         select_row(ax, 0, "Aster.zip")
-        ax.get_by_id("installed-resource-open-homepages").expect_disabled()
+        open_menu(0, "Aster.zip")
         print("Reset phase reset action", flush=True)
         reset.click()
         ax.get_by_id(status_id, name="No saved update metadata to reset.").wait_until_visible()
@@ -152,6 +160,7 @@ def exercise(ui, app):
         print("Used Shift-click for range selection because the guest AX driver cannot send a modified press.",
               flush=True)
         print("Reset phase reset action", flush=True)
+        open_menu(1, "Birch Tracked")
         reset.click()
         cancel = ax.get_by_role("AXButton", name="Cancel")
         confirm = ax.get_by_role("AXButton", name=reset_name)
@@ -159,12 +168,13 @@ def exercise(ui, app):
         confirm.wait_until_actionable()
         cancel.click()
         cancel.expect_absent()
-        reset.wait_until_actionable()
+        reset.expect_absent()
         row(ax, 1, "Birch Tracked").expect_selected()
         row(ax, 2, "Canopy Tracked").expect_selected()
         check_disk(ui, base, "Aster", "canceling the bulk reset")
 
         print("Reset phase reset action", flush=True)
+        open_menu(1, "Birch Tracked")
         reset.click()
         print("Reset phase bulk confirmation", flush=True)
         confirm.click()
@@ -188,7 +198,8 @@ def exercise(ui, app):
         ''', "Could not stage a symlink at the tagged metadata directory")
         print("Reset phase linked directory", flush=True)
         select_row(ax, 3, "Reserve Tracked")
-        ax.get_by_id(reset_id, name=reset_name).click()
+        open_menu(3, "Reserve Tracked")
+        reset.click()
         ax.get_by_id("resource-pack-error", name="Could not open the resource pack metadata folder.").wait_until_visible()
         guest_check(ui, base + CHECK_DISK + r'''
             test -L resourcepacks/.index

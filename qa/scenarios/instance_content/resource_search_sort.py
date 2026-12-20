@@ -34,7 +34,7 @@ def exercise(ui, app):
             raise AssertionError("Missing accessible sort dropdown")
 
         def project(entry):
-            return ax.get_by_id("modrinth-versions/" + entry["project_id"])
+            return ax.get_by_id("download-project/" + entry["project_id"])
 
         def choose(key):
             group.click()
@@ -79,7 +79,8 @@ def exercise(ui, app):
         if len(positions) != 2 or positions[0][1] >= positions[1][1]:
             raise AssertionError("The first visible downloaded projects did not follow the public sort order")
         print("Search QA visible order", flush=True)
-        ui.screen.mouseMove(*ui.wait(downloads[0]["title"], timeout=10))
+        position = ui.wait(downloads[0]["title"], timeout=10)
+        ui.screen.mouseMove(*position)
         # The uniform list only exposes on-screen rows, so stop at the
         # boundary instead of scrolling past the second page's first rows.
         second = projects("downloads", 25)
