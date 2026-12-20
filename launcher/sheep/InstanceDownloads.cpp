@@ -1931,8 +1931,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         browseReleases.push_back(ModPlatform::IndexedVersionType::fromString(entry.toString()));
     }
     const auto browseSide = ModPlatform::SideType::fromString(params.value("browseSide").toString());
-    const bool versionsOnly = (catalog.type == ModPlatform::ResourceType::Mod ||
-                               catalog.type == ModPlatform::ResourceType::ResourcePack) &&
+    const bool versionsOnly = (catalog.type == ModPlatform::ResourceType::Mod || catalog.type == ModPlatform::ResourceType::ResourcePack) &&
                               params.value("versionsOnly").toBool();
     auto respond = [catalog, browseReleases = std::move(browseReleases), browseSide, versionsOnly, reply = std::move(reply)](
                        const ModPlatform::IndexedPack::Ptr& pack, const QList<ModPlatform::IndexedVersion>& versions,
