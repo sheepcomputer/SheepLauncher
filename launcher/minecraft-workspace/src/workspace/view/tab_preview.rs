@@ -63,7 +63,7 @@ impl DraggedTabPill {
     }
 
     pub(super) fn new(
-        label: TabLabel,
+        mut label: TabLabel,
         width: Pixels,
         cursor_offset: Point<Pixels>,
         grab: Point<Pixels>,
@@ -76,6 +76,7 @@ impl DraggedTabPill {
             this.preview.release_game_images(app);
         })
         .detach();
+        label.animate_appearance = false;
         Self {
             label,
             width,

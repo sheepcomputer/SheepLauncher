@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    App, Div, ImageId, ImageSource, IntoElement, RenderImage, SharedString, StyledImage, Window,
-    div, img, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, Div, ImageId, ImageSource, IntoElement, RenderImage,
+    SharedString, StyledImage, Window, div, img, prelude::*, px,
 };
 
 use super::Tab;
@@ -16,6 +16,7 @@ const STEP: f32 = 7.;
 const SHRINK: f32 = 2.;
 const CORNER_RADIUS: f32 = 4.5;
 const FADE: Duration = Duration::from_millis(150);
+const TITLE_GAP: f32 = 6.;
 
 #[derive(Clone, IntoElement)]
 pub(super) struct TabLabel {
@@ -25,6 +26,7 @@ pub(super) struct TabLabel {
     pub(super) front_grayscale: bool,
     pub(super) rear_grayscale: bool,
     pub(super) behind: Vec<ImageSource>,
+    pub(super) animate_appearance: bool,
 }
 
 pub(super) fn card(source: ImageSource, scale: f32) -> Div {
@@ -47,10 +49,31 @@ fn rear_layer(source: ImageSource, depth: usize, grayscale: bool) -> Div {
     let scale = side / SIDE as f32;
     div()
         .absolute()
-        .left(px(STEP * d))
         .top(px(2. + SHRINK * d / 2.))
         .size(px(side))
         .child(render_card(source, scale, grayscale))
+}
+
+fn entrance_easing(t: f32) -> f32 {
+    t * (2. - t)
+}
+
+fn place_icon(layer: Div, depth: usize, animate: bool) -> AnyElement {
+    let left = STEP * depth as f32;
+    if !animate {
+        return layer.left(px(left)).into_any_element();
+    }
+    layer
+        .with_animation(
+            ("tab-icon-appearance", depth),
+            Animation::new(FADE).with_easing(entrance_easing),
+            move |layer, progress| {
+                layer
+                    .opacity(progress)
+                    .left(px(left - 3. * (1. - progress)))
+            },
+        )
+        .into_any_element()
 }
 
 fn tilted(source: &RenderImage, scale: u32) -> Arc<RenderImage> {
@@ -192,35 +215,87 @@ impl TabLabel {
     }
 }
 
+struct TitleOffset {
+    from: f32,
+    to: f32,
+    started: Instant,
+}
+
+impl TitleOffset {
+    fn width(&self, now: Instant) -> f32 {
+        let elapsed = now.duration_since(self.started);
+        if elapsed >= FADE {
+            return self.to;
+        }
+        let progress = elapsed.as_secs_f32() / FADE.as_secs_f32();
+        self.from + (self.to - self.from) * entrance_easing(progress)
+    }
+}
+
+fn artwork_slot_width(target: f32, animate: bool, window: &mut Window) -> f32 {
+    let now = Instant::now();
+    window.with_global_id("tab-title-offset".into(), |id, window| {
+        window.with_element_state(id, |state: Option<TitleOffset>, window| {
+            let mut offset = state.unwrap_or(TitleOffset {
+                from: 0.,
+                to: target,
+                started: now,
+            });
+            if !animate {
+                offset.from = target;
+                offset.to = target;
+            } else if offset.to != target {
+                offset = TitleOffset {
+                    from: offset.width(now),
+                    to: target,
+                    started: now,
+                };
+            }
+            let width = offset.width(now);
+            if width != target {
+                window.request_animation_frame();
+            }
+            (width, offset)
+        })
+    })
+}
+
 impl RenderOnce for TabLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let stack = if let Some(source) = self.front.as_ref() {
-            let front = self.front_layer(source, window, cx);
-            Some(
-                div()
-                    .relative()
-                    .w(px(SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32))
-                    .h(px(SIDE as f32 + 4.))
-                    .flex_none()
-                    .children(
-                        self.behind
-                            .into_iter()
-                            .enumerate()
-                            .rev()
-                            .map(|(index, icon)| rear_layer(icon, index + 1, self.rear_grayscale)),
-                    )
-                    .child(front),
-            )
+        let animate = self.animate_appearance && !cx.reduce_motion();
+        let target = if self.front.is_some() {
+            SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32 + TITLE_GAP
         } else {
-            None
+            0.
         };
+        let width = artwork_slot_width(target, animate, window);
+        let mut stack = div()
+            .relative()
+            .w(px(width))
+            .h(px(SIDE as f32 + 4.))
+            .flex_none()
+            .overflow_hidden();
+        if let Some(source) = self.front.as_ref() {
+            let front = place_icon(self.front_layer(source, window, cx), 0, animate);
+            stack = stack
+                .children(
+                    self.behind
+                        .into_iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(index, icon)| {
+                            let depth = index + 1;
+                            place_icon(rear_layer(icon, depth, self.rear_grayscale), depth, animate)
+                        }),
+                )
+                .child(front);
+        }
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
-            .children(stack)
+            .child(stack)
             .child(div().flex_1().min_w_0().truncate().child(self.title))
     }
 }
