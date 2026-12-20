@@ -47,7 +47,6 @@
 #include "archive/ArchiveWriter.h"
 #include "launch/LogFiles.h"
 #include "meta/Index.h"
-#include "meta/Version.h"
 #include "minecraft/Component.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/PackProfile.h"
@@ -2805,9 +2804,9 @@ PackSupport instancePackSupport(const MinecraftInstance& instance, const QString
     if (version.contains('/') || version.contains('\\')) {
         return PackSupport::None;
     }
-    auto metadata = APPLICATION->metadataIndex()->get("net.minecraft", version);
+    const auto metadata = APPLICATION->metadataIndex()->get("net.minecraft", version);
     if (!metadata->data() && QFileInfo::exists(QDir("meta").filePath(metadata->localFilename()))) {
-        auto task = metadata->loadTask(Net::Mode::Offline);
+        const auto task = metadata->loadTask(Net::Mode::Offline);
         task->start();
     }
     if (const auto file = metadata->data()) {
@@ -2818,9 +2817,9 @@ PackSupport instancePackSupport(const MinecraftInstance& instance, const QString
     }
 
     // Use the historical format boundaries when a stored version has no local metadata.
-    static const QRegularExpression oldSnapshot(R"(^(11w|12w|13w(?:[01][0-9]|2[0-3]))[a-z0-9~]*$)");
+    static const QRegularExpression s_oldSnapshot(R"(^(11w|12w|13w(?:[01][0-9]|2[0-3]))[a-z0-9~]*$)");
     if (version.startsWith("b1.") || (version.startsWith("a1.") && Version(version.mid(1)) >= Version("1.2.2")) ||
-        (version.startsWith("1.") && Version(version) < Version("1.6")) || oldSnapshot.match(version).hasMatch()) {
+        (version.startsWith("1.") && Version(version) < Version("1.6")) || s_oldSnapshot.match(version).hasMatch()) {
         return PackSupport::Texture;
     }
     if (version.startsWith("a") || version.startsWith("c") || version.startsWith("inf-") || version.startsWith("in-") ||
