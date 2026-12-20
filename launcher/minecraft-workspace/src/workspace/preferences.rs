@@ -19,7 +19,9 @@ use super::{
     editor,
     input::TextInput,
     notification::{self, Notification},
+    pane_appearance,
     theme::{self, color},
+    toolbar,
 };
 use crate::{CloseAuxiliaryWindow, client::WorkspaceStore, macos};
 
@@ -59,6 +61,8 @@ enum Field {
     Custom(&'static str),
     SectionNotice(&'static str, &'static str),
     Appearance,
+    ToolbarLayout,
+    AppearanceSlider(theme::glass::Control),
     DockIcon,
     ThemeGallery(bool),
     ThemeTools,
@@ -77,6 +81,8 @@ impl Field {
             | Self::Choice(key, _, value, _) => Some((key, value)),
             Self::IconThemes => Some(("IconTheme", "workspace")),
             Self::NotificationPosition => Some((notifications::POSITION_KEY, "bottom-right")),
+            Self::AppearanceSlider(_) => None,
+            Self::ToolbarLayout => Some((toolbar::LAYOUT_KEY, "above")),
             Self::DockIcon => Some(("DockIcon", macos::dock_icon::SYSTEM)),
             _ => None,
         }
@@ -94,6 +100,8 @@ impl Field {
             | Self::SectionNotice(_, label)
             | Self::Custom(label) => label,
             Self::Appearance => "Color scheme, interface style, glass, theme tint",
+            Self::ToolbarLayout => "Toolbar layout",
+            Self::AppearanceSlider(control) => control.label,
             Self::DockIcon => "Dock icon",
             Self::IconThemes => "Icons, icon themes",
             Self::NotificationPosition => "Notification position, popup placement",
@@ -157,8 +165,8 @@ pub(super) struct Preferences {
     color_themes: launcher::ColorThemeCache,
     icon_gallery: launcher::IconGallery,
     dock_icon_scroll: ScrollHandle,
-    glass_slider_drag: Option<&'static str>,
-    appearance_slides: [Option<launcher::appearance::SelectionSlide>; 2],
+    appearance_slider_drag: Option<&'static str>,
+    appearance_slides: [Option<launcher::appearance::SelectionSlide>; 3],
     open_choice: Option<&'static str>,
     highlighted_choice: Option<usize>,
     font_choice_scroll: ScrollHandle,
@@ -269,6 +277,10 @@ impl Workspace {
                             .unwrap_or_else(|| "[]".into()),
                     );
                     launcher::normalize_preferences(&mut values);
+                    values.extend(pane_appearance::Preferences::from_config(&config).values());
+                    let toolbar = toolbar::Preferences::from_config(&config);
+                    values.insert(toolbar::LAYOUT_KEY, toolbar.layout.value().into());
+                    values.insert(toolbar::BEHAVIOR_KEY, toolbar.behavior.value().into());
                     let dock_icon_scroll = ScrollHandle::new();
                     if let Some(index) = macos::dock_icon::ARTWORK
                         .iter()
@@ -419,8 +431,8 @@ impl Workspace {
                         color_themes: Default::default(),
                         icon_gallery: launcher::IconGallery::new(cx),
                         dock_icon_scroll,
-                        glass_slider_drag: None,
-                        appearance_slides: [None; 2],
+                        appearance_slider_drag: None,
+                        appearance_slides: [None; 3],
                         open_choice: None,
                         highlighted_choice: None,
                         font_choice_scroll: ScrollHandle::new(),
@@ -478,6 +490,8 @@ fn input(
                     | "ConsoleFontSize"
                     | "MinecraftWinWidth"
                     | "MinecraftWinHeight"
+                    | pane_appearance::PADDING_X
+                    | pane_appearance::PADDING_Y
             )
         {
             field.accessible_id(key)
@@ -493,6 +507,9 @@ fn numeric_bounds(key: &str) -> Option<(u32, u32)> {
         "NetworkRetryLimit" | "RequestTimeout" => Some((0, 99)),
         "ConsoleMaxLines" => Some((10_000, 1_000_000)),
         "ConsoleFontSize" => Some((5, 16)),
+        pane_appearance::PADDING_X | pane_appearance::PADDING_Y => {
+            Some((0, pane_appearance::MAX_PADDING))
+        }
         "MinecraftWinWidth" | "MinecraftWinHeight" => Some(shell::WINDOW_DIMENSION_BOUNDS),
         _ => None,
     }
@@ -633,10 +650,29 @@ impl Preferences {
             if let Some(icon) = changes.get("DockIcon") {
                 macos::dock_icon::select(icon, &self.initial["ColorScheme"], theme::light_mode());
             }
-            let reload_library = changes
+            let reload_library = changes.keys().any(|key| {
+                *key != "DockIcon"
+                    && !theme::glass::is_key(key)
+                    && !toolbar::is_key(key)
+                    && !pane_appearance::is_key(key)
+            });
+            let toolbar = changes.keys().any(|key| toolbar::is_key(key)).then(|| {
+                toolbar::Preferences::from_values(
+                    &self.initial[toolbar::LAYOUT_KEY],
+                    &self.initial[toolbar::BEHAVIOR_KEY],
+                )
+            });
+            let pane_appearance = changes
                 .keys()
-                .any(|key| *key != "DockIcon" && !theme::glass::is_key(key));
+                .any(|key| pane_appearance::is_key(key))
+                .then(|| pane_appearance::Preferences::from_values(&self.initial));
             let _ = self.owner.update(cx, |workspace, cx| {
+                if let Some(prefs) = pane_appearance {
+                    workspace.set_pane_appearance(prefs, cx);
+                }
+                if let Some(toolbar) = toolbar {
+                    workspace.set_toolbar_preferences(toolbar, cx);
+                }
                 if reload_library {
                     workspace.load_library(cx);
                 }
@@ -864,6 +900,10 @@ impl Preferences {
             Field::Custom("language-selector") => return self.language_selector(cx),
             Field::ThemeGallery(light) => return self.theme_gallery(light, cx),
             Field::Appearance => return self.appearance_card(window, cx),
+            Field::AppearanceSlider(control) => {
+                return self.appearance_slider(control, cx).into_any_element();
+            }
+            Field::ToolbarLayout => return self.toolbar_layout(window, cx).into_any_element(),
             Field::DockIcon => return self.dock_icon_card(window, cx),
             Field::ThemeTools => return self.theme_tools(cx),
             Field::IconThemes => return self.icon_themes(window, cx).into_any_element(),
@@ -897,6 +937,7 @@ impl Preferences {
                         | "SkipModpackUpdatePrompt"
                         | "DownloadGameFilesDuringInstanceCreation"
                         | "ConsoleOverflowStop"
+                        | pane_appearance::ACTIVE_EDGES
                 ) {
                     let enabled = !matches!(
                         key,
@@ -927,6 +968,35 @@ impl Preferences {
                 } else {
                     control.into_any_element()
                 }
+            }
+            Field::Number(pane_appearance::PADDING_X, ..) => {
+                let stepper = |axis, key, label| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().text_color(color("controls.secondary")).child(axis))
+                        .child(self.number_stepper(key, label, 0, pane_appearance::MAX_PADDING, cx))
+                };
+                return shell::setting_row()
+                    .child(translate("Minimum size"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(stepper(
+                                "X",
+                                pane_appearance::PADDING_X,
+                                "Minimum horizontal padding",
+                            ))
+                            .child(stepper(
+                                "Y",
+                                pane_appearance::PADDING_Y,
+                                "Minimum vertical padding",
+                            )),
+                    )
+                    .into_any_element();
             }
             Field::Number(key @ "JProfilerPort", _, _) => div()
                 .w(gpui::px(60.))
@@ -1217,8 +1287,11 @@ impl Render for Preferences {
                         .iter()
                         .copied()
                         .filter(|field| {
-                            !matches!(field, Field::SectionNotice(..))
-                                && self.runtime_field_visible(*field, cx)
+                            !matches!(
+                                field,
+                                Field::SectionNotice(..)
+                                    | Field::Number(pane_appearance::PADDING_Y, ..)
+                            ) && self.runtime_field_visible(*field, cx)
                         })
                         .collect();
                     if visible.is_empty() {

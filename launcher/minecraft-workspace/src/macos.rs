@@ -3,10 +3,15 @@ mod shortcuts;
 pub use shortcuts::{GameShortcut, GameShortcuts};
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     ffi::{CString, c_void},
     fs,
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -15,8 +20,8 @@ use std::{
 use async_channel::Receiver;
 use block2::{Block, RcBlock};
 use gpui::{
-    App, Bounds, Image, ImageFormat, ImageSource, Pixels, Point, RenderImage, Size, Window,
-    WindowBounds, WindowOptions, px, size,
+    App, Bounds, Image, ImageFormat, ImageSource, Pixels, Point, RenderImage, Rgba, Size, Window,
+    WindowBounds, WindowOptions, px, rgb, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tempfile::TempDir;
@@ -61,7 +66,9 @@ unsafe extern "C" {
     fn mw_yield_to_game(pid: libc::pid_t);
     fn mw_fullscreen_chrome(tab_height: f64, hover: *mut bool, inset: *mut f64) -> bool;
     fn mw_minimize_fullscreen_window();
-    fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char, top_inset: f64) -> bool;
+    fn mw_set_overview_pane_insets(left: f64, top: f64, right: f64, bottom: f64);
+    fn mw_set_pane_content_opacity(active: libc::pid_t, inactive: f32);
+    fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
     fn mw_prepare_window_drag();
     fn mw_selection_changed(behind_palette: bool);
     fn mw_game_pane_is_visible(pid: libc::pid_t) -> bool;
@@ -417,9 +424,19 @@ pub(super) fn set_backend_pid(pid: Option<u32>) {
     unsafe { mw_set_backend_pid(pid) };
 }
 
-pub fn track_overview_geometry(selection_path: &Path, top_inset: f32) -> bool {
+pub(crate) fn set_overview_pane_insets([left, top, right, bottom]: [f32; 4]) {
+    unsafe { mw_set_overview_pane_insets(left.into(), top.into(), right.into(), bottom.into()) }
+}
+
+pub(crate) fn set_pane_content_opacity(active: Option<u32>, inactive: f32) {
+    unsafe {
+        mw_set_pane_content_opacity(active.unwrap_or(0) as libc::pid_t, inactive.clamp(0.01, 1.))
+    }
+}
+
+pub fn track_overview_geometry(selection_path: &Path) -> bool {
     CString::new(selection_path.as_os_str().as_bytes())
-        .is_ok_and(|path| unsafe { mw_track_overview_geometry(path.as_ptr(), top_inset.into()) })
+        .is_ok_and(|path| unsafe { mw_track_overview_geometry(path.as_ptr()) })
 }
 
 pub fn prepare_window_drag() {
@@ -482,9 +499,17 @@ pub struct TabSelection {
     path: PathBuf,
     revision: u64,
     selected_pid: u32,
+    previous_pid: u32,
     visible: Vec<u32>,
     mode: PaneSelectionMode,
     restore_deadline: Option<Instant>,
+    pane_colors: RefCell<HashMap<u32, PaneColorSample>>,
+}
+
+struct PaneColorSample {
+    file_id: u64,
+    modified: SystemTime,
+    color: Option<(Rgba, bool)>,
 }
 
 pub(crate) struct GamePreview {
@@ -533,9 +558,7 @@ impl GamePreview {
         let file = fs::File::open(&self.path).ok()?;
         let modified = file.metadata().ok()?.modified().ok()?;
         if self.modified != Some(modified) {
-            let mut bytes = Vec::new();
-            file.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
-            let format = thumbnail_format(&bytes)?;
+            let (bytes, format) = read_thumbnail(file)?;
             let image = Arc::new(Image::from_bytes(format, bytes));
             if self
                 .image
@@ -550,6 +573,13 @@ impl GamePreview {
     }
 }
 
+fn read_thumbnail(file: fs::File) -> Option<(Vec<u8>, ImageFormat)> {
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+    let format = thumbnail_format(&bytes)?;
+    Some((bytes, format))
+}
+
 fn thumbnail_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.ends_with(b"IEND\xae\x42\x60\x82") {
         Some(ImageFormat::Png)
@@ -558,6 +588,41 @@ fn thumbnail_format(bytes: &[u8]) -> Option<ImageFormat> {
     } else {
         None
     }
+}
+
+fn sample_pane_edge(frame: &image::RgbaImage) -> Option<(Rgba, bool)> {
+    let (width, height) = frame.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let mut samples = Vec::with_capacity(24);
+    for y in [height / 50, height / 25] {
+        for column in 1..=12 {
+            let [r, g, b, alpha] = frame.get_pixel(width * column / 13, y).0;
+            if alpha >= 224 {
+                samples.push([r, g, b]);
+            }
+        }
+    }
+    if samples.is_empty() {
+        return None;
+    }
+
+    let average: [u8; 3] = std::array::from_fn(|channel| {
+        let sum: usize = samples
+            .iter()
+            .map(|sample| usize::from(sample[channel]))
+            .sum();
+        (sum / samples.len()) as u8
+    });
+    let similar = samples
+        .iter()
+        .filter(|sample| (0..3).all(|channel| sample[channel].abs_diff(average[channel]) <= 30))
+        .count();
+    let consistent = samples.len() >= 12 && similar * 4 >= samples.len() * 3;
+    let [r, g, b] = average;
+    Some((rgb(u32::from_be_bytes([0, r, g, b])), consistent))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -580,9 +645,11 @@ impl TabSelection {
             path,
             revision: 0,
             selected_pid: 0,
+            previous_pid: 0,
             visible: Vec::new(),
             mode: PaneSelectionMode::FocusTabBar,
             restore_deadline: None,
+            pane_colors: RefCell::default(),
         };
         selection.select_layout(None, &[], false, true)?;
         Ok(selection)
@@ -635,6 +702,7 @@ impl TabSelection {
     }
 
     pub fn forget_game(&self, pid: u32) {
+        self.pane_colors.borrow_mut().remove(&pid);
         for suffix in ["live", "resumed", "presented", "thumbnail"] {
             let _ = fs::remove_file(self.path.with_extension(format!("{suffix}-{pid}")));
         }
@@ -656,6 +724,51 @@ impl TabSelection {
         }
     }
 
+    pub(crate) fn pane_program_color(&self, pid: u32, automatic: bool) -> Option<Rgba> {
+        if !self.visible.contains(&pid) {
+            return None;
+        }
+        let file = fs::File::open(self.path.with_extension(format!("thumbnail-{pid}"))).ok()?;
+        let metadata = file.metadata().ok()?;
+        let file_id = metadata.ino();
+        let modified = metadata.modified().ok()?;
+        let mut cache = self.pane_colors.borrow_mut();
+        let sample = cache
+            .get(&pid)
+            .filter(|entry| entry.file_id == file_id && entry.modified == modified);
+        let (color, consistent) = if let Some(sample) = sample {
+            sample.color
+        } else {
+            let color = read_thumbnail(file)
+                .and_then(|(bytes, _)| image::load_from_memory(&bytes).ok())
+                .and_then(|image| sample_pane_edge(&image.into_rgba8()));
+            cache.insert(
+                pid,
+                PaneColorSample {
+                    file_id,
+                    modified,
+                    color,
+                },
+            );
+            color
+        }?;
+        (!automatic || consistent).then_some(color)
+    }
+
+    pub(crate) fn update_placement(&mut self, panes: &[(u32, [f32; 4])]) -> io::Result<()> {
+        let pid = self.selected_pid;
+        let pid = if panes.iter().any(|pane| pane.0 == pid) {
+            pid
+        } else {
+            0
+        };
+        self.write_layout(pid, self.previous_pid, self.revision, self.mode, panes)?;
+        self.selected_pid = pid;
+        self.visible = panes.iter().map(|pane| pane.0).collect();
+        unsafe { mw_selection_changed(self.behind_overlay()) };
+        Ok(())
+    }
+
     pub fn select_layout(
         &mut self,
         focused: Option<u32>,
@@ -667,7 +780,6 @@ impl TabSelection {
             .filter(|pid| panes.iter().any(|pane| pane.0 == *pid))
             .unwrap_or(0);
         let revision = self.revision.wrapping_add(1);
-        let next = self.directory.path().join("next");
         let mode = if panes.is_empty() || (activate && !behind_palette) {
             PaneSelectionMode::FocusGame
         } else if behind_palette {
@@ -675,18 +787,9 @@ impl TabSelection {
         } else {
             PaneSelectionMode::FocusTabBar
         };
-        let mut data = format!("{pid} {revision} {} {}", self.selected_pid, mode as u8);
-        if !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])] {
-            use std::fmt::Write as _;
-            let _ = write!(data, " {}", panes.len());
-            for &(pane_pid, [x, y, width, height]) in panes {
-                let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height}");
-            }
-        }
-        data.push('\n');
-        fs::write(&next, data)?;
-        fs::rename(next, &self.path)?;
+        self.write_layout(pid, self.selected_pid, revision, mode, panes)?;
         self.revision = revision;
+        self.previous_pid = self.selected_pid;
         self.selected_pid = pid;
         self.visible = panes.iter().map(|pane| pane.0).collect();
         let behind_overlay = mode == PaneSelectionMode::BehindPalette;
@@ -698,6 +801,74 @@ impl TabSelection {
         self.mode = mode;
         unsafe { mw_selection_changed(behind_overlay) };
         Ok(())
+    }
+
+    fn write_layout(
+        &self,
+        pid: u32,
+        previous_pid: u32,
+        revision: u64,
+        mode: PaneSelectionMode,
+        panes: &[(u32, [f32; 4])],
+    ) -> io::Result<()> {
+        let next = self.directory.path().join("next");
+        let mut data = format!("{pid} {revision} {previous_pid} {}", mode as u8);
+        if !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])] {
+            use std::fmt::Write as _;
+            let _ = write!(data, " {}", panes.len());
+            for &(pane_pid, [x, y, width, height]) in panes {
+                let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height}");
+            }
+        }
+        data.push('\n');
+        fs::write(&next, data)?;
+        fs::rename(next, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod toolbar_placement_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_placement_preserves_focus_revision_and_previous_game() {
+        let first = (21, [0., 0., 0.4, 1.]);
+        let second = (22, [0.5, 0., 0.4, 1.]);
+        let mut selection = TabSelection::new().unwrap();
+        selection
+            .select_layout(Some(21), &[first, second], false, true)
+            .unwrap();
+        selection
+            .select_layout(Some(22), &[first, second], false, true)
+            .unwrap();
+        let header = fs::read_to_string(selection.path()).unwrap();
+        let moved = (22, [0.6, 0., 0.3, 1.]);
+        selection.update_placement(&[first, moved]).unwrap();
+        let placement = fs::read_to_string(selection.path()).unwrap();
+
+        assert_eq!(header.lines().next(), placement.lines().next());
+        assert!(placement.contains("\n22 0.6 0 0.3 1\n"));
+    }
+}
+
+#[cfg(test)]
+mod pane_appearance_sampling_tests {
+    use super::*;
+
+    #[test]
+    fn pane_appearance_edge_sampling_distinguishes_automatic_from_varied_color() {
+        let solid = image::RgbaImage::from_pixel(52, 50, image::Rgba([20, 80, 160, 255]));
+        assert_eq!(sample_pane_edge(&solid), Some((rgb(0x1450a0), true)));
+        let varied = image::RgbaImage::from_fn(52, 50, |x, _| {
+            image::Rgba(if x < 26 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        assert!(sample_pane_edge(&varied).is_some_and(|(_, consistent)| !consistent));
+        let transparent = image::RgbaImage::new(52, 50);
+        assert_eq!(sample_pane_edge(&transparent), None);
     }
 }
 

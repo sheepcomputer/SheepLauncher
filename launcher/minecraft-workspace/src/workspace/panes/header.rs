@@ -11,7 +11,7 @@ use super::super::{
     view::{IconLocation, PANE_BUTTON_SIZE, icon_button, workspace_action},
 };
 
-pub(super) const HEADER_HEIGHT: f32 = 34.;
+pub(in crate::workspace) const HEADER_HEIGHT: f32 = 34.;
 
 struct LibraryTime(String);
 
@@ -80,7 +80,13 @@ impl Workspace {
             )
     }
 
-    pub(super) fn pane_header(&self, leaf: &Tab, show_controls: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn pane_header(
+        &self,
+        leaf: &Tab,
+        show_controls: bool,
+        [leading_space, trailing_space]: [f32; 2],
+        cx: &Context<Self>,
+    ) -> Div {
         let split = self.tabs.has_split();
         let (zoom_icon, zoom_label) = if self.tabs.is_zoomed() {
             ("pane-restore", "Restore Pane Layout")
@@ -111,6 +117,12 @@ impl Workspace {
         ];
         let pane = leaf.clone();
         self.pane_heading(leaf, 1.)
+            .when(leading_space > 0., |header| {
+                header.pl(px(leading_space + 8.))
+            })
+            .when(trailing_space > 0., |header| {
+                header.pr(px(trailing_space + 8.))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

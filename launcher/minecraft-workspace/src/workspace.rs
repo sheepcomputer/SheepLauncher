@@ -14,6 +14,7 @@ mod open_request;
 mod pack_drop;
 mod pack_prompt;
 mod palette;
+mod pane_appearance;
 mod panes;
 mod preferences;
 mod profiler;
@@ -27,6 +28,7 @@ mod table;
 pub use preferences::OpenLauncherSettings;
 mod tabs;
 mod theme;
+mod toolbar;
 pub(crate) use theme::light_mode;
 mod version_list;
 
@@ -77,6 +79,10 @@ use input::TextInput;
 use tabs::{Tab, Tabs};
 
 const TAB_BAR_HEIGHT: f32 = 44.0;
+const TAB_RAIL_WIDTH: f32 = 164.;
+const WINDOW_CHROME_HEIGHT: f32 = 32.;
+pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
+const TAB_REVEAL_EDGE: f32 = 8.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
 
 #[derive(Clone, Copy)]
@@ -345,12 +351,24 @@ pub struct Workspace {
     home: WindowHandle<Self>,
     focus: FocusHandle,
     tab_bar_focus: FocusHandle,
+    toolbar_focus: FocusHandle,
+    toolbar_keyboard_reveal: bool,
+    toolbar: toolbar::Preferences,
+    pane_appearance: pane_appearance::Preferences,
+    toolbar_hovered: bool,
+    side_toolbar_open: Option<bool>,
+    left_toolbar_width: f32,
+    right_toolbar_width: f32,
+    side_toolbar_resize: Option<f32>,
+    toolbar_revealed: bool,
+    pane_insets: [f32; 4],
     palette: Option<palette::CommandPalette>,
     window_background: Option<gpui::WindowBackgroundAppearance>,
     presented_backdrops: Vec<u32>,
     fullscreen_chrome: Option<(bool, f32)>,
     #[cfg(target_os = "macos")]
     native_titlebar_hidden: bool,
+    native_titlebar_inset_controls: bool,
     focus_dialog: bool,
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
@@ -412,11 +430,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         macos::bind_overview_window(window);
+        macos::set_overview_pane_insets([0., TAB_BAR_HEIGHT, 0., 0.]);
         #[cfg(target_os = "macos")]
         macos::accept_library_url_drops(window, cx);
         cx.observe_self(Self::advance_pack_drop).detach();
         let refresh = cx.spawn(async move |workspace, cx| {
             let mut last_session_check = Instant::now();
+            let mut last_pane_tint_refresh = Instant::now();
             let mut interval = Duration::from_millis(400);
             loop {
                 cx.background_executor().timer(interval).await;
@@ -438,6 +458,18 @@ impl Workspace {
                             .selection
                             .as_ref()
                             .is_ok_and(|s| s.has_visible_games());
+                    if last_pane_tint_refresh.elapsed() >= Duration::from_secs(2)
+                        && workspace.game_only.is_none()
+                        && workspace.pane_appearance.fill != pane_appearance::ProgramFill::Never
+                        && workspace.pane_appearance.padding != [0, 0]
+                        && workspace
+                            .selection
+                            .as_ref()
+                            .is_ok_and(|selection| selection.has_visible_games())
+                    {
+                        last_pane_tint_refresh = Instant::now();
+                        cx.notify();
+                    }
                     let hovered = watch_games.then(macos::hovered_game_pane).flatten();
                     if hovered != workspace.hovered_game {
                         workspace.hovered_game = hovered;
@@ -531,12 +563,24 @@ impl Workspace {
             home: host.downcast::<Self>().expect("library window"),
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
+            toolbar_focus: cx.focus_handle(),
+            toolbar_keyboard_reveal: false,
+            toolbar: toolbar::Preferences::default(),
+            pane_appearance: pane_appearance::Preferences::default(),
+            toolbar_hovered: false,
+            side_toolbar_open: None,
+            left_toolbar_width: TAB_RAIL_WIDTH,
+            right_toolbar_width: TAB_RAIL_WIDTH,
+            side_toolbar_resize: None,
+            toolbar_revealed: true,
+            pane_insets: [0., TAB_BAR_HEIGHT, 0., 0.],
             palette: None,
             window_background: None,
             presented_backdrops: Vec::new(),
             fullscreen_chrome: None,
             #[cfg(target_os = "macos")]
             native_titlebar_hidden: false,
+            native_titlebar_inset_controls: false,
             focus_dialog: false,
             selection: TabSelection::new(),
             sessions: Vec::new(),
@@ -912,10 +956,14 @@ impl Workspace {
         self.publish_selection_with_activation(false);
     }
 
-    fn publish_selection_with_activation(&mut self, activate_game: bool) {
+    fn scroll_to_selected_tab(&self) {
         if let Some(index) = self.tabs.iter().position(|tab| tab == self.tabs.selected()) {
             self.tab_scroll_handle.scroll_to_item(index);
         }
+    }
+
+    fn publish_selection_with_activation(&mut self, activate_game: bool) {
+        self.scroll_to_selected_tab();
         self.publish_game_layout(activate_game);
     }
 
@@ -954,6 +1002,53 @@ impl Workspace {
         }
     }
 
+    fn set_toolbar_preferences(&mut self, prefs: toolbar::Preferences, cx: &mut Context<Self>) {
+        if self.toolbar == prefs {
+            return;
+        }
+        if self.toolbar.layout != prefs.layout {
+            self.tab_scroll_handle = ScrollHandle::new();
+            self.toolbar_revealed = false;
+        }
+        let sidebar_side_changed = (self.toolbar.layout == toolbar::Layout::Right)
+            != (prefs.layout == toolbar::Layout::Right);
+        self.toolbar = prefs;
+        if sidebar_side_changed {
+            let panes = self.visible_games();
+            if let Ok(selection) = &mut self.selection
+                && selection.has_visible_games()
+            {
+                let _ = selection.update_placement(&panes);
+            }
+        }
+        self.side_toolbar_open = None;
+        self.side_toolbar_resize = None;
+        self.toolbar_hovered = false;
+        self.toolbar_keyboard_reveal = false;
+        cx.notify();
+    }
+
+    fn set_pane_appearance(&mut self, prefs: pane_appearance::Preferences, cx: &mut Context<Self>) {
+        if self.pane_appearance == prefs {
+            return;
+        }
+        self.pane_appearance = prefs;
+        let panes = self.visible_games();
+        if let Ok(selection) = &mut self.selection
+            && selection.has_visible_games()
+        {
+            let _ = selection.update_placement(&panes);
+        }
+        cx.notify();
+    }
+
+    fn vertical_tab_bar(&self) -> bool {
+        matches!(
+            self.toolbar.layout,
+            toolbar::Layout::Left | toolbar::Layout::Right
+        )
+    }
+
     fn focus_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.game_only = None;
         if let Tab::Game(key) = self.tabs.selected()
@@ -963,7 +1058,9 @@ impl Workspace {
         }
         self.publish_launcher_focus();
         macos::focus_tabs();
+        self.toolbar_keyboard_reveal = true;
         window.focus(&self.tab_bar_focus, cx);
+        self.scroll_to_selected_tab();
         cx.notify();
     }
 
@@ -1250,7 +1347,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if window_id == 0 || !macos::track_overview_geometry(selection.path(), TAB_BAR_HEIGHT) {
+        if window_id == 0 || !macos::track_overview_geometry(selection.path()) {
             self.pending_errors
                 .push_back("Couldn’t track the launcher’s native window.".into());
             cx.notify();
@@ -1275,9 +1372,10 @@ impl Workspace {
         };
         let [mut width, height] = Self::pane_area(
             viewport,
+            self.pane_insets,
             self.fullscreen_chrome.map_or(0., |(_, inset)| inset),
         );
-        if self.game_sidebar_open {
+        if self.game_sidebar_open && self.instance_sidebar_fits(width) {
             width -= Self::sidebar_extent(width);
         }
         let [width, height] = panes::layout_size([width, height]);
@@ -1286,7 +1384,8 @@ impl Workspace {
             .layout(width, height)
             .rect(self.tabs.selected())
             .expect("the focused pane is visible");
-        let [game_width, game_height] = panes::game_size(rect, [width, height]);
+        let [game_width, game_height] =
+            panes::game_size(rect, [width, height], self.pane_appearance.padding);
         let tab = TabTarget {
             window_id,
             top_inset: f64::from(TAB_BAR_HEIGHT),

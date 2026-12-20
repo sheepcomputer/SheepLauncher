@@ -99,7 +99,6 @@ impl Render for DraggedTabPill {
         } else {
             window.pixel_snap_point(pointer - self.cursor_offset)
         };
-        let strip = self.strip.bounds();
         let viewport = window.viewport_size();
         let pill = tab_pill(true)
             .when_some(theme::font_family(), |pill, font| pill.font_family(font))
@@ -118,6 +117,7 @@ impl Render for DraggedTabPill {
             pointer,
             self.grab,
             self.width,
+            self.preview.vertical,
             detached,
             window,
         );
@@ -182,11 +182,7 @@ impl Render for DraggedTabPill {
             pull.origin + (point(left, top) - pull.origin) * expansion
         };
         self.last_origin = at;
-        if at.x < strip.left() && at.y < strip.bottom() {
-            macos::set_tab_preview_bounds(Bounds::new(at, gpui::size(width, card_height)), radius);
-        } else {
-            macos::clear_tab_preview();
-        }
+        macos::set_tab_preview_bounds(Bounds::new(at, gpui::size(width, card_height)), radius);
 
         div().relative().w(width).h(card_height).child(
             div()
@@ -257,14 +253,16 @@ impl DraggedTabPill {
 pub(super) struct TabPreview {
     workspace: WeakEntity<Workspace>,
     tab_id: u64,
+    vertical: bool,
     games: HashMap<u32, GamePreview>,
 }
 
 impl TabPreview {
-    pub(super) fn new(workspace: WeakEntity<Workspace>, tab_id: u64) -> Self {
+    pub(super) fn new(workspace: WeakEntity<Workspace>, tab_id: u64, vertical: bool) -> Self {
         Self {
             workspace,
             tab_id,
+            vertical,
             games: HashMap::new(),
         }
     }
@@ -306,9 +304,17 @@ impl TabPreview {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
                         Tab::Game(path) => ElementId::Path(path.as_path().into()),
                     };
+                    let [x, y] = super::super::pane_appearance::fit_padding(
+                        [rect.width * source_width, rect.height * source_height],
+                        workspace.pane_appearance.padding,
+                    );
                     let body = match leaf {
                         Tab::Library(id) => workspace
-                            .library_preview(*id, rect.width * source_width, PREVIEW_SCALE)
+                            .library_preview(
+                                *id,
+                                (rect.width * source_width - 2. * x).max(1.),
+                                PREVIEW_SCALE,
+                            )
                             .into_any_element(),
                         Tab::Game(_) => {
                             let frame = workspace
@@ -332,16 +338,46 @@ impl TabPreview {
                             }
                         }
                     };
-                    let pane = pane_frame(rect, false, split, leaf == focused, leaf)
-                        .child(workspace.pane_heading(leaf, PREVIEW_SCALE))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_hidden()
-                                .child(body),
-                        );
+                    let active = leaf == focused;
+                    let sample = workspace.pane_program_color(
+                        workspace
+                            .pane_session(leaf)
+                            .and_then(|session| session.game.as_ref())
+                            .map(|game| game.id()),
+                    );
+                    let pane =
+                        pane_frame(rect, false, split, active, leaf, workspace.pane_appearance)
+                            .child(workspace.pane_heading(leaf, PREVIEW_SCALE))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .map(|body| {
+                                        let x = px(x * PREVIEW_SCALE);
+                                        let y = px(y * PREVIEW_SCALE);
+                                        match sample {
+                                            Some(fill) => body
+                                                .border_l(x)
+                                                .border_r(x)
+                                                .border_t(y)
+                                                .border_b(y)
+                                                .border_color(fill.opacity(
+                                                    workspace.pane_appearance.surface_alpha(active),
+                                                )),
+                                            None => body.px(x).py(y),
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .opacity(
+                                                workspace.pane_appearance.content_alpha(active),
+                                            )
+                                            .child(body),
+                                    ),
+                            );
                     content = content.child(pane.id(id));
                 }
                 for (_, preview) in self.games.extract_if(|pid, _| !present_games.contains(pid)) {
@@ -350,6 +386,9 @@ impl TabPreview {
                 let row = div()
                     .flex()
                     .size_full()
+                    .when(workspace.instance_sidebar_on_left(), |row| {
+                        row.flex_row_reverse()
+                    })
                     .child(content)
                     .when(sidebar > 0., |row| {
                         row.child(workspace.sidebar_preview(PREVIEW_SCALE))
