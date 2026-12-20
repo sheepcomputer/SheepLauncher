@@ -2313,11 +2313,12 @@ void editFiles(const Folder& folder, const Section& section, const QJsonObject& 
             continue;
         }
         const auto current = screenshot ? fileInfo(folder.fd(), id) : std::nullopt;
-        if (current && isRegular(*current) && current->st_dev == screenshot->st_dev && current->st_ino == screenshot->st_ino
-            && isCurrentFolder(folder) && ::unlinkat(folder.fd(), QFile::encodeName(id).constData(), 0) == 0) {
+        if (current && isRegular(*current) && current->st_dev == screenshot->st_dev && current->st_ino == screenshot->st_ino &&
+            isCurrentFolder(folder) && ::unlinkat(folder.fd(), QFile::encodeName(id).constData(), 0) == 0) {
             continue;
         }
-        error = allowPermanentDelete ? tr("Could not remove the selected content.") : tr("Could not move the selected content to the Trash.");
+        error =
+            allowPermanentDelete ? tr("Could not remove the selected content.") : tr("Could not move the selected content to the Trash.");
         return;
     }
 }

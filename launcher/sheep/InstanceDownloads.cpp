@@ -883,9 +883,8 @@ bool saveModIndex(const Catalog& catalog, const QDir& staging, const PlannedReso
     if (existingIndex && !customShaderIndex) {
         pack.slug = catalog.indexFile.chopped(8);
     }
-    if (!validId(pack.slug) ||
-        (existingIndex && (!catalog.indexFile.endsWith(".pw.toml") || catalog.indexFile.startsWith('.') ||
-                           QFileInfo(catalog.indexFile).fileName() != catalog.indexFile))) {
+    if (!validId(pack.slug) || (existingIndex && (!catalog.indexFile.endsWith(".pw.toml") || catalog.indexFile.startsWith('.') ||
+                                                  QFileInfo(catalog.indexFile).fileName() != catalog.indexFile))) {
         return false;
     }
     const auto legacy =
