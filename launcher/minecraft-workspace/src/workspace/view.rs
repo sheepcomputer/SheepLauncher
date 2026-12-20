@@ -70,6 +70,7 @@ pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
 pub(super) const SIDE_PANE_TOP_OFFSET: f32 = INSTANCE_PANEL_INSET + 1. - INSTANCE_PANEL_TOP_INSET;
+pub(super) const CHROME_OVERLAY_INSET: f32 = 5.;
 const WINDOW_CONTROLS_GROUP: &str = "fullscreen-window-controls";
 
 fn pane_units(pixels: f32) -> gpui::Rems {
@@ -782,8 +783,8 @@ fn hover_window_controls(
         .track_focus(focus)
         .tab_stop(false)
         .absolute()
-        .top_0()
-        .left_0()
+        .top(px(CHROME_OVERLAY_INSET))
+        .left(px(CHROME_OVERLAY_INSET))
         .flex()
         .items_center()
         .gap(px(9.))
@@ -811,7 +812,14 @@ fn hover_window_controls(
             }
             .map(FullscreenControl::button),
         )
-        .child(window_drag_space().flex_none().w(px(12.)).h(px(14.)))
+        .child(
+            window_drag_space()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(7.)),
+        )
 }
 
 fn toolbar_insets(

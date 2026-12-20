@@ -12,7 +12,7 @@ use super::super::{
     Tab, Workspace,
     pane_appearance::{HeaderBehavior, Style},
     theme::{color, number},
-    view::{IconLocation, PANE_BUTTON_SIZE, icon_button, workspace_action},
+    view::{CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, icon_button, workspace_action},
 };
 
 struct LibraryTime(String);
@@ -138,11 +138,12 @@ impl Workspace {
             ("pane-close", "Close Pane", PaneAction::Close, true),
         ];
         let pane = leaf.clone();
+        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         let edge_padding = if self.pane_appearance.style == Style::Compact {
             5.
         } else {
             8.
-        };
+        } + if overlay { CHROME_OVERLAY_INSET } else { 0. };
         let focus = self
             .pane_header_focus
             .borrow_mut()
@@ -150,7 +151,6 @@ impl Workspace {
             .or_insert_with(|| cx.focus_handle())
             .clone();
         let header_focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
-        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         let header_hovered = self
             .hovered_pane_header
             .as_ref()
@@ -162,7 +162,8 @@ impl Workspace {
             .tab_stop(false)
             .when(overlay, |header| {
                 header
-                    .h(px(42.))
+                    .h(px(42. + CHROME_OVERLAY_INSET))
+                    .px(px(edge_padding))
                     .items_start()
                     .when(!header_focused && !header_hovered, |header| {
                         header.opacity(0.)
@@ -249,7 +250,9 @@ impl Workspace {
             .flex_shrink_1()
             .min_w_0()
             .h_full()
-            .pt(px((self.pane_appearance.chrome_header_height() - 23.) / 2.))
+            .pt(px(
+                (self.pane_appearance.chrome_header_height() - 23.) / 2. + CHROME_OVERLAY_INSET
+            ))
             .relative()
             .child(
                 canvas(
