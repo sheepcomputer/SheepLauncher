@@ -441,6 +441,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = Instant::now();
+        self.game_header_hover_zones.borrow_mut().clear();
         self.pane_header_focus
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(pane).is_some());
@@ -496,15 +497,31 @@ impl Workspace {
                 .min_h_0()
                 .min_w_0()
                 .overflow_hidden()
-                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                    if !this.game_overlay_open() && &key != this.tabs.selected() {
+                .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                    if this.game_overlay_open() {
+                        return;
+                    }
+                    if pid.is_some()
+                        && this
+                            .pane_header_focus
+                            .borrow()
+                            .get(&key)
+                            .is_some_and(|focus| focus.contains_focused(window, cx))
+                    {
+                        window.blur(cx);
+                        if this.publish_game_header_chrome(None) {
+                            cx.notify();
+                        }
+                    }
+                    if &key != this.tabs.selected() {
                         this.select_tab(key.clone(), cx);
                     }
                 }));
+            let header_height = self.pane_appearance.header_height();
             let [x, y] = pane_appearance::fit_padding(
                 [
                     frame.width * w - 2. * BORDER,
-                    frame.height * h - 2. * BORDER - self.pane_appearance.header_height(),
+                    frame.height * h - 2. * BORDER - header_height,
                 ],
                 self.pane_appearance.content_padding(),
             );
@@ -584,9 +601,7 @@ impl Workspace {
                 })
                 .id(id)
                 .group("workspace-pane")
-                .when(self.pane_appearance.header_height() > 0., |pane| {
-                    pane.child(header())
-                })
+                .when(header_height > 0., |pane| pane.child(header()))
                 .child(body)
                 .when(
                     self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover,
@@ -976,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_removes_pane_insets_and_hover_matches_hidden_bounds() {
+    fn compact_hover_and_hidden_headers_leave_the_same_game_bounds() {
         let comfortable = pane_appearance::Preferences::default();
         let hover = pane_appearance::Preferences {
             style: pane_appearance::Style::Compact,
@@ -997,10 +1012,7 @@ mod tests {
         assert_ne!(layout_size(size, comfortable), size);
         assert_eq!(layout_size(size, hover), size);
         assert_eq!(game_bounds(rect, size, hover), [1., 1., 598., 498.]);
-        assert_eq!(
-            game_bounds(rect, size, hover),
-            game_bounds(rect, size, hidden)
-        );
+        assert_eq!(game_bounds(rect, size, hidden), [1., 1., 598., 498.]);
     }
 
     #[test]

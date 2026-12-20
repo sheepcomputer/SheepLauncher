@@ -4,7 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
-static inline void mw_clip_pane_bottom(NSView *view, CGFloat radius) {
+static inline void mw_clip_pane_corners(NSView *view, CGFloat radius, BOOL roundTop) {
     CALayer *layer = view.layer;
     if (!layer) return;
     NSPoint bottom = NSMakePoint(NSMidX(view.bounds), view.isFlipped ? NSMaxY(view.bounds) : NSMinY(view.bounds));
@@ -12,6 +12,10 @@ static inline void mw_clip_pane_bottom(NSView *view, CGFloat radius) {
     CACornerMask corners = bottomIsMaxY
         ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner
         : kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (roundTop) {
+        corners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner |
+            kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    }
     if (layer.cornerRadius == radius && layer.maskedCorners == corners && layer.masksToBounds) return;
 
     [CATransaction begin];

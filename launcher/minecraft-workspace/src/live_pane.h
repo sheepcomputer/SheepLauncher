@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define MW_GAME_PANE_LEVEL_OFFSET 1
+#define MW_WORKSPACE_OVERLAY_LEVEL_OFFSET 2
+
 #define MW_LIVE_MAX_WIDTH 1920
 #define MW_LIVE_MAX_HEIGHT 1200
 
@@ -27,6 +30,8 @@ typedef struct {
     unsigned long long revision;
     pid_t previousPID;
     int mode;
+    pid_t headerHoverPID;
+    int roundGameTop;
 } MWTabSelection;
 
 static inline MWTabSelection mw_read_tab_selection(const char *path,
@@ -38,8 +43,9 @@ static inline MWTabSelection mw_read_tab_selection(const char *path,
     char line[256];
     unsigned int paneCount = 0;
     if (!fgets(line, sizeof(line), file) ||
-        sscanf(line, "%d %llu %d %d %u", &selection.pid, &selection.revision,
-            &selection.previousPID, &selection.mode, &paneCount) < 3) {
+        sscanf(line, "%d %llu %d %d %u %d %d", &selection.pid, &selection.revision,
+            &selection.previousPID, &selection.mode, &paneCount, &selection.headerHoverPID,
+            &selection.roundGameTop) < 3) {
         fclose(file);
         return (MWTabSelection){0};
     }

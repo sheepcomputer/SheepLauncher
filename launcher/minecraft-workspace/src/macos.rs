@@ -72,8 +72,9 @@ unsafe extern "C" {
     fn mw_prepare_window_drag();
     fn mw_selection_changed(behind_palette: bool);
     fn mw_game_pane_is_visible(pid: libc::pid_t) -> bool;
+    fn mw_game_pane_is_above_host(pid: libc::pid_t) -> bool;
     fn mw_pane_resize_cursor(cursor: PaneResizeCursor);
-    fn mw_hovered_game_pane() -> libc::pid_t;
+    fn mw_game_pane_pointer(x: *mut f64, y: *mut f64) -> libc::pid_t;
     fn mw_observe_pane_focus(callback: &Block<dyn Fn(libc::pid_t)>) -> *mut c_void;
     fn mw_stop_observing_pane_focus(observer: *mut c_void);
     fn mw_register_tabs_hotkey(binding: *const libc::c_char) -> bool;
@@ -408,9 +409,13 @@ pub fn pane_resize_cursor(cursor: Option<gpui::CursorStyle>) {
     unsafe { mw_pane_resize_cursor(cursor) }
 }
 
-pub fn hovered_game_pane() -> Option<u32> {
-    let pid = unsafe { mw_hovered_game_pane() };
-    (pid > 0).then_some(pid as u32)
+pub fn game_pane_pointer() -> (Option<u32>, Option<gpui::Point<gpui::Pixels>>) {
+    let mut x = f64::NAN;
+    let mut y = f64::NAN;
+    let pid = unsafe { mw_game_pane_pointer(&mut x, &mut y) };
+    let position = (x.is_finite() && y.is_finite())
+        .then(|| gpui::point(gpui::px(x as f32), gpui::px(y as f32)));
+    ((pid > 0).then_some(pid as u32), position)
 }
 
 pub fn yield_to_game(pid: u32) {
@@ -502,6 +507,10 @@ pub struct TabSelection {
     previous_pid: u32,
     visible: Vec<u32>,
     mode: PaneSelectionMode,
+    round_game_top: bool,
+    header_hover_pid: Option<u32>,
+    header_underlay_pid: Option<u32>,
+    header_restoring: HashMap<u32, Instant>,
     restore_deadline: Option<Instant>,
     pane_colors: RefCell<HashMap<u32, PaneColorSample>>,
 }
@@ -648,6 +657,10 @@ impl TabSelection {
             previous_pid: 0,
             visible: Vec::new(),
             mode: PaneSelectionMode::FocusTabBar,
+            round_game_top: false,
+            header_hover_pid: None,
+            header_underlay_pid: None,
+            header_restoring: HashMap::new(),
             restore_deadline: None,
             pane_colors: RefCell::default(),
         };
@@ -755,6 +768,44 @@ impl TabSelection {
         (!automatic || consistent).then_some(color)
     }
 
+    pub(crate) fn needs_header_backdrop(&self, pid: u32) -> bool {
+        self.header_hover_pid == Some(pid) || self.header_restoring.contains_key(&pid)
+    }
+
+    pub(crate) fn set_header_chrome(
+        &mut self,
+        round_top: bool,
+        hovered_pid: Option<u32>,
+        ready_backdrops: &[u32],
+    ) -> bool {
+        let hovered_pid = hovered_pid
+            .filter(|pid| round_top && self.visible.contains(pid) && self.has_presented_pane(*pid));
+        let underlay_pid = hovered_pid.filter(|pid| ready_backdrops.contains(pid));
+        if let Some(previous) = self.header_underlay_pid
+            && Some(previous) != underlay_pid
+        {
+            self.header_restoring.insert(previous, Instant::now());
+        }
+        let pending = self.header_restoring.len();
+        self.header_restoring.retain(|&pid, since| {
+            self.visible.contains(&pid)
+                && Some(pid) != underlay_pid
+                && since.elapsed() < Duration::from_millis(500)
+                && (since.elapsed() < Duration::from_millis(60)
+                    || !unsafe { mw_game_pane_is_above_host(pid as libc::pid_t) })
+        });
+        let changed = pending != self.header_restoring.len()
+            || (
+                self.round_game_top,
+                self.header_hover_pid,
+                self.header_underlay_pid,
+            ) != (round_top, hovered_pid, underlay_pid);
+        self.round_game_top = round_top;
+        self.header_hover_pid = hovered_pid;
+        self.header_underlay_pid = underlay_pid;
+        changed
+    }
+
     pub(crate) fn update_placement(&mut self, panes: &[(u32, [f32; 4])]) -> io::Result<()> {
         let pid = self.selected_pid;
         let pid = if panes.iter().any(|pane| pane.0 == pid) {
@@ -812,10 +863,19 @@ impl TabSelection {
         panes: &[(u32, [f32; 4])],
     ) -> io::Result<()> {
         let next = self.directory.path().join("next");
-        let mut data = format!("{pid} {revision} {previous_pid} {}", mode as u8);
-        if !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])] {
+        let split = !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])];
+        let count = if split { panes.len() } else { 0 };
+        let hovered = self
+            .header_underlay_pid
+            .filter(|hovered| split && panes.iter().any(|pane| pane.0 == *hovered))
+            .unwrap_or(0);
+        let round_top = u8::from(split && self.round_game_top);
+        let mut data = format!(
+            "{pid} {revision} {previous_pid} {} {count} {hovered} {round_top}",
+            mode as u8
+        );
+        if split {
             use std::fmt::Write as _;
-            let _ = write!(data, " {}", panes.len());
             for &(pane_pid, [x, y, width, height]) in panes {
                 let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height}");
             }

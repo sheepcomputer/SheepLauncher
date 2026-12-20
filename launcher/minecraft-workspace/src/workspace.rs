@@ -61,6 +61,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Command,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -338,6 +339,9 @@ struct TabStripDrag {
     width: Pixels,
 }
 
+type PaneHeaderHoverKey = (Tab, &'static str);
+type PaneHeaderHoverZone = (PaneHeaderHoverKey, gpui::Bounds<Pixels>, bool);
+
 pub struct Workspace {
     game_only: Option<u32>,
     accounts_window: Option<WindowHandle<account_window::AccountsWindow>>,
@@ -395,7 +399,8 @@ pub struct Workspace {
     pending_imports: std::collections::VecDeque<String>,
     sidebar_scroll: ScrollHandle,
     game_sidebar_open: bool,
-    hovered_pane_header: Option<(Tab, &'static str)>,
+    hovered_pane_header: Option<PaneHeaderHoverKey>,
+    game_header_hover_zones: Rc<RefCell<Vec<PaneHeaderHoverZone>>>,
     pane_header_focus: RefCell<HashMap<Tab, FocusHandle>>,
     library_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     library_keyboard: RefCell<HashMap<u64, view::LibraryKeyboard>>,
@@ -456,9 +461,11 @@ impl Workspace {
                         last_session_check = Instant::now();
                         workspace.refresh(cx);
                     }
-                    let watch_games = workspace.tabs.has_split()
+                    let watch_game_hover_header = workspace.pane_appearance.header_behavior
+                        == pane_appearance::HeaderBehavior::Hover;
+                    let watch_games = (watch_game_hover_header
+                        || (workspace.tabs.has_split() && !workspace.tabs.is_zoomed()))
                         && workspace.game_only.is_none()
-                        && !workspace.tabs.is_zoomed()
                         && !workspace.game_overlay_open()
                         && workspace
                             .selection
@@ -476,9 +483,47 @@ impl Workspace {
                         last_pane_tint_refresh = Instant::now();
                         cx.notify();
                     }
-                    let hovered = watch_games.then(macos::hovered_game_pane).flatten();
+                    let (hovered, pointer) = watch_games
+                        .then(macos::game_pane_pointer)
+                        .unwrap_or_default();
                     if hovered != workspace.hovered_game {
                         workspace.hovered_game = hovered;
+                        cx.notify();
+                    }
+                    let mut header_pid = None;
+                    if watch_game_hover_header {
+                        let zones = workspace.game_header_hover_zones.borrow();
+                        let current_native_header = workspace
+                            .hovered_pane_header
+                            .as_ref()
+                            .is_some_and(|active| zones.iter().any(|(key, _, _)| key == active));
+                        let next = pointer
+                            .filter(|_| {
+                                !cx.has_active_drag() && workspace.dragging_divider.is_none()
+                            })
+                            .and_then(|point| {
+                                zones.iter().find(|(_, bounds, _)| bounds.contains(&point))
+                            })
+                            .map(|(key, _, _)| key.clone());
+                        let focused = zones.iter().find(|(_, _, focused)| *focused);
+                        header_pid = next
+                            .as_ref()
+                            .or_else(|| focused.filter(|_| watch_games).map(|(key, _, _)| key))
+                            .and_then(|(pane, _)| {
+                                workspace
+                                    .pane_session(pane)?
+                                    .game
+                                    .as_ref()
+                                    .map(RunningGame::id)
+                            });
+                        if (current_native_header || next.is_some())
+                            && workspace.hovered_pane_header != next
+                        {
+                            workspace.hovered_pane_header = next;
+                            cx.notify();
+                        }
+                    }
+                    if workspace.publish_game_header_chrome(header_pid) {
                         cx.notify();
                     }
                     Duration::from_millis(if chrome.is_some() || watch_games {
@@ -613,6 +658,7 @@ impl Workspace {
             sidebar_scroll: ScrollHandle::new(),
             game_sidebar_open: false,
             hovered_pane_header: None,
+            game_header_hover_zones: Rc::default(),
             pane_header_focus: RefCell::default(),
             library_scrolls: RefCell::default(),
             library_keyboard: RefCell::default(),
@@ -915,10 +961,14 @@ impl Workspace {
         };
         if !self.game_overlay_open() {
             return self
-                .presented_backdrops
-                .iter()
-                .copied()
-                .filter(|pid| selection.awaiting_front(*pid))
+                .visible_games()
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .filter(|pid| {
+                    selection.needs_header_backdrop(*pid)
+                        || (self.presented_backdrops.contains(pid)
+                            && selection.awaiting_front(*pid))
+                })
                 .collect();
         }
         self.visible_games()
@@ -976,6 +1026,21 @@ impl Workspace {
     fn publish_selection_with_activation(&mut self, activate_game: bool) {
         self.scroll_to_selected_tab();
         self.publish_game_layout(activate_game);
+    }
+
+    fn publish_game_header_chrome(&mut self, hovered_pid: Option<u32>) -> bool {
+        let round_top = self.game_only.is_none()
+            && self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover;
+        if let Ok(selection) = &mut self.selection
+            && selection.set_header_chrome(round_top, hovered_pid, &self.presented_backdrops)
+        {
+            let panes = self.visible_games();
+            if let Ok(selection) = &mut self.selection {
+                let _ = selection.update_placement(&panes);
+            }
+            return true;
+        }
+        false
     }
 
     fn publish_game_layout(&mut self, activate_game: bool) {

@@ -50,6 +50,7 @@ static __weak NSWindow *boundOverview;
 static __weak NSView *boundOverviewView;
 static NSDictionary<NSNumber *, NSValue *> *selectedPanes;
 static BOOL overviewWasBound;
+static BOOL workspaceIsFrontmost;
 static pid_t backendPID;
 
 typedef uint8_t (^MWLibraryURLDropHandler)(uint8_t, double, double, const char *const *, size_t);
@@ -200,6 +201,7 @@ static void mw_anchor_settings_drawable(CALayer* layer, BOOL bottom) {
 @property (nonatomic, weak) id<NSWindowDelegate> gpuiDelegate;
 @property(nonatomic, weak) CALayer* settingsDrawable;
 @property (nonatomic) NSWindowLevel normalLevel;
+- (void)updateLevel:(NSWindow *)window settingsFocused:(BOOL)settingsFocused workspaceFocused:(BOOL)workspaceFocused;
 @end
 
 static BOOL mw_forwards_window_method(id delegate, SEL selector) {
@@ -224,19 +226,19 @@ static BOOL mw_forwards_window_method(id delegate, SEL selector) {
     return frame;
 }
 
-- (void)updateLevel:(NSWindow *)window {
+- (void)updateLevel:(NSWindow *)window settingsFocused:(BOOL)settingsFocused workspaceFocused:(BOOL)workspaceFocused {
+    NSWindow *overview = boundOverview;
+    BOOL canOrder = window.isVisible && !window.isMiniaturized && overview.isVisible &&
+        !overview.isMiniaturized && window.isOnActiveSpace && overview.isOnActiveSpace;
     NSWindowLevel level = self.normalLevel;
-    if (window.isKeyWindow && boundOverview && selectedPanes.count) {
-        level = MAX(level, boundOverview.level + 2);
+    if (canOrder && selectedPanes.count) {
+        if (settingsFocused) {
+            level = MAX(level, overview.level + MW_WORKSPACE_OVERLAY_LEVEL_OFFSET);
+        } else if (workspaceFocused) {
+            level = MIN(level, overview.level - MW_WORKSPACE_OVERLAY_LEVEL_OFFSET);
+        }
     }
     if (window.level != level) window.level = level;
-}
-
-- (void)keyChanged:(NSNotification *)notification {
-    NSWindow *window = notification.object;
-    if (window.delegate == self && window.isVisible) {
-        [self updateLevel:window];
-    }
 }
 
 - (void)liveResizeStarted:(NSNotification*)notification {
@@ -262,6 +264,35 @@ static BOOL mw_forwards_window_method(id delegate, SEL selector) {
     [self detachFromWindow:notification.object];
 }
 @end
+
+static BOOL isSettingsWindowOrChild(NSWindow *window) {
+    for (NSWindow *candidate = window; candidate; candidate = candidate.sheetParent ?: candidate.parentWindow) {
+        if (objc_getAssociatedObject(candidate, &settingsWindowDelegateKey)) return YES;
+    }
+    return NO;
+}
+
+static void updateSettingsWindowLevels(void) {
+    BOOL appActive = NSApp.isActive;
+    NSWindow *key = appActive ? NSApp.keyWindow : nil;
+    if (appActive && !key && boundOverview.isVisible && !boundOverview.isMiniaturized) return;
+    BOOL settingsFocused = isSettingsWindowOrChild(key);
+    BOOL workspaceFocused = appActive ? key && key == boundOverview : workspaceIsFrontmost;
+    for (NSWindow *window in NSApp.orderedWindows.reverseObjectEnumerator) {
+        MWSettingsWindowDelegate *delegate = objc_getAssociatedObject(window, &settingsWindowDelegateKey);
+        [delegate updateLevel:window settingsFocused:settingsFocused workspaceFocused:workspaceFocused];
+    }
+}
+
+static void scheduleSettingsWindowLevelsUpdate(void) {
+    static BOOL scheduled;
+    if (scheduled) return;
+    scheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        updateSettingsWindowLevels();
+    });
+}
 
 void mw_prepare_settings_windows_for_shutdown(void) {
     for (NSWindow *window in NSApp.windows) {
@@ -306,8 +337,6 @@ void mw_configure_settings_window(void* nativeView, bool positionTitlebarButtons
     objc_setAssociatedObject(window, &settingsWindowDelegateKey, delegate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     window.delegate = delegate;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:delegate selector:@selector(keyChanged:) name:NSWindowDidBecomeKeyNotification object:window];
-    [center addObserver:delegate selector:@selector(keyChanged:) name:NSWindowDidResignKeyNotification object:window];
     [center addObserver:delegate selector:@selector(windowClosing:) name:NSWindowWillCloseNotification object:window];
     if (positionTitlebarButtons) {
         CALayer* layer = view.layer;
@@ -319,7 +348,7 @@ void mw_configure_settings_window(void* nativeView, bool positionTitlebarButtons
         }
         mw_place_settings_titlebar_buttons(window);
     }
-    [delegate updateLevel:window];
+    updateSettingsWindowLevels();
 }
 
 static void mw_publish_dock_icon(NSBundle *bundle, NSString *iconID) {
@@ -584,7 +613,8 @@ bool mw_pane_hint(const char *text, double x, double y, float opacity, uint32_t 
     if (panel.parentWindow != host) {
         [host addChildWindow:panel ordered:NSWindowAbove];
     }
-    if (panel.level != host.level + 2) panel.level = host.level + 2;
+    NSInteger overlayLevel = host.level + MW_WORKSPACE_OVERLAY_LEVEL_OFFSET;
+    if (panel.level != overlayLevel) panel.level = overlayLevel;
     return true;
 }
 
@@ -816,7 +846,6 @@ void mw_minimize_fullscreen_window(void) {
     [window toggleFullScreen:nil];
 }
 
-static BOOL workspaceIsFrontmost;
 static BOOL (*nativeKeyAppearance)(NSWindow *, SEL);
 
 static BOOL workspaceKeyAppearance(NSWindow *window, SEL selector) {
@@ -830,7 +859,7 @@ static BOOL workspaceKeyAppearance(NSWindow *window, SEL selector) {
 static void updateWorkspaceAppearance(NSRunningApplication *front) {
     pid_t pid = front.processIdentifier;
     struct proc_bsdinfo info;
-    BOOL active = pid == getpid();
+    BOOL active = pid == getpid() || selectedPanes[@(pid)] != nil;
     if (!active && pid > 0 &&
         proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info)) {
         if (info.pbi_ppid == (uint32_t)getpid()) {
@@ -841,16 +870,31 @@ static void updateWorkspaceAppearance(NSRunningApplication *front) {
                 backend.pbi_ppid == (uint32_t)getpid();
         }
     }
+    scheduleSettingsWindowLevelsUpdate();
     if (workspaceIsFrontmost == active) {
         return;
     }
     workspaceIsFrontmost = active;
-    [geometryWindow _sendForcedWindowChangedKeyState];
+    if ([geometryWindow respondsToSelector:@selector(_sendForcedWindowChangedKeyState)]) {
+        [geometryWindow _sendForcedWindowChangedKeyState];
+    }
 }
 
 static void observeWorkspaceAppearance(NSWindow *window) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        updateWorkspaceAppearance(workspace.frontmostApplication);
+        [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                updateWorkspaceAppearance(note.userInfo[NSWorkspaceApplicationKey]);
+            }];
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+                 NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification]) {
+            [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *notification) { scheduleSettingsWindowLevelsUpdate(); }];
+        }
         Class cls = NSClassFromString(@"GPUIWindow");
         SEL selector = @selector(hasKeyAppearance);
         Method method = class_getInstanceMethod(cls, selector);
@@ -862,12 +906,6 @@ static void observeWorkspaceAppearance(NSWindow *window) {
         if (!class_addMethod(cls, selector, (IMP)workspaceKeyAppearance, method_getTypeEncoding(method))) {
             return;
         }
-        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-        updateWorkspaceAppearance(workspace.frontmostApplication);
-        [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
-            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                updateWorkspaceAppearance(note.userInfo[NSWorkspaceApplicationKey]);
-            }];
     });
 }
 
@@ -965,10 +1003,7 @@ static void readTabSelection(void) {
         panes[@(pid)] = [NSValue valueWithRect:bounds];
     }, NULL);
     selectedPanes = panes;
-    NSWindow *key = NSApp.keyWindow;
-    if ([key.delegate isKindOfClass:MWSettingsWindowDelegate.class]) {
-        [(MWSettingsWindowDelegate *)key.delegate updateLevel:key];
-    }
+    updateSettingsWindowLevels();
 }
 
 static BOOL canShowLivePane(NSWindow *window) {
@@ -1124,7 +1159,7 @@ void mw_pane_resize_cursor(MWPaneResizeCursor cursor) {
     }
 }
 
-pid_t mw_hovered_game_pane(void) {
+pid_t mw_game_pane_pointer(double *x, double *y) {
     NSWindow *window = geometryWindow;
     NSView *content = window.contentView;
     if (!content || !window.isVisible || !window.isOnActiveSpace || NSApp.isHidden ||
@@ -1132,7 +1167,20 @@ pid_t mw_hovered_game_pane(void) {
         tabSelection.mode == MWPaneBehindPalette) {
         return 0;
     }
+    NSPoint screenMouse = NSEvent.mouseLocation;
+    for (NSWindow *candidate in NSApp.orderedWindows) {
+        if (candidate == window) break;
+        if (candidate.isVisible && candidate.isOnActiveSpace && !candidate.ignoresMouseEvents &&
+            NSPointInRect(screenMouse, candidate.frame)) {
+            return 0;
+        }
+    }
     NSPoint mouse = [content convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+    NSRect bounds = content.bounds;
+    if (NSPointInRect(mouse, bounds)) {
+        *x = mouse.x - NSMinX(bounds);
+        *y = content.isFlipped ? mouse.y - NSMinY(bounds) : NSMaxY(bounds) - mouse.y;
+    }
     for (NSNumber *pid in selectedPanes) {
         if (NSMouseInRect(mouse, livePaneBounds(content, selectedPanes[pid].rectValue), content.isFlipped)) {
             return pid.intValue;
@@ -1147,7 +1195,7 @@ static BOOL showLivePane(NSWindow *window, MWLivePresentation *pane) {
     if (!content || NSIsEmptyRect(bounds)) return NO;
     MWLivePaneView *view = [[MWLivePaneView alloc] initWithFrame:bounds];
     view.wantsLayer = YES;
-    mw_clip_pane_bottom(view, mw_pane_corner_radius(pane.bounds));
+    mw_clip_pane_corners(view, mw_pane_corner_radius(pane.bounds), tabSelection.roundGameTop);
     view.layer.contentsGravity = kCAGravityResize;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1338,6 +1386,20 @@ bool mw_game_pane_is_visible(pid_t pid) {
     }
     NSScreen *screen = NSScreen.screens.firstObject;
     return screen && visibleLiveWindow(geometryWindow, screen, pid) != kCGNullWindowID;
+}
+
+bool mw_game_pane_is_above_host(pid_t pid) {
+    NSWindow *host = geometryWindow;
+    NSScreen *screen = NSScreen.screens.firstObject;
+    if (!host || !screen) return false;
+    CGWindowID game = visibleLiveWindow(host, screen, pid);
+    if (game == kCGNullWindowID) return false;
+    NSArray<NSDictionary *> *windows = CFBridgingRelease(
+        CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenAboveWindow, (CGWindowID)host.windowNumber));
+    for (NSDictionary *window in windows) {
+        if ([window[(__bridge NSString *)kCGWindowNumber] unsignedIntValue] == game) return true;
+    }
+    return false;
 }
 
 static BOOL liveWindowIsParked(CGWindowID windowID, pid_t pid, NSArray<NSScreen *> *screens) {

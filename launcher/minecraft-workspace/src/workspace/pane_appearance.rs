@@ -11,6 +11,7 @@ pub(super) const ACTIVE_EDGES: &str = "PaneActiveEdges";
 pub(super) const CONTENT_OPACITY: &str = "InactivePaneContentOpacity";
 pub(super) const SURFACE_OPACITY: &str = "InactivePaneSurfaceOpacity";
 pub(super) const MAX_PADDING: u32 = 64;
+pub(super) const HOVER_HEADER_PILL_HEIGHT: f32 = 30.;
 
 const KEYS: [&str; 8] = [
     STYLE,
@@ -181,6 +182,11 @@ impl Preferences {
         } else {
             0.
         }
+    }
+
+    pub fn hover_header_content_height(self) -> f32 {
+        self.chrome_header_height()
+            .max(HOVER_HEADER_PILL_HEIGHT + 4.)
     }
 
     pub fn content_padding(self) -> [u32; 2] {

@@ -2016,7 +2016,6 @@ impl Workspace {
                     .aspect_square()
                     .flex_none()
                     .rounded(pane_units(INSTANCE_CORNER_RADIUS))
-                    .bg(color("window.text").opacity(0.08))
                     .child(
                         library_thumbnail(
                             self.launcher.as_ref(),
