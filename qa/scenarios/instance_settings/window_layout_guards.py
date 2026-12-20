@@ -74,9 +74,33 @@ def launch(ui, ax, base):
 
 
 def quit_game(ui, base):
-    ui.click("Quit Game")
-    game.wait_for(ui, base, r"""grep -q 'Stopping!' "$log" &&
-        ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1""", "Minecraft did not exit cleanly.", 60)
+    # After a pane resizes, the first click can just focus the resized client.
+    from ..modpacks.import_launch import click, labels, menu, request_client_quit
+
+    deadline = time.monotonic() + 75
+    retry = 0
+    while time.monotonic() < deadline:
+        state = ui.shell(base + r"""
+            test -f "$log" && test ! -L "$log" || exit 84
+            if grep -q 'Stopping!' "$log"; then
+                if ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1; then echo stopped; fi
+            elif /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .; then
+                echo playing
+            fi
+        """)
+        if state == "stopped":
+            return
+        if state == "playing" and time.monotonic() >= retry:
+            point = menu(labels(ui))
+            if point:
+                if retry and time.monotonic() > deadline - 56:
+                    request_client_quit(ui, base)
+                    continue
+                click(ui, point)
+                retry = time.monotonic() + 6
+                print("Pressed Quit Game on the current title screen.", flush=True)
+        time.sleep(.5)
+    raise TimeoutError("Minecraft did not exit cleanly after the layout change.")
 
 
 def exercise(ui, app, mode):
@@ -95,14 +119,21 @@ def exercise(ui, app, mode):
             from io import BytesIO
             from PIL import Image
             cx, cy = map(int, green.split())
-            ui.words()
-            frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-            pixels = []
-            for x in range(cx - 9, cx + 18):
-                for y in range(cy - 6, cy + 19):
-                    r, g, b = frame.getpixel((x, y))
-                    if g > 135 and g > r + 50 and g > b + 40:
-                        pixels.append((x, y))
+            # The native traffic lights can still be inactive on the first frame.
+            deadline = time.monotonic() + 5
+            while True:
+                ui.words()
+                frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+                pixels = []
+                for x in range(cx - 9, cx + 18):
+                    for y in range(cy - 6, cy + 19):
+                        r, g, b = frame.getpixel((x, y))
+                        if g > 135 and g > r + 50 and g > b + 40:
+                            pixels.append((x, y))
+                if len(pixels) >= 12 or time.monotonic() >= deadline:
+                    break
+                ui.screen.mouseMove(cx, cy)
+                time.sleep(.2)
             if len(pixels) < 12:
                 raise RuntimeError("Could not identify a green native fullscreen control.")
             position = tuple(round(sum(axis) / len(pixels)) for axis in zip(*pixels))
@@ -119,6 +150,10 @@ def exercise(ui, app, mode):
             if launcher_bounds(ui, base) != expected:
                 print("Synthetic host dimensions expected", expected, "measured", launcher_bounds(ui, base), flush=True)
                 raise RuntimeError("Could not enter native fullscreen in the guest.")
+            # WindowServer can expose the final bounds before the Space transition ends.
+            time.sleep(1)
+            if launcher_bounds(ui, base) != expected:
+                raise RuntimeError("Native fullscreen did not settle before game launch.")
         elif mode == "multiple_tabs":
             ax.get_by_id("new-tab", name="New Tab").click()
             tab_count(ui, 2)
