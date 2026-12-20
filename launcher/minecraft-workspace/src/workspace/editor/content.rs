@@ -2155,7 +2155,11 @@ impl Editor {
             };
             (
                 section.resource_accessibility_id("select-all"),
-                format!("Select all visible {}", section.info().0.to_lowercase()),
+                if section.is_mod() {
+                    "Select all visible mods".to_owned()
+                } else {
+                    format!("Select all visible {}", section.info().0.to_lowercase())
+                },
                 state,
                 !visible.is_empty(),
             )
@@ -2510,10 +2514,10 @@ impl Editor {
             ("reset-metadata", "Reset Update Metadata", can_change),
             ("remove", "Remove", can_change),
         ];
-        let actions = if section.uses_pack_table() {
-            pack_actions
+        let actions: &[_] = if section.uses_pack_table() {
+            &pack_actions
         } else {
-            mod_actions
+            &mod_actions
         };
         let menu_id = if section.uses_pack_table() {
             section.resource_accessibility_id("row-menu")
@@ -2532,7 +2536,8 @@ impl Editor {
         }))
         .children(
             actions
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|(action, _, _)| {
                     if section == ResourcePacks && *action == "open-modrinth" {
                         return false;
@@ -3401,7 +3406,7 @@ impl Editor {
         if resource && !section.uses_file_table() && !c.loading && !c.saving {
             row = row.child(resource_count_status(c.resource_count(visible_count, cx)));
         }
-        if resource && !section.uses_file_table() {
+        if resource && (!section.uses_file_table() || (section == ShaderPacks && ids.len() > 1)) {
             let enabled = !c.loading && !c.saving && !self.resource_homepages().is_empty();
             row = row.child(self.resource_button(
                 "installed-resource-open-homepages".into(),
