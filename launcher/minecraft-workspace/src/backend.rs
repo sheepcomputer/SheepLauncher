@@ -603,6 +603,10 @@ pub struct InstanceRecord {
     pub launch_maximized: bool,
     #[serde(default)]
     pub global_data_packs_enabled: bool,
+    #[serde(default)]
+    pub supports_resource_packs: bool,
+    #[serde(default)]
+    pub supports_texture_packs: bool,
     pub group: Option<String>,
     #[serde(default)]
     pub last_launch: u64,

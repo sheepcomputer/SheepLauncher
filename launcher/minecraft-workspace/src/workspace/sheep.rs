@@ -501,6 +501,8 @@ impl Workspace {
                     window_size: record.window_size,
                     launch_maximized: record.launch_maximized,
                     global_data_packs_enabled: record.global_data_packs_enabled,
+                    supports_resource_packs: record.supports_resource_packs,
+                    supports_texture_packs: record.supports_texture_packs,
                     locked: record.locked,
                     max_mib: record.max_mib,
                     min_mib: record.min_mib,

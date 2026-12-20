@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QTemporaryDir>
@@ -45,7 +46,11 @@
 #include "archive/ArchiveReader.h"
 #include "archive/ArchiveWriter.h"
 #include "launch/LogFiles.h"
+#include "meta/Index.h"
+#include "meta/Version.h"
+#include "minecraft/Component.h"
 #include "minecraft/MinecraftInstance.h"
+#include "minecraft/VersionFile.h"
 #include "minecraft/PackProfile.h"
 #include "minecraft/ServerList.h"
 #include "minecraft/World.h"
@@ -62,6 +67,7 @@
 #include "modplatform/helpers/ExportToModList.h"
 #include "modplatform/modrinth/ModrinthPackIndex.h"
 #include "modplatform/packwiz/Packwiz.h"
+#include "net/Mode.h"
 #include "screenshots/Screenshot.h"
 #include "settings/INISettingsObject.h"
 #include "settings/Setting.h"
@@ -2768,6 +2774,48 @@ QString resourceTargetIdentity(MinecraftInstance* instance, const Folder& root, 
 
 }  // namespace
 
+PackSupport instancePackSupport(const MinecraftInstance& instance, const QString& version)
+{
+    const auto traits = instance.traits();
+    if (traits.contains("texturepacks")) {
+        return PackSupport::Texture;
+    }
+    if (traits.contains("no-texturepacks") || version.isEmpty()) {
+        return PackSupport::None;
+    }
+    const auto component = instance.getPackProfile()->getComponent("net.minecraft");
+    if (component && component->getVersionFile()) {
+        return PackSupport::Resource;
+    }
+
+    if (version.contains('/') || version.contains('\\')) {
+        return PackSupport::None;
+    }
+    auto metadata = APPLICATION->metadataIndex()->get("net.minecraft", version);
+    if (!metadata->data() && QFileInfo::exists(QDir("meta").filePath(metadata->localFilename()))) {
+        auto task = metadata->loadTask(Net::Mode::Offline);
+        task->start();
+    }
+    if (const auto file = metadata->data()) {
+        if (file->traits.contains("texturepacks")) {
+            return PackSupport::Texture;
+        }
+        return file->traits.contains("no-texturepacks") ? PackSupport::None : PackSupport::Resource;
+    }
+
+    // Use the historical format boundaries when a stored version has no local metadata.
+    static const QRegularExpression oldSnapshot(R"(^(11w|12w|13w(?:[01][0-9]|2[0-3]))[a-z0-9~]*$)");
+    if (version.startsWith("b1.") || (version.startsWith("a1.") && Version(version.mid(1)) >= Version("1.2.2")) ||
+        (version.startsWith("1.") && Version(version) < Version("1.6")) || oldSnapshot.match(version).hasMatch()) {
+        return PackSupport::Texture;
+    }
+    if (version.startsWith("a") || version.startsWith("c") || version.startsWith("inf-") ||
+        version.startsWith("in-") || version.startsWith("rd-")) {
+        return PackSupport::None;
+    }
+    return PackSupport::Resource;
+}
+
 QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error)
 {
     const auto path = absolutePickerPath(params.value("path").toString());
@@ -2875,10 +2923,8 @@ QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error)
             const auto loaders = profile->getModLoaders();
             compatible = modLoader == ModLoaderType{} ? !loaders.isEmpty() : loaders.contains(modLoader);
         } else if (type == ModPlatform::ResourceType::ResourcePack || type == ModPlatform::ResourceType::TexturePack) {
-            const auto traits = instance->traits();
-            const bool legacy = traits.contains("texturepacks") ||
-                                (traits.contains("version-incomplete") && version.startsWith("1.") && Version(version) < Version("1.6"));
-            compatible = !traits.contains("no-texturepacks") && (type == ModPlatform::ResourceType::TexturePack ? legacy : !legacy);
+            const auto support = instancePackSupport(*instance, version);
+            compatible = support == (type == ModPlatform::ResourceType::TexturePack ? PackSupport::Texture : PackSupport::Resource);
         }
         choices.append(QJsonObject{
             { "id", instance->id() },

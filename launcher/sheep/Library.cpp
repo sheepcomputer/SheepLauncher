@@ -327,6 +327,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
         const bool locked = !lockInstance(instance->id(), lockError);
         // Reading the stored version loads the local component index without resolving downloads.
         const auto version = profile->storedComponentVersion("net.minecraft");
+        const auto packSupport = instancePackSupport(*instance, version);
         const auto pinnedAccount = instanceAccountId(*instance);
         const auto playtime = qMax<qint64>(0, instance->totalTimePlayed());
         const bool launchMaximized = settings->get("LaunchMaximized").toBool();
@@ -357,6 +358,8 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "group", list->getInstanceGroup(instance->id()) },
             { "lastLaunch", qMax<qint64>(0, instance->lastLaunch()) },
             { "version", version },
+            { "supportsResourcePacks", packSupport == PackSupport::Resource },
+            { "supportsTexturePacks", packSupport == PackSupport::Texture },
             { "icon", customIconKeys.contains(instance->iconKey()) ? instance->iconKey() : defaultInstanceIcon() },
             { "loaders", loaders },
             { "instanceAccountId", pinnedAccount ? QJsonValue(*pinnedAccount) : QJsonValue(QJsonValue::Null) },

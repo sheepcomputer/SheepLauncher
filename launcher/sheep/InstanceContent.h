@@ -12,6 +12,9 @@ class QObject;
 
 namespace Sheep {
 
+enum class PackSupport { None, Texture, Resource };
+PackSupport instancePackSupport(const MinecraftInstance& instance, const QString& version);
+
 QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error);
 QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error);
 QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& params, QString& error);

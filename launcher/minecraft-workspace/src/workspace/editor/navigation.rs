@@ -46,9 +46,21 @@ const PAGES: &[Page] = &[
     Page::Files(Section::Logs),
 ];
 
-fn matching_pages(query: &str, global_data_packs_enabled: bool) -> impl Iterator<Item = Page> + '_ {
+impl Page {
+    pub(super) fn pack_supported(self, instance: &Instance) -> bool {
+        match self {
+            Self::Files(Section::TexturePacks) => instance.supports_texture_packs,
+            Self::Files(Section::ResourcePacks) => instance.supports_resource_packs,
+            _ => true,
+        }
+    }
+}
+
+fn matching_pages<'a>(query: &'a str, instance: &'a Instance) -> impl Iterator<Item = Page> + 'a {
     PAGES.iter().copied().filter(move |page| {
-        if *page == Page::Files(Section::DataPacks) && !global_data_packs_enabled {
+        if !page.pack_supported(instance)
+            || (*page == Page::Files(Section::DataPacks) && !instance.global_data_packs_enabled)
+        {
             return false;
         }
         if query.is_empty() {
@@ -128,7 +140,7 @@ impl Editor {
         }
     }
 
-    fn active_page(&self) -> Page {
+    pub(super) fn active_page(&self) -> Page {
         match self.page {
             Page::Files(s) if s.is_mod() => Page::MODS,
             Page::ModExport => Page::MODS,
@@ -150,8 +162,8 @@ impl Editor {
 
     pub(super) fn reveal_page(&self, cx: &Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        if let Some(index) = matching_pages(&query, self.instance.global_data_packs_enabled)
-            .position(|p| p == self.active_page())
+        if let Some(index) =
+            matching_pages(&query, &self.instance).position(|p| p == self.active_page())
         {
             self.navigation.scroll_to_item(index);
         }
@@ -184,7 +196,7 @@ impl Editor {
     pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut rows = shell::navigation("edit-instance-navigation", &self.navigation);
-        let mut pages = matching_pages(&query, self.instance.global_data_packs_enabled).peekable();
+        let mut pages = matching_pages(&query, &self.instance).peekable();
         if pages.peek().is_none() {
             rows = rows.child(div().p_2().child(translate("No matching settings")));
         }
