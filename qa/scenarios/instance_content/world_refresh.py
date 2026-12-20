@@ -55,7 +55,7 @@ def open_world_menu(ui, ax, name):
     ax.get_by_id("worlds-row-menu").wait_until_visible()
 
 
-def exercise(ui, app):
+def exercise(ui, app, *, edits_only=False):
     from .online_resource_common import confirm_prompt
 
     with fixture(ui, app, "world_refresh", unique=True) as root:
@@ -171,6 +171,10 @@ def exercise(ui, app):
         row(removed).click()
         row(removed).expect_selected()
 
+        if edits_only:
+            ui.stop(app, menu=False)
+            return
+
         guest_check(ui, base + "mv saves/Removed removed-world\n" + world_file("Survivor", after)
                     + world_file("Added", added) + r'''
             cp -R saves saves-baseline
@@ -249,3 +253,17 @@ def exercise(ui, app):
         print("Verified missing-folder status, a recoverable error, and refresh after restoring the saves.",
               flush=True)
         ui.stop(app, menu=False)
+
+
+def edits(ui, app):
+    """The same save history proves copy, rename and removal for all three checklist rows."""
+    result = getattr(ui, "world_edit_result", None)
+    if result is None:
+        try:
+            exercise(ui, app, edits_only=True)
+        except (AssertionError, RuntimeError, TimeoutError) as error:
+            ui.world_edit_result = error
+            raise
+        ui.world_edit_result = True
+    elif result is not True:
+        raise result

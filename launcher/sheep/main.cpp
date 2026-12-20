@@ -554,7 +554,10 @@ class Server final : public QObject {
                 error(id, -32002, "The console session has ended.");
                 return;
             }
-            m_library.editor(method, params, reply);
+            m_library.editor(method, params, reply, [this, id](QJsonObject progress) {
+                progress.insert("requestId", id);
+                send({ { "method", "instances.servers.progress" }, { "params", progress } });
+            });
             return;
         } else if (method == "versions.list") {
             if (params.contains("refresh") && !params.value("refresh").isBool()) {

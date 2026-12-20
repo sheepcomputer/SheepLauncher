@@ -73,15 +73,25 @@ impl Editor {
                 .request("instances.content.uploadOptions", params.clone())
                 .await
                 .and_then(|value| {
-                    serde_json::from_value::<UploadPlan>(value).map_err(|error| error.to_string())
+                    if section == Screenshots && value["available"] == false {
+                        Ok(None)
+                    } else {
+                        serde_json::from_value::<UploadPlan>(value)
+                            .map(Some)
+                            .map_err(|error| error.to_string())
+                    }
                 });
             let _ = editor.update(cx, |editor, cx| {
                 if editor.page != Page::Files(section) || editor.content.generation != generation {
-                    editor.content.upload = Upload::Idle;
-                    editor.content.saving = false;
+                    if matches!(editor.content.upload, Upload::Preparing(source) if source == section)
+                        && (section != Screenshots || editor.content.generation == generation)
+                    {
+                        editor.content.upload = Upload::Idle;
+                        editor.content.saving = false;
+                    }
                 } else {
                     match result {
-                        Ok(plan) => {
+                        Ok(Some(plan)) => {
                             params["revision"] = json!(plan.revision);
                             editor.content.upload = Upload::Confirm {
                                 section,
@@ -89,6 +99,10 @@ impl Editor {
                                 host: plan.host,
                                 count: plan.count,
                             };
+                        }
+                        Ok(None) => {
+                            editor.content.upload = Upload::Idle;
+                            editor.content.saving = false;
                         }
                         Err(message) => {
                             editor.content.upload = Upload::Failed(section, message);
@@ -114,6 +128,10 @@ impl Editor {
             let ids: Vec<_> = self.content.selection().map(|item| &item.id).collect();
             if params["ids"] != json!(ids) {
                 self.cancel_upload_confirmation(cx);
+                self.content.upload = Upload::Failed(
+                    Screenshots,
+                    "The selected screenshots changed. Review the selection again.".into(),
+                );
                 return;
             }
         }
@@ -125,11 +143,18 @@ impl Editor {
             return;
         };
         let section = *section;
+        let generation = self.content.generation;
         let params = params.clone();
         self.content.upload = Upload::Publishing(section);
         cx.spawn(async move |editor, cx| {
             let result = backend.request("instances.content.upload", params).await;
             let _ = editor.update(cx, |editor, cx| {
+                if section == Screenshots
+                    && (editor.content.generation != generation
+                        || editor.page != Page::Files(section))
+                {
+                    return;
+                }
                 editor.content.saving = false;
                 editor.content.upload = match result {
                     Ok(data) => {
@@ -156,6 +181,22 @@ impl Editor {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(in crate::workspace::editor) fn leave_screenshot_upload(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.content.upload,
+            Upload::Preparing(Screenshots)
+                | Upload::Confirm {
+                    section: Screenshots,
+                    ..
+                }
+                | Upload::Publishing(Screenshots)
+        ) {
+            self.content.saving = false;
+        }
+        self.content.upload = Upload::Idle;
         cx.notify();
     }
 
@@ -186,11 +227,135 @@ impl Editor {
         )
     }
 
+    pub(in crate::workspace::editor) fn screenshot_upload_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let Upload::Confirm {
+            section: Screenshots,
+            host,
+            count,
+            ..
+        } = &self.content.upload
+        else {
+            if let Some(previous) = self.content.screenshot_upload_return_focus.take()
+                && self
+                    .content
+                    .screenshot_upload_focus
+                    .contains_focused(window, cx)
+            {
+                window.focus(&previous, cx);
+            }
+            return None;
+        };
+        if self.page != Page::Files(Screenshots) {
+            return None;
+        }
+        let title = if *count == 1 {
+            format!("Upload the selected screenshot to {host}?")
+        } else {
+            format!("Upload {count} screenshots to {host}?")
+        };
+        let focus = self.content.screenshot_upload_focus.clone();
+        if !focus.contains_focused(window, cx) {
+            self.content.screenshot_upload_return_focus = window.focused(cx);
+            window.focus(&focus, cx);
+        }
+        let dialog = card()
+            .id("instance-upload-confirm")
+            .accessibility_id("instance-upload-confirm")
+            .role(Role::AlertDialog)
+            .aria_label(title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+            .track_focus(&focus)
+            .tab_group()
+            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => editor.cancel_upload_confirmation(cx),
+                    "tab" => {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                        if !editor.content.screenshot_upload_focus.contains_focused(window, cx) {
+                            window.focus(&editor.content.screenshot_upload_focus, cx);
+                        }
+                    }
+                    _ => return,
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .w(px(440.))
+            .max_w_full()
+            .bg(color("window.surface"))
+            .p_4()
+            .gap_3()
+            .child(super::super::section_title(title))
+            .child(muted("Check for personal information. The service may host images even if the upload fails."))
+            .child(
+                div().flex().gap_2().justify_end()
+                    .child(upload_button(
+                        button("cancel-upload", "Cancel", true), "instance-upload-cancel", true,
+                        Self::cancel_upload_confirmation, cx,
+                    ))
+                    .child(upload_button(
+                        primary("confirm-upload", "Upload", true), "instance-upload-submit", true,
+                        Self::publish_upload, cx,
+                    )),
+            );
+        Some(super::super::versions::version_modal(dialog))
+    }
+
+    pub(in crate::workspace::editor) fn screenshot_upload_notification(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        use crate::workspace::notification::{self, Notification};
+
+        if self.page != Page::Files(Screenshots) {
+            return None;
+        }
+        let id = "instance-upload-result";
+        let notification = match &self.content.upload {
+            Upload::Done(Screenshots, false) => {
+                Notification::status(id, translate("Upload finished. Copied hosted links."))
+            }
+            Upload::Done(Screenshots, true) => Notification::new(
+                id,
+                translate("Some uploads failed. Copied the available hosted links."),
+            ),
+            Upload::Failed(Screenshots, error) => Notification::new(id, error.clone()),
+            _ => return None,
+        };
+        Some(notification::popup(
+            "screenshot-upload-notification",
+            translate("Screenshots notification"),
+            self.notification_position(cx),
+            vec![notification],
+            self.resource_button(
+                "screenshot-upload-dismiss".into(),
+                "Close".into(),
+                true,
+                cx,
+                |editor, _, cx| {
+                    editor.content.upload = Upload::Idle;
+                    cx.notify();
+                },
+            ),
+        ))
+    }
+
     pub(super) fn upload_panel(
         &self,
         section: Section,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
+        if section == Screenshots {
+            return None;
+        }
         let (message, role) = match &self.content.upload {
             Upload::Preparing(source) if *source == section => ("Preparing upload…", Role::Status),
             Upload::Publishing(source) if *source == section => ("Uploading…", Role::Status),
@@ -205,17 +370,9 @@ impl Editor {
             Upload::Confirm {
                 section: source,
                 host,
-                count,
                 ..
             } if *source == section => {
-                let item = if section == Logs {
-                    "the archived log".into()
-                } else if *count == 1 {
-                    "the selected screenshot".into()
-                } else {
-                    format!("{count} screenshots")
-                };
-                let title = format!("Upload {item} to {host}?");
+                let title = format!("Upload the archived log to {host}?");
                 return Some(
                     card()
                         .id("instance-upload-confirm")
@@ -225,11 +382,9 @@ impl Editor {
                         .p_3()
                         .gap_2()
                         .child(title)
-                        .child(muted(if section == Logs {
-                            "The entire log is shared, including filtered-out lines. Check for personal information."
-                        } else {
-                            "Check for personal information. The service may host images even if the upload fails."
-                        }))
+                        .child(muted(
+                            "The entire log is shared, including filtered-out lines. Check for personal information.",
+                        ))
                         .child(div().flex().gap_2().child(upload_button(
                             button("cancel-upload", "Cancel", true), "instance-upload-cancel", true,
                             Self::cancel_upload_confirmation, cx,

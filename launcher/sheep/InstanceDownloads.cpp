@@ -878,19 +878,23 @@ bool saveModIndex(const Catalog& catalog, const QDir& staging, const PlannedReso
     auto version = resource.version;
     version.fileName = enabledName(filename);
     auto pack = *resource.pack;
-    const bool existingIndex = catalog.updating && !catalog.indexFile.isEmpty() && catalog.updateProject == pack.addonId.toString();
-    if (existingIndex) {
+    const bool existingIndex = !catalog.indexFile.isEmpty() && catalog.updateProject == pack.addonId.toString();
+    const bool customShaderIndex = existingIndex && catalog.type == ModPlatform::ResourceType::ShaderPack;
+    if (existingIndex && !customShaderIndex) {
         pack.slug = catalog.indexFile.chopped(8);
     }
-    // Keep existing indexes addressable, but use Prism's project slug for new installs.
-    const auto legacy =
-        "sheep-" + QString::fromLatin1(QCryptographicHash::hash(version.fileName.toUtf8(), QCryptographicHash::Sha256).toHex());
-    if (!validId(pack.slug)) {
+    if (!validId(pack.slug) ||
+        (existingIndex && (!catalog.indexFile.endsWith(".pw.toml") || catalog.indexFile.startsWith('.') ||
+                           QFileInfo(catalog.indexFile).fileName() != catalog.indexFile))) {
         return false;
     }
+    const auto legacy =
+        "sheep-" + QString::fromLatin1(QCryptographicHash::hash(version.fileName.toUtf8(), QCryptographicHash::Sha256).toHex());
+    auto indexName = pack.slug + ".pw.toml";
     bool locked = false;
-    for (const auto& key : { pack.slug, legacy }) {
-        const auto path = QFile::encodeName(key + ".pw.toml");
+    const QStringList candidateNames = existingIndex ? QStringList{ catalog.indexFile } : QStringList{ indexName, legacy + ".pw.toml" };
+    for (const auto& candidate : candidateNames) {
+        const auto path = QFile::encodeName(candidate);
         const auto existing = openFileAt(index.descriptor, path.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (existing < 0) {
             if (errno == ENOENT && !existingIndex) {
@@ -907,22 +911,26 @@ bool saveModIndex(const Catalog& catalog, const QDir& staging, const PlannedReso
         if ((::fstat(existing, &info) != 0) || !S_ISREG(info.st_mode) || info.st_nlink != 1 || info.st_size > 1024LL * 1024) {
             return false;
         }
-        const auto metadata = Packwiz::V1::parseModIndex(file.read(info.st_size), key);
+        const auto metadata = Packwiz::V1::parseModIndex(file.read(info.st_size), candidate.chopped(8));
         if (!metadata.isValid() || metadata.provider != pack.provider || metadata.projectId != pack.addonId ||
             (metadata.filename != version.fileName && metadata.filename != filename)) {
             return false;
         }
-        pack.slug = key;
+        // Stage under the project slug when the shader index has a custom filename.
+        if (!customShaderIndex) {
+            pack.slug = candidate.chopped(8);
+        }
+        indexName = candidate;
         locked = metadata.lockUpdate;
         break;
     }
-    const auto name = pack.slug + ".pw.toml";
+    const auto stagingName = pack.slug + ".pw.toml";
     const auto task = makeShared<LocalResourceUpdateTask>(staging, std::move(pack), std::move(version), locked);
     task->start();
     if (!task->wasSuccessful()) {
         return false;
     }
-    QFile source(staging.filePath(name));
+    QFile source(staging.filePath(stagingName));
     if (!source.open(QIODevice::ReadOnly)) {
         return false;
     }
@@ -937,7 +945,7 @@ bool saveModIndex(const Catalog& catalog, const QDir& staging, const PlannedReso
     }
     const bool written = ::write(fd, bytes.constData(), bytes.size()) == bytes.size();
     if (::close(fd) == 0 && written &&
-        ::renameat(index.descriptor, temporary.constData(), index.descriptor, QFile::encodeName(name).constData()) == 0) {
+        ::renameat(index.descriptor, temporary.constData(), index.descriptor, QFile::encodeName(indexName).constData()) == 0) {
         return true;
     }
     ::unlinkat(index.descriptor, temporary.constData(), 0);
@@ -1672,7 +1680,9 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         const auto sourceObject = source.toObject();
         const auto filename = identify ? fileId.toString() : sourceObject.value("filename").toString();
         const auto expected = sourceObject.value("sha512").toString();
-        if (updating) {
+        const bool preserveShaderIndex =
+            replace && type == ModPlatform::ResourceType::ShaderPack && !settings->get("ModMetadataDisabled").toBool();
+        if (updating || preserveShaderIndex) {
             QString failure;
             QJsonObject listParams{ { "section", params.value("section") }, { "updateTarget", filename } };
             if (!world.isUndefined()) {
@@ -1684,7 +1694,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 return;
             }
             catalog.updateLocked = resource.value("updateLocked").toBool();
-            if (catalog.updateLocked && !checkLocked.toBool()) {
+            if (updating && catalog.updateLocked && !checkLocked.toBool()) {
                 if (checkingUpdates) {
                     reply({ { "status", "locked" } }, {});
                     return;
@@ -1697,7 +1707,7 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
                 return;
             }
             catalog.updateProject = resource.value("projectId").toString();
-            catalog.updating = true;
+            catalog.updating = updating;
             catalog.updateStillValid = [target = QPointer<MinecraftInstance>(instance), listParams, resource] {
                 QString error;
                 return target && instanceContent(target.data(), listParams, error) == resource && error.isEmpty();
