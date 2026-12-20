@@ -735,7 +735,13 @@ impl Editor {
                     }
                     Ok(data) => match serde_json::from_value::<Snapshot>(data) {
                         Ok(data) => {
+                            let was_enabled = e.instance.global_data_packs_enabled;
+                            e.instance.global_data_packs_enabled =
+                                data.values["GlobalDataPacksEnabled"] == true;
                             e.settings.install(data, cx);
+                            if was_enabled && !e.instance.global_data_packs_enabled {
+                                e.hide_global_data_packs(cx);
+                            }
                             e.settings.message("Instance settings saved.", false);
                             e.rediscover(cx);
                         }
@@ -1040,6 +1046,7 @@ impl Editor {
                 "Override launcher game window settings",
             ),
             "CloseAfterLaunch" => (Some("instance-hide-launcher"), label),
+            "GlobalDataPacksEnabled" => (Some("instance-global-data-packs"), label),
             _ => (None, label),
         };
         let control = shell::toggle(key, translate(accessible_label), on);

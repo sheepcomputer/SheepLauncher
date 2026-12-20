@@ -34,7 +34,7 @@ def exercise(ui, app):
             raise AssertionError("Missing accessible sort dropdown")
 
         def project(entry):
-            return ax.get_by_id("modrinth-versions/" + entry["project_id"])
+            return ax.get_by_id("download-project/" + entry["project_id"])
 
         def choose(key):
             group.click()
@@ -79,20 +79,39 @@ def exercise(ui, app):
         if len(positions) != 2 or positions[0][1] >= positions[1][1]:
             raise AssertionError("The first visible downloaded projects did not follow the public sort order")
         print("Search QA visible order", flush=True)
-        ui.screen.mouseMove(*ui.wait(downloads[0]["title"], timeout=10))
-        # The uniform list only exposes on-screen rows, so stop at the
-        # boundary instead of scrolling past the second page's first rows.
+        # Native scrolling has opposite polarity on guests using natural scrolling.
+        # Verify movement with the virtualized rows and stop at the page boundary.
+        position = ui.wait(downloads[positions[1][0]]["title"], timeout=10)
+        ui.screen.mouseMove(*position)
+        time.sleep(.3)
         second = projects("downloads", 25)
-        for _ in range(50):
-            ui.screen.mousePress(5)
-            time.sleep(.15)
+
+        def visible(entry):
             try:
-                project(second[2]).run("visible", 0)
-                break
+                project(entry).run("visible", 0)
+                return True
             except AXError as error:
                 if error.reason != "missing":
                     raise
-        check_page("downloads", 25)
+                return False
+
+        for wheel in (4, 5):
+            for step in range(80):
+                ui.screen.mousePress(wheel)
+                time.sleep(.15)
+                if visible(second[2]):
+                    break
+                if step == 16 and visible(downloads[0]) and not visible(downloads[-1]):
+                    print("No observed movement. Trying opposite wheel direction.", flush=True)
+                    break
+            if visible(second[2]):
+                break
+        page_error = None
+        try:
+            check_page("downloads", 25)
+        except AXError as error:
+            page_error = error
+            print("Page two incomplete, checking the other sort options independently", flush=True)
         choose("newest")
         newest = check_page("newest")
         unique = [hit for hit in downloads if hit["project_id"] not in {v["project_id"] for v in newest}]
@@ -115,3 +134,5 @@ def exercise(ui, app):
         field.run("value", value="")
         guest_check(ui, base + 'test "$(cat resourcepacks/check)" = original && cmp -s ../mmc-pack.json ../original-profile.json',
                     "Sorting altered local resources or the instance profile")
+        if page_error:
+            raise page_error

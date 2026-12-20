@@ -171,6 +171,9 @@ def exercise(ui, app, kind):
         '''
         guest_check(ui, paths(base, kind) + PREPARE, f"Could not prepare the tagged fixture for {kind}")
         shadow = {"data_packs": "world_data_packs", "world_data_packs": "data_packs"}.get(kind)
+        if kind == "data_packs":
+            guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
+                        "Could not enable global data packs for the tagged instance")
         if shadow:
             guest_check(ui, base + world_file("CanopyWorld", "Canopy World"), "Could not seed a tagged world")
             guest_check(ui, paths(base, shadow) + PREPARE, "Could not prepare the sibling data pack scope")

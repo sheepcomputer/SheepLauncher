@@ -164,6 +164,9 @@ def local_add(ui, app, *, kind):
         archive = "juniper." + extension
         base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft || exit 61\n'
         base += f'src="{folder}"\ntarget="{target}"\narchive="{archive}"\n'
+        if kind == "data_packs":
+            guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
+                        "Could not enable global data packs for the tagged instance")
         if kind == "world_data_packs":
             guest_check(ui, base + world_file("CanopyWorld", "Canopy World"), "Could not prepare a tagged world")
         guest_check(ui, base + r'''
@@ -174,6 +177,11 @@ def local_add(ui, app, *, kind):
             if [[ "$archive" != juniper.zip ]]; then mv "$src/juniper.zip" "$src/$archive"; fi
             test ! -e "$target/$archive" && test ! -L "$target/$archive"
         ''', "Preparing local add source failed")
+        if kind == "resource_packs":
+            guest_check(ui, base + r'''
+                printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOwmPmMJMQwqmFUw/DVAAC0YbcQXSq7eQAAAABJRU5ErkJggg==' | base64 -D > "$src/pack.png"
+                (cd "$src" && /usr/bin/zip -q "$archive" pack.png)
+            ''', "Could not add test pack artwork")
         try:
             if kind in ("core_mods", "nil_mods"):
                 from .online_resource_common import open_section
@@ -218,8 +226,89 @@ def local_add(ui, app, *, kind):
                 if [[ "$target" != datapacks ]]; then test ! -e "datapacks/$archive"; fi
             ''', "Add Local did not create the expected independent archive")
             print("Drop QA native picker and installed copy verified for " + kind, flush=True)
+            if kind == "resource_packs":
+                from ..mod_loaders.version_folders import verify_destination
+
+                ax.get_by_id("resource-pack-artwork/0", name="Pack artwork").wait_until_visible()
+                ax.get_by_id("copy-items").expect_absent()
+                checkbox = ax.get_by_id("resource-pack-select/0")
+                select_all = ax.get_by_id("resource-pack-select-all")
+                checkbox.click()
+                checkbox.expect_checked()
+                select_all.expect_checked()
+                select_all.click()
+                from ..instance_management.create_template import unchecked
+                unchecked(checkbox)
+                unchecked(select_all)
+                select_all.click()
+                checkbox.expect_checked()
+                ax.get_by_id("resource-pack-status/0").expect_checked()
+                ax.get_by_id("resource-pack-status/0").click()
+                ax.get_by_id(prefix + "-row/0", name=archive).wait_until_visible()
+                unchecked(ax.get_by_id("resource-pack-status/0").wait_until_actionable())
+                guest_check(ui, base + 'test ! -e "$target/$archive" && cmp -s "$src/$archive" "$target/$archive.disabled"',
+                            "Disabling the resource pack did not preserve the archive")
+                ax.get_by_id("resource-pack-status/0").click()
+                ax.get_by_id("resource-pack-status/0").wait_until_actionable().expect_checked()
+                guest_check(ui, base + 'test ! -e "$target/$archive.disabled" && cmp -s "$src/$archive" "$target/$archive"',
+                            "Enabling the resource pack did not preserve the archive")
+                ax.get_by_id("instance-resource-packs-open-folder", name="Open Folder").click()
+                verify_destination(ui, root, ".minecraft/resourcepacks")
         finally:
             ui.shell(base + r'''
                 test -f "$src/$tag" && test ! -L "$src" || exit 68
                 rm -rf -- "$src"
             ''')
+
+
+
+def global_data_pack_visibility(ui, app):
+    from .online_resource_common import open_section, select_instance
+    from .world_refresh import world_file
+
+    with fixture(ui, app, "global_data_pack_visibility", unique=True) as root:
+        config = root + 'test -f "WoolSource/$tag" || exit 61\ncfg=WoolSource/instance.cfg\n'
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-overview").click()
+        packs = ax.get_by_id("editor-nav-Data Packs")
+        minecraft = ax.get_by_id("editor-nav-Minecraft")
+        enabled = ax.get_by_id("instance-global-data-packs")
+        save = ax.get_by_id("save-settings")
+        packs.expect_absent()
+        minecraft.click()
+        enabled.click()
+        enabled.expect_checked()
+        packs.expect_absent()
+        ax.get_by_id("revert-settings").click()
+        save.expect_disabled()
+        packs.expect_absent()
+
+        enabled.click()
+        save.click()
+        packs.wait_until_actionable()
+        guest_check(ui, config + 'grep -iqx GlobalDataPacksEnabled=true "$cfg"',
+                    "Enabling global data packs did not persist")
+        packs.click()
+        ax.get_by_id("editor-nav-Data Packs", name="Data Packs, selected").wait_until_visible()
+        ax.get_by_id("instance-content-browse-downloads").click()
+        ax.get_by_id("download-search-query").wait_until_visible()
+        minecraft.click()
+        enabled.expect_checked()
+        enabled.click()
+        save.click()
+        save.wait_until_visible()
+        packs.expect_absent()
+        guest_check(ui, config + 'grep -iqx GlobalDataPacksEnabled=false "$cfg"',
+                    "Disabling global data packs did not persist")
+        ax.get_by_id("history-back").click()
+        ax.get_by_id("download-search-query").expect_absent()
+        packs.expect_absent()
+
+        ui.stop(app, menu=False)
+        guest_check(ui, config + "cd WoolSource/.minecraft\n" + world_file("Canopy", "QA Canopy"),
+                    "Could not seed a world for independent data packs")
+        ax = open_section(ui, app, "Data Packs", world=True, browse=False)
+        packs.expect_absent()
+        ax.get_by_id("editor-nav-Worlds", name="Worlds, selected").wait_until_visible()
+        ax.get_by_id("installed-resource-list").wait_until_visible()
+        ax.get_by_id("all-data-packs").expect_absent()

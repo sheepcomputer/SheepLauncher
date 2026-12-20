@@ -16,7 +16,7 @@ from .modpacks import archive_clients, archives, atl_options, external_packs, ft
 from .accounts import avatar, offline, skins
 from .accounts import instance_profile, launch_account, order
 from .launching import download_failures
-from .instance_content import mod_table, open_resource_target, resource_updates, resource_optional_dependencies, resource_dependencies, resource_bulk_queue, resource_install_loader_prompt, resource_project_details, resource_filters, resource_search_sort, download_world_data_packs, download_texture_packs, change_version_texture_packs, mod_verify_dependencies, mod_metadata_export, resource_homepage, resource_columns, sort_installed, resource_details, resource_drag_drop, archived_log_upload, screenshot_upload, server_refresh, notes_long, archived_log_refresh, reset_metadata_resource_types, world_refresh, resource_count, reset_metadata_resource_packs
+from .instance_content import resource_pack_menu, mod_table, open_resource_target, resource_updates, resource_optional_dependencies, resource_dependencies, resource_bulk_queue, resource_install_loader_prompt, resource_project_details, resource_filters, resource_search_sort, download_world_data_packs, download_texture_packs, change_version_texture_packs, mod_verify_dependencies, mod_metadata_export, resource_homepage, resource_columns, sort_installed, resource_details, resource_drag_drop, archived_log_upload, screenshot_upload, server_refresh, notes_long, archived_log_refresh, reset_metadata_resource_types, world_refresh, resource_count, reset_metadata_resource_packs
 from .instance_settings import help as instance_help
 from .instance_settings import hide_launcher, quick_play, window_maximized, window_layout_guards, window_concurrent, window_size, command_variables, open_global, environment_clear
 from .launching import progress
@@ -259,8 +259,13 @@ CASES = (
     Scenario("instance_content.reset_metadata_nil_mods", "Reset metadata for nil mods", partial(reset_metadata_resource_types.exercise, kind="nil_mods"), manages_app=True),
     Scenario("instance_content.reset_metadata_shader_packs", "Reset metadata for shader packs", partial(reset_metadata_resource_types.exercise, kind="shader_packs"), manages_app=True),
     Scenario("instance_content.reset_metadata_texture_packs", "Reset metadata for texture packs", partial(reset_metadata_resource_types.exercise, kind="texture_packs"), manages_app=True),
+    Scenario("instance_content.list_global_data_packs", "Show the global data packs page only when enabled for the instance", resource_drag_drop.global_data_pack_visibility, manages_app=True),
     Scenario("instance_content.reset_metadata_data_packs", "Reset metadata for data packs", partial(reset_metadata_resource_types.exercise, kind="data_packs"), manages_app=True),
     Scenario("instance_content.reset_metadata_world_data_packs", "Reset metadata for world data packs", partial(reset_metadata_resource_types.exercise, kind="world_data_packs"), manages_app=True),
+    Scenario("instance_content.list_resource_packs", "Refresh changed pack files in place and verify filtering and row padding", resource_pack_menu.listing, manages_app=True),
+    Scenario("instance_content.local_remove_resource_packs", "Reveal the selected pack and cancel or confirm both removal controls", resource_pack_menu.removal, manages_app=True),
+    Scenario("instance_content.change_version_resource_packs", "Cancel and replace an installed pack with a verified backup", resource_pack_menu.replacement, manages_app=True),
+    Scenario("instance_content.download_resource_packs", "Install only the checked pack with a verified archive", partial(resource_bulk_queue.exercise, subset=True), manages_app=True),
     Scenario("instance_content.reset_metadata_resource_packs", "Reset update metadata for selected resource packs", reset_metadata_resource_packs.exercise, manages_app=True),
     Scenario("instance_content.notes_view", "Read and copy long notes, and refuse excessively large notes", partial(notes_long.exercise, view=True), manages_app=True),
     Scenario("instance_content.notes_edit", "Save multiline Unicode notes and reject external changes", notes_long.exercise, manages_app=True),
@@ -287,7 +292,7 @@ CASES = (
     Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", resource_bulk_queue.exercise, manages_app=True),
     Scenario("instance_content.resource_install_loader_prompt", "Install a loader from a missing-loader prompt and resume mod browsing", resource_install_loader_prompt.exercise, manages_app=True),
     Scenario("instance_content.resource_project_details", "Open two Modrinth projects from their row menus and verify exact browser URLs", resource_project_details.exercise, manages_app=True),
-    Scenario("instance_content.resource_pack_filters", "Apply and reset version and category filters for resource packs", resource_filters.resource_pack, manages_app=True),
+    Scenario("instance_content.resource_pack_filters", "Browse resource packs without filters and show CurseForge availability", resource_filters.resource_pack, manages_app=True),
     Scenario("instance_content.texture_pack_filters", "Reject modern versions and recover with Reset in texture packs", resource_filters.texture_pack, manages_app=True),
     Scenario("instance_content.resource_filters", "Toggle Fabric and Forge loader filters and verify Sodium results disappear and return", resource_filters.exercise, manages_app=True),
     Scenario("instance_content.resource_search_sort", "Compare all five Modrinth sort choices and reset pagination", resource_search_sort.exercise, manages_app=True),
