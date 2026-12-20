@@ -651,7 +651,10 @@ impl Editor {
         let global_page = |page| {
             page == Page::Files(Section::DataPacks)
                 || (global_downloads
-                    && matches!(page, Page::Downloads | Page::DownloadProject | Page::DownloadReview))
+                    && matches!(
+                        page,
+                        Page::Downloads | Page::DownloadProject | Page::DownloadReview
+                    ))
         };
         self.back.retain(|page| !global_page(*page));
         self.forward.retain(|page| !global_page(*page));
