@@ -1,4 +1,7 @@
-use gpui::{Context, Div, MouseButton, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px,
+};
 
 use crate::{
     icons::inherited_glyph,
@@ -33,8 +36,12 @@ impl Render for LibraryTime {
 
 impl Workspace {
     pub(in crate::workspace) fn pane_heading(&self, leaf: &Tab, scale: f32) -> Div {
+        self.pane_heading_shell(leaf, scale)
+            .child(self.pane_title(leaf, scale))
+    }
+
+    fn pane_heading_shell(&self, leaf: &Tab, scale: f32) -> Div {
         let unit = |value: f32| px(value * scale);
-        let title: SharedString = self.tab_title(leaf).to_owned().into();
         let compact = self.pane_appearance.style == Style::Compact;
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         div()
@@ -48,44 +55,48 @@ impl Workspace {
                 (number("sidebar.borderRadius") - super::BORDER).max(0.),
             ))
             .when(!overlay, |header| header.bg(super::pane_background(leaf)))
+    }
+
+    fn pane_title(&self, leaf: &Tab, scale: f32) -> Div {
+        let unit = |value: f32| px(value * scale);
+        let title: SharedString = self.tab_title(leaf).to_owned().into();
+        let compact = self.pane_appearance.style == Style::Compact;
+        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
+        div()
+            .when(!overlay, |title| title.flex_1())
+            .when(overlay, |title| {
+                title
+                    .occlude()
+                    .flex_shrink_1()
+                    .rounded_full()
+                    .px(unit(7.))
+                    .h(unit(23.))
+                    .bg(color("controls.button").alpha(1.))
+            })
+            .min_w(unit(14.))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(unit(if compact { 4. } else { 6. }))
+            .pr(unit(4.))
+            .text_size(unit(13.))
+            .text_color(color("sidebar.text"))
+            .child(self.pane_icon(leaf, unit(18.)))
             .child(
                 div()
-                    .when(!overlay, |title| title.flex_1())
-                    .when(overlay, |title| {
-                        title
-                            .occlude()
-                            .flex_shrink_1()
-                            .rounded_full()
-                            .px(unit(7.))
-                            .h(unit(23.))
-                            .bg(color("controls.button").alpha(1.))
-                    })
-                    .min_w(unit(14.))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(unit(if compact { 4. } else { 6. }))
-                    .pr(unit(4.))
-                    .text_size(unit(13.))
-                    .text_color(color("sidebar.text"))
-                    .child(self.pane_icon(leaf, unit(18.)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(title)
-                            .id("pane-title")
-                            .when_some(
-                                self.global_play_time
-                                    .as_ref()
-                                    .filter(|_| matches!(leaf, Tab::Library(_)) && scale == 1.),
-                                |heading, duration| {
-                                    let label = format!("Total play time · {duration}");
-                                    heading.tooltip(move |_, cx| {
-                                        cx.new(|_| LibraryTime(label.clone())).into()
-                                    })
-                                },
-                            ),
+                    .min_w_0()
+                    .truncate()
+                    .child(title)
+                    .id("pane-title")
+                    .when_some(
+                        self.global_play_time
+                            .as_ref()
+                            .filter(|_| matches!(leaf, Tab::Library(_)) && scale == 1.),
+                        |heading, duration| {
+                            let label = format!("Total play time · {duration}");
+                            heading
+                                .tooltip(move |_, cx| cx.new(|_| LibraryTime(label.clone())).into())
+                        },
                     ),
             )
     }
@@ -138,15 +149,25 @@ impl Workspace {
             .entry(leaf.clone())
             .or_insert_with(|| cx.focus_handle())
             .clone();
-        let header_focused = focus.contains_focused(window, cx);
-        self.pane_heading(leaf, 1.)
+        let header_focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
+        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
+        let header_hovered = self
+            .hovered_pane_header
+            .as_ref()
+            .is_some_and(|(pane, _)| pane == leaf);
+        let title = self.pane_title(leaf, 1.);
+        self.pane_heading_shell(leaf, 1.)
             .id("workspace-pane-header")
             .track_focus(&focus)
             .tab_stop(false)
-            .when(
-                self.pane_appearance.header_behavior == HeaderBehavior::Hover && !header_focused,
-                |header| header.opacity(0.).hover(|style| style.opacity(1.)),
-            )
+            .when(overlay, |header| {
+                header
+                    .h(px(42.))
+                    .items_start()
+                    .when(!header_focused && !header_hovered, |header| {
+                        header.opacity(0.)
+                    })
+            })
             .when(leading_space > 0., |header| {
                 header.pl(px(leading_space + edge_padding))
             })
@@ -162,14 +183,20 @@ impl Workspace {
                     }
                 }),
             )
+            .child(if overlay {
+                self.pane_header_zone(leaf, "pane-title-hover-zone", title, cx)
+                    .pr(px(16.))
+                    .into_any_element()
+            } else {
+                title.into_any_element()
+            })
             .child(
                 div()
                     .id("pane-controls")
                     .when(
                         self.pane_appearance.header_behavior == HeaderBehavior::Hover,
                         |row| {
-                            row.ml_auto()
-                                .occlude()
+                            row.occlude()
                                 .rounded_full()
                                 .bg(color("controls.button").alpha(1.))
                         },
@@ -182,7 +209,7 @@ impl Workspace {
                     .overflow_hidden()
                     .flex()
                     .justify_end()
-                    .when(!show_controls && !header_focused, |row| {
+                    .when(!overlay && !show_controls && !header_focused, |row| {
                         if self.hovered_game.is_some() || self.dragging_divider.is_some() {
                             row.invisible()
                         } else {
@@ -192,8 +219,70 @@ impl Workspace {
                     })
                     .children(controls.into_iter().map(|(icon, label, action, enabled)| {
                         pane_control(leaf, icon, label, action, enabled, cx)
-                    })),
+                    }))
+                    .map(|controls| {
+                        if overlay {
+                            self.pane_header_zone(leaf, "pane-controls-hover-zone", controls, cx)
+                                .ml_auto()
+                                .pl(px(16.))
+                                .into_any_element()
+                        } else {
+                            controls.into_any_element()
+                        }
+                    }),
             )
+    }
+
+    fn pane_header_zone(
+        &self,
+        pane: &Tab,
+        id: &'static str,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let key = (pane.clone(), id);
+        let owner = cx.weak_entity();
+        div()
+            .id(id)
+            .flex()
+            .items_start()
+            .flex_shrink_1()
+            .min_w_0()
+            .h_full()
+            .pt(px((self.pane_appearance.chrome_header_height() - 23.) / 2.))
+            .relative()
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let update = move |position, cx: &mut gpui::App| {
+                            let hovered = bounds.contains(&position) && !cx.has_active_drag();
+                            let _ = owner.update(cx, |workspace, cx| {
+                                let current = workspace.hovered_pane_header.as_ref() == Some(&key);
+                                let hovered = hovered && !workspace.game_overlay_open();
+                                if hovered != current {
+                                    workspace.hovered_pane_header = hovered.then(|| key.clone());
+                                    cx.notify();
+                                }
+                            });
+                        };
+                        let update_click = update.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                update(event.position, cx);
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                update_click(event.position, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(content)
     }
 }
 

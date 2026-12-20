@@ -395,6 +395,7 @@ pub struct Workspace {
     pending_imports: std::collections::VecDeque<String>,
     sidebar_scroll: ScrollHandle,
     game_sidebar_open: bool,
+    hovered_pane_header: Option<(Tab, &'static str)>,
     pane_header_focus: RefCell<HashMap<Tab, FocusHandle>>,
     library_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     library_keyboard: RefCell<HashMap<u64, view::LibraryKeyboard>>,
@@ -611,6 +612,7 @@ impl Workspace {
             pending_imports: Default::default(),
             sidebar_scroll: ScrollHandle::new(),
             game_sidebar_open: false,
+            hovered_pane_header: None,
             pane_header_focus: RefCell::default(),
             library_scrolls: RefCell::default(),
             library_keyboard: RefCell::default(),
@@ -1043,6 +1045,7 @@ impl Workspace {
         }
         self.tabs
             .set_compact(prefs.style == pane_appearance::Style::Compact);
+        self.hovered_pane_header = None;
         self.pane_appearance = prefs;
         let panes = self.visible_games();
         if let Ok(selection) = &mut self.selection
