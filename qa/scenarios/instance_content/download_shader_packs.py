@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from ..instance_management.create_template import unchecked
 from .mod_table import choose
-from .online_resource_common import content_fixture, exact_file, expect_absent, latest, open_section, public_json
-from .resource_updates import expect_index
+from .online_resource_common import (
+    GAME, confirm_prompt, content_fixture, exact_file, expect_absent, install, open_section, public_json,
+)
+from .resource_updates import expect_backup, expect_index, two_versions
 from .world_refresh import guest_check
 
 
 def exercise(ui, app):
     with content_fixture(ui, app, "download_shader_packs") as base:
-        version = latest(ui, "complementary-reimagined")
+        replacement, version = two_versions(ui, "complementary-reimagined", GAME, None)
         ax = open_section(ui, app, "Shader Packs")
         ax.get_by_id("download-source/curseforge").click()
         ax.get_by_id("shader-packs-curseforge-unavailable").wait_until_visible()
@@ -43,13 +45,47 @@ def exercise(ui, app):
         ax = open_section(ui, app, "Shader Packs", browse=False)
         status = ax.get_by_id("shader-pack-status/0")
         unchecked(status.wait_until_actionable())
+        for choice in ("Cancel", "Check Version"):
+            ax.get_by_id("shader-pack-row/0").focus()
+            ui.key("shift-f10")
+            ax.get_by_id("shader-pack-row-menu").wait_until_visible()
+            ax.get_by_id("shader-pack-check-resource").click()
+            confirm_prompt(ui, ax, choice)
+            if choice == "Cancel":
+                exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
+        ax.get_by_id("check-modrinth-versions").click(45)
+        ax.get_by_id(f"modrinth-install/{version['id']}", name="Installed").expect_disabled()
+        ax.get_by_id(f"modrinth-install/{replacement['id']}", name="Replace").wait_until_actionable(60)
+        for choice in ("Cancel", "Replace Version"):
+            install(ax, replacement)
+            confirm_prompt(ui, ax, choice)
+            if choice == "Cancel":
+                exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
+                guest_check(ui, base + "test ! -e ../.sheep-resource-backups",
+                            "Canceled shader version change created a backup")
+        ax.get_by_id("download-status").wait_until_visible(90)
+        ax.get_by_id("download-progress").expect_absent(90)
+        exact_file(ui, base, "shaderpacks", replacement, filename=version["file"] + ".disabled")
+        expect_index(ui, base, "shaderpacks", replacement, version["file"])
+        expect_backup(ui, base, version)
+        ui.stop(app, menu=False)
+
+        ax = open_section(ui, app, "Shader Packs", browse=False)
+        status = ax.get_by_id("shader-pack-status/0")
+        unchecked(status.wait_until_actionable())
         status.click()
         status.wait_until_actionable().expect_checked()
-        exact_file(ui, base, "shaderpacks", version)
+        exact_file(ui, base, "shaderpacks", replacement, filename=version["file"])
         ax.get_by_id("shader-pack-trash/0").click()
-        ax.get_by_role("AXButton", name="Cancel").click()
-        exact_file(ui, base, "shaderpacks", version)
-        expect_index(ui, base, "shaderpacks", version, version["file"])
+        confirm_prompt(ui, ax, "Cancel")
+        exact_file(ui, base, "shaderpacks", replacement, filename=version["file"])
+        expect_index(ui, base, "shaderpacks", replacement, version["file"])
+        ax.get_by_id("shader-pack-trash/0").click()
+        confirm_prompt(ui, ax, "Move to Trash")
+        ax.get_by_id("shader-pack-row/0").expect_absent(40)
+        expect_absent(ui, base, "shaderpacks", version)
+        guest_check(ui, base + "test -z \"$(find shaderpacks -maxdepth 1 -name '*.pw.toml' -print)\"",
+                    "Removed shader pack left update metadata behind")
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json",
                     "Managing the shader pack modified the profile")
         ui.stop(app, menu=False)

@@ -455,7 +455,7 @@ impl Editor {
                 )
                 .aria_label(format!("Check for updates: {label}"))
                 .aria_expanded(state.open),
-            id,
+            id.clone(),
             enabled,
             cx,
             |editor, _, cx| {
@@ -834,6 +834,8 @@ impl Editor {
             .aria_label("Resource updates");
         let editable = self.editable();
         let resource_packs = self.content.section.uses_pack_table();
+        let resource = self.content.section.info().0.to_lowercase();
+        let resource = resource.strip_suffix('s').unwrap_or(&resource);
         let panel = match &self.content.updates {
             Updates::Closed => return None,
             Updates::Options { files, channel } => {
@@ -895,7 +897,7 @@ impl Editor {
                     ))
             }
             Updates::Checking => panel
-                .child(status(if resource_packs { format!("Checking for {} updates…", self.content.section.info().0.to_lowercase()) } else { "Checking for updates…".into() }))
+                .child(status(if resource_packs { format!("Checking for {resource} updates…") } else { "Checking for updates…".into() }))
                 .child(cancel("Cancel", cx)),
             Updates::Problems(review) => {
                 panel
@@ -919,7 +921,7 @@ impl Editor {
                 let selected = review.rows.iter().filter(|row| row.checked).count();
                 let apply = editable && selected > 0;
                 panel
-                    .child(status(if resource_packs { format!("Review {} updates", self.content.section.info().0.to_lowercase()) } else { "Review resource updates".into() }))
+                    .child(status(if resource_packs { format!("Review {resource} updates") } else { "Review resource updates".into() }))
                     .child(muted("Replacements keep the current filename and enabled state. Original files are backed up in the instance."))
                     .child(info("resource-update-selection", format!("{selected} of {} selected", review.rows.len())))
                     .when(review.locked > 0, |panel| {

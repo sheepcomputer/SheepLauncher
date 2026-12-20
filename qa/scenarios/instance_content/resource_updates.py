@@ -198,6 +198,15 @@ def type_update(ui, app, kind):
             channel = ax.get_by_id(f"{pack}-update-channel")
             channel.click()
             ax.get_by_id(f"{pack}-update-channel-release", name="Release Only").click()
+            channel.wait_until_actionable()
+            ui.stop(app, menu=False)
+            var = "SheepShaderPackUpdateChannel" if kind == "shader_packs" else "SheepTexturePackUpdateChannel"
+            guest_check(ui, base + f"""
+                grep -qx '{var}=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepResourcePackUpdateChannel=release' ../instance.cfg
+            """, f"{section} update channel did not persist independently")
+            ax = open_section(ui, app, section, browse=False)
             ax.get_by_id(f"{pack}-update-channel", name="Check for updates: Release Only").wait_until_actionable()
             ax.get_by_id("resource-update-open", name="Check for Updates").click()
             ax.get_by_id(f"{pack}-updates-popup", name="Check for Updates").wait_until_visible()

@@ -2823,8 +2823,8 @@ PackSupport instancePackSupport(const MinecraftInstance& instance, const QString
         (version.startsWith("1.") && Version(version) < Version("1.6")) || oldSnapshot.match(version).hasMatch()) {
         return PackSupport::Texture;
     }
-    if (version.startsWith("a") || version.startsWith("c") || version.startsWith("inf-") ||
-        version.startsWith("in-") || version.startsWith("rd-")) {
+    if (version.startsWith("a") || version.startsWith("c") || version.startsWith("inf-") || version.startsWith("in-") ||
+        version.startsWith("rd-")) {
         return PackSupport::None;
     }
     return PackSupport::Resource;
