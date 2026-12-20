@@ -14,6 +14,7 @@ class QObject;
 namespace Sheep {
 
 enum class PackSupport : std::uint8_t { None, Texture, Resource };
+PackSupport minecraftPackSupport(const QString& version);
 PackSupport instancePackSupport(const MinecraftInstance& instance, const QString& version);
 
 QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error);

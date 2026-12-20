@@ -2801,7 +2801,12 @@ PackSupport instancePackSupport(const MinecraftInstance& instance, const QString
         return PackSupport::Resource;
     }
 
-    if (version.contains('/') || version.contains('\\')) {
+    return minecraftPackSupport(version);
+}
+
+PackSupport minecraftPackSupport(const QString& version)
+{
+    if (version.isEmpty() || version.contains('/') || version.contains('\\')) {
         return PackSupport::None;
     }
     const auto metadata = APPLICATION->metadataIndex()->get("net.minecraft", version);

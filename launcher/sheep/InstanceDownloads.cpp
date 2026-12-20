@@ -1567,9 +1567,13 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
         reply({}, tr("The instance does not have a supported Minecraft version."));
         return;
     }
-    if (type == ModPlatform::ResourceType::TexturePack && Version(catalog.gameVersion) > Version("1.6")) {
-        reply({}, tr("Use Resource Packs for this Minecraft version."));
-        return;
+    if (type == ModPlatform::ResourceType::TexturePack) {
+        const auto support = instancePackSupport(*instance, catalog.gameVersion);
+        if (support != PackSupport::Texture) {
+            reply({}, support == PackSupport::Resource ? tr("Use Resource Packs for this Minecraft version.")
+                                                       : tr("This Minecraft version does not support texture packs."));
+            return;
+        }
     }
     if (type == ModPlatform::ResourceType::Mod) {
         for (const auto loader : profile->getSupportedModLoadersOrOverride()) {
@@ -1867,9 +1871,17 @@ void instanceDownloads(MinecraftInstance* instance, const QJsonObject& params, Q
             reply({}, tr("Enter a valid Minecraft version or Modrinth category."));
             return;
         }
-        if (type == ModPlatform::ResourceType::TexturePack && !gameVersion.isEmpty() && Version(gameVersion) > Version("1.6")) {
-            reply({}, tr("Use Resource Packs for this Minecraft version."));
-            return;
+        if (type == ModPlatform::ResourceType::TexturePack) {
+            const auto incompatible = std::ranges::find_if(gameVersions, [&](const auto& version) {
+                const auto value = version.toString();
+                return value != catalog.gameVersion && minecraftPackSupport(value) != PackSupport::Texture;
+            });
+            if (incompatible != gameVersions.end()) {
+                reply({}, minecraftPackSupport(incompatible->toString()) == PackSupport::Resource
+                              ? tr("Use Resource Packs for this Minecraft version.")
+                              : tr("This Minecraft version does not support texture packs."));
+                return;
+            }
         }
         const auto spec = provider().searchProjects({
             .type = providerType(type),

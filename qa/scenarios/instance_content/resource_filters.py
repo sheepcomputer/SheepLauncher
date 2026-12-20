@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-from .online_resource_common import LEGACY, content_fixture, expect_absent, latest, open_section, search
+from .online_resource_common import content_fixture, expect_absent, latest, open_section, search
 from .world_refresh import guest_check
 
 
@@ -107,9 +107,14 @@ def resource_pack(ui, app):
 
 
 def texture_pack(ui, app):
-    with content_fixture(ui, app, "legacy_filter", game=LEGACY) as base:
+    with content_fixture(ui, app, "legacy_filter", game="b1.7.3") as base:
         ax = open_section(ui, app, "Texture Packs")
+        ax.get_by_id("editor-nav-Resource Packs").expect_absent()
         game, _, _, apply = controls(ax)
+        ax.get_by_id("download-status").expect_absent()
+        game.fill("12w08a")
+        apply()
+        ax.get_by_id("download-status").expect_absent()
         game.fill("1.20.1")
         apply()
         ax.get_by_id("download-status", name="Use Resource Packs for this Minecraft version.").wait_until_visible()
