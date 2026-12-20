@@ -2,8 +2,9 @@
 import shlex
 
 from .online_resource_common import (
-    LEGACY, catalog, confirm_prompt, content_fixture, exact_file, install, open_section,
+    LEGACY, catalog, confirm_prompt, content_fixture, exact_file, install, open_section, public_json,
 )
+from .resource_updates import expect_index
 from .world_refresh import guest_check
 
 
@@ -13,6 +14,7 @@ def exercise(ui, app):
         if len(versions) < 2:
             raise AssertionError("The public texture pack fixture needs two compatible releases.")
         new, old = versions[0], versions[1]
+        title = public_json(ui, "project/" + new["project"])["title"]
         filename = old["file"] + ".disabled"
         file = shlex.quote("texturepacks/" + filename)
         url = shlex.quote(old["url"])
@@ -59,6 +61,7 @@ def exercise(ui, app):
         ax.get_by_id("download-progress").expect_absent(90)
         ui.stop(app, menu=False)
         exact_file(ui, base, "texturepacks", new, filename=filename)
+        expect_index(ui, base, "texturepacks", new, filename)
         original_hash = shlex.quote(old["sha512"])
         guest_check(ui, base + f'''
             set -- ../.sheep-resource-backups/*
@@ -68,7 +71,7 @@ def exercise(ui, app):
 
         print("Texture QA replaced", flush=True)
         ax = open_section(ui, app, "Texture Packs", browse=False)
-        ax.get_by_id("texture-pack-row/0", name=old["file"]).wait_until_visible()
+        ax.get_by_id("texture-pack-row/0", name=title.replace("&", "")).wait_until_visible()
         ax.get_by_id("resource-count", name="1 installed, 0 enabled").wait_until_visible()
         ui.stop(app, menu=False)
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json", "Version change altered the profile")

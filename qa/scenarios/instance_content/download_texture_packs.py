@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from .world_refresh import guest_check
-from .online_resource_common import LEGACY, content_fixture, exact_file, expect_absent, latest, open_section
+from .online_resource_common import LEGACY, content_fixture, exact_file, expect_absent, latest, open_section, public_json
 from .mod_table import choose
+from .resource_updates import expect_index
 
 
 def exercise(ui, app):
@@ -12,13 +13,14 @@ def exercise(ui, app):
 
     with content_fixture(ui, app, "download_texture_packs", game=LEGACY) as base:
         version = latest(ui, "prominence-of-minecraft", LEGACY)
+        title = public_json(ui, "project/" + version["project"])["title"]
         ax = open_section(ui, app, "Texture Packs", browse=False)
         browse = ax.get_by_id("instance-content-browse-downloads", name="Download texture packs")
         browse.wait_until_actionable()
         if not {"AXButton", "id", "AXPress"}.issubset(browse.inspect()):
             raise AssertionError("Missing texture download AX button")
         browse.click()
-        choose(ui, ax, "Prominence Of Minecraft", version, auto_select=True)
+        choose(ui, ax, title, version, auto_select=True)
         review = ax.get_by_id("download-review-install", name="Review and Install")
         review.click()
         tree = ax.get_by_id("download-review-tree", name="Texture packs and dependencies")
@@ -32,9 +34,10 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
         exact_file(ui, base, "texturepacks", version)
         expect_absent(ui, base, "resourcepacks", version)
+        expect_index(ui, base, "texturepacks", version, version["file"])
 
         ax = open_section(ui, app, "Texture Packs", browse=False)
-        ax.get_by_id("texture-pack-row/0", name=version["file"]).wait_until_visible(30)
+        ax.get_by_id("texture-pack-row/0", name=title.replace("&", "")).wait_until_visible(30)
         ax.get_by_id("editor-nav-Resource Packs").expect_absent()
         ui.stop(app, menu=False)
         guest_check(ui, base + "cmp -s ../mmc-pack.json ../original-profile.json", "Texture download modified the profile")
