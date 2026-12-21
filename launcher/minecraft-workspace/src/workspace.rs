@@ -399,7 +399,7 @@ pub struct Workspace {
     sidebar_scroll: ScrollHandle,
     game_sidebar_open: bool,
     hovered_pane_header: Option<PaneHeaderHoverKey>,
-    game_header_hover_zones: Rc<RefCell<Vec<PaneHeaderHoverZone>>>,
+    pane_header_hover_zones: Rc<RefCell<Vec<PaneHeaderHoverZone>>>,
     pane_header_focus: RefCell<HashMap<Tab, FocusHandle>>,
     library_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     library_keyboard: RefCell<HashMap<u64, view::LibraryKeyboard>>,
@@ -490,20 +490,13 @@ impl Workspace {
                     }
                     let mut header_pid = None;
                     if watch_game_hover_header {
-                        let zones = workspace.game_header_hover_zones.borrow();
-                        let current_native_header = workspace
-                            .hovered_pane_header
-                            .as_ref()
-                            .is_some_and(|active| zones.iter().any(|(key, _, _)| key == active));
                         let next = pointer
                             .filter(|_| {
                                 !cx.has_active_drag() && workspace.dragging_divider.is_none()
                             })
-                            .and_then(|point| {
-                                zones.iter().find(|(_, bounds, _)| bounds.contains(&point))
-                            })
-                            .map(|(key, _, _)| key.clone());
-                        let focused = zones.iter().find(|(_, _, focused)| *focused);
+                            .and_then(|position| workspace.pane_header_at(position));
+                        let zones = workspace.pane_header_hover_zones.borrow();
+                        let focused = zones.iter().rev().find(|(_, _, focused)| *focused);
                         header_pid = next
                             .as_ref()
                             .or_else(|| focused.filter(|_| watch_games).map(|(key, _, _)| key))
@@ -514,9 +507,7 @@ impl Workspace {
                                     .as_ref()
                                     .map(RunningGame::id)
                             });
-                        if (current_native_header || next.is_some())
-                            && workspace.hovered_pane_header != next
-                        {
+                        if watch_games && workspace.hovered_pane_header != next {
                             workspace.hovered_pane_header = next;
                             cx.notify();
                         }
@@ -655,7 +646,7 @@ impl Workspace {
             sidebar_scroll: ScrollHandle::new(),
             game_sidebar_open: false,
             hovered_pane_header: None,
-            game_header_hover_zones: Rc::default(),
+            pane_header_hover_zones: Rc::default(),
             pane_header_focus: RefCell::default(),
             library_scrolls: RefCell::default(),
             library_keyboard: RefCell::default(),

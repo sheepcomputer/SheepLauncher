@@ -1,6 +1,8 @@
+mod layout;
+
 use gpui::{
-    Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
-    Stateful, Window, canvas, div, prelude::*, px,
+    Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    SharedString, Stateful, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -11,12 +13,27 @@ use crate::{
 use super::super::{
     Tab, Workspace,
     pane_appearance::{HOVER_HEADER_PILL_HEIGHT, HeaderBehavior, Style},
+    tabs::PaneRect,
     theme::{color, number},
     view::{
         CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, disabled_control, icon_button,
         workspace_action,
     },
 };
+
+use layout::{CONTROLS_PILL_PADDING, HoverLayout, Layout, TITLE_PILL_PADDING, Title};
+
+const HOVER_EDGE_PADDING: f32 = 8. + CHROME_OVERLAY_INSET;
+const TITLE_ZONE: &str = "pane-title-hover-zone";
+const CONTROLS_ZONE: &str = "pane-controls-hover-zone";
+
+pub(super) struct HoverHeaderGeometry {
+    pub frame: PaneRect,
+    pub workspace_width: f32,
+    pub pane_height: f32,
+    pub toolbar_space: [f32; 2],
+    pub top_row: bool,
+}
 
 struct LibraryTime(String);
 
@@ -40,7 +57,7 @@ impl Render for LibraryTime {
 impl Workspace {
     pub(in crate::workspace) fn pane_heading(&self, leaf: &Tab, scale: f32) -> Div {
         self.pane_heading_shell(leaf, scale)
-            .child(self.pane_title(leaf, scale))
+            .child(self.pane_title(leaf, scale, Title::Full, true))
     }
 
     fn pane_heading_shell(&self, leaf: &Tab, scale: f32) -> Div {
@@ -62,59 +79,239 @@ impl Workspace {
             .when(!overlay, |header| header.bg(super::pane_background(leaf)))
     }
 
-    fn pane_title(&self, leaf: &Tab, scale: f32) -> Div {
+    fn pane_title(&self, leaf: &Tab, scale: f32, title: Title, shown: bool) -> Div {
         let unit = |value: f32| px(value * scale);
-        let title: SharedString = self.tab_title(leaf).to_owned().into();
+        let label: SharedString = self.tab_title(leaf).to_owned().into();
         let compact = self.pane_appearance.style == Style::Compact;
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         div()
             .when(!overlay, |title| title.flex_1().pr(unit(4.)))
             .when(overlay, |title| {
                 title
-                    .occlude()
+                    .when(shown, |title| title.occlude())
                     .flex_shrink_1()
                     .rounded_full()
-                    .px(unit(11.))
+                    .px(unit(TITLE_PILL_PADDING))
                     .h(unit(HOVER_HEADER_PILL_HEIGHT))
                     .bg(color("controls.button").alpha(1.))
             })
-            .min_w(unit(14.))
+            .min_w(unit(
+                layout::ICON_WIDTH + if overlay { 2. * TITLE_PILL_PADDING } else { 4. },
+            ))
             .overflow_hidden()
             .flex()
             .items_center()
             .gap(unit(if compact { 4. } else { 6. }))
             .text_size(unit(13.))
             .text_color(color("sidebar.text"))
-            .child(self.pane_icon(leaf, unit(18.)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(title)
-                    .id("pane-title")
-                    .when_some(
-                        self.global_play_time
-                            .as_ref()
-                            .filter(|_| matches!(leaf, Tab::Library(_)) && scale == 1.),
-                        |heading, duration| {
-                            let label = format!("Total play time · {duration}");
-                            heading
-                                .tooltip(move |_, cx| cx.new(|_| LibraryTime(label.clone())).into())
-                        },
-                    ),
-            )
+            .child(self.pane_icon(leaf, unit(layout::ICON_WIDTH)))
+            .when(title == Title::Full, |title| {
+                title.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(label)
+                        .id("pane-title")
+                        .when_some(
+                            self.global_play_time
+                                .as_ref()
+                                .filter(|_| matches!(leaf, Tab::Library(_)) && scale == 1.),
+                            |heading, duration| {
+                                let label = format!("Total play time · {duration}");
+                                heading.tooltip(move |_, cx| {
+                                    cx.new(|_| LibraryTime(label.clone())).into()
+                                })
+                            },
+                        ),
+                )
+            })
     }
 
     pub(super) fn pane_header(
         &self,
         leaf: &Tab,
         show_controls: bool,
+        width: f32,
         [leading_space, trailing_space]: [f32; 2],
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let split = self.tabs.has_split();
+        let compact = self.pane_appearance.style == Style::Compact;
+        let padding = if compact { 5. } else { 8. };
+        let layout = Layout::new(
+            width - 2. * padding - leading_space - trailing_space,
+            false,
+            compact,
+        );
+        let focus = self.pane_header_focus(leaf, cx);
+        let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
+        let pane = leaf.clone();
+        self.pane_heading_shell(leaf, 1.)
+            .id("workspace-pane-header")
+            .track_focus(&focus)
+            .tab_stop(false)
+            .pl(px(leading_space + padding))
+            .pr(px(trailing_space + padding))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.dismiss_control_tooltip();
+                    if !this.game_overlay_open() && this.tabs.selected() != &pane {
+                        this.select_tab(pane.clone(), cx);
+                    }
+                }),
+            )
+            .when(layout.title != Title::Hidden, |header| {
+                header.child(self.pane_title(leaf, 1., layout.title, true))
+            })
+            .when(layout.controls > 0, |header| {
+                header.child(self.pane_controls(leaf, layout, false, true, cx).when(
+                    !show_controls && !focused,
+                    |row| {
+                        if self.hovered_game.is_some() || self.dragging_divider.is_some() {
+                            row.invisible()
+                        } else {
+                            row.opacity(0.)
+                                .group_hover("workspace-pane", |style| style.opacity(1.))
+                        }
+                    },
+                ))
+            })
+    }
+
+    pub(super) fn hover_pane_header(
+        &self,
+        leaf: &Tab,
+        geometry: HoverHeaderGeometry,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (u8, Stateful<Div>) {
+        let focus = self.pane_header_focus(leaf, cx);
+        let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
+        let hovered = self
+            .hovered_pane_header
+            .as_ref()
+            .is_some_and(|(pane, _)| pane == leaf);
+        let shown = focused || hovered;
+        let compact = self.pane_appearance.style == Style::Compact;
+        let HoverHeaderGeometry {
+            frame,
+            workspace_width,
+            pane_height,
+            toolbar_space,
+            top_row,
+        } = geometry;
+        let [leading, trailing] = if top_row { toolbar_space } else { [0.; 2] };
+        let edge = super::BORDER + HOVER_EDGE_PADDING;
+        let pane = [
+            frame.x * workspace_width + super::BORDER,
+            (frame.x + frame.width) * workspace_width - super::BORDER,
+        ];
+        let workspace = [edge + leading, workspace_width - edge - trailing];
+        let local = [
+            (pane[0] + HOVER_EDGE_PADDING).max(workspace[0]),
+            (pane[1] - HOVER_EDGE_PADDING).min(workspace[1]),
+        ];
+        let anchor = [
+            pane[0].max(leading + super::BORDER),
+            pane[1].min(workspace_width - trailing - super::BORDER),
+        ];
+        let HoverLayout {
+            left,
+            width,
+            spill,
+            content,
+        } = HoverLayout::new(local, workspace, shown, compact);
+        let title = if spill { Title::Hidden } else { content.title };
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
+        let pane = leaf.clone();
+        let header = div()
+            .absolute()
+            .top(relative(frame.y))
+            .mt(px(super::BORDER))
+            .left_0()
+            .h(px(
+                (pane_height - 2. * super::BORDER).clamp(0., 42. + CHROME_OVERLAY_INSET)
+            ))
+            .overflow_hidden()
+            .w_full()
+            .id(("workspace-pane-hover-header", pane_index))
+            .track_focus(&focus)
+            .tab_stop(false)
+            .when(spill && anchor[1] > anchor[0], |header| {
+                header.child(
+                    div()
+                        .absolute()
+                        .left(px(anchor[0]))
+                        .w(px(anchor[1] - anchor[0]))
+                        .h_full()
+                        .child(self.pane_header_zone(leaf, CONTROLS_ZONE, focused)),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .w(px(width))
+                    .h_full()
+                    .flex()
+                    .items_start()
+                    .overflow_hidden()
+                    .when(!shown, |header| header.opacity(0.))
+                    .when(title != Title::Hidden, |header| {
+                        header.child(
+                            self.hover_header_column()
+                                .pr(px(layout::PILL_GAP))
+                                .child(self.pane_header_zone(leaf, TITLE_ZONE, focused))
+                                .child(self.pane_title(leaf, 1., title, shown).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_control_tooltip();
+                                        if !this.game_overlay_open()
+                                            && this.tabs.selected() != &pane
+                                        {
+                                            this.select_tab(pane.clone(), cx);
+                                        }
+                                    }),
+                                )),
+                        )
+                    })
+                    .when(content.controls > 0, |header| {
+                        header.child(
+                            self.hover_header_column()
+                                .flex_none()
+                                .when(title != Title::Hidden, |column| column.ml_auto())
+                                .when(!spill || shown, |column| {
+                                    column.child(self.pane_header_zone(
+                                        leaf,
+                                        CONTROLS_ZONE,
+                                        focused,
+                                    ))
+                                })
+                                .child(self.pane_controls(leaf, content, true, shown, cx)),
+                        )
+                    }),
+            );
+        (u8::from(focused) + 2 * u8::from(hovered), header)
+    }
+
+    fn pane_header_focus(&self, leaf: &Tab, cx: &Context<Self>) -> gpui::FocusHandle {
+        self.pane_header_focus
+            .borrow_mut()
+            .entry(leaf.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    fn pane_controls(
+        &self,
+        leaf: &Tab,
+        layout: Layout,
+        hover: bool,
+        shown: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let split = self.tabs.has_split();
         let (zoom_icon, zoom_label) = if self.tabs.is_zoomed() {
             ("pane-restore", "Restore Pane Layout")
         } else {
@@ -147,131 +344,29 @@ impl Workspace {
                 !self.tabs.is_sole_library_pane(),
             ),
         ];
-        let pane = leaf.clone();
-        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
-        let edge_padding = if overlay {
-            8. + CHROME_OVERLAY_INSET
-        } else if self.pane_appearance.style == Style::Compact {
-            5.
-        } else {
-            8.
-        };
-        let focus = self
-            .pane_header_focus
-            .borrow_mut()
-            .entry(leaf.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        let header_focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
-        let header_hovered = self
-            .hovered_pane_header
-            .as_ref()
-            .is_some_and(|(pane, _)| pane == leaf);
-        let title = self.pane_title(leaf, 1.);
-        self.pane_heading_shell(leaf, 1.)
-            .id("workspace-pane-header")
-            .track_focus(&focus)
-            .tab_stop(false)
-            .when(overlay, |header| {
-                header
-                    .h(px(42. + CHROME_OVERLAY_INSET))
-                    .px(px(edge_padding))
-                    .items_start()
-                    .when(!header_focused && !header_hovered, |header| {
-                        header.opacity(0.)
-                    })
+        let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
+        div()
+            .id("pane-controls")
+            .w(px(layout.controls_width))
+            .flex_none()
+            .flex()
+            .items_center()
+            .when(hover, |row| {
+                row.when(shown, |row| row.occlude())
+                    .rounded_full()
+                    .h(px(HOVER_HEADER_PILL_HEIGHT))
+                    .px(px(CONTROLS_PILL_PADDING))
+                    .bg(color("controls.button").alpha(1.))
             })
-            .when(leading_space > 0., |header| {
-                header.pl(px(leading_space + edge_padding))
-            })
-            .when(trailing_space > 0., |header| {
-                header.pr(px(trailing_space + edge_padding))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dismiss_control_tooltip();
-                    if !this.game_overlay_open() && this.tabs.selected() != &pane {
-                        this.select_tab(pane.clone(), cx);
-                    }
-                }),
-            )
-            .child(if overlay {
-                self.pane_header_zone(leaf, "pane-title-hover-zone", title, header_focused, cx)
-                    .pr(px(16.))
-                    .into_any_element()
-            } else {
-                title.into_any_element()
-            })
-            .child(
-                div()
-                    .id("pane-controls")
-                    .w(PANE_BUTTON_SIZE * controls.len() as f32)
-                    .when(
-                        self.pane_appearance.header_behavior == HeaderBehavior::Hover,
-                        |row| {
-                            row.occlude()
-                                .rounded_full()
-                                .w(PANE_BUTTON_SIZE * controls.len() as f32 + px(12.))
-                                .h(px(HOVER_HEADER_PILL_HEIGHT))
-                                .px(px(6.))
-                                .items_center()
-                                .bg(color("controls.button").alpha(1.))
-                        },
-                    )
-                    .focusable()
-                    .tab_stop(false)
-                    .min_w_0()
-                    .flex_shrink_1()
-                    .overflow_hidden()
-                    .flex()
-                    .justify_end()
-                    .when(!overlay && !show_controls && !header_focused, |row| {
-                        if self.hovered_game.is_some() || self.dragging_divider.is_some() {
-                            row.invisible()
-                        } else {
-                            row.opacity(0.)
-                                .group_hover("workspace-pane", |style| style.opacity(1.))
-                        }
-                    })
-                    .children(controls.into_iter().map(|(icon, label, action, enabled)| {
-                        pane_control(leaf, pane_index, icon, label, action, enabled, cx)
-                    }))
-                    .map(|controls| {
-                        if overlay {
-                            self.pane_header_zone(
-                                leaf,
-                                "pane-controls-hover-zone",
-                                controls,
-                                header_focused,
-                                cx,
-                            )
-                            .ml_auto()
-                            .pl(px(16.))
-                            .into_any_element()
-                        } else {
-                            controls.into_any_element()
-                        }
-                    }),
-            )
+            .children(controls.into_iter().take(layout.controls).map(
+                |(icon, label, action, enabled)| {
+                    pane_control(leaf, pane_index, icon, label, action, enabled, cx)
+                },
+            ))
     }
 
-    fn pane_header_zone(
-        &self,
-        pane: &Tab,
-        id: &'static str,
-        content: impl IntoElement,
-        focused: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let key = (pane.clone(), id);
-        let owner = cx.weak_entity();
-        let game_zones = self
-            .pane_session(pane)
-            .filter(|session| session.game.is_some())
-            .map(|_| self.game_header_hover_zones.clone());
+    fn hover_header_column(&self) -> Div {
         div()
-            .id(id)
             .flex()
             .items_start()
             .flex_shrink_1()
@@ -282,41 +377,73 @@ impl Workspace {
                 / 2.
                 + CHROME_OVERLAY_INSET))
             .relative()
-            .child(
-                canvas(
-                    |bounds, _, _| bounds,
-                    move |bounds, _, window, _| {
-                        if let Some(zones) = game_zones {
-                            zones.borrow_mut().push((key.clone(), bounds, focused));
-                        }
-                        let update = move |position, cx: &mut gpui::App| {
-                            let hovered = bounds.contains(&position) && !cx.has_active_drag();
-                            let _ = owner.update(cx, |workspace, cx| {
-                                let current = workspace.hovered_pane_header.as_ref() == Some(&key);
-                                let hovered = hovered && !workspace.game_overlay_open();
-                                if hovered != current {
-                                    workspace.hovered_pane_header = hovered.then(|| key.clone());
-                                    cx.notify();
-                                }
-                            });
+    }
+
+    fn pane_header_zone(
+        &self,
+        pane: &Tab,
+        id: &'static str,
+        focused: bool,
+    ) -> impl IntoElement + use<> {
+        let key = (pane.clone(), id);
+        let zones = self.pane_header_hover_zones.clone();
+        canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, _, _| zones.borrow_mut().push((key, bounds, focused)),
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(in crate::workspace) fn pane_header_at(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(Tab, &'static str)> {
+        self.pane_header_hover_zones
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, bounds, _)| bounds.contains(&position))
+            .map(|(key, _, _)| key.clone())
+    }
+
+    pub(super) fn hover_pane_header_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let update = move |position, cx: &mut gpui::App| {
+                    let dragging = cx.has_active_drag();
+                    let _ = owner.update(cx, |workspace, cx| {
+                        let hovered = if dragging
+                            || workspace.dragging_divider.is_some()
+                            || workspace.game_overlay_open()
+                        {
+                            None
+                        } else {
+                            workspace.pane_header_at(position)
                         };
-                        let update_click = update.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                update(event.position, cx);
-                            }
-                        });
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                update_click(event.position, cx);
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(content)
+                        if workspace.hovered_pane_header != hovered {
+                            workspace.hovered_pane_header = hovered;
+                            cx.notify();
+                        }
+                    });
+                };
+                let update_click = update.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        update(event.position, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        update_click(event.position, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 }
 
