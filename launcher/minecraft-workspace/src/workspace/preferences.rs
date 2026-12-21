@@ -1272,6 +1272,7 @@ impl Render for Preferences {
         } else {
             let sections = self.page.sections;
             let body = editor::section_scroll("launcher-preference-sections", &self.scroll)
+                .text_size(px(12.))
                 .when(self.page.label == launcher::APPEARANCE_PAGE, |page| {
                     page.restrict_scroll_to_axis()
                 })

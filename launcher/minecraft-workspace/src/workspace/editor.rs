@@ -226,7 +226,7 @@ pub(super) fn section_title(label: impl Into<SharedString>) -> Stateful<Div> {
         .id(label.clone())
         .role(Role::Heading)
         .aria_level(2)
-        .text_size(px(15.))
+        .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label)
 }
@@ -241,7 +241,9 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
         .flex()
         .items_center()
         .flex_none()
-        .h(px(29.))
+        .self_start()
+        .mt(px(7.))
+        .h(px(34.))
         .rounded_full()
         .border_1()
         .border_color(color("controls.divider"))
@@ -253,7 +255,7 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
                 .id(title)
                 .aria_label(title)
                 .role(Role::Button)
-                .w(px(29.))
+                .w(px(34.))
                 .h_full()
                 .items_center()
                 .justify_center()
@@ -277,7 +279,7 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
                         },
                         color("controls.text").into(),
                     )
-                    .size(px(14.)),
+                    .size(px(17.)),
                 );
             super::preferences::shell::action(
                 control,
