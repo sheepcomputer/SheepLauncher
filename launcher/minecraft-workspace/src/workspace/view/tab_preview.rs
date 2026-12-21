@@ -287,6 +287,7 @@ impl TabPreview {
                         .layout_for_tab(self.tab_id, source_width, source_height)?;
                 let split = layout.panes.len() > 1;
                 let sidebar_seam = super::super::panes::sidebar_seam_color(
+                    super::super::panes::SidebarEdge::Top,
                     &layout,
                     focused,
                     workspace.instance_sidebar_on_left(),

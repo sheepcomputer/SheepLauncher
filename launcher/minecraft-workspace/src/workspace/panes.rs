@@ -479,12 +479,13 @@ impl Workspace {
         };
         let resizing = self.dragging_divider.is_some();
         let game_radius = px(self.game_corner_radius());
+        let extension = self.compact_frame_extension();
         let mut area = div()
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden();
+            .when(extension == 0., |area| area.overflow_hidden());
         for (leaf, rect) in layout.panes {
             let frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
             let key = leaf.clone();
@@ -622,6 +623,11 @@ impl Workspace {
                     self.pane_appearance.style == pane_appearance::Style::Compact,
                     |pane| compact_pane_borders(pane, rect),
                 )
+                .when(extension > 0. && frame.y == 0., |pane| {
+                    pane.top(px(-extension))
+                        .h(px(frame.height * h + extension))
+                        .pt(px(extension))
+                })
                 .id(id)
                 .group("workspace-pane")
                 .when(header_height > 0., |pane| pane.child(header()))
@@ -688,6 +694,12 @@ impl Workspace {
             .min_h_0()
             .p(px(edge))
             .pt(px(top))
+            .when(extension > 0., |container| {
+                container
+                    .mt(px(-extension))
+                    .pt(px(extension))
+                    .overflow_hidden()
+            })
             .border_l_1()
             .border_r_1()
             .border_b_1()
@@ -935,7 +947,14 @@ fn pane_border_color(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SidebarEdge {
+    Top,
+    Bottom,
+}
+
 pub(super) fn sidebar_seam_color(
+    edge: SidebarEdge,
     layout: &PaneLayout<'_>,
     focused: &Tab,
     sidebar_on_left: bool,
@@ -945,7 +964,11 @@ pub(super) fn sidebar_seam_color(
         return None;
     }
     let (leaf, _) = layout.panes.iter().find(|(_, rect)| {
-        rect.y == 0.
+        let touches_edge = match edge {
+            SidebarEdge::Top => rect.y == 0.,
+            SidebarEdge::Bottom => rect.y + rect.height >= 1. - f32::EPSILON,
+        };
+        touches_edge
             && if sidebar_on_left {
                 rect.x == 0.
             } else {
