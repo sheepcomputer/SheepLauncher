@@ -611,6 +611,7 @@ impl Workspace {
                     header::HoverHeaderGeometry {
                         frame,
                         workspace_width: w,
+                        pane_height: frame.height * h,
                         toolbar_space: [top_left_header_space, top_right_header_space],
                         top_row: rect.y == 0.,
                     },

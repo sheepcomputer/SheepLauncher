@@ -30,6 +30,7 @@ const CONTROLS_ZONE: &str = "pane-controls-hover-zone";
 pub(super) struct HoverHeaderGeometry {
     pub frame: PaneRect,
     pub workspace_width: f32,
+    pub pane_height: f32,
     pub toolbar_space: [f32; 2],
     pub top_row: bool,
 }
@@ -196,6 +197,7 @@ impl Workspace {
         let HoverHeaderGeometry {
             frame,
             workspace_width,
+            pane_height,
             toolbar_space,
             top_row,
         } = geometry;
@@ -228,7 +230,10 @@ impl Workspace {
             .top(relative(frame.y))
             .mt(px(super::BORDER))
             .left_0()
-            .h(px(42. + CHROME_OVERLAY_INSET))
+            .h(px(
+                (pane_height - 2. * super::BORDER).clamp(0., 42. + CHROME_OVERLAY_INSET)
+            ))
+            .overflow_hidden()
             .w_full()
             .id(("workspace-pane-hover-header", pane_index))
             .track_focus(&focus)
