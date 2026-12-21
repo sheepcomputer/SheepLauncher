@@ -8,18 +8,25 @@ pub(super) const PADDING_X: &str = "PanePaddingX";
 pub(super) const PADDING_Y: &str = "PanePaddingY";
 pub(super) const GAME_FILL: &str = "PaneGameFill";
 pub(super) const ACTIVE_EDGES: &str = "PaneActiveEdges";
+pub(super) const HIGHLIGHT_COLOR: &str = "PaneHighlightColor";
+pub(super) const HIGHLIGHT_OPACITY: &str = "PaneHighlightOpacity";
+pub(super) const HIGHLIGHT_ANIMATION: &str = "PaneHighlightAnimation";
+pub(super) const MIN_CONTENT_OPACITY: u32 = 10;
 pub(super) const CONTENT_OPACITY: &str = "InactivePaneContentOpacity";
 pub(super) const SURFACE_OPACITY: &str = "InactivePaneSurfaceOpacity";
 pub(super) const MAX_PADDING: u32 = 64;
 pub(super) const HOVER_HEADER_PILL_HEIGHT: f32 = 30.;
 
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 11] = [
     STYLE,
     HEADER_BEHAVIOR,
     PADDING_X,
     PADDING_Y,
     GAME_FILL,
     ACTIVE_EDGES,
+    HIGHLIGHT_COLOR,
+    HIGHLIGHT_OPACITY,
+    HIGHLIGHT_ANIMATION,
     CONTENT_OPACITY,
     SURFACE_OPACITY,
 ];
@@ -81,12 +88,63 @@ impl GameFill {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HighlightColor {
+    pub key: &'static str,
+    pub label: &'static str,
+    rgb: Option<u32>,
+}
+
+impl HighlightColor {
+    const fn new(key: &'static str, label: &'static str, rgb: Option<u32>) -> Self {
+        Self { key, label, rgb }
+    }
+
+    pub const OPTIONS: [Self; 8] = [
+        Self::new("theme", "Theme accent", None),
+        Self::new("red", "Red", Some(0xf26767)),
+        Self::new("blue", "Blue", Some(0x549ae5)),
+        Self::new("green", "Green", Some(0x86ba63)),
+        Self::new("yellow", "Yellow", Some(0xe1b559)),
+        Self::new("teal", "Teal", Some(0x32b7c8)),
+        Self::new("purple", "Purple", Some(0xa38bd6)),
+        Self::new("gray", "Gray", Some(0xbfcbd8)),
+    ];
+
+    pub fn resolve(self) -> gpui::Rgba {
+        self.rgb
+            .map_or_else(|| super::theme::color("panes.activeBorder"), gpui::rgb)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HighlightAnimation {
+    Fade,
+    Move,
+    Off,
+}
+
+impl HighlightAnimation {
+    pub const OPTIONS: &[(&str, &str)] = &[("fade", "Fade"), ("move", "Move"), ("off", "Off")];
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Move => "move",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
     pub style: Style,
     pub header_behavior: HeaderBehavior,
     pub padding: [u32; 2],
     pub game_fill: GameFill,
     pub active_edges: bool,
+    pub highlight_color: HighlightColor,
+    pub highlight_opacity: u32,
+    pub highlight_animation: HighlightAnimation,
     pub content_opacity: u32,
     pub surface_opacity: u32,
 }
@@ -141,12 +199,26 @@ impl Preferences {
             active_edges: values
                 .get(ACTIVE_EDGES)
                 .is_some_and(|value| value == "true"),
-            content_opacity: number(CONTENT_OPACITY, 100, 100).max(1),
+            highlight_color: HighlightColor::OPTIONS
+                .into_iter()
+                .find(|color| {
+                    values
+                        .get(HIGHLIGHT_COLOR)
+                        .is_some_and(|key| key == color.key)
+                })
+                .unwrap_or(HighlightColor::OPTIONS[0]),
+            highlight_opacity: number(HIGHLIGHT_OPACITY, 100, 100),
+            highlight_animation: match values.get(HIGHLIGHT_ANIMATION).map(String::as_str) {
+                Some("move") => HighlightAnimation::Move,
+                Some("off") => HighlightAnimation::Off,
+                _ => HighlightAnimation::Fade,
+            },
+            content_opacity: number(CONTENT_OPACITY, 100, 100).max(MIN_CONTENT_OPACITY),
             surface_opacity: number(SURFACE_OPACITY, 100, 100),
         }
     }
 
-    pub fn values(self) -> [(&'static str, String); 8] {
+    pub fn values(self) -> [(&'static str, String); KEYS.len()] {
         [
             (STYLE, self.style.value().into()),
             (HEADER_BEHAVIOR, self.header_behavior.value().into()),
@@ -161,6 +233,9 @@ impl Preferences {
                 .into(),
             ),
             (ACTIVE_EDGES, self.active_edges.to_string()),
+            (HIGHLIGHT_COLOR, self.highlight_color.key.into()),
+            (HIGHLIGHT_OPACITY, self.highlight_opacity.to_string()),
+            (HIGHLIGHT_ANIMATION, self.highlight_animation.value().into()),
             (CONTENT_OPACITY, self.content_opacity.to_string()),
             (SURFACE_OPACITY, self.surface_opacity.to_string()),
         ]
@@ -194,10 +269,14 @@ impl Preferences {
     }
 
     pub fn game_padding(self) -> [u32; 2] {
-        match self.game_fill {
+        let padding = match self.game_fill {
             GameFill::Always => [0, 0],
             GameFill::Never => self.content_padding(),
-        }
+        };
+        // Keep native game windows clear of the second border point even
+        // before focus moves to them, so focusing never resizes a game.
+        let extra = u32::from(self.active_edges && self.highlight_opacity > 0);
+        padding.map(|pad| pad.max(extra))
     }
 
     pub fn content_alpha(self, active: bool) -> f32 {
@@ -233,6 +312,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn highlight_preferences_round_trip_and_fall_back() {
+        let defaults = Preferences::default();
+        assert!(!defaults.active_edges);
+        assert_eq!(defaults.highlight_color.key, "theme");
+        assert_eq!(defaults.highlight_animation, HighlightAnimation::Fade);
+        assert_eq!(defaults.highlight_opacity, 100);
+        assert_eq!(
+            Preferences::from_config(
+                "PaneHighlightColor=bad\nPaneHighlightOpacity=101\nPaneHighlightAnimation=illegal\n"
+            ),
+            defaults
+        );
+        for color in HighlightColor::OPTIONS {
+            for mode in [
+                HighlightAnimation::Fade,
+                HighlightAnimation::Move,
+                HighlightAnimation::Off,
+            ] {
+                for opacity in [0, 41, 100] {
+                    let prefs = Preferences {
+                        active_edges: true,
+                        highlight_color: color,
+                        highlight_animation: mode,
+                        highlight_opacity: opacity,
+                        ..defaults
+                    };
+                    let values = prefs.values().into_iter().collect();
+                    assert_eq!(Preferences::from_values(&values), prefs);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pane_appearance_clamps_config_and_preserves_independent_opacities() {
         let prefs = Preferences::from_config(
             "PanePaddingX=80\nPanePaddingY=0\nPaneGameFill=always\nPaneActiveEdges=true\nInactivePaneContentOpacity=70\nInactivePaneSurfaceOpacity=30\n",
@@ -240,6 +353,11 @@ mod tests {
         assert_eq!(prefs.padding, [MAX_PADDING, 0]);
         assert_eq!(prefs.game_fill, GameFill::Always);
         assert!(prefs.active_edges);
+        let legacy = Preferences::from_config(
+            "InactivePaneContentOpacity=1\nInactivePaneSurfaceOpacity=0\n",
+        );
+        assert_eq!(legacy.content_alpha(false), 0.1);
+        assert_eq!(legacy.surface_alpha(false), 0.);
         assert_eq!(prefs.content_alpha(false), 0.7);
         assert_eq!(prefs.surface_alpha(false), 0.3);
         assert_eq!(prefs.content_alpha(true), 1.);

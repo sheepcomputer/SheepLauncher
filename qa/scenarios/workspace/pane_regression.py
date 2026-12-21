@@ -289,8 +289,11 @@ def wait_frames(ui, owners, predicate):
     raise AssertionError("Native game frames did not reach the expected two-pane presentation")
 
 
-def launch_game(ui, ax, base, tile):
+def launch_game(ui, ax, base, tile, *, second=False):
     tile.click()
+    if second:
+        # Opening a game switches to the separate, initially collapsed game sidebar.
+        ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").click()
     ax.get_by_id("sidebar-launch").wait_until_actionable()
     game.mark_launch(ui, base)
     ax.get_by_id("sidebar-launch").click()
@@ -298,9 +301,48 @@ def launch_game(ui, ax, base, tile):
     return live_owner(ui, base)
 
 
-def overlay_games(ui, app):
+def surface_games(ui, app):
+    overlay_games(ui, app, check_surface=True)
+
+
+def verify_game_content(ui, owners, frames):
+    contrasts = []
+    for active in (1, 0):
+        x, y, width, height = frames[active]
+        click_at(ui, (x + width // 10, y + height // 3, 2, 2))
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            time.sleep(.5)
+            if ui.shell(f"{WINDOW_BOUNDS} frontmost") != owners[active]:
+                continue
+            ui.words()
+            image = Image.open(BytesIO(ui.frame)).convert("L")
+            headers, games = [], []
+            for x, y, w, h in frames:
+                lo, hi = image.crop((x + 8, y - 28, x + 120, y - 6)).getextrema()
+                headers.append(hi - lo)
+                lo, hi = image.crop((x + 15, y + 15, x + w - 15, y + h - 15)).getextrema()
+                games.append(hi - lo)
+            if headers[active] > 50 and headers[1 - active] <= 10 and min(games) > 60:
+                contrasts.append(games)
+                break
+        else:
+            raise AssertionError("Expected a faded inactive header and two visible game images")
+    for index in (0, 1):
+        if contrasts[index][index] < .9 * contrasts[1 - index][index]:
+            raise AssertionError("Surface opacity faded the inactive game")
+    if not all(near(a, b) for a, b in zip(frames, live_frames(ui, owners))):
+        raise AssertionError("Surface opacity changed native game placement")
+
+
+def overlay_games(ui, app, *, check_surface=False):
     with preserve_workspace(ui, app) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
+        if check_surface:
+            guest_check(ui, base + r"""
+                sed -Ei '' '/^(InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+                printf '\nInactivePaneContentOpacity=100\nInactivePaneSurfaceOpacity=0\n' >> "$localcfg"
+            """, "Could not configure inactive game headers")
         left_base = fixture_paths(base)
         set_dimensions(ui, left_base, 800, 500)
         follower = "WoolPane" + uuid.uuid4().hex[:10]
@@ -322,9 +364,12 @@ def overlay_games(ui, app):
             ax = start(ui, app)
             button(ax, 0, *CONTROLS[0]).click()
             right_owner = launch_game(ui, ax, right_base, ax.get_by_id(f"pane/1/instance/{follower}"))
-            left_owner = launch_game(ui, ax, left_base, ax.get_by_id("pane/0/instance/WoolSource"))
+            left_owner = launch_game(ui, ax, left_base, ax.get_by_id("pane/0/instance/WoolSource"), second=True)
             owners = (left_owner, right_owner)
-            wait_frames(ui, owners, lambda frames: all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0])
+            initial = wait_frames(ui, owners, lambda frames: all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0])
+            if check_surface:
+                verify_game_content(ui, owners, initial)
+                return
             change_appearance(ui, app, ax, base, header="hover")
             host = native_frame(ui)
             handle = divider(ax, 0)

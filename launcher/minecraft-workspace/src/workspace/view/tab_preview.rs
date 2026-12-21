@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     macos::{self, GamePreview},
-    workspace::panes::pane_frame,
+    workspace::panes::{pane_frame, surface_color},
 };
 
 const PREVIEW_BORDER: Pixels = px(4.);
@@ -349,6 +349,7 @@ impl TabPreview {
                         }
                     };
                     let active = leaf == focused;
+                    let surface = workspace.pane_appearance.surface_alpha(active);
                     let sample = workspace.pane_program_color(
                         workspace
                             .pane_session(leaf)
@@ -363,7 +364,9 @@ impl TabPreview {
                                 |pane| super::super::panes::compact_pane_borders(pane, rect),
                             )
                             .when(geometry.header_height > 0., |pane| {
-                                pane.child(workspace.pane_heading(leaf, PREVIEW_SCALE))
+                                pane.child(workspace.pane_heading(leaf, PREVIEW_SCALE).opacity(
+                                    workspace.pane_appearance.content_alpha(active) * surface,
+                                ))
                             })
                             .child(
                                 div()
@@ -380,9 +383,7 @@ impl TabPreview {
                                                 .border_r(x)
                                                 .border_t(y)
                                                 .border_b(y)
-                                                .border_color(fill.opacity(
-                                                    workspace.pane_appearance.surface_alpha(active),
-                                                )),
+                                                .border_color(surface_color(fill, surface)),
                                             None => body.px(x).py(y),
                                         }
                                     })
@@ -396,6 +397,17 @@ impl TabPreview {
                                     ),
                             );
                     content = content.child(pane.id(id));
+                }
+                if workspace.pane_appearance.active_edges
+                    && let Some(rect) = layout.split.rect(focused)
+                {
+                    use crate::workspace::pane_highlight::{Layer, outline};
+                    content = content.child(outline(
+                        Layer::new(rect),
+                        workspace.pane_appearance,
+                        0.,
+                        !window.is_window_active(),
+                    ));
                 }
                 for (_, preview) in self.games.extract_if(|pid, _| !present_games.contains(pid)) {
                     preview.release(cx);

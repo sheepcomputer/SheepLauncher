@@ -7,9 +7,11 @@ use gpui::{
 
 use super::{Preferences, translate};
 use crate::{
+    icons::glyph,
     macos::dock_icon,
     workspace::{
-        pane_appearance,
+        account_window::hint_below,
+        editor, pane_appearance,
         preferences::shell,
         scrollbar,
         theme::{color, glass},
@@ -105,6 +107,56 @@ impl Preferences {
                     )),
             )
             .into_any_element()
+    }
+
+    pub(in crate::workspace::preferences) fn highlight_colors(&self, cx: &Context<Self>) -> Div {
+        let selected = self.get(pane_appearance::HIGHLIGHT_COLOR, cx);
+        let mut colors = div().flex().items_center().gap(px(2.)).flex_none();
+        for option in pane_appearance::HighlightColor::OPTIONS {
+            if matches!(option.key, "red" | "gray") {
+                colors = colors.child(
+                    div()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .mx(px(2.))
+                        .bg(color("controls.divider")),
+                );
+            }
+            let id = format!("preferences-pane-highlight/{}", option.key);
+            let active = selected == option.key;
+            let fill = option.resolve();
+            colors = colors.child(shell::action(
+                div()
+                    .id(id.clone())
+                    .role(Role::RadioButton)
+                    .aria_label(translate(option.label))
+                    .aria_toggled(if active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .size(px(26.))
+                    .border_2()
+                    .border_color(if active { fill } else { gpui::rgba(0) })
+                    .hover(|item| item.bg(color("controls.divider")))
+                    .focus_visible(|item| item.border_color(color("window.text")))
+                    .child(div().size(px(18.)).rounded_full().bg(fill)),
+                id,
+                true,
+                cx,
+                move |prefs, _, cx| prefs.set(pane_appearance::HIGHLIGHT_COLOR, option.key, cx),
+            ));
+        }
+        shell::setting_row()
+            .child(translate("Highlight color"))
+            .child(colors)
     }
 
     pub(in crate::workspace::preferences) fn appearance_slider(
@@ -281,7 +333,27 @@ impl Preferences {
                     prefs.set_appearance_slider(control, value - 1, cx);
                 });
             });
-        shell::setting_row().child(label).child(
+        let mut caption = div().flex().items_center().gap_2();
+        if matches!(
+            key,
+            pane_appearance::CONTENT_OPACITY | pane_appearance::SURFACE_OPACITY
+        ) {
+            let id = format!("preferences-reset/{key}");
+            let enabled = value != 100;
+            let hint = translate("Reset to Default");
+            let button = editor::button(id.clone(), "", enabled)
+                .size(px(24.))
+                .px_0()
+                .aria_label(format!("{hint} ({label})"))
+                .child(glyph("undo-2", color("window.mutedText").into()).size(px(14.)));
+            caption = caption.child(hint_below(
+                shell::action(button, id, enabled, cx, move |prefs, _, cx| {
+                    prefs.set_appearance_slider(control, 100, cx)
+                }),
+                hint,
+            ));
+        }
+        shell::setting_row().child(caption.child(label)).child(
             div().flex().items_center().gap_3().child(slider).child(
                 div()
                     .w(px(48.))

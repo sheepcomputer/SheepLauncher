@@ -16,6 +16,7 @@ mod pack_prompt;
 mod palette;
 mod pane_animation;
 mod pane_appearance;
+mod pane_highlight;
 mod panes;
 mod preferences;
 mod profiler;
@@ -362,6 +363,7 @@ pub struct Workspace {
     toolbar: toolbar::Preferences,
     pane_appearance: pane_appearance::Preferences,
     pane_motion: pane_animation::Motion,
+    pane_highlight: pane_highlight::Highlight,
     tab_icon_preferences: tab_icons::Preferences,
     toolbar_hovered: bool,
     side_toolbar_open: Option<bool>,
@@ -622,6 +624,7 @@ impl Workspace {
             toolbar: toolbar::Preferences::default(),
             pane_appearance: pane_appearance::Preferences::default(),
             pane_motion: Default::default(),
+            pane_highlight: Default::default(),
             tab_icon_preferences: tab_icons::Preferences::default(),
             toolbar_hovered: false,
             side_toolbar_open: None,
@@ -1126,6 +1129,7 @@ impl Workspace {
             .set_compact(prefs.style == pane_appearance::Style::Compact);
         self.hovered_pane_header = None;
         self.pane_appearance = prefs;
+        self.pane_highlight = Default::default();
         let panes = self.visible_games();
         if let Ok(selection) = &mut self.selection
             && (selection.has_visible_games() || !panes.is_empty())

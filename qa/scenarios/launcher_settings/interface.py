@@ -54,6 +54,184 @@ def settings(ui, app):
         saved(ui, base, "PaneHeaderBehavior", "hover")
 
 
+def active_edges(ui, app):
+    def customize():
+        ax = start(ui, app)
+        open_page(ui, app, "Interface")
+        ax.get_by_id("preferences-customize-panes").click()
+        return ax
+
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        ui.shell(base + """sed -i '' '/^PaneActiveEdges=/d; /^PaneHighlight/d' "$localcfg" """)
+        ax = customize()
+        toggle = ax.get_by_id("preferences-toggle/PaneActiveEdges")
+        for enabled in ("true", "false", "true"):
+            toggle.click()
+            saved(ui, base, "PaneActiveEdges", enabled)
+        for color in ("red", "blue", "green", "yellow", "teal", "purple", "theme", "gray"):
+            option = ax.get_by_id("preferences-pane-highlight/" + color)
+            option.click()
+            option.expect_checked()
+            saved(ui, base, "PaneHighlightColor", color)
+        for opacity in (0, 100, 55):
+            ax.get_by_id("PaneHighlightOpacity").run("fill", value=str(opacity))
+            saved(ui, base, "PaneHighlightOpacity", opacity)
+        for mode in ("off", "fade", "move"):
+            ax.get_by_id("PaneHighlightAnimation").click()
+            ax.get_by_id("PaneHighlightAnimation/" + mode).click()
+            saved(ui, base, "PaneHighlightAnimation", mode)
+        ui.stop(app, menu=False)
+        ax = customize()
+        ax.get_by_id("preferences-toggle/PaneActiveEdges").expect_checked()
+        ax.get_by_id("preferences-pane-highlight/gray").expect_checked()
+        saved(ui, base, "PaneHighlightOpacity", 55)
+        saved(ui, base, "PaneHighlightAnimation", "move")
+        ax.get_by_id("preferences-pane-highlight/red").click()
+        ax.get_by_id("PaneHighlightOpacity").run("fill", value="100")
+        saved(ui, base, "PaneHighlightOpacity", 100)
+        saved(ui, base, "PaneHighlightColor", "red")
+        ui.stop(app, menu=False)
+        start(ui, app)
+        check_edge_focus(ui)
+
+
+def red_edge_rows(ui):
+    # Measure the long red horizontal strokes, ignoring text and icons.
+    ui.words()
+    active = frame(ui)
+    pixels = active.load()
+    rows = {}
+    for y in range(active.height):
+        xs = [x for x in range(active.width)
+              if pixels[x, y][0] - max(pixels[x, y][1:]) > 105]
+        if len(xs) > active.width // 4:
+            rows[y] = xs
+    if len(rows) != 4:
+        raise AssertionError(f"Expected two 2px horizontal edges, got {len(rows)} red rows")
+
+    return active, rows
+
+
+def check_edge_focus(ui):
+    active, rows = red_edge_rows(ui)
+
+    def redness(image):
+        pixels = image.load()
+        values = [pixels[x, y][0] - max(pixels[x, y][1:]) for y, xs in rows.items() for x in xs]
+        return sum(values) / len(values)
+
+    ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit");
+        $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.apple.finder")
+        .firstObject.activateWithOptions(2)' >/dev/null""")
+    time.sleep(.6)
+    ui.words()
+    ratio = redness(frame(ui)) / redness(active)
+    if not .32 < ratio < .68:
+        raise AssertionError(f"Unexpected inactive highlight intensity {ratio:.2f}")
+    ui.shell("""osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+        const path = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher";
+        for (let i = 0; i < apps.count; i++) {
+            const app = apps.objectAtIndex(i);
+            if (ObjC.unwrap(app.executableURL.path) === path) app.activateWithOptions(2);
+        }' >/dev/null""")
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        restored = redness(frame(ui)) / redness(active)
+        if abs(restored - 1) <= .05:
+            break
+    else:
+        raise AssertionError(f"Highlight did not recover after focus returned ({restored:.2f})")
+    print("Verified 2px edges, dimming and focus recovery", flush=True)
+
+
+def inactive_opacity(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        ui.shell(base + r"""
+            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|ToolbarLayout|PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            printf '%s\n' PaneStyle=comfortable PaneHeaderBehavior=always ToolbarLayout=above \
+                PaneActiveEdges=true PaneHighlightColor=red PaneHighlightOpacity=100 \
+                InactivePaneContentOpacity=10 InactivePaneSurfaceOpacity=100 >> "$localcfg"
+        """)
+        ax = start(ui, app)
+        # Locate the single pane before splitting it evenly. Only sample inside
+        # the left pane, away from changing borders, controls and the divider.
+        _, rows = red_edge_rows(ui)
+        top = min(rows)
+        x, right = rows[top][0], rows[top][-1]
+        middle = (x + right) // 2
+        title = (x + 4, top + 6, x + 125, top + 28)
+        card = (x + 12, top + 50, middle - 25, max(rows) - 20)
+        ax.get_by_id("split_pane_right").click()
+        ax.get_by_id("pane/1/instance/WoolSource").wait_until_visible()
+
+        def focus_header(left):
+            ui.screen.mouseMove(left + 30, top + 17)
+            ui.screen.mousePress(1)
+            ui.screen.mouseMove(5, 5)
+            time.sleep(.5)
+            ui.words()
+            return frame(ui)
+
+        active = focus_header(x)
+        inactive = focus_header(middle)
+        def contrast(image):
+            low, high = image.convert("L").getextrema()
+            return high - low
+
+        for label, box in (("header", title), ("content", card)):
+            if contrast(active.crop(box)) < 50 or contrast(inactive.crop(box)) >= contrast(active.crop(box)) * .5:
+                raise AssertionError(f"Inactive pane {label} did not dim at 10%")
+        ax.get_by_id("close_pane/1").click()
+        ax.get_by_id("pane-divider/0").expect_absent()
+        open_page(ui, app, "Interface")
+        ax.get_by_id("preferences-customize-panes").click()
+        keys = ("InactivePaneContentOpacity", "InactivePaneSurfaceOpacity")
+        for key in keys:
+            ax.get_by_id(key).run("fill", value="45")
+            saved(ui, base, key, 45)
+        ax.get_by_id(keys[0]).run("fill", value="1")
+        saved(ui, base, keys[0], 10)
+        saved(ui, base, keys[1], 45)
+        for index, key in enumerate(keys):
+            reset = ax.get_by_id("preferences-reset/" + key)
+            reset.click()
+            saved(ui, base, key, 100)
+            saved(ui, base, keys[1 - index], 45 if index == 0 else 100)
+            reset.expect_disabled()
+        ax.get_by_id(keys[1]).run("fill", value="0")
+        saved(ui, base, keys[1], 0)
+        ui.stop(app, menu=False)
+        ax = start(ui, app)
+        _, rows = red_edge_rows(ui)
+        top = min(rows)
+        x, right = rows[top][0], rows[top][-1]
+        middle = (x + right) // 2
+        ax.get_by_id("split_pane_right").click()
+        ax.get_by_id("pane/1/instance/WoolSource").wait_until_visible()
+        shaded = focus_header(middle)
+        # Press over the hidden Close button. The first click must only reveal.
+        restored = focus_header(middle - 54)
+        ax.get_by_id("pane-divider/0").wait_until_visible()
+        canvas = shaded.getpixel((x + 40, max(rows) + 4))
+        header = (x + 8, top + 6, x + 125, top + 28)
+        border = (x + 40, top, middle - 40, top + 2)
+        body = (x + 12, top + 50, middle - 25, max(rows) - 20)
+        for box in (header, border):
+            difference = max(max(abs(lo - c), abs(hi - c))
+                             for (lo, hi), c in zip(shaded.crop(box).getextrema(), canvas))
+            if difference > 10:
+                raise AssertionError(f"Inactive header or border differs from canvas (delta {difference})")
+        if contrast(restored.crop(header)) < 50:
+            raise AssertionError("Clicking the faded header did not restore the pane")
+        if contrast(restored.crop(body)) < 50 or contrast(shaded.crop(body)) < .9 * contrast(restored.crop(body)):
+            raise AssertionError("Surface opacity faded the library content")
+        focus_header(middle)
+        ax.get_by_id("close_pane/1").click()
+        ax.get_by_id("pane-divider/0").expect_absent()
+
+
 def icon_settings(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         ax = start(ui, app)
@@ -99,8 +277,8 @@ def changed_columns(before, after):
 def compact_split(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         ui.shell(base + r"""
-            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|ToolbarLayout)=/d' "$localcfg"
-            printf '\nPaneStyle=compact\nPaneHeaderBehavior=always\nPaneAnimation=off\nToolbarLayout=above\n' >> "$localcfg"
+            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|ToolbarLayout|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            printf '\nPaneStyle=compact\nPaneHeaderBehavior=always\nPaneAnimation=off\nToolbarLayout=above\nInactivePaneSurfaceOpacity=100\n' >> "$localcfg"
         """)
         ax = start(ui, app)
         controls = {

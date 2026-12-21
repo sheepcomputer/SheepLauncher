@@ -307,7 +307,7 @@ impl Render for Workspace {
         let openings = self.game_openings();
         let game_radius = self.game_corner_radius();
         let round_game_top = self.round_game_pane_top();
-        let dim_tab_bar = !window.is_window_active() && {
+        let dim_chrome = !window.is_window_active() && {
             let frontmost = macos::frontmost_pid();
             !self
                 .visible_games()
@@ -473,7 +473,7 @@ impl Render for Workspace {
             .when(game_only, |root| {
                 root.child(theme::dim_chrome(
                     self.game_only_bar(show_window_controls, cx),
-                    dim_tab_bar,
+                    dim_chrome,
                     theme::launcher_color(),
                     0.,
                 ))
@@ -482,7 +482,7 @@ impl Render for Workspace {
                 root.child(self.toolbar_slot(
                     visible_toolbar,
                     show_window_controls,
-                    dim_tab_bar,
+                    dim_chrome,
                     side_width,
                     cx,
                 ))
@@ -529,12 +529,17 @@ impl Render for Workspace {
                                 }
                             })
                             .when(!game_only, |row| {
-                                row.child(self.workspace_panes(header_space, window, cx))
-                                    .children(self.instance_sidebar(
-                                        right_layout && compact_header_inset == 0.,
-                                        window,
-                                        cx,
-                                    ))
+                                row.child(self.workspace_panes(
+                                    header_space,
+                                    dim_chrome,
+                                    window,
+                                    cx,
+                                ))
+                                .children(self.instance_sidebar(
+                                    right_layout && compact_header_inset == 0.,
+                                    window,
+                                    cx,
+                                ))
                             }),
                     )
                     .when(side_layout, |row| {
@@ -542,7 +547,7 @@ impl Render for Workspace {
                             self.toolbar_slot(
                                 visible_toolbar,
                                 show_window_controls && left_layout,
-                                dim_tab_bar,
+                                dim_chrome,
                                 side_width,
                                 cx,
                             )
@@ -566,7 +571,7 @@ impl Render for Workspace {
                             self.side_toolbar_header(
                                 false,
                                 show_window_controls && left_layout,
-                                dim_tab_bar,
+                                dim_chrome,
                                 if right_layout {
                                     RIGHT_TOOLBAR_COLLAPSED_WIDTH
                                 } else {
@@ -612,7 +617,7 @@ impl Render for Workspace {
                             .child(
                                 self.sidebar_toggle(cx)
                                     .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
-                                    .when(dim_tab_bar, |button| button.opacity(0.64)),
+                                    .when(dim_chrome, |button| button.opacity(0.64)),
                             )
                             .child(window_drag_space())
                             .absolute()
@@ -623,7 +628,7 @@ impl Render for Workspace {
             )
             .when(below_layout, |root| {
                 root.child(
-                    self.toolbar_slot(visible_toolbar, false, dim_tab_bar, side_width, cx)
+                    self.toolbar_slot(visible_toolbar, false, dim_chrome, side_width, cx)
                         .when(visible_toolbar && !compact_bottom_bar, |slot| {
                             slot.mt(px(-BELOW_TAB_BAR_OVERLAP))
                         }),
