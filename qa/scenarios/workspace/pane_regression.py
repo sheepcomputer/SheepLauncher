@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Check responsive pane headers, nested recovery and native game presentation."""
+
+from io import BytesIO
+import time
+import uuid
+
+from PIL import Image, ImageChops, ImageStat
+
+from ..instance_management import shortcut_game as game
+from ..instance_settings.window_layout_guards import fixture_paths, set_dimensions, wait_game
+from ..instance_settings.window_size import guest_check
+from ..launcher_settings import open_page
+from ..launcher_settings.interface import saved
+from ..launcher_settings.sorting import preferences
+from ..launching.stop import preserve_workspace
+from ..modpacks.import_launch import request_client_quit
+
+
+WINDOW_BOUNDS = '"$HOME/SheepQA/runtime/window-bounds"'
+CONTROLS = (
+    ("split_pane_right", "Split Right"),
+    ("split_pane_down", "Split Down"),
+    ("move_pane_to_new_tab", "Move Pane to New Tab"),
+    ("zoom_pane", "Zoom Pane"),
+    ("close_pane", "Close Pane"),
+)
+
+
+def configure(ui, base, style, header):
+    guest_check(ui, base + r"""
+        sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|PanePaddingX|PanePaddingY|ToolbarLayout)=/d' "$localcfg"
+    """ + f"""
+        printf '%s\\n' 'PaneStyle={style}' 'PaneHeaderBehavior={header}' 'PaneAnimation=off' \\
+            'PanePaddingX=0' 'PanePaddingY=0' 'ToolbarLayout=above' >> "$localcfg"
+    """, "Could not configure the synthetic workspace appearance")
+
+
+def start(ui, app):
+    ui.launch(app)
+    ax = ui.ax(app)
+    library(ax, 0).wait_until_visible(45)
+    return ax
+
+
+def library(ax, pane):
+    return ax.get_by_id(f"pane/{pane}/library", name="Installed instances")
+
+
+def button(ax, index, key, label):
+    return ax.get_by_id(key if index == 0 else f"{key}/{index}", name=label)
+
+
+def divider(ax, index, *, rows=False):
+    return ax.get_by_id(f"pane-divider/{index}", name="Resize rows" if rows else "Resize columns")
+
+
+def center(rect):
+    x, y, width, height = rect
+    return x + width // 2, y + height // 2
+
+
+def right(rect):
+    return rect[0] + rect[2]
+
+
+def bottom(rect):
+    return rect[1] + rect[3]
+
+
+def drag(ui, start, end):
+    ui.screen.mouseMove(*start)
+    ui.screen.mouseDown(1)
+    try:
+        ui.screen.mouseDrag(*end, step=5)
+    finally:
+        ui.screen.mouseUp(1)
+    time.sleep(.45)
+
+
+def resize(ui, handle, *, x=None, y=None):
+    at = center(handle.frame())
+    drag(ui, at, (at[0] if x is None else x, at[1] if y is None else y))
+
+
+def native_frame(ui, owner="sheep"):
+    return tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} {owner} frame").split()))
+
+
+def click_at(ui, rect):
+    ui.screen.mouseMove(*center(rect))
+    time.sleep(.25)
+    ui.screen.mousePress(1)
+
+
+def change_appearance(ui, app, ax, base, *, style=None, header=None):
+    open_page(ui, app, "Interface")
+    if style is not None:
+        option = ax.get_by_id(f"preferences-appearance/PaneStyle/{style}")
+        option.click()
+        option.expect_checked()
+        saved(ui, base, "PaneStyle", style)
+    if header is not None:
+        ax.get_by_id("PaneHeaderBehavior").click()
+        ax.get_by_id(f"PaneHeaderBehavior/{header}").click()
+        saved(ui, base, "PaneHeaderBehavior", header)
+    point = tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} prefs-close").split()))
+    ui.screen.mouseMove(*point)
+    ui.screen.mousePress(1)
+    ax.get_by_id("launcher-settings-search").expect_absent(15)
+
+
+def button_frames(ax, index, expected, bounds):
+    """Verify every surviving action is a whole, named, actionable button."""
+    frames = []
+    for position, (key, label) in enumerate(CONTROLS):
+        control = button(ax, index, key, label)
+        if position >= expected:
+            control.expect_absent(timeout=0)
+            continue
+        if not {"AXButton", "id", "AXPress"}.issubset(control.inspect()):
+            raise AssertionError(f"{label} does not expose an identified AX button action")
+        frame = control.frame()
+        if (frame[2:] != (24, 24) or frame[0] < bounds[0] or right(frame) > right(bounds)
+                or frame[1] < bounds[1] or bottom(frame) > bottom(bounds)
+                or (frames and right(frames[-1]) != frame[0])):
+            raise AssertionError(f"{label} is clipped, misplaced or overlaps another button")
+        frames.append(frame)
+    return frames
+
+
+def title_state(ui, library_x, first_button):
+    # Vision handles the full label. Compare a leading glyph and the first
+    # letters in memory where the abbreviated label can be too short for OCR.
+    _, cy = center(first_button)
+    ui.words()
+    full = any("sheep launcher" in text.casefold() for text, _, _ in ui.enlarged_words(
+        (library_x, cy - 11, first_button[0], cy + 11)))
+    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+    return (
+        full,
+        frame.crop((library_x + 6, cy - 8, library_x + 23, cy + 8)),
+        frame.crop((library_x + 31, cy - 6, library_x + 43, cy + 6)),
+    )
+
+
+def pixel_difference(first, second):
+    return max(ImageStat.Stat(ImageChops.difference(first, second)).mean)
+
+
+def header_width(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        for style in ("comfortable", "compact"):
+            configure(ui, base, style, "always")
+            ax = start(ui, app)
+            button(ax, 0, *CONTROLS[0]).click()
+            library(ax, 1).wait_until_visible()
+            left = library(ax, 0).frame()[0]
+            handle = divider(ax, 0)
+            title_states = []
+            for width, count in ((300, 5), (210, 5), (170, 5), (110, 3 if style == "comfortable" else 4)):
+                resize(ui, handle, x=left + width)
+                pane = library(ax, 0).frame()
+                native = native_frame(ui)
+                span = (native[0], native[1], center(handle.frame())[0] - native[0], native[3])
+                ui.screen.mouseMove(*center(pane))
+                time.sleep(.2)
+                frames = button_frames(ax, 0, count, span)
+                if count == 5:
+                    title_states.append(title_state(ui, left, frames[0]))
+            full, truncated, icon = title_states
+            if (not full[0] or truncated[0] or icon[0]
+                    or pixel_difference(full[1], icon[1]) > 8
+                    or pixel_difference(full[2], truncated[2]) > 12
+                    or pixel_difference(full[2], icon[2]) < 6):
+                raise AssertionError("The header did not pass through full, truncated and icon-only titles")
+
+            change_appearance(ui, app, ax, base, header="hover")
+            pane = library(ax, 0).frame()
+            ui.screen.mouseMove(pane[0] + 25, pane[1] + 20)
+            time.sleep(.5)
+            frames = button_frames(ax, 0, 5, native_frame(ui))
+            target = frames[3]
+            if center(target)[0] <= center(handle.frame())[0]:
+                raise AssertionError("The narrow pane's hover controls did not extend across its divider")
+            click_at(ui, target)
+            library(ax, 1).expect_absent()
+            library(ax, 0).wait_until_visible()
+            button(ax, 0, "zoom_pane", "Restore Pane Layout").click()
+            library(ax, 1).wait_until_visible()
+            print(f"{style}: header thresholds and across-divider click target verified", flush=True)
+            ui.stop(app, menu=False)
+
+
+def near(first, second, *, tolerance=3):
+    return len(first) == len(second) and all(abs(a - b) <= tolerance for a, b in zip(first, second))
+
+
+def layout_recovery(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        ax = start(ui, app)
+        button(ax, 0, *CONTROLS[0]).click()
+        button(ax, 1, *CONTROLS[1]).click()
+        library(ax, 2).wait_until_visible()
+        columns, rows = divider(ax, 0), divider(ax, 1, rows=True)
+        start_col, start_row = center(columns.frame())[0], center(rows.frame())[1]
+        resize(ui, columns, x=start_col + 110)
+        resize(ui, rows, y=start_row - 80)
+        if (abs(center(columns.frame())[0] - start_col) < 65
+                or abs(center(rows.frame())[1] - start_row) < 45):
+            raise AssertionError("Both nested split dividers must move during the baseline drags")
+
+        def layout():
+            return [library(ax, i).frame() for i in range(3)]
+
+        original = layout()
+        native = native_frame(ui)
+        button(ax, 2, *CONTROLS[3]).click()
+        library(ax, 2).wait_until_visible()
+        library(ax, 0).expect_absent()
+        library(ax, 1).expect_absent()
+        ui.key("meta-shift-enter")
+        library(ax, 0).wait_until_visible()
+        if not all(near(a, b) for a, b in zip(original, layout())):
+            raise AssertionError("Zoom restore changed the pane rectangles")
+
+        change_appearance(ui, app, ax, base, style="compact")
+        compact = layout()
+        if not near(native_frame(ui), native):
+            raise AssertionError("Changing pane style resized the native window")
+        width, height = 425, 325
+        drag(ui, (right(native) - 2, center(native)[1]), (native[0] + width, center(native)[1]))
+        narrower = native_frame(ui)
+        drag(ui, (center(narrower)[0], bottom(narrower) - 2), (center(narrower)[0], native[1] + height))
+        smaller = native_frame(ui)
+        if smaller[2] >= native[2] - 150 or smaller[3] >= native[3] - 100:
+            raise AssertionError("Could not constrain both dimensions of the native launcher")
+        layout()
+        drag(ui, (right(smaller) - 2, center(smaller)[1]), (right(native) - 2, center(smaller)[1]))
+        wider = native_frame(ui)
+        drag(ui, (center(wider)[0], bottom(wider) - 2), (center(wider)[0], bottom(native) - 2))
+        if not near(native_frame(ui), native) or not all(near(a, b) for a, b in zip(compact, layout())):
+            raise AssertionError("Expanding the native window failed to restore the Compact layout")
+
+        change_appearance(ui, app, ax, base, style="comfortable")
+        if not all(near(a, b) for a, b in zip(original, layout())):
+            raise AssertionError("Returning to Comfortable changed the original layout")
+        ui.key("meta-shift-enter")
+        library(ax, 0).expect_absent()
+        library(ax, 1).expect_absent()
+        library(ax, 2).wait_until_visible()
+        ui.key("meta-shift-enter")
+        library(ax, 0).wait_until_visible()
+        if not all(near(a, b) for a, b in zip(original, layout())):
+            raise AssertionError("Focus or proportions failed to recover after the final zoom")
+        print("Nested resize, zoom, focus, style and native launcher frame recovered", flush=True)
+
+
+def live_owner(ui, base):
+    return guest_check(ui, base + r"""
+        pid=$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)
+        [[ "$pid" =~ ^[0-9]+$ ]] && printf '%s' "$pid"
+    """, "Could not identify the tagged game process")
+
+
+def live_frames(ui, owners):
+    return tuple(native_frame(ui, owner) for owner in owners)
+
+
+def frame_order(ui, owner):
+    return ui.shell(f"{WINDOW_BOUNDS} {owner} order")
+
+
+def wait_frames(ui, owners, predicate):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        frames = live_frames(ui, owners)
+        if predicate(frames):
+            return frames
+        time.sleep(.3)
+    raise AssertionError("Native game frames did not reach the expected two-pane presentation")
+
+
+def launch_game(ui, ax, base, tile):
+    tile.click()
+    ax.get_by_id("sidebar-launch").wait_until_actionable()
+    game.mark_launch(ui, base)
+    ax.get_by_id("sidebar-launch").click()
+    wait_game(ui, base)
+    return live_owner(ui, base)
+
+
+def overlay_games(ui, app):
+    with preserve_workspace(ui, app) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        left_base = fixture_paths(base)
+        set_dimensions(ui, left_base, 800, 500)
+        follower = "WoolPane" + uuid.uuid4().hex[:10]
+        follower_base = base + f"follower={follower}\n"
+        right_base = follower_base + r"""
+            test -d "$follower" && test ! -L "$follower" && test -f "$follower/pane-$tag"
+            log=$follower/.minecraft/logs/latest.log
+        """
+        guest_check(ui, follower_base + r"""
+            test ! -e "$follower" && test ! -L "$follower"
+            mkdir "$follower"
+            touch "$follower/pane-$tag"
+            mkdir "$follower/.minecraft"
+            cp WoolSource/mmc-pack.json "$follower/mmc-pack.json"
+            cp WoolSource/.minecraft/options.txt "$follower/.minecraft/options.txt"
+            sed "s/^name=.*/name=$follower/" WoolSource/instance.cfg > "$follower/instance.cfg"
+        """, "Could not prepare the second synthetic Minecraft instance")
+        try:
+            ax = start(ui, app)
+            button(ax, 0, *CONTROLS[0]).click()
+            right_owner = launch_game(ui, ax, right_base, ax.get_by_id(f"pane/1/instance/{follower}"))
+            left_owner = launch_game(ui, ax, left_base, ax.get_by_id("pane/0/instance/WoolSource"))
+            owners = (left_owner, right_owner)
+            wait_frames(ui, owners, lambda frames: all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0])
+            change_appearance(ui, app, ax, base, header="hover")
+            host = native_frame(ui)
+            handle = divider(ax, 0)
+            resize(ui, handle, x=host[0] + 118)
+            settled = wait_frames(ui, owners, lambda frames: 70 < frames[0][2] < 137 and frames[1][2] > 200)
+            left, right_game = settled
+            click_at(ui, right_game)
+            time.sleep(.5)
+            original_order = tuple(frame_order(ui, owner) for owner in owners)
+            if original_order != ("above", "above"):
+                raise AssertionError("Both tagged clients must be presented above the launcher before hover")
+            focused = ui.shell(f"{WINDOW_BOUNDS} frontmost")
+            if focused != right_owner:
+                raise AssertionError("The right Java game did not receive focus before hover")
+
+            ui.screen.mouseMove(left[0] + 25, left[1] + 19)
+            time.sleep(.65)
+            controls = button_frames(ax, 0, 5, host)
+            zoom = controls[3]
+            if center(zoom)[0] < right_game[0] or right(controls[-1]) > right(host):
+                raise AssertionError("The hover pill did not cross the live game divider inside the workspace")
+            ui.screen.mouseMove(*center(zoom))
+            time.sleep(.5)
+            if ui.shell(f"{WINDOW_BOUNDS} frontmost") != focused:
+                raise AssertionError("Hovering across the game divider changed native game focus")
+            if tuple(frame_order(ui, owner) for owner in owners) != ("below", "below"):
+                raise AssertionError("The shared header did not rise above both tagged game surfaces")
+
+            def restored(frames):
+                return (all(near(a, b) for a, b in zip(frames, settled))
+                        and tuple(frame_order(ui, owner) for owner in owners) == original_order)
+
+            ui.screen.mouseMove(*center(right_game))
+            wait_frames(ui, owners, restored)
+            ui.screen.mouseMove(left[0] + 25, left[1] + 19)
+            time.sleep(.5)
+            click_at(ui, zoom)
+            wait_frames(ui, owners, lambda frames: frames[0][2] > host[2] // 2 and frames[1][2:] == (0, 0))
+            button(ax, 0, "zoom_pane", "Restore Pane Layout").click()
+            ui.screen.mouseMove(*center(right_game))
+            wait_frames(ui, owners, restored)
+            if (live_owner(ui, left_base), live_owner(ui, right_base)) != owners:
+                raise AssertionError("The original game processes did not survive the overlay and restore")
+            print("Two original Minecraft surfaces recovered after hover and a cross-divider Zoom click", flush=True)
+        finally:
+            # Quit only Java processes verified against these tagged fixture logs.
+            failures = []
+            for fixture in (left_base, right_base):
+                try:
+                    running = guest_check(ui, fixture + r"""
+                        if test -f "$log" && test ! -L "$log" &&
+                            /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1; then printf running; fi
+                    """, "Could not check the tagged Java lifetime")
+                    if running == "running":
+                        request_client_quit(ui, fixture)
+                except (RuntimeError, AssertionError) as error:
+                    failures.append(error)
+            if failures:
+                raise RuntimeError("Could not confirm both tagged Minecraft clients exited") from failures[0]
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            guest_check(ui, right_base + r"""
+                ! /usr/sbin/lsof -t +D "$follower" >/dev/null 2>&1 || exit 45
+                rm -rf -- "$follower"
+            """, "Could not safely remove the closed synthetic game fixture")

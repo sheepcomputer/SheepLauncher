@@ -91,6 +91,19 @@ func probe() -> String {
     guard let node = found.first else { return "missing" }
     if q.operation == "inspect" { return "info:" + summary(node) }
     if q.operation == "visible" { return "ok" }
+    if q.operation == "frame" {
+        guard q.id != nil, let position = attr(node, "AXPosition"), let size = attr(node, "AXSize"),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
+        else { return "unsupported" }
+        var point = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent),
+              [point.x, point.y, extent.width, extent.height].allSatisfy(\.isFinite),
+              extent.width > 0, extent.height > 0
+        else { return "unsupported" }
+        return String(format: "frame:%.0f %.0f %.0f %.0f", point.x, point.y, extent.width, extent.height)
+    }
     if q.operation == "checked" {
         return (attr(node,"AXValue") as? NSNumber)?.boolValue == true ? "ok" : "unchecked"
     }

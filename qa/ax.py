@@ -46,7 +46,7 @@ def invoke(ui, request, timeout=10):
     # LaunchServices can fail to start a new helper during rapid polling.
     # Retry only observation requests. A dispatched action is never repeated.
     operation = request if request in ("trust", "authorize") else json.loads(request)["operation"]
-    read_only = operation in {"inspect", "tree", "checked", "selected", "visible", "value", "actionable"}
+    read_only = operation in {"inspect", "tree", "checked", "selected", "visible", "value", "actionable", "frame"}
     for attempt in range(4):
         try:
             return ui.shell(command, timeout=timeout+10)
@@ -86,7 +86,8 @@ class AX:
         if reply == "denied":
             raise RuntimeError("SheepAX needs guest Accessibility permission. Run qa/run.py --authorize-ax.")
         if reply == "ok" or (operation == "tree" and reply.startswith("tree:")) or (
-                operation == "inspect" and reply.startswith("info:")):
+                operation == "inspect" and reply.startswith("info:")) or (
+                operation == "frame" and reply.startswith("frame:")):
             return reply
         if reply not in {"starting","window","missing","disabled","unsupported","unchecked","unselected",
                          "different","invalid","limit","action-failed","ambiguous"}:
@@ -152,6 +153,9 @@ class Locator:
 
     def inspect(self):
         return self.run("inspect", 0).removeprefix("info:").split(",")
+
+    def frame(self, timeout=10):
+        return tuple(map(int, self.run("frame", timeout).removeprefix("frame:").split()))
 
     def click(self, timeout=10):
         self.run("press", timeout)
