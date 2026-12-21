@@ -544,36 +544,45 @@ impl Workspace {
                         cx,
                     )),
                 ),
-                Tab::Game(_) if transparent => {
-                    let fill = self
-                        .pane_program_color(pid)
-                        .unwrap_or_else(|| pane_background(leaf))
-                        .opacity(self.pane_appearance.surface_alpha(focused));
-                    body.rounded_b(game_radius)
-                        .when(self.round_game_pane_top(), |body| {
-                            body.rounded_t(game_radius)
-                        })
-                        .border_l(px(x))
-                        .border_r(px(x))
-                        .border_t(px(y))
-                        .border_b(px(y))
-                        .border_color(fill)
-                }
-                Tab::Game(_) => body
-                    .when(pid.is_some(), |body| body.rounded_b(game_radius))
-                    .when(pid.is_none(), |body| {
+                Tab::Game(_) => {
+                    let body = if pid.is_some() {
+                        let padding_fill = self
+                            .pane_program_color(pid)
+                            .unwrap_or_else(|| pane_background(leaf))
+                            .opacity(self.pane_appearance.surface_alpha(focused));
+                        body.rounded_b(game_radius)
+                            .when(self.round_game_pane_top(), |body| {
+                                body.rounded_t(game_radius)
+                            })
+                            .border_l(px(x))
+                            .border_r(px(x))
+                            .border_t(px(y))
+                            .border_b(px(y))
+                            .border_color(padding_fill)
+                    } else {
                         body.rounded_b(px(
                             (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
                         ))
+                        .px(px(x))
+                        .py(px(y))
+                    };
+                    body.when(!transparent, |body| {
+                        body.child(
+                            div()
+                                .size_full()
+                                .when(pid.is_some(), |surface| {
+                                    surface.bg(pane_background(leaf)
+                                        .opacity(self.pane_appearance.surface_alpha(focused)))
+                                })
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .opacity(opacity)
+                                        .child(self.session_body(leaf, Some(cx))),
+                                ),
+                        )
                     })
-                    .px(px(x))
-                    .py(px(y))
-                    .child(
-                        div()
-                            .size_full()
-                            .opacity(opacity)
-                            .child(self.session_body(leaf, Some(cx))),
-                    ),
+                }
             };
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
@@ -599,7 +608,7 @@ impl Workspace {
             area = area.child(
                 pane_frame(
                     frame,
-                    transparent,
+                    transparent || pid.is_some(),
                     split,
                     focused,
                     leaf,

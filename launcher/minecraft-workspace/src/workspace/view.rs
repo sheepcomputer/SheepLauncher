@@ -276,8 +276,15 @@ impl Render for Workspace {
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
+        let game_header_can_overlay = self.round_game_pane_top()
+            && self
+                .selection
+                .as_ref()
+                .is_ok_and(|selection| selection.has_visible_games());
         let mut background = theme::launcher_background();
-        if show_game_backdrop && background == WindowBackgroundAppearance::Opaque {
+        if (show_game_backdrop || game_header_can_overlay)
+            && background == WindowBackgroundAppearance::Opaque
+        {
             background = WindowBackgroundAppearance::Transparent;
         }
         if self
