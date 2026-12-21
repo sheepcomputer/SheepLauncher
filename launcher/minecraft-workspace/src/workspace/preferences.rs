@@ -836,6 +836,8 @@ impl Preferences {
             let mut destination = page;
             let matching_section = if page_match {
                 None
+            } else if let Some(index) = page.sections.iter().position(matches_section) {
+                Some(index)
             } else {
                 let subpage_match = (page.label == launcher::INTERFACE_SETTINGS.label)
                     .then(|| {
@@ -845,15 +847,11 @@ impl Preferences {
                             .position(matches_section)
                     })
                     .flatten();
-                if let Some(index) = subpage_match {
-                    destination = &launcher::CUSTOMIZE_PANES;
-                    Some(index)
-                } else {
-                    let Some(index) = page.sections.iter().position(matches_section) else {
-                        continue;
-                    };
-                    Some(index)
-                }
+                let Some(index) = subpage_match else {
+                    continue;
+                };
+                destination = &launcher::CUSTOMIZE_PANES;
+                Some(index)
             };
             let active = self.page.label == page.label
                 || (self.page.label == launcher::CUSTOMIZE_PANES.label
