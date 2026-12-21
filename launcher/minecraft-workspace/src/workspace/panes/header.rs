@@ -10,7 +10,7 @@ use crate::{
 
 use super::super::{
     Tab, Workspace,
-    pane_appearance::{HeaderBehavior, Style},
+    pane_appearance::{HOVER_HEADER_PILL_HEIGHT, HeaderBehavior, Style},
     theme::{color, number},
     view::{
         CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, disabled_control, icon_button,
@@ -54,9 +54,11 @@ impl Workspace {
             .items_center()
             .px(unit(if compact { 5. } else { 8. }))
             .overflow_hidden()
-            .rounded_t(unit(
-                (number("sidebar.borderRadius") - super::BORDER).max(0.),
-            ))
+            .when(!compact, |header| {
+                header.rounded_t(unit(
+                    (number("sidebar.borderRadius") - super::BORDER).max(0.),
+                ))
+            })
             .when(!overlay, |header| header.bg(super::pane_background(leaf)))
     }
 
@@ -66,14 +68,14 @@ impl Workspace {
         let compact = self.pane_appearance.style == Style::Compact;
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         div()
-            .when(!overlay, |title| title.flex_1())
+            .when(!overlay, |title| title.flex_1().pr(unit(4.)))
             .when(overlay, |title| {
                 title
                     .occlude()
                     .flex_shrink_1()
                     .rounded_full()
-                    .px(unit(7.))
-                    .h(unit(23.))
+                    .px(unit(11.))
+                    .h(unit(HOVER_HEADER_PILL_HEIGHT))
                     .bg(color("controls.button").alpha(1.))
             })
             .min_w(unit(14.))
@@ -81,7 +83,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(unit(if compact { 4. } else { 6. }))
-            .pr(unit(4.))
             .text_size(unit(13.))
             .text_color(color("sidebar.text"))
             .child(self.pane_icon(leaf, unit(18.)))
@@ -143,11 +144,13 @@ impl Workspace {
         ];
         let pane = leaf.clone();
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
-        let edge_padding = if self.pane_appearance.style == Style::Compact {
+        let edge_padding = if overlay {
+            8. + CHROME_OVERLAY_INSET
+        } else if self.pane_appearance.style == Style::Compact {
             5.
         } else {
             8.
-        } + if overlay { CHROME_OVERLAY_INSET } else { 0. };
+        };
         let focus = self
             .pane_header_focus
             .borrow_mut()
@@ -189,7 +192,7 @@ impl Workspace {
                 }),
             )
             .child(if overlay {
-                self.pane_header_zone(leaf, "pane-title-hover-zone", title, cx)
+                self.pane_header_zone(leaf, "pane-title-hover-zone", title, header_focused, cx)
                     .pr(px(16.))
                     .into_any_element()
             } else {
@@ -198,17 +201,21 @@ impl Workspace {
             .child(
                 div()
                     .id("pane-controls")
+                    .w(PANE_BUTTON_SIZE * controls.len() as f32)
                     .when(
                         self.pane_appearance.header_behavior == HeaderBehavior::Hover,
                         |row| {
                             row.occlude()
                                 .rounded_full()
+                                .w(PANE_BUTTON_SIZE * controls.len() as f32 + px(12.))
+                                .h(px(HOVER_HEADER_PILL_HEIGHT))
+                                .px(px(6.))
+                                .items_center()
                                 .bg(color("controls.button").alpha(1.))
                         },
                     )
                     .focusable()
                     .tab_stop(false)
-                    .w(PANE_BUTTON_SIZE * controls.len() as f32)
                     .min_w_0()
                     .flex_shrink_1()
                     .overflow_hidden()
@@ -227,10 +234,16 @@ impl Workspace {
                     }))
                     .map(|controls| {
                         if overlay {
-                            self.pane_header_zone(leaf, "pane-controls-hover-zone", controls, cx)
-                                .ml_auto()
-                                .pl(px(16.))
-                                .into_any_element()
+                            self.pane_header_zone(
+                                leaf,
+                                "pane-controls-hover-zone",
+                                controls,
+                                header_focused,
+                                cx,
+                            )
+                            .ml_auto()
+                            .pl(px(16.))
+                            .into_any_element()
                         } else {
                             controls.into_any_element()
                         }
@@ -243,10 +256,15 @@ impl Workspace {
         pane: &Tab,
         id: &'static str,
         content: impl IntoElement,
+        focused: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let key = (pane.clone(), id);
         let owner = cx.weak_entity();
+        let game_zones = self
+            .pane_session(pane)
+            .filter(|session| session.game.is_some())
+            .map(|_| self.game_header_hover_zones.clone());
         div()
             .id(id)
             .flex()
@@ -254,14 +272,18 @@ impl Workspace {
             .flex_shrink_1()
             .min_w_0()
             .h_full()
-            .pt(px(
-                (self.pane_appearance.chrome_header_height() - 23.) / 2. + CHROME_OVERLAY_INSET
-            ))
+            .pt(px((self.pane_appearance.hover_header_content_height()
+                - HOVER_HEADER_PILL_HEIGHT)
+                / 2.
+                + CHROME_OVERLAY_INSET))
             .relative()
             .child(
                 canvas(
                     |bounds, _, _| bounds,
                     move |bounds, _, window, _| {
+                        if let Some(zones) = game_zones {
+                            zones.borrow_mut().push((key.clone(), bounds, focused));
+                        }
                         let update = move |position, cx: &mut gpui::App| {
                             let hovered = bounds.contains(&position) && !cx.has_active_drag();
                             let _ = owner.update(cx, |workspace, cx| {

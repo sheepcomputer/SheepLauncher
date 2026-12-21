@@ -1,5 +1,4 @@
 use super::{Workspace, theme};
-use crate::workspace::panes::GAME_RADIUS;
 use gpui::{Bounds, IntoElement, PathBuilder, canvas, fill, point, prelude::*, px};
 
 type Rect = [f32; 4];
@@ -56,7 +55,7 @@ fn strips(width: f32, height: f32, openings: &[Rect]) -> Vec<Rect> {
     regions
 }
 
-pub(super) fn chrome(openings: Vec<Rect>) -> impl IntoElement {
+pub(super) fn chrome(openings: Vec<Rect>, radius: f32, round_top: bool) -> impl IntoElement {
     let color = theme::launcher_color();
     canvas(
         |_, _, _| (),
@@ -73,20 +72,24 @@ pub(super) fn chrome(openings: Vec<Rect>) -> impl IntoElement {
                 window.paint_quad(fill(rect, color));
             }
             for &[left, top, right, bottom] in &openings {
-                let r = GAME_RADIUS
-                    .min((right - left) / 2.)
-                    .min((bottom - top) / 2.);
+                let r = radius.min((right - left) / 2.).min((bottom - top) / 2.);
                 if r <= 0. {
                     continue;
                 }
                 let mut corners = PathBuilder::fill();
-                for (x, sx) in [(left, 1.), (right, -1.)] {
-                    let at =
-                        |dx: f32, dy: f32| bounds.origin + point(px(x + sx * dx), px(bottom - dy));
-                    corners.move_to(at(0., 0.));
-                    corners.line_to(at(0., r));
-                    corners.arc_to(point(px(r), px(r)), px(0.), false, sx < 0., at(r, 0.));
-                    corners.close();
+                for (y, sy) in [(bottom, -1.), (top, 1.)] {
+                    if sy > 0. && !round_top {
+                        continue;
+                    }
+                    for (x, sx) in [(left, 1.), (right, -1.)] {
+                        let at = |dx: f32, dy: f32| {
+                            bounds.origin + point(px(x + sx * dx), px(y + sy * dy))
+                        };
+                        corners.move_to(at(0., 0.));
+                        corners.line_to(at(0., r));
+                        corners.arc_to(point(px(r), px(r)), px(0.), false, sx * sy > 0., at(r, 0.));
+                        corners.close();
+                    }
                 }
                 if let Ok(path) = corners.build() {
                     window.paint_path(path, color);

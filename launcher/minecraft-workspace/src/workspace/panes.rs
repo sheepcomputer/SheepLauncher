@@ -10,7 +10,7 @@ use gpui::{
 
 use super::{
     Session, Tab, Workspace,
-    pane_appearance::{self, ProgramFill},
+    pane_appearance::{self, GameFill},
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
     view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, disabled_control, instance_panel},
@@ -22,7 +22,6 @@ use crate::{
 };
 
 const BORDER: f32 = 1.;
-pub(super) const GAME_RADIUS: f32 = 13.;
 
 #[derive(Clone, Copy)]
 struct ResizeTarget {
@@ -186,7 +185,7 @@ impl Workspace {
     }
 
     pub(super) fn preferred_viewport_size(&self, [width, height]: [u32; 2]) -> [f32; 2] {
-        let [pad_x, pad_y] = self.pane_appearance.content_padding();
+        let [pad_x, pad_y] = self.pane_appearance.game_padding();
         let [edge, top_edge] = frame_insets(self.pane_appearance);
         let pane_width = width as f32 + 2. * (BORDER + edge + pad_x as f32);
         let mut content_width = pane_width;
@@ -423,15 +422,21 @@ impl Workspace {
         }
     }
 
+    pub(super) fn game_corner_radius(&self) -> f32 {
+        if self.game_only.is_some() || self.pane_appearance.style == pane_appearance::Style::Compact
+        {
+            return 0.;
+        }
+        let [horizontal, vertical] = self.pane_appearance.game_padding();
+        let inset = BORDER + horizontal.max(vertical) as f32;
+        (super::theme::number("sidebar.borderRadius") - inset).max(0.)
+    }
+
     pub(super) fn pane_program_color(&self, pid: Option<u32>) -> Option<Rgba> {
-        let fill = self.pane_appearance.fill;
-        if fill == ProgramFill::Never {
+        if self.pane_appearance.game_fill == GameFill::Always {
             return None;
         }
-        self.selection
-            .as_ref()
-            .ok()?
-            .pane_program_color(pid?, fill == ProgramFill::Automatic)
+        self.selection.as_ref().ok()?.pane_program_color(pid?, true)
     }
 
     pub(super) fn workspace_panes(
@@ -441,6 +446,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = Instant::now();
+        self.game_header_hover_zones.borrow_mut().clear();
         self.pane_header_focus
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(pane).is_some());
@@ -472,6 +478,7 @@ impl Workspace {
             resize_targets(&layout, [w, h])
         };
         let resizing = self.dragging_divider.is_some();
+        let game_radius = px(self.game_corner_radius());
         let mut area = div()
             .relative()
             .flex_1()
@@ -496,17 +503,36 @@ impl Workspace {
                 .min_h_0()
                 .min_w_0()
                 .overflow_hidden()
-                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                    if !this.game_overlay_open() && &key != this.tabs.selected() {
+                .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                    if this.game_overlay_open() {
+                        return;
+                    }
+                    if pid.is_some()
+                        && this
+                            .pane_header_focus
+                            .borrow()
+                            .get(&key)
+                            .is_some_and(|focus| focus.contains_focused(window, cx))
+                    {
+                        window.blur(cx);
+                        if this.publish_game_header_chrome(None) {
+                            cx.notify();
+                        }
+                    }
+                    if &key != this.tabs.selected() {
                         this.select_tab(key.clone(), cx);
                     }
                 }));
+            let header_height = self.pane_appearance.header_height();
             let [x, y] = pane_appearance::fit_padding(
                 [
                     frame.width * w - 2. * BORDER,
-                    frame.height * h - 2. * BORDER - self.pane_appearance.header_height(),
+                    frame.height * h - 2. * BORDER - header_height,
                 ],
-                self.pane_appearance.content_padding(),
+                match leaf {
+                    Tab::Library(_) => self.pane_appearance.content_padding(),
+                    Tab::Game(_) => self.pane_appearance.game_padding(),
+                },
             );
             let opacity = self.pane_appearance.content_alpha(focused);
             let body = match leaf {
@@ -517,33 +543,50 @@ impl Workspace {
                         cx,
                     )),
                 ),
-                Tab::Game(_) if transparent => {
-                    let fill = self
-                        .pane_program_color(pid)
-                        .unwrap_or_else(|| pane_background(leaf))
-                        .opacity(self.pane_appearance.surface_alpha(focused));
-                    body.rounded_b(px(GAME_RADIUS))
-                        .border_l(px(x))
-                        .border_r(px(x))
-                        .border_t(px(y))
-                        .border_b(px(y))
-                        .border_color(fill)
-                }
-                Tab::Game(_) => body
-                    .when(pid.is_some(), |body| body.rounded_b(px(GAME_RADIUS)))
-                    .when(pid.is_none(), |body| {
+                Tab::Game(_) => {
+                    let body = if pid.is_some() {
+                        let padding_fill = self
+                            .pane_program_color(pid)
+                            .unwrap_or_else(|| pane_background(leaf))
+                            .opacity(self.pane_appearance.surface_alpha(focused));
+                        body.rounded_b(game_radius)
+                            .when(self.round_game_pane_top(), |body| {
+                                body.rounded_t(game_radius)
+                            })
+                            .border_l(px(x))
+                            .border_r(px(x))
+                            .border_t(px(y))
+                            .border_b(px(y))
+                            .border_color(padding_fill)
+                    } else {
                         body.rounded_b(px(
                             (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
                         ))
+                        .px(px(x))
+                        .py(px(y))
+                    };
+                    body.when(!transparent, |body| {
+                        body.child(
+                            div()
+                                .size_full()
+                                .when(pid.is_some(), |surface| {
+                                    surface
+                                        .rounded_b(game_radius)
+                                        .when(self.round_game_pane_top(), |surface| {
+                                            surface.rounded_t(game_radius)
+                                        })
+                                        .bg(pane_background(leaf)
+                                            .opacity(self.pane_appearance.surface_alpha(focused)))
+                                })
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .opacity(opacity)
+                                        .child(self.session_body(leaf, Some(cx))),
+                                ),
+                        )
                     })
-                    .px(px(x))
-                    .py(px(y))
-                    .child(
-                        div()
-                            .size_full()
-                            .opacity(opacity)
-                            .child(self.session_body(leaf, Some(cx))),
-                    ),
+                }
             };
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
@@ -569,7 +612,7 @@ impl Workspace {
             area = area.child(
                 pane_frame(
                     frame,
-                    transparent,
+                    transparent || pid.is_some(),
                     split,
                     focused,
                     leaf,
@@ -579,14 +622,9 @@ impl Workspace {
                     self.pane_appearance.style == pane_appearance::Style::Compact,
                     |pane| compact_pane_borders(pane, rect),
                 )
-                .when(pid.is_some(), |pane| {
-                    pane.rounded_b(px(GAME_RADIUS + BORDER))
-                })
                 .id(id)
                 .group("workspace-pane")
-                .when(self.pane_appearance.header_height() > 0., |pane| {
-                    pane.child(header())
-                })
+                .when(header_height > 0., |pane| pane.child(header()))
                 .child(body)
                 .when(
                     self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover,
@@ -834,7 +872,7 @@ fn game_bounds(
     let right = (edge + (rect.x + rect.width) * w - BORDER).round();
     let bottom = (top_edge + (rect.y + rect.height) * h - BORDER).round();
     let [x, y] =
-        pane_appearance::fit_padding([right - left, bottom - top], appearance.content_padding());
+        pane_appearance::fit_padding([right - left, bottom - top], appearance.game_padding());
     [
         left + x,
         top + y,
@@ -976,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_removes_pane_insets_and_hover_matches_hidden_bounds() {
+    fn compact_hover_and_hidden_headers_leave_the_same_game_bounds() {
         let comfortable = pane_appearance::Preferences::default();
         let hover = pane_appearance::Preferences {
             style: pane_appearance::Style::Compact,
@@ -997,10 +1035,7 @@ mod tests {
         assert_ne!(layout_size(size, comfortable), size);
         assert_eq!(layout_size(size, hover), size);
         assert_eq!(game_bounds(rect, size, hover), [1., 1., 598., 498.]);
-        assert_eq!(
-            game_bounds(rect, size, hover),
-            game_bounds(rect, size, hidden)
-        );
+        assert_eq!(game_bounds(rect, size, hidden), [1., 1., 598., 498.]);
     }
 
     #[test]

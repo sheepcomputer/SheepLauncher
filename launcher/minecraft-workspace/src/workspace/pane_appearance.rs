@@ -6,18 +6,19 @@ pub(super) const STYLE: &str = "PaneStyle";
 pub(super) const HEADER_BEHAVIOR: &str = "PaneHeaderBehavior";
 pub(super) const PADDING_X: &str = "PanePaddingX";
 pub(super) const PADDING_Y: &str = "PanePaddingY";
-pub(super) const PROGRAM_FILL: &str = "PaneProgramFill";
+pub(super) const GAME_FILL: &str = "PaneGameFill";
 pub(super) const ACTIVE_EDGES: &str = "PaneActiveEdges";
 pub(super) const CONTENT_OPACITY: &str = "InactivePaneContentOpacity";
 pub(super) const SURFACE_OPACITY: &str = "InactivePaneSurfaceOpacity";
 pub(super) const MAX_PADDING: u32 = 64;
+pub(super) const HOVER_HEADER_PILL_HEIGHT: f32 = 30.;
 
 const KEYS: [&str; 8] = [
     STYLE,
     HEADER_BEHAVIOR,
     PADDING_X,
     PADDING_Y,
-    PROGRAM_FILL,
+    GAME_FILL,
     ACTIVE_EDGES,
     CONTENT_OPACITY,
     SURFACE_OPACITY,
@@ -69,19 +70,14 @@ impl HeaderBehavior {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ProgramFill {
+pub(super) enum GameFill {
     #[default]
-    Automatic,
     Always,
     Never,
 }
 
-impl ProgramFill {
-    pub const OPTIONS: &[(&str, &str)] = &[
-        ("automatic", "Automatic"),
-        ("always", "Always"),
-        ("never", "Never"),
-    ];
+impl GameFill {
+    pub const OPTIONS: &[(&str, &str)] = &[("always", "Always"), ("never", "Never")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +85,7 @@ pub(super) struct Preferences {
     pub style: Style,
     pub header_behavior: HeaderBehavior,
     pub padding: [u32; 2],
-    pub fill: ProgramFill,
+    pub game_fill: GameFill,
     pub active_edges: bool,
     pub content_opacity: u32,
     pub surface_opacity: u32,
@@ -103,12 +99,16 @@ impl Default for Preferences {
 
 impl Preferences {
     pub fn from_config(config: &str) -> Self {
-        Self::from_values(
-            &KEYS
-                .into_iter()
-                .filter_map(|key| setting(config, key).map(|value| (key, value)))
-                .collect(),
-        )
+        let mut values: BTreeMap<_, _> = KEYS
+            .into_iter()
+            .filter_map(|key| setting(config, key).map(|value| (key, value)))
+            .collect();
+        if !values.contains_key(GAME_FILL)
+            && let Some(previous) = setting(config, "PaneProgramFill")
+        {
+            values.insert(GAME_FILL, previous);
+        }
+        Self::from_values(&values)
     }
 
     pub fn from_values(values: &BTreeMap<&'static str, String>) -> Self {
@@ -119,10 +119,9 @@ impl Preferences {
                 .unwrap_or(default)
                 .min(max)
         };
-        let fill = match values.get(PROGRAM_FILL).map(String::as_str) {
-            Some("always") => ProgramFill::Always,
-            Some("never") => ProgramFill::Never,
-            _ => ProgramFill::Automatic,
+        let game_fill = match values.get(GAME_FILL).map(String::as_str) {
+            Some("never") => GameFill::Never,
+            _ => GameFill::Always,
         };
         Self {
             style: match values.get(STYLE).map(String::as_str) {
@@ -138,7 +137,7 @@ impl Preferences {
                 number(PADDING_X, 6, MAX_PADDING),
                 number(PADDING_Y, 6, MAX_PADDING),
             ],
-            fill,
+            game_fill,
             active_edges: values
                 .get(ACTIVE_EDGES)
                 .is_some_and(|value| value == "true"),
@@ -154,11 +153,10 @@ impl Preferences {
             (PADDING_X, self.padding[0].to_string()),
             (PADDING_Y, self.padding[1].to_string()),
             (
-                PROGRAM_FILL,
-                match self.fill {
-                    ProgramFill::Automatic => "automatic",
-                    ProgramFill::Always => "always",
-                    ProgramFill::Never => "never",
+                GAME_FILL,
+                match self.game_fill {
+                    GameFill::Always => "always",
+                    GameFill::Never => "never",
                 }
                 .into(),
             ),
@@ -183,10 +181,22 @@ impl Preferences {
         }
     }
 
+    pub fn hover_header_content_height(self) -> f32 {
+        self.chrome_header_height()
+            .max(HOVER_HEADER_PILL_HEIGHT + 4.)
+    }
+
     pub fn content_padding(self) -> [u32; 2] {
         match self.style {
             Style::Comfortable => self.padding,
             Style::Compact => [0, 0],
+        }
+    }
+
+    pub fn game_padding(self) -> [u32; 2] {
+        match self.game_fill {
+            GameFill::Always => [0, 0],
+            GameFill::Never => self.content_padding(),
         }
     }
 
@@ -225,10 +235,10 @@ mod tests {
     #[test]
     fn pane_appearance_clamps_config_and_preserves_independent_opacities() {
         let prefs = Preferences::from_config(
-            "PanePaddingX=80\nPanePaddingY=0\nPaneProgramFill=always\nPaneActiveEdges=true\nInactivePaneContentOpacity=70\nInactivePaneSurfaceOpacity=30\n",
+            "PanePaddingX=80\nPanePaddingY=0\nPaneGameFill=always\nPaneActiveEdges=true\nInactivePaneContentOpacity=70\nInactivePaneSurfaceOpacity=30\n",
         );
         assert_eq!(prefs.padding, [MAX_PADDING, 0]);
-        assert_eq!(prefs.fill, ProgramFill::Always);
+        assert_eq!(prefs.game_fill, GameFill::Always);
         assert!(prefs.active_edges);
         assert_eq!(prefs.content_alpha(false), 0.7);
         assert_eq!(prefs.surface_alpha(false), 0.3);
@@ -255,6 +265,15 @@ mod tests {
         assert_eq!(compact.chrome_header_height(), 28.);
         assert_eq!(compact.content_padding(), [0, 0]);
         assert_eq!(defaults.content_padding(), [6, 6]);
+        assert_eq!(defaults.game_padding(), [0, 0]);
+        assert_eq!(
+            Preferences::from_config("PaneProgramFill=automatic").game_padding(),
+            [0, 0]
+        );
+        assert_eq!(
+            Preferences::from_config("PaneProgramFill=never").game_padding(),
+            [6, 6]
+        );
         assert_eq!(compact.padding, [12, 4]);
         assert_eq!(
             Preferences::from_values(&compact.values().into_iter().collect()),

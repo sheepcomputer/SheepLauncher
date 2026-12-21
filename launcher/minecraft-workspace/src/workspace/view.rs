@@ -276,8 +276,17 @@ impl Render for Workspace {
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
+        let game_header_can_overlay = !game_only
+            && self.pane_appearance.header_behavior
+                == super::pane_appearance::HeaderBehavior::Hover
+            && self
+                .selection
+                .as_ref()
+                .is_ok_and(|selection| selection.has_visible_games());
         let mut background = theme::launcher_background();
-        if show_game_backdrop && background == WindowBackgroundAppearance::Opaque {
+        if (show_game_backdrop || game_header_can_overlay)
+            && background == WindowBackgroundAppearance::Opaque
+        {
             background = WindowBackgroundAppearance::Transparent;
         }
         if self
@@ -296,6 +305,8 @@ impl Render for Workspace {
         let was_showing_games = !self.presented_backdrops.is_empty();
         self.presented_backdrops = backdrops;
         let openings = self.game_openings();
+        let game_radius = self.game_corner_radius();
+        let round_game_top = self.round_game_pane_top();
         let dim_tab_bar = !window.is_window_active() && {
             let frontmost = macos::frontmost_pid();
             !self
@@ -314,11 +325,8 @@ impl Render for Workspace {
             macos::mask_game_blur(
                 &window_openings,
                 top + fullscreen_inset,
-                if game_only {
-                    0.
-                } else {
-                    super::panes::GAME_RADIUS
-                },
+                game_radius,
+                round_game_top,
             );
         }
         if show_game_backdrop {
@@ -513,7 +521,11 @@ impl Render for Workspace {
                                 } else if openings.is_empty() {
                                     row.bg(theme::launcher_color())
                                 } else {
-                                    row.child(backdrop::chrome(openings))
+                                    row.child(backdrop::chrome(
+                                        openings,
+                                        game_radius,
+                                        round_game_top,
+                                    ))
                                 }
                             })
                             .when(!game_only, |row| {
@@ -2016,7 +2028,6 @@ impl Workspace {
                     .aspect_square()
                     .flex_none()
                     .rounded(pane_units(INSTANCE_CORNER_RADIUS))
-                    .bg(color("window.text").opacity(0.08))
                     .child(
                         library_thumbnail(
                             self.launcher.as_ref(),

@@ -31,7 +31,7 @@ typedef struct {
 
 static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
                      NSRect *result, NSInteger *level, BOOL *fullScreen,
-                     MWPreviewRequest *preview, double *contentOpacity) {
+                     MWPreviewRequest *preview, double *contentOpacity, NSRect *hostFrame) {
     FILE *stream = fopen(path, "r");
     if (!stream) {
         return NO;
@@ -50,6 +50,7 @@ static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
 
     *level = windowLevel;
     *fullScreen = hostFullScreen != 0;
+    if (hostFrame) *hostFrame = NSMakeRect(x, y, width, height);
     while (fscanf(stream, "%d %llu %d %llu", &request.phase, &request.token,
             &request.pid, &request.revision) == 4) {
         if (preview && request.pid == getpid() && request.phase >= MWLivePanePrewarm && request.phase <= MWLivePaneResume) {
@@ -275,6 +276,44 @@ static NSWindow *findGameWindow(BOOL includeHidden) {
     return game;
 }
 
+static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen) {
+    static char overviewMaskKey;
+    CALayer *layer = view.layer;
+    if (!layer) return;
+    CAShapeLayer *mask = objc_getAssociatedObject(view, &overviewMaskKey);
+    CGFloat radius = fullScreen ? 0 : MIN(14, MIN(NSWidth(overview), NSHeight(overview)) / 2);
+    NSRect interior = NSInsetRect(overview, radius, radius);
+    NSRect game = view.window.frame;
+    BOOL fitsStraightEdges =
+        (NSMinX(game) >= NSMinX(interior) && NSMaxX(game) <= NSMaxX(interior)) ||
+        (NSMinY(game) >= NSMinY(interior) && NSMaxY(game) <= NSMaxY(interior));
+    if (radius <= 0 || fitsStraightEdges) {
+        if (mask && layer.mask == mask) layer.mask = nil;
+        return;
+    }
+    if (layer.mask && layer.mask != mask) return;
+
+    NSRect local = [view convertRect:[view.window convertRectFromScreen:overview] fromView:nil];
+    CGRect outline = [view convertRectToLayer:local];
+    if (mask && layer.mask == mask && mask.path &&
+        CGRectEqualToRect(mask.frame, layer.bounds) &&
+        CGRectEqualToRect(CGPathGetPathBoundingBox(mask.path), outline)) {
+        return;
+    }
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        objc_setAssociatedObject(view, &overviewMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGPathRef path = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = layer.bounds;
+    mask.path = path;
+    layer.mask = mask;
+    [CATransaction commit];
+    CGPathRelease(path);
+}
+
 static BOOL isChildOf(pid_t pid, pid_t parentPID) {
     struct proc_bsdinfo info;
     return pid > 0 && proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info) &&
@@ -400,6 +439,9 @@ typedef struct {
     unsigned long long revision;
     int previousPID;
     int mode;
+    pid_t headerHoverPID;
+    BOOL roundGameTop;
+    CGFloat gameCornerRadius;
     BOOL split;
     BOOL ownPaneVisible;
     CGRect ownPane;
@@ -418,6 +460,9 @@ static TabSelection tabSelection(const char *path) {
     selection.previousPID = header.previousPID;
     selection.revision = header.revision;
     selection.mode = header.mode;
+    selection.headerHoverPID = header.headerHoverPID;
+    selection.roundGameTop = header.roundGameTop;
+    selection.gameCornerRadius = header.gameCornerRadius;
     selection.split = split;
     return selection;
 }
@@ -507,7 +552,7 @@ static BOOL paneAreaIsUncovered(CGWindowID overview, NSRect frame, pid_t previou
         pid_t owner = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
         if (window == host || owner == getpid() || owner == previousPID ||
-            layer > hostLevel + 1 || [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0) {
+            layer > hostLevel + MW_GAME_PANE_LEVEL_OFFSET || [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0) {
             continue;
         }
         CGRect bounds;
@@ -530,7 +575,8 @@ static BOOL selectionIsPresented(NSString *selectionPath, TabSelection selection
     int fields = fscanf(stream, "%llu %u", &revision, &pane);
     fclose(stream);
     return fields == 2 && revision == selection.revision &&
-        paneIsPresented(pane, overview, selection.pid, selection.mode == MWPaneBehindPalette, fullScreen);
+        paneIsPresented(pane, overview, selection.pid,
+            selection.mode == MWPaneBehindPalette || selection.headerHoverPID == selection.pid, fullScreen);
 }
 
 static void activateGame(NSWindow *game, NSRunningApplication *from) {
@@ -1093,7 +1139,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         NSInteger level;
         BOOL fullScreen;
         if (!gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                      &frame, &level, &fullScreen, NULL, NULL) || !fullScreen) {
+                      &frame, &level, &fullScreen, NULL, NULL, NULL) || !fullScreen) {
             NSWindowCollectionBehavior behavior = windowedPaneBehavior(window.collectionBehavior);
             if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
             objc_setAssociatedObject(window, &originalBehaviorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1108,7 +1154,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             window.collectionBehavior = behavior;
         }
         TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
-        NSInteger paneLevel = selection.ownPaneVisible && selection.mode == MWPaneBehindPalette ? level - 1 : level + 1;
+        NSInteger paneLevel = selection.ownPaneVisible &&
+            (selection.mode == MWPaneBehindPalette || selection.headerHoverPID == getpid()) ? level - MW_GAME_PANE_LEVEL_OFFSET : level + MW_GAME_PANE_LEVEL_OFFSET;
         if (window.level != paneLevel) {
             window.level = paneLevel;
         }
@@ -1307,7 +1354,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             }
 
             TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
-            BOOL underPalette = selection.ownPaneVisible && selection.mode == MWPaneBehindPalette;
+            BOOL underPalette = selection.ownPaneVisible &&
+                (selection.mode == MWPaneBehindPalette || selection.headerHoverPID == getpid());
             BOOL wasUnderPalette = objc_getAssociatedObject(game, &paletteMouseEventsKey) != nil;
             setPaneUnderPalette(game, underPalette);
             BOOL wasShown = visibility == MWPaneShown;
@@ -1320,16 +1368,18 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 return;
             }
             NSRect frame = NSZeroRect;
+            NSRect hostFrame = NSZeroRect;
             NSInteger level;
             BOOL fullScreen = NO;
             MWPreviewRequest preview = {0};
             double contentOpacity = 1;
             BOOL overviewVisible = gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                                            &frame, &level, &fullScreen, &preview, &contentOpacity);
+                                            &frame, &level, &fullScreen, &preview, &contentOpacity, &hostFrame);
             BOOL show = selection.ownPaneVisible && overviewVisible;
             if (show) {
                 frame = mw_pane_rect(frame, selection.ownPane, NO);
-                mw_clip_pane_bottom(game.contentView.superview, mw_pane_corner_radius(selection.ownPane));
+                mw_clip_pane_corners(game.contentView.superview, selection.gameCornerRadius,
+                    selection.roundGameTop);
             }
             if (@available(macOS 14, *)) {
                 BOOL changingFocus = overviewVisible && selection.pid > 0 && selection.pid != getpid() &&
@@ -1441,6 +1491,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!wasShown && !matchesFrame) {
                 return;
             }
+            clipGameToOverview(game.contentView.superview, hostFrame, fullScreen);
             suppressStartupWindow = NO;
             if (visibility == MWPaneHidden) {
                 concealWindow(game);
@@ -1454,9 +1505,9 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 application.isActive || launcher.isActive;
             BOOL keepAboveHost = !underPalette &&
                 (workspaceActive || paneAreaIsUncovered(overview, frame, selection.previousPID));
-            NSInteger paneLevel = keepAboveHost ? level + 1 : level;
+            NSInteger paneLevel = keepAboveHost ? level + MW_GAME_PANE_LEVEL_OFFSET : level;
             if (underPalette && fullScreen) {
-                paneLevel = level - 1;
+                paneLevel = level - MW_GAME_PANE_LEVEL_OFFSET;
             }
             BOOL levelChanged = game.level != paneLevel;
             if (levelChanged) {
@@ -1468,7 +1519,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 visibility = MWPaneOrdering;
                 return;
             }
-            if (selection.revision != lastRevision || (wasUnderPalette && !underPalette)) {
+            if (selection.revision != lastRevision) {
                 focusDeadline = now + 0.4;
                 lastRevision = selection.revision;
             }
