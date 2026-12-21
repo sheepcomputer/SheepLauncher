@@ -1735,22 +1735,37 @@ impl Workspace {
         let tab = if self.tab_drag.is_some() {
             tab.child(div().size(PANE_BUTTON_SIZE).flex_none())
         } else {
-            tab.child(workspace_action(
-                icon_button(
-                    "close-tab",
-                    "Close Tab",
-                    inherited_glyph("close-tab").size(px(14.)),
-                    IconLocation::CloseTab,
+            let enabled = !self.tabs.is_sole_library_pane();
+            let opacity = if enabled {
+                chrome_opacity
+            } else {
+                chrome_opacity * theme::DISABLED_OPACITY
+            };
+            let close = icon_button(
+                "close-tab",
+                "Close Tab",
+                inherited_glyph("close-tab").size(px(14.)),
+                IconLocation::CloseTab,
+                cx,
+            )
+            .opacity(0.)
+            .group_hover("launcher-tab", move |button| button.opacity(opacity));
+            tab.child(if enabled {
+                workspace_action(
+                    close,
+                    move |this, window, cx| {
+                        cx.stop_propagation();
+                        this.request_close_tab(id, window, cx);
+                    },
                     cx,
                 )
-                .opacity(0.)
-                .group_hover("launcher-tab", move |button| button.opacity(chrome_opacity)),
-                move |this, window, cx| {
-                    cx.stop_propagation();
-                    this.request_close_tab(id, window, cx);
-                },
-                cx,
-            ))
+            } else {
+                disabled_control(
+                    close
+                        .cursor_default()
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                )
+            })
         };
         let entry = entry.clone();
         let tab = workspace_action(
