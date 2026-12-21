@@ -1428,9 +1428,7 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap_1()
-            .when(vertical, |tabs| {
-                tabs.flex_col().px(px(tab_padding))
-            })
+            .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
                     this.track_tab_drag(event.event.position, window, cx);
