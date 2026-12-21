@@ -510,6 +510,7 @@ pub struct TabSelection {
     path: PathBuf,
     revision: u64,
     selected_pid: u32,
+    requested_pid: u32,
     previous_pid: u32,
     visible: Vec<u32>,
     mode: PaneSelectionMode,
@@ -661,6 +662,7 @@ impl TabSelection {
             path,
             revision: 0,
             selected_pid: 0,
+            requested_pid: 0,
             previous_pid: 0,
             visible: Vec::new(),
             mode: PaneSelectionMode::FocusTabBar,
@@ -826,7 +828,7 @@ impl TabSelection {
     }
 
     pub(crate) fn update_placement(&mut self, panes: &[(u32, [f32; 4])]) -> io::Result<()> {
-        let pid = self.selected_pid;
+        let pid = self.requested_pid;
         let pid = if panes.iter().any(|pane| pane.0 == pid) {
             pid
         } else {
@@ -859,6 +861,7 @@ impl TabSelection {
         };
         self.write_layout(pid, self.selected_pid, revision, mode, panes)?;
         self.revision = revision;
+        self.requested_pid = focused.unwrap_or(0);
         self.previous_pid = self.selected_pid;
         self.selected_pid = pid;
         self.visible = panes.iter().map(|pane| pane.0).collect();
@@ -933,6 +936,24 @@ mod toolbar_placement_tests {
         assert!(selection.set_header_chrome(false, 0., &[pid], &[pid]));
         assert_eq!(selection.header_underlay_pids, [pid]);
         assert!(!selection.round_game_top);
+    }
+
+    #[test]
+    fn transient_clipping_restores_only_the_requested_game() {
+        let mut selection = TabSelection::new().unwrap();
+        let panes = [(21, [0., 0., 0.5, 1.])];
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        let revision = selection.revision;
+        selection.update_placement(&[]).unwrap();
+        assert_eq!(selection.selected_pid, 0);
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(selection.selected_pid, 21);
+        assert_eq!(selection.revision, revision);
+        selection.select_layout(None, &[], false, false).unwrap();
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(selection.selected_pid, 0);
     }
 
     #[test]

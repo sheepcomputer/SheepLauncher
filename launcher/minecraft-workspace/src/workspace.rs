@@ -1120,7 +1120,7 @@ impl Workspace {
         if sidebar_side_changed {
             let panes = self.visible_games();
             if let Ok(selection) = &mut self.selection
-                && selection.has_visible_games()
+                && (selection.has_visible_games() || !panes.is_empty())
             {
                 let _ = selection.update_placement(&panes);
             }
@@ -1142,7 +1142,7 @@ impl Workspace {
         self.pane_appearance = prefs;
         let panes = self.visible_games();
         if let Ok(selection) = &mut self.selection
-            && selection.has_visible_games()
+            && (selection.has_visible_games() || !panes.is_empty())
         {
             let _ = selection.update_placement(&panes);
         }
