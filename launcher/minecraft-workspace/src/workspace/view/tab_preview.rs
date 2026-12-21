@@ -32,6 +32,21 @@ fn preview_size([width, height]: [f32; 2], sidebar: f32) -> Size<Pixels> {
     )
 }
 
+fn preview_padding(
+    [w, h]: [f32; 2],
+    prefs: crate::workspace::pane_appearance::Preferences,
+    game: bool,
+) -> [f32; 2] {
+    crate::workspace::pane_appearance::fit_padding(
+        [w - 2., h - 2. - prefs.header_height()],
+        if game {
+            prefs.game_padding()
+        } else {
+            prefs.content_padding()
+        },
+    )
+}
+
 struct ReturnToSlot {
     from: Point<Pixels>,
     to: Point<Pixels>,
@@ -311,18 +326,16 @@ impl TabPreview {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
                         Tab::Game(path) => ElementId::Path(path.as_path().into()),
                     };
-                    let [x, y] = super::super::pane_appearance::fit_padding(
-                        [
-                            rect.width * source_width,
-                            rect.height * source_height - workspace.pane_appearance.header_height(),
-                        ],
-                        workspace.pane_appearance.content_padding(),
+                    let [x, y] = preview_padding(
+                        [rect.width * source_width, rect.height * source_height],
+                        workspace.pane_appearance,
+                        matches!(leaf, Tab::Game(_)),
                     );
                     let body = match leaf {
                         Tab::Library(id) => workspace
                             .library_preview(
                                 *id,
-                                (rect.width * source_width - 2. * x).max(1.),
+                                (rect.width * source_width - 2. - 2. * x).max(1.),
                                 PREVIEW_SCALE,
                             )
                             .into_any_element(),
@@ -489,5 +502,27 @@ impl Element for ScaledPaneContent {
         cx: &mut App,
     ) {
         window.with_rem_size(Some(self.rem_size), |window| self.element.paint(window, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_padding;
+    use crate::workspace::pane_appearance::{GameFill, Preferences, Style};
+
+    #[test]
+    fn preview_padding_tracks_fill_style_and_available_space() {
+        let mut prefs = Preferences {
+            padding: [12, 10],
+            ..Default::default()
+        };
+        let size = [120., 100.];
+        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
+        assert_eq!(preview_padding(size, prefs, false), [12., 10.]);
+        prefs.game_fill = GameFill::Never;
+        assert_eq!(preview_padding(size, prefs, true), [12., 10.]);
+        assert_eq!(preview_padding([15., 45.], prefs, true), [6., 4.]);
+        prefs.style = Style::Compact;
+        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
     }
 }
