@@ -269,7 +269,7 @@ impl Workspace {
             .filter_map(|(pane, _, geometry)| {
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
                 let placement = geometry.native_rect(self.pane_size, left_sidebar);
-                Some((pid, placement))
+                (placement[2] > 0. && placement[3] > 0.).then_some((pid, placement))
             })
             .collect()
     }
@@ -448,6 +448,7 @@ impl Workspace {
     ) -> Div {
         let now = Instant::now();
         self.pane_header_hover_zones.borrow_mut().clear();
+        self.game_pane_bounds.borrow_mut().clear();
         self.pane_header_focus
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(pane).is_some());
@@ -520,14 +521,31 @@ impl Workspace {
                             .is_some_and(|focus| focus.contains_focused(window, cx))
                     {
                         window.blur(cx);
-                        if this.publish_game_header_chrome(None) {
+                        if this.publish_game_header_chrome(&[]) {
                             cx.notify();
                         }
                     }
                     if &key != this.tabs.selected() {
                         this.select_tab(key.clone(), cx);
                     }
-                }));
+                }))
+                .when_some(
+                    pid.filter(|_| {
+                        self.pane_appearance.header_behavior
+                            == pane_appearance::HeaderBehavior::Hover
+                    }),
+                    |body, pid| {
+                        let game_bounds = self.game_pane_bounds.clone();
+                        body.child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, _, _| game_bounds.borrow_mut().push((pid, bounds)),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    },
+                );
             let geometry = if frame == rect {
                 geometry
             } else {
@@ -1000,6 +1018,9 @@ pub(super) fn game_size(
 impl ResolvedPane {
     fn native_rect(&self, [full_w, full_h]: [f32; 2], left_sidebar: f32) -> [f32; 4] {
         let [x, y, width, height] = self.bounds;
+        if width <= 0. || height <= 0. {
+            return [0.; 4];
+        }
         let axis = |origin: f32, extent: f32, total: f32| {
             if total <= 0. {
                 return [0., 0.];
@@ -1302,6 +1323,37 @@ mod tests {
         let left = native_pane_rect(rect, content, full_size, appearance, 200.);
         assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
         assert_eq!(left[1..], right[1..]);
+    }
+
+    #[test]
+    fn native_placement_clips_to_host_without_sliding_over_neighbors() {
+        let rect = PaneRect {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+        };
+        let prefs = pane_appearance::Preferences {
+            style: pane_appearance::Style::Compact,
+            header_behavior: pane_appearance::HeaderBehavior::Never,
+            ..Default::default()
+        };
+        let short = PaneRect {
+            height: 0.05,
+            ..rect
+        };
+        assert_eq!(
+            native_pane_rect(short, [300., 300.], [300., 300.], Default::default(), 0.),
+            [0.; 4]
+        );
+        assert_eq!(
+            native_pane_rect(rect, [300., 300.], [100., 100.], prefs, 49.),
+            [0.5, 0.01, 0.5, 0.99]
+        );
+        assert_eq!(
+            native_pane_rect(rect, [300., 300.], [0., 0.], prefs, 0.),
+            [0.; 4]
+        );
     }
 
     #[test]

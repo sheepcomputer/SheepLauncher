@@ -439,7 +439,8 @@ typedef struct {
     unsigned long long revision;
     int previousPID;
     int mode;
-    pid_t headerHoverPID;
+    BOOL ownPaneUnderHeader;
+    BOOL selectedPaneUnderHeader;
     BOOL roundGameTop;
     CGFloat gameCornerRadius;
     BOOL split;
@@ -450,9 +451,12 @@ typedef struct {
 static TabSelection tabSelection(const char *path) {
     __block TabSelection selection = {0};
     bool split;
-    MWTabSelection header = mw_read_tab_selection(path, ^(pid_t pid, CGRect pane) {
+    NSMutableSet<NSNumber *> *panesUnderHeaders = [NSMutableSet set];
+    MWTabSelection header = mw_read_tab_selection(path, ^(pid_t pid, CGRect pane, bool underlay) {
+        if (underlay) [panesUnderHeaders addObject:@(pid)];
         if (pid == getpid()) {
             selection.ownPaneVisible = YES;
+            selection.ownPaneUnderHeader = underlay;
             selection.ownPane = pane;
         }
     }, &split);
@@ -460,7 +464,7 @@ static TabSelection tabSelection(const char *path) {
     selection.previousPID = header.previousPID;
     selection.revision = header.revision;
     selection.mode = header.mode;
-    selection.headerHoverPID = header.headerHoverPID;
+    selection.selectedPaneUnderHeader = [panesUnderHeaders containsObject:@(header.pid)];
     selection.roundGameTop = header.roundGameTop;
     selection.gameCornerRadius = header.gameCornerRadius;
     selection.split = split;
@@ -576,7 +580,7 @@ static BOOL selectionIsPresented(NSString *selectionPath, TabSelection selection
     fclose(stream);
     return fields == 2 && revision == selection.revision &&
         paneIsPresented(pane, overview, selection.pid,
-            selection.mode == MWPaneBehindPalette || selection.headerHoverPID == selection.pid, fullScreen);
+            selection.mode == MWPaneBehindPalette || selection.selectedPaneUnderHeader, fullScreen);
 }
 
 static void activateGame(NSWindow *game, NSRunningApplication *from) {
@@ -1155,7 +1159,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         }
         TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
         NSInteger paneLevel = selection.ownPaneVisible &&
-            (selection.mode == MWPaneBehindPalette || selection.headerHoverPID == getpid()) ? level - MW_GAME_PANE_LEVEL_OFFSET : level + MW_GAME_PANE_LEVEL_OFFSET;
+            (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader) ? level - MW_GAME_PANE_LEVEL_OFFSET : level + MW_GAME_PANE_LEVEL_OFFSET;
         if (window.level != paneLevel) {
             window.level = paneLevel;
         }
@@ -1355,7 +1359,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
 
             TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
             BOOL underPalette = selection.ownPaneVisible &&
-                (selection.mode == MWPaneBehindPalette || selection.headerHoverPID == getpid());
+                (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader);
             BOOL wasUnderPalette = objc_getAssociatedObject(game, &paletteMouseEventsKey) != nil;
             setPaneUnderPalette(game, underPalette);
             BOOL wasShown = visibility == MWPaneShown;

@@ -36,7 +36,7 @@ typedef struct {
 } MWTabSelection;
 
 static inline MWTabSelection mw_read_tab_selection(const char *path,
-        void (^readPane)(pid_t, CGRect), bool *split) {
+        void (^readPane)(pid_t, CGRect, bool), bool *split) {
     MWTabSelection selection = {0};
     if (split) *split = false;
     FILE *file = path ? fopen(path, "r") : NULL;
@@ -52,15 +52,17 @@ static inline MWTabSelection mw_read_tab_selection(const char *path,
     }
     if (readPane) {
         if (paneCount == 0 && selection.pid > 0) {
-            readPane(selection.pid, CGRectMake(0, 0, 1, 1));
+            readPane(selection.pid, CGRectMake(0, 0, 1, 1), false);
         }
         for (unsigned int index = 0; index < paneCount && fgets(line, sizeof(line), file); index++) {
             pid_t pid;
             double x, y, width, height;
-            if (sscanf(line, "%d %lf %lf %lf %lf", &pid, &x, &y, &width, &height) == 5 &&
+            int underlay = 0;
+            if (sscanf(line, "%d %lf %lf %lf %lf %d", &pid, &x, &y, &width, &height, &underlay) >= 5 &&
                 pid > 0 && x >= 0 && y >= 0 && width > 0 && height > 0 &&
                 x + width <= 1.000001 && y + height <= 1.000001) {
-                readPane(pid, CGRectMake(x, y, fmin(width, 1 - x), fmin(height, 1 - y)));
+                readPane(pid, CGRectMake(x, y, fmin(width, 1 - x), fmin(height, 1 - y)),
+                    underlay != 0 || pid == selection.headerHoverPID);
             }
         }
     }
