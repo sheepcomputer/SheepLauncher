@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 const GUTTER_WIDTH: f32 = 8.0;
@@ -116,6 +117,7 @@ impl PaneRect {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Divider {
     pub(super) id: u64,
     pub(super) axis: Axis,
@@ -252,11 +254,15 @@ enum Pane {
 
 impl Pane {
     fn leaves<'a>(&'a self, leaves: &mut Vec<&'a Tab>) {
+        self.visit_leaves(&mut |tab| leaves.push(tab));
+    }
+
+    fn visit_leaves<'a>(&'a self, visit: &mut impl FnMut(&'a Tab)) {
         match self {
-            Self::Leaf(tab) => leaves.push(tab),
+            Self::Leaf(tab) => visit(tab),
             Self::Split { first, second, .. } => {
-                first.leaves(leaves);
-                second.leaves(leaves);
+                first.visit_leaves(visit);
+                second.visit_leaves(visit);
             }
         }
     }
@@ -460,12 +466,24 @@ impl Pane {
     }
 }
 
+#[derive(Default)]
+struct LayoutCache {
+    dimensions: Option<[f32; 3]>,
+    geometry: Option<CachedGeometry>,
+}
+
+struct CachedGeometry {
+    rects: Vec<PaneRect>,
+    dividers: Vec<Divider>,
+}
+
 struct Entry {
     id: u64,
     title: Option<String>,
     root: Pane,
     focused: Tab,
     zoomed: bool,
+    layout_cache: RefCell<LayoutCache>,
 }
 
 impl Entry {
@@ -490,14 +508,37 @@ impl Entry {
     }
 
     fn layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
+        if let Pane::Leaf(tab) = &self.root {
+            return PaneLayout {
+                panes: vec![(tab, PaneRect::FULL)],
+                dividers: Vec::new(),
+            };
+        }
+
+        let dimensions = [width.max(1.0), height.max(1.0), gutter_width];
+        let mut cache = self.layout_cache.borrow_mut();
+        let repeated = cache.dimensions == Some(dimensions);
+        if repeated && let Some(cached) = &cache.geometry {
+            let mut panes = Vec::with_capacity(cached.rects.len());
+            let mut rects = cached.rects.iter().copied();
+            self.root.visit_leaves(&mut |tab| {
+                panes.push((tab, rects.next().expect("one cached rectangle per leaf")));
+            });
+            return PaneLayout {
+                panes,
+                dividers: cached.dividers.clone(),
+            };
+        }
+
+        let [width, height, gutter_width] = dimensions;
         let mut layout = PaneLayout::default();
-        self.root.layout(
-            PaneRect::FULL,
-            width.max(1.0),
-            height.max(1.0),
-            gutter_width,
-            &mut layout,
-        );
+        self.root
+            .layout(PaneRect::FULL, width, height, gutter_width, &mut layout);
+        cache.geometry = repeated.then(|| CachedGeometry {
+            rects: layout.panes.iter().map(|(_, rect)| *rect).collect(),
+            dividers: layout.dividers.clone(),
+        });
+        cache.dimensions = Some(dimensions);
         layout
     }
 
@@ -672,6 +713,7 @@ impl Tabs {
             root: Pane::Leaf(tab.clone()),
             focused: tab,
             zoomed: false,
+            layout_cache: RefCell::default(),
         });
         self.next_entry += 1;
     }
@@ -702,6 +744,7 @@ impl Tabs {
             first: Box::new(first),
             second: Box::new(second),
         };
+        *entry.layout_cache.get_mut() = LayoutCache::default();
         self.next_divider += 1;
         entry.focus(tab.clone());
         self.record_focus();
@@ -778,7 +821,12 @@ impl Tabs {
 
     pub(super) fn resize(&mut self, id: u64, ratio: f32) -> bool {
         let entry = &mut self.entries[self.selected];
-        ratio.is_finite() && !entry.zoomed && entry.root.resize(id, ratio.clamp(0.0, 1.0))
+        let changed =
+            ratio.is_finite() && !entry.zoomed && entry.root.resize(id, ratio.clamp(0.0, 1.0));
+        if changed {
+            *entry.layout_cache.get_mut() = LayoutCache::default();
+        }
+        changed
     }
 
     pub(super) fn resize_focused(&mut self, direction: Direction, width: f32, height: f32) -> bool {
@@ -819,7 +867,12 @@ impl Tabs {
     }
 
     pub(super) fn balance(&mut self) -> bool {
-        self.entries[self.selected].root.balance()
+        let entry = &mut self.entries[self.selected];
+        let changed = entry.root.balance();
+        if changed {
+            *entry.layout_cache.get_mut() = LayoutCache::default();
+        }
+        changed
     }
 
     pub(super) fn open_game(&mut self, game: Tab, source_pane: Option<u64>) -> Option<Tab> {
@@ -875,6 +928,7 @@ impl Tabs {
         }
         let entry = &mut self.entries[index];
         let neighbor = entry.root.remove(tab);
+        *entry.layout_cache.get_mut() = LayoutCache::default();
         if !entry.has_split() {
             entry.zoomed = false;
         }
@@ -927,6 +981,98 @@ fn cyclic_index(index: usize, count: usize, forward: bool) -> usize {
         (index + 1) % count
     } else {
         (index + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: [f32; 2] = [800., 600.];
+
+    fn assert_layout_matches_tree(tabs: &Tabs, id: u64, [width, height]: [f32; 2]) {
+        let entry = &tabs.entries[tabs.entry_index(id).unwrap()];
+        let mut expected = PaneLayout::default();
+        entry.root.layout(
+            PaneRect::FULL,
+            width.max(1.0),
+            height.max(1.0),
+            tabs.gutter_width,
+            &mut expected,
+        );
+        for _ in 0..3 {
+            let (focused, layout) = tabs.layout_for_tab(id, width, height).unwrap();
+            assert_eq!(focused, &entry.focused);
+            assert_eq!(layout.panes, expected.panes);
+            assert_eq!(layout.dividers, expected.dividers);
+        }
+        if entry.has_split() {
+            assert!(entry.layout_cache.borrow().geometry.is_some());
+        }
+    }
+
+    #[test]
+    fn layout_cache_tracks_dimensions_gutters_and_tree_edits() {
+        let mut tabs = Tabs::new();
+        let pane = tabs.split(Direction::Right);
+        let id = tabs.tab_id(&pane).unwrap();
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        assert_layout_matches_tree(&tabs, id, [687.5, SIZE[1]]);
+        assert_layout_matches_tree(&tabs, id, [687.5, 21.5]);
+        assert_layout_matches_tree(&tabs, id, [f32::NAN, -2.]);
+        tabs.set_compact(true);
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        let divider = tabs.layout(SIZE[0], SIZE[1]).dividers[0].id;
+        assert!(tabs.resize(divider, 0.75));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(tabs.balance());
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        tabs.split(Direction::Down);
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(tabs.move_to_new_tab());
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(!tabs.remove(&Tab::Library(0)));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(!tabs.entries[tabs.entry_index(id).unwrap()].has_split());
+    }
+
+    #[test]
+    fn layout_cache_uses_current_tabs_for_focus_and_content_changes() {
+        let mut tabs = Tabs::new();
+        let pane = tabs.split(Direction::Right);
+        let id = tabs.tab_id(&pane).unwrap();
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        assert!(tabs.toggle_zoom());
+        let (_, zoomed) = tabs.layout_for_tab(id, SIZE[0], SIZE[1]).unwrap();
+        assert_eq!(zoomed.panes, [(&pane, PaneRect::FULL)]);
+        assert!(zoomed.dividers.is_empty());
+        assert!(tabs.focus_direction(Direction::Left, SIZE[0], SIZE[1]));
+        assert!(!tabs.is_zoomed());
+        assert!(tabs.swap_focused(Direction::Right, SIZE[0], SIZE[1]));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        let game = Tab::Game(PathBuf::from("synthetic"));
+        let replaced = tabs.open_game(game.clone(), None);
+        assert_eq!(replaced, Some(Tab::Library(0)));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        tabs.launch_failed(&game, replaced);
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        tabs.set_title(id, Some("Renamed".into()));
+        let other = tabs.add_library();
+        assert!(tabs.select(other.clone()));
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).panes,
+            [(&other, PaneRect::FULL)]
+        );
+        assert!(tabs.move_tab(tabs.tab_id(&other).unwrap(), id));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(tabs.select(pane));
+        assert_layout_matches_tree(&tabs, id, SIZE);
     }
 }
 
