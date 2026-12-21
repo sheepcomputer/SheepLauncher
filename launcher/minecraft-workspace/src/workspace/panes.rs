@@ -136,17 +136,6 @@ pub(super) fn layout_size(
 }
 
 impl Divider {
-    fn limits(self) -> Option<(f32, f32)> {
-        self.resize_bounds().filter(|(min, max)| min < max)
-    }
-
-    fn apply_ratio(self, tabs: &mut Tabs, ratio: f32) -> bool {
-        let Some((min, max)) = self.limits() else {
-            return false;
-        };
-        ratio.is_finite() && tabs.resize(self.id, ratio.clamp(min, max))
-    }
-
     fn resize_zone(self, width: f32, height: f32) -> PaneRect {
         let mut zone = self.rect;
         match self.axis {
@@ -1088,6 +1077,7 @@ mod tests {
             tabs.split(Direction::Right);
             let disabled = tabs.layout(140., 400.).dividers[0];
             assert!(!disabled.apply_ratio(&mut tabs, 0.7));
+            assert!(!tabs.resize_focused(Direction::Left, 140., 400.));
             let divider = tabs.layout(400., 400.).dividers[0];
             assert_eq!(divider.ratio, 0.5);
             assert!(!divider.apply_ratio(&mut tabs, f32::NAN));
