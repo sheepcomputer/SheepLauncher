@@ -296,6 +296,8 @@ impl Render for Workspace {
         let was_showing_games = !self.presented_backdrops.is_empty();
         self.presented_backdrops = backdrops;
         let openings = self.game_openings();
+        let game_radius = self.game_corner_radius();
+        let round_game_top = self.round_game_pane_top();
         let dim_tab_bar = !window.is_window_active() && {
             let frontmost = macos::frontmost_pid();
             !self
@@ -314,11 +316,8 @@ impl Render for Workspace {
             macos::mask_game_blur(
                 &window_openings,
                 top + fullscreen_inset,
-                if game_only {
-                    0.
-                } else {
-                    super::panes::GAME_RADIUS
-                },
+                game_radius,
+                round_game_top,
             );
         }
         if show_game_backdrop {
@@ -513,7 +512,11 @@ impl Render for Workspace {
                                 } else if openings.is_empty() {
                                     row.bg(theme::launcher_color())
                                 } else {
-                                    row.child(backdrop::chrome(openings))
+                                    row.child(backdrop::chrome(
+                                        openings,
+                                        game_radius,
+                                        round_game_top,
+                                    ))
                                 }
                             })
                             .when(!game_only, |row| {

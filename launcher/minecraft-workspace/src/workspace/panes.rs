@@ -22,7 +22,6 @@ use crate::{
 };
 
 const BORDER: f32 = 1.;
-pub(super) const GAME_RADIUS: f32 = 13.;
 
 #[derive(Clone, Copy)]
 struct ResizeTarget {
@@ -423,6 +422,16 @@ impl Workspace {
         }
     }
 
+    pub(super) fn game_corner_radius(&self) -> f32 {
+        if self.game_only.is_some() || self.pane_appearance.style == pane_appearance::Style::Compact
+        {
+            return 0.;
+        }
+        let [horizontal, vertical] = self.pane_appearance.content_padding();
+        let inset = BORDER + horizontal.max(vertical) as f32;
+        (super::theme::number("sidebar.borderRadius") - inset).max(0.)
+    }
+
     pub(super) fn pane_program_color(&self, pid: Option<u32>) -> Option<Rgba> {
         let fill = self.pane_appearance.fill;
         if fill == ProgramFill::Never {
@@ -473,6 +482,7 @@ impl Workspace {
             resize_targets(&layout, [w, h])
         };
         let resizing = self.dragging_divider.is_some();
+        let game_radius = px(self.game_corner_radius());
         let mut area = div()
             .relative()
             .flex_1()
@@ -539,7 +549,10 @@ impl Workspace {
                         .pane_program_color(pid)
                         .unwrap_or_else(|| pane_background(leaf))
                         .opacity(self.pane_appearance.surface_alpha(focused));
-                    body.rounded_b(px(GAME_RADIUS))
+                    body.rounded_b(game_radius)
+                        .when(self.round_game_pane_top(), |body| {
+                            body.rounded_t(game_radius)
+                        })
                         .border_l(px(x))
                         .border_r(px(x))
                         .border_t(px(y))
@@ -547,7 +560,7 @@ impl Workspace {
                         .border_color(fill)
                 }
                 Tab::Game(_) => body
-                    .when(pid.is_some(), |body| body.rounded_b(px(GAME_RADIUS)))
+                    .when(pid.is_some(), |body| body.rounded_b(game_radius))
                     .when(pid.is_none(), |body| {
                         body.rounded_b(px(
                             (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
@@ -596,9 +609,6 @@ impl Workspace {
                     self.pane_appearance.style == pane_appearance::Style::Compact,
                     |pane| compact_pane_borders(pane, rect),
                 )
-                .when(pid.is_some(), |pane| {
-                    pane.rounded_b(px(GAME_RADIUS + BORDER))
-                })
                 .id(id)
                 .group("workspace-pane")
                 .when(header_height > 0., |pane| pane.child(header()))

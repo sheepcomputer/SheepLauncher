@@ -402,6 +402,7 @@ typedef struct {
     int mode;
     pid_t headerHoverPID;
     BOOL roundGameTop;
+    CGFloat gameCornerRadius;
     BOOL split;
     BOOL ownPaneVisible;
     CGRect ownPane;
@@ -422,6 +423,7 @@ static TabSelection tabSelection(const char *path) {
     selection.mode = header.mode;
     selection.headerHoverPID = header.headerHoverPID;
     selection.roundGameTop = header.roundGameTop;
+    selection.gameCornerRadius = header.gameCornerRadius;
     selection.split = split;
     return selection;
 }
@@ -1336,7 +1338,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             BOOL show = selection.ownPaneVisible && overviewVisible;
             if (show) {
                 frame = mw_pane_rect(frame, selection.ownPane, NO);
-                mw_clip_pane_corners(game.contentView.superview, mw_pane_corner_radius(selection.ownPane),
+                mw_clip_pane_corners(game.contentView.superview, selection.gameCornerRadius,
                     selection.roundGameTop);
             }
             if (@available(macOS 14, *)) {

@@ -515,7 +515,7 @@ void mw_adjust_glass(float blur, float saturation, float brightness) {
     });
 }
 
-void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float radius) {
+void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float radius, bool roundTop) {
     static CAShapeLayer *mask;
     NSView *content = boundOverview.contentView;
     for (NSView *view in content.subviews) {
@@ -540,6 +540,10 @@ void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float r
             CGFloat corner = MIN(radius, MIN(CGRectGetWidth(opening), CGRectGetHeight(opening)) / 2);
             if (corner <= 0) {
                 CGPathAddRect(path, NULL, opening);
+                continue;
+            }
+            if (roundTop) {
+                CGPathAddRoundedRect(path, NULL, opening, corner, corner);
                 continue;
             }
             NSPoint bottomPoint = NSMakePoint(NSMidX(rect), content.isFlipped ? NSMaxY(rect) : NSMinY(rect));
@@ -1195,7 +1199,7 @@ static BOOL showLivePane(NSWindow *window, MWLivePresentation *pane) {
     if (!content || NSIsEmptyRect(bounds)) return NO;
     MWLivePaneView *view = [[MWLivePaneView alloc] initWithFrame:bounds];
     view.wantsLayer = YES;
-    mw_clip_pane_corners(view, mw_pane_corner_radius(pane.bounds), tabSelection.roundGameTop);
+    mw_clip_pane_corners(view, tabSelection.gameCornerRadius, tabSelection.roundGameTop);
     view.layer.contentsGravity = kCAGravityResize;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];

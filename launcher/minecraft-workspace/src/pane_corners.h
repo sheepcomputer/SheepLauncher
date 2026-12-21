@@ -26,8 +26,4 @@ static inline void mw_clip_pane_corners(NSView *view, CGFloat radius, BOOL round
     [CATransaction commit];
 }
 
-static inline CGFloat mw_pane_corner_radius(CGRect pane) {
-    return CGRectEqualToRect(pane, CGRectMake(0, 0, 1, 1)) ? 0 : 13;
-}
-
 #endif

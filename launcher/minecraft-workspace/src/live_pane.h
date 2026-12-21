@@ -32,6 +32,7 @@ typedef struct {
     int mode;
     pid_t headerHoverPID;
     int roundGameTop;
+    double gameCornerRadius;
 } MWTabSelection;
 
 static inline MWTabSelection mw_read_tab_selection(const char *path,
@@ -43,9 +44,9 @@ static inline MWTabSelection mw_read_tab_selection(const char *path,
     char line[256];
     unsigned int paneCount = 0;
     if (!fgets(line, sizeof(line), file) ||
-        sscanf(line, "%d %llu %d %d %u %d %d", &selection.pid, &selection.revision,
+        sscanf(line, "%d %llu %d %d %u %d %d %lf", &selection.pid, &selection.revision,
             &selection.previousPID, &selection.mode, &paneCount, &selection.headerHoverPID,
-            &selection.roundGameTop) < 3) {
+            &selection.roundGameTop, &selection.gameCornerRadius) < 3) {
         fclose(file);
         return (MWTabSelection){0};
     }

@@ -1028,11 +1028,21 @@ impl Workspace {
         self.publish_game_layout(activate_game);
     }
 
+    fn round_game_pane_top(&self) -> bool {
+        self.game_only.is_none()
+            && self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover
+    }
+
     fn publish_game_header_chrome(&mut self, hovered_pid: Option<u32>) -> bool {
-        let round_top = self.game_only.is_none()
-            && self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover;
+        let round_top = self.round_game_pane_top();
+        let radius = self.game_corner_radius();
         if let Ok(selection) = &mut self.selection
-            && selection.set_header_chrome(round_top, hovered_pid, &self.presented_backdrops)
+            && selection.set_header_chrome(
+                round_top,
+                radius,
+                hovered_pid,
+                &self.presented_backdrops,
+            )
         {
             let panes = self.visible_games();
             if let Ok(selection) = &mut self.selection {

@@ -142,11 +142,13 @@ impl Workspace {
         ];
         let pane = leaf.clone();
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
-        let edge_padding = if self.pane_appearance.style == Style::Compact {
+        let edge_padding = if overlay {
+            8. + CHROME_OVERLAY_INSET
+        } else if self.pane_appearance.style == Style::Compact {
             5.
         } else {
             8.
-        } + if overlay { CHROME_OVERLAY_INSET } else { 0. };
+        };
         let focus = self
             .pane_header_focus
             .borrow_mut()

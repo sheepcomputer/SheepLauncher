@@ -41,7 +41,13 @@ unsafe extern "C" {
     fn mw_set_backend_pid(pid: libc::pid_t);
     fn mw_set_tab_preview_bounds(x: f64, y: f64, width: f64, height: f64, radius: f64);
     fn mw_adjust_glass(blur: f32, saturation: f32, brightness: f32);
-    fn mw_mask_game_blur(rects: *const [f32; 4], count: usize, top: f32, radius: f32);
+    fn mw_mask_game_blur(
+        rects: *const [f32; 4],
+        count: usize,
+        top: f32,
+        radius: f32,
+        round_top: bool,
+    );
     fn mw_pane_hint(
         text: *const libc::c_char,
         x: f64,
@@ -198,8 +204,8 @@ pub(crate) fn adjust_glass(blur: f32, saturation: f32, brightness: f32) {
     unsafe { mw_adjust_glass(blur, saturation, brightness) }
 }
 
-pub(crate) fn mask_game_blur(openings: &[[f32; 4]], top: f32, radius: f32) {
-    unsafe { mw_mask_game_blur(openings.as_ptr(), openings.len(), top, radius) }
+pub(crate) fn mask_game_blur(openings: &[[f32; 4]], top: f32, radius: f32, round_top: bool) {
+    unsafe { mw_mask_game_blur(openings.as_ptr(), openings.len(), top, radius, round_top) }
 }
 
 pub(crate) fn show_pane_hint(
@@ -508,6 +514,7 @@ pub struct TabSelection {
     visible: Vec<u32>,
     mode: PaneSelectionMode,
     round_game_top: bool,
+    game_corner_radius: f32,
     header_hover_pid: Option<u32>,
     header_underlay_pid: Option<u32>,
     header_restoring: HashMap<u32, Instant>,
@@ -658,6 +665,7 @@ impl TabSelection {
             visible: Vec::new(),
             mode: PaneSelectionMode::FocusTabBar,
             round_game_top: false,
+            game_corner_radius: 0.,
             header_hover_pid: None,
             header_underlay_pid: None,
             header_restoring: HashMap::new(),
@@ -775,6 +783,7 @@ impl TabSelection {
     pub(crate) fn set_header_chrome(
         &mut self,
         round_top: bool,
+        radius: f32,
         hovered_pid: Option<u32>,
         ready_backdrops: &[u32],
     ) -> bool {
@@ -797,10 +806,12 @@ impl TabSelection {
         let changed = pending != self.header_restoring.len()
             || (
                 self.round_game_top,
+                self.game_corner_radius,
                 self.header_hover_pid,
                 self.header_underlay_pid,
-            ) != (round_top, hovered_pid, underlay_pid);
+            ) != (round_top, radius, hovered_pid, underlay_pid);
         self.round_game_top = round_top;
+        self.game_corner_radius = radius;
         self.header_hover_pid = hovered_pid;
         self.header_underlay_pid = underlay_pid;
         changed
@@ -870,8 +881,9 @@ impl TabSelection {
             .filter(|hovered| split && panes.iter().any(|pane| pane.0 == *hovered))
             .unwrap_or(0);
         let round_top = u8::from(split && self.round_game_top);
+        let radius = if split { self.game_corner_radius } else { 0. };
         let mut data = format!(
-            "{pid} {revision} {previous_pid} {} {count} {hovered} {round_top}",
+            "{pid} {revision} {previous_pid} {} {count} {hovered} {round_top} {radius}",
             mode as u8
         );
         if split {
