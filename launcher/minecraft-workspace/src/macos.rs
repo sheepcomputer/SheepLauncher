@@ -506,6 +506,7 @@ pub struct TabTarget {
 }
 
 pub struct TabSelection {
+    published_layout: String,
     directory: TempDir,
     path: PathBuf,
     revision: u64,
@@ -658,6 +659,7 @@ impl TabSelection {
             .tempdir()?;
         let path = directory.path().join("selection");
         let mut selection = Self {
+            published_layout: String::new(),
             directory,
             path,
             revision: 0,
@@ -834,7 +836,9 @@ impl TabSelection {
         } else {
             0
         };
-        self.write_layout(pid, self.previous_pid, self.revision, self.mode, panes)?;
+        if !self.write_layout(pid, self.previous_pid, self.revision, self.mode, panes)? {
+            return Ok(());
+        }
         self.selected_pid = pid;
         self.visible = panes.iter().map(|pane| pane.0).collect();
         unsafe { mw_selection_changed(self.behind_overlay()) };
@@ -877,14 +881,13 @@ impl TabSelection {
     }
 
     fn write_layout(
-        &self,
+        &mut self,
         pid: u32,
         previous_pid: u32,
         revision: u64,
         mode: PaneSelectionMode,
         panes: &[(u32, [f32; 4])],
-    ) -> io::Result<()> {
-        let next = self.directory.path().join("next");
+    ) -> io::Result<bool> {
         let split = !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])];
         let count = if split { panes.len() } else { 0 };
         let hovered = self
@@ -907,14 +910,37 @@ impl TabSelection {
             }
         }
         data.push('\n');
-        fs::write(&next, data)?;
-        fs::rename(next, &self.path)
+        if self.published_layout == data {
+            return Ok(false);
+        }
+        let next = self.directory.path().join("next");
+        fs::write(&next, &data)?;
+        fs::rename(next, &self.path)?;
+        self.published_layout = data;
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod toolbar_placement_tests {
     use super::*;
+
+    #[test]
+    fn identical_placements_skip_publication_but_focus_revisions_do_not() {
+        use std::os::unix::fs::MetadataExt;
+        let mut selection = TabSelection::new().unwrap();
+        let panes = [(21, [0., 0., 0.5, 1.])];
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        let original = fs::metadata(selection.path()).unwrap().ino();
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(fs::metadata(selection.path()).unwrap().ino(), original);
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        assert_ne!(fs::metadata(selection.path()).unwrap().ino(), original);
+    }
 
     #[test]
     fn square_game_pane_still_moves_below_its_hover_header() {
