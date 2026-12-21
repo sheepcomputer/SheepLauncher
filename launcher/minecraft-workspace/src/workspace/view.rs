@@ -64,8 +64,8 @@ use super::{
 const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
 const TAB_WIDTH: f32 = 184.;
 const TAB_PADDING: Pixels = px(8.);
-const SIDE_WINDOW_CONTROLS_LEFT: f32 = WINDOW_CONTROLS_LEFT + 5.;
-const LEFT_TAB_INSET: f32 = SIDE_WINDOW_CONTROLS_LEFT - 3.;
+const SIDE_TAB_PADDING: f32 = 5.;
+const SIDE_TAB_OUTER_PADDING: f32 = 4.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
@@ -160,21 +160,18 @@ impl Render for Workspace {
         let fullscreen_inset = fullscreen.map_or(0., |(_, inset)| inset);
         let game_only = self.game_only.is_some();
         let pane_chrome_height = self.pane_chrome_height();
+        let inset = window_controls_inset(self.pane_appearance);
+        let left_chrome_width = LEFT_TOOLBAR_COLLAPSED_WIDTH + inset;
+        let below_chrome_width = BELOW_WINDOW_CHROME_WIDTH + inset;
         let below_layout = !game_only && self.toolbar.layout == Layout::Below;
         let compact_bottom_bar =
             below_layout && self.pane_appearance.style == super::pane_appearance::Style::Compact;
         #[cfg(target_os = "macos")]
-        let hide_native_controls = is_fullscreen || compact_bottom_bar;
+        let hide_native_controls = is_fullscreen;
         #[cfg(target_os = "macos")]
         if hide_native_controls != self.native_titlebar_hidden {
             window.set_native_titlebar_visibility(!hide_native_controls);
             self.native_titlebar_hidden = hide_native_controls;
-        }
-        let inset_controls =
-            (below_layout || (!game_only && self.vertical_tab_bar())).then_some(pane_chrome_height);
-        if self.native_titlebar_inset_controls != inset_controls {
-            window.set_traffic_light_position(window_controls_position(inset_controls));
-            self.native_titlebar_inset_controls = inset_controls;
         }
         let active_game = self
             .pane_session(self.tabs.selected())
@@ -196,6 +193,11 @@ impl Render for Workspace {
             || self.side_toolbar_resize.is_some()
             || self.tab_preview.is_some()
             || (toolbar_behavior == Behavior::Hover && self.toolbar_hovered);
+        let position = window_controls_position(self.pane_appearance);
+        if self.native_controls_position != Some(position) {
+            window.set_traffic_light_position(position);
+            self.native_controls_position = Some(position);
+        }
         if visible_toolbar && !self.toolbar_revealed {
             self.scroll_to_selected_tab();
         }
@@ -229,7 +231,7 @@ impl Render for Workspace {
                 false
             } else if below_layout {
                 let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
-                self.pane_headers_fit(area, [BELOW_WINDOW_CHROME_WIDTH, 0.])
+                self.pane_headers_fit(area, [below_chrome_width, 0.])
             } else {
                 !side_layout
                     || self.compact_side_header_fits(
@@ -239,7 +241,7 @@ impl Render for Workspace {
                         max_side_width,
                     )
             };
-        let compact_header_inset = if compact_header_fits || compact_bottom_bar {
+        let compact_header_inset = if compact_header_fits {
             0.
         } else {
             pane_chrome_height
@@ -251,14 +253,12 @@ impl Render for Workspace {
         self.update_pane_size(window, fullscreen_inset, insets);
         let header_space = if compact_header_inset == 0. {
             [
-                if compact_bottom_bar {
-                    0.
-                } else if below_layout {
-                    BELOW_WINDOW_CHROME_WIDTH
+                if below_layout {
+                    below_chrome_width
                 } else if left_layout && !side_rail_open {
-                    LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
+                    left_chrome_width - insets[0]
                 } else if right_layout && self.sidebar_width() == 0. {
-                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                    left_chrome_width
                 } else {
                     0.
                 },
@@ -570,7 +570,7 @@ impl Render for Workspace {
                                 if right_layout {
                                     RIGHT_TOOLBAR_COLLAPSED_WIDTH
                                 } else {
-                                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                                    left_chrome_width
                                 },
                                 cx,
                             )
@@ -580,46 +580,44 @@ impl Render for Workspace {
                             .when(right_layout, |header| header.right_0()),
                         )
                     })
-                    .when(compact_bottom_bar, |row| {
-                        row.child(hover_window_controls(
-                            &self.window_controls_focus,
-                            is_fullscreen,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(below_layout && !compact_bottom_bar, |row| {
+                    .when(below_layout, |row| {
                         row.child(
-                            inset_window_chrome(show_window_controls, pane_chrome_height)
-                                .bg(gpui::transparent_black())
-                                .when(compact_header_fits, |header| {
-                                    header.w(px(BELOW_WINDOW_CHROME_WIDTH))
-                                })
-                                .when(!compact_header_fits, |header| header.right_0())
-                                .pl(px(TRAFFIC_LIGHTS_SPACE))
-                                .pr_0()
-                                .child(window_drag_space())
-                                .absolute()
-                                .top_0()
-                                .left_0(),
+                            inset_window_chrome(
+                                show_window_controls.then_some(position),
+                                pane_chrome_height,
+                            )
+                            .bg(gpui::transparent_black())
+                            .when(compact_header_fits, |header| {
+                                header.w(px(below_chrome_width))
+                            })
+                            .when(!compact_header_fits, |header| header.right_0())
+                            .pl(position.x + px(60.))
+                            .pr_0()
+                            .child(window_drag_space())
+                            .absolute()
+                            .top_0()
+                            .left_0(),
                         )
                     })
                     .when(right_layout, |row| {
                         row.child(
-                            inset_window_chrome(show_window_controls, pane_chrome_height)
-                                .bg(gpui::transparent_black())
-                                .w(px(LEFT_TOOLBAR_COLLAPSED_WIDTH))
-                                .pl(px(TRAFFIC_LIGHTS_SPACE))
-                                .pr(px(LEFT_TOOLBAR_END_PADDING))
-                                .child(
-                                    self.sidebar_toggle(cx)
-                                        .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
-                                        .when(dim_tab_bar, |button| button.opacity(0.64)),
-                                )
-                                .child(window_drag_space())
-                                .absolute()
-                                .top_0()
-                                .left_0(),
+                            inset_window_chrome(
+                                show_window_controls.then_some(position),
+                                pane_chrome_height,
+                            )
+                            .bg(gpui::transparent_black())
+                            .w(px(left_chrome_width))
+                            .pl(px(TRAFFIC_LIGHTS_SPACE + inset))
+                            .pr(px(LEFT_TOOLBAR_END_PADDING))
+                            .child(
+                                self.sidebar_toggle(cx)
+                                    .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
+                                    .when(dim_tab_bar, |button| button.opacity(0.64)),
+                            )
+                            .child(window_drag_space())
+                            .absolute()
+                            .top_0()
+                            .left_0(),
                         )
                     }),
             )
@@ -654,8 +652,6 @@ enum FullscreenControl {
     Close,
     Minimize,
     ExitFullscreen,
-    EnterFullscreen,
-    MinimizeWindow,
 }
 
 impl FullscreenControl {
@@ -663,8 +659,7 @@ impl FullscreenControl {
         match self {
             Self::Close => window.remove_window(),
             Self::Minimize => macos::minimize_fullscreen_window(),
-            Self::ExitFullscreen | Self::EnterFullscreen => window.toggle_fullscreen(),
-            Self::MinimizeWindow => window.minimize_window(),
+            Self::ExitFullscreen => window.toggle_fullscreen(),
         }
     }
 
@@ -673,8 +668,6 @@ impl FullscreenControl {
             Self::Close => ("fullscreen-close", "Close Window", 0xff5f57),
             Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0xfebc2e),
             Self::ExitFullscreen => ("fullscreen-exit", "Exit Full Screen", 0x28c840),
-            Self::EnterFullscreen => ("window-enter-fullscreen", "Enter Full Screen", 0x28c840),
-            Self::MinimizeWindow => ("window-minimize", "Minimize Window", 0xfebc2e),
         };
         div()
             .id(id)
@@ -718,17 +711,9 @@ impl FullscreenControl {
                         path.move_to(at(6.5, 1.5));
                         path.line_to(at(1.5, 6.5));
                     }
-                    Self::Minimize | Self::MinimizeWindow => {
+                    Self::Minimize => {
                         path.move_to(at(1.0, 4.0));
                         path.line_to(at(7.0, 4.0));
-                    }
-                    Self::EnterFullscreen => {
-                        path.move_to(at(1.0, 3.0));
-                        path.line_to(at(1.0, 1.0));
-                        path.line_to(at(3.0, 1.0));
-                        path.move_to(at(7.0, 5.0));
-                        path.line_to(at(7.0, 7.0));
-                        path.line_to(at(5.0, 7.0));
                     }
                     Self::ExitFullscreen => {
                         path.move_to(at(1.0, 1.0));
@@ -752,19 +737,26 @@ impl FullscreenControl {
     }
 }
 
-fn window_controls_position(pane_chrome_height: Option<f32>) -> Point<Pixels> {
-    if let Some(height) = pane_chrome_height {
-        point(
-            px(SIDE_WINDOW_CONTROLS_LEFT),
-            px(height - LEFT_TOOLBAR_BUTTON_SIZE / 2. - 7.),
-        )
-    } else {
-        point(px(WINDOW_CONTROLS_LEFT), px(15.))
-    }
+fn top_bar_padding(appearance: super::pane_appearance::Preferences) -> f32 {
+    super::panes::frame_insets(appearance)[1]
 }
 
-fn fullscreen_window_controls(pane_chrome_height: Option<f32>) -> Stateful<Div> {
-    let position = window_controls_position(pane_chrome_height);
+fn controls_center_y(appearance: super::pane_appearance::Preferences) -> f32 {
+    (TAB_BAR_HEIGHT + top_bar_padding(appearance)) / 2.
+}
+
+fn window_controls_inset(appearance: super::pane_appearance::Preferences) -> f32 {
+    super::panes::frame_insets(appearance)[0]
+}
+
+fn window_controls_position(appearance: super::pane_appearance::Preferences) -> Point<Pixels> {
+    point(
+        px(WINDOW_CONTROLS_LEFT + window_controls_inset(appearance)),
+        px(controls_center_y(appearance) - 7.),
+    )
+}
+
+fn fullscreen_window_controls(position: Point<Pixels>) -> Stateful<Div> {
     div()
         .id(WINDOW_CONTROLS_GROUP)
         .group(WINDOW_CONTROLS_GROUP)
@@ -780,57 +772,6 @@ fn fullscreen_window_controls(pane_chrome_height: Option<f32>) -> Stateful<Div> 
                 FullscreenControl::ExitFullscreen,
             ]
             .map(FullscreenControl::button),
-        )
-}
-
-fn hover_window_controls(
-    focus: &gpui::FocusHandle,
-    fullscreen: bool,
-    window: &Window,
-    cx: &App,
-) -> Stateful<Div> {
-    div()
-        .id("compact-window-controls")
-        .group(WINDOW_CONTROLS_GROUP)
-        .track_focus(focus)
-        .tab_stop(false)
-        .absolute()
-        .top(px(CHROME_OVERLAY_INSET))
-        .left(px(CHROME_OVERLAY_INSET))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .px(px(7.))
-        .py(px(5.))
-        .rounded_full()
-        .occlude()
-        .bg(color("controls.button").alpha(1.))
-        .when(!focus.contains_focused(window, cx), |controls| {
-            controls.opacity(0.).hover(|style| style.opacity(1.))
-        })
-        .children(
-            if fullscreen {
-                [
-                    FullscreenControl::Close,
-                    FullscreenControl::Minimize,
-                    FullscreenControl::ExitFullscreen,
-                ]
-            } else {
-                [
-                    FullscreenControl::Close,
-                    FullscreenControl::MinimizeWindow,
-                    FullscreenControl::EnterFullscreen,
-                ]
-            }
-            .map(FullscreenControl::button),
-        )
-        .child(
-            window_drag_space()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(7.)),
         )
 }
 
@@ -873,7 +814,7 @@ fn toolbar_insets(
     }
 }
 
-fn window_chrome(show_window_controls: bool) -> Div {
+fn window_chrome(controls: Option<Point<Pixels>>) -> Div {
     div()
         .relative()
         .flex()
@@ -883,18 +824,15 @@ fn window_chrome(show_window_controls: bool) -> Div {
         .pl(px(88.))
         .pr_3()
         .bg(theme::launcher_color())
-        .when(show_window_controls, |bar| {
-            bar.child(fullscreen_window_controls(None))
+        .when_some(controls, |bar, position| {
+            bar.child(fullscreen_window_controls(position))
         })
 }
 
-fn inset_window_chrome(show_window_controls: bool, height: f32) -> Div {
-    window_chrome(false)
+fn inset_window_chrome(controls: Option<Point<Pixels>>, height: f32) -> Div {
+    window_chrome(controls)
         .h(px(height))
         .pt(px(height - LEFT_TOOLBAR_BUTTON_SIZE))
-        .when(show_window_controls, |bar| {
-            bar.child(fullscreen_window_controls(Some(height)))
-        })
 }
 
 fn window_drag_space() -> Stateful<Div> {
@@ -914,7 +852,7 @@ const LEFT_TOOLBAR_NAVIGATION_WIDTH: f32 = 26.;
 const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
-const BELOW_WINDOW_CHROME_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE + LEFT_TOOLBAR_DRAG_SPACE;
+const BELOW_WINDOW_CHROME_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE;
 const BELOW_TAB_BAR_OVERLAP: f32 = INSTANCE_PANEL_INSET + 1.;
 const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * BELOW_TAB_BAR_OVERLAP;
 const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
@@ -923,12 +861,12 @@ const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_END_PADDING;
 
 #[derive(Clone, Copy)]
-enum LeftToolbarAction {
+enum ToolbarAction {
     Shortcut(&'static str, &'static str, &'static str, GameShortcut),
     RightSidebar,
 }
 
-impl LeftToolbarAction {
+impl ToolbarAction {
     fn width(self) -> f32 {
         match self {
             Self::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab) => {
@@ -939,46 +877,49 @@ impl LeftToolbarAction {
     }
 }
 
-const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
-    LeftToolbarAction::Shortcut(
-        "previous-tab",
-        "Previous Tab",
-        "chevron-left",
-        GameShortcut::PreviousTab,
-    ),
-    LeftToolbarAction::Shortcut(
-        "next-tab",
-        "Next Tab",
-        "chevron-right",
-        GameShortcut::NextTab,
-    ),
-    LeftToolbarAction::Shortcut(
-        "open-command-palette",
-        "Open Command Palette",
-        "command-palette",
-        GameShortcut::Palette,
-    ),
-    LeftToolbarAction::Shortcut("new-tab", "New Tab", "new-tab", GameShortcut::NewTab),
-    LeftToolbarAction::RightSidebar,
-];
+const PALETTE_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "open-command-palette",
+    "Open Command Palette",
+    "command-palette",
+    GameShortcut::Palette,
+);
+const SETTINGS_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "open-launcher-settings",
+    "Launcher Settings",
+    "settings",
+    GameShortcut::Settings,
+);
+const PREVIOUS_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "previous-tab",
+    "Previous Tab",
+    "chevron-left",
+    GameShortcut::PreviousTab,
+);
+const NEXT_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "next-tab",
+    "Next Tab",
+    "chevron-right",
+    GameShortcut::NextTab,
+);
 
+const LEFT_TOOLBAR_ACTIONS: [ToolbarAction; 4] = [
+    PALETTE_ACTION,
+    ToolbarAction::RightSidebar,
+    PREVIOUS_ACTION,
+    NEXT_ACTION,
+];
 const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
     LEFT_TOOLBAR_BUTTON_SIZE + LEFT_TOOLBAR_DRAG_SPACE + INSTANCE_PANEL_INSET + 1.;
-const RIGHT_TOOLBAR_ACTIONS: [LeftToolbarAction; 4] = [
-    LEFT_TOOLBAR_ACTIONS[1],
-    LEFT_TOOLBAR_ACTIONS[0],
-    LEFT_TOOLBAR_ACTIONS[2],
-    LEFT_TOOLBAR_ACTIONS[3],
-];
+const RIGHT_TOOLBAR_ACTIONS: [ToolbarAction; 3] = [PALETTE_ACTION, NEXT_ACTION, PREVIOUS_ACTION];
 
-fn side_toolbar_inline_count(available: f32, actions: &[LeftToolbarAction]) -> usize {
-    let mut used: f32 = actions.iter().copied().map(LeftToolbarAction::width).sum();
+fn side_toolbar_inline_count(available: f32, actions: &[ToolbarAction]) -> usize {
+    let mut used: f32 = actions.iter().copied().map(ToolbarAction::width).sum();
     if used <= available {
         return actions.len();
     }
     for (count, action) in actions.iter().copied().enumerate().rev() {
         used -= action.width();
-        if count != 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
+        if count != actions.len() - 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
             return count;
         }
     }
@@ -993,12 +934,14 @@ impl Workspace {
         right: bool,
         max_side_width: f32,
     ) -> bool {
+        let left_chrome_width =
+            LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance);
         let viewport = window.viewport_size();
         if right {
             let expanded =
                 Self::pane_area(viewport, [0., 0., max_side_width, 0.], fullscreen_inset);
             if self.sidebar_width_for(expanded[0]) == 0.
-                && !self.pane_headers_fit(expanded, [LEFT_TOOLBAR_COLLAPSED_WIDTH, 0.])
+                && !self.pane_headers_fit(expanded, [left_chrome_width, 0.])
             {
                 return false;
             }
@@ -1010,7 +953,7 @@ impl Workspace {
         };
         let collapsed = Self::pane_area(viewport, edge, fullscreen_inset);
         let leading = if !right || self.sidebar_width_for(collapsed[0]) == 0. {
-            LEFT_TOOLBAR_COLLAPSED_WIDTH
+            left_chrome_width
         } else {
             0.
         };
@@ -1076,19 +1019,26 @@ impl Workspace {
     }
 
     fn pane_chrome_top_inset(&self) -> f32 {
-        match self.pane_appearance.style {
-            super::pane_appearance::Style::Comfortable => SIDE_PANE_TOP_OFFSET,
-            super::pane_appearance::Style::Compact => 0.,
+        let [_, top] = super::panes::frame_insets(self.pane_appearance);
+        controls_center_y(self.pane_appearance)
+            - top
+            - 1.
+            - self.pane_appearance.chrome_header_height() / 2.
+    }
+
+    pub(super) fn compact_frame_extension(&self) -> f32 {
+        if self.pane_appearance.style == super::pane_appearance::Style::Compact
+            && self.toolbar.layout != Layout::Above
+            && self.pane_insets[1] == self.pane_chrome_top_inset()
+        {
+            self.pane_insets[1]
+        } else {
+            0.
         }
     }
 
     fn pane_chrome_height(&self) -> f32 {
-        let [_, top] = super::panes::frame_insets(self.pane_appearance);
-        self.pane_chrome_top_inset()
-            + top
-            + 1.
-            + self.pane_appearance.chrome_header_height() / 2.
-            + LEFT_TOOLBAR_BUTTON_SIZE / 2.
+        controls_center_y(self.pane_appearance) + LEFT_TOOLBAR_BUTTON_SIZE / 2.
     }
 
     fn side_toolbar_header(
@@ -1103,7 +1053,10 @@ impl Workspace {
         let (actions, collapsed_width): (&[_], _) = if right {
             (&RIGHT_TOOLBAR_ACTIONS, RIGHT_TOOLBAR_COLLAPSED_WIDTH)
         } else {
-            (&LEFT_TOOLBAR_ACTIONS, LEFT_TOOLBAR_COLLAPSED_WIDTH)
+            (
+                &LEFT_TOOLBAR_ACTIONS,
+                LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance),
+            )
         };
         let count = if expanded {
             side_toolbar_inline_count(width - collapsed_width, actions)
@@ -1112,42 +1065,45 @@ impl Workspace {
         };
         let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
-        inset_window_chrome(show_window_controls, self.pane_chrome_height())
-            .w(px(width))
-            .when(!expanded, |header| header.bg(gpui::transparent_black()))
-            .when(right, |header| {
-                header
-                    .flex_row_reverse()
-                    .pl_0()
-                    .pr(px(INSTANCE_PANEL_INSET + 1.))
-            })
-            .when(!right, |header| {
-                header
-                    .pl(px(TRAFFIC_LIGHTS_SPACE))
-                    .pr(px(LEFT_TOOLBAR_END_PADDING))
-            })
-            .child(self.side_toolbar_button(expanded, dim, cx).size(size))
-            .child(window_drag_space())
-            .children(inline.iter().map(|action| {
-                match *action {
-                    LeftToolbarAction::Shortcut(id, label, icon, shortcut) => {
-                        self.tab_bar_action(id, label, icon, shortcut, cx)
-                    }
-                    LeftToolbarAction::RightSidebar => self.sidebar_toggle(cx),
-                }
+        let (shortcuts, navigation) = inline.split_at(count.min(actions.len() - 2));
+        let button = |action: &ToolbarAction| {
+            self.toolbar_action(*action, cx)
                 .w(px(action.width()))
                 .h(size)
                 .when(dim, |button| button.opacity(0.64))
-            }))
-            .when(expanded && !overflow.is_empty(), |header| {
-                header.child(self.side_toolbar_overflow(right, overflow, dim, cx))
-            })
+        };
+        inset_window_chrome(
+            show_window_controls.then(|| window_controls_position(self.pane_appearance)),
+            self.pane_chrome_height(),
+        )
+        .w(px(width))
+        .when(!expanded, |header| header.bg(gpui::transparent_black()))
+        .when(right, |header| {
+            header
+                .flex_row_reverse()
+                .pl_0()
+                .pr(px(INSTANCE_PANEL_INSET + 1.))
+        })
+        .when(!right, |header| {
+            header
+                .pl(px(
+                    TRAFFIC_LIGHTS_SPACE + window_controls_inset(self.pane_appearance)
+                ))
+                .pr(px(LEFT_TOOLBAR_END_PADDING))
+        })
+        .child(self.side_toolbar_button(expanded, dim, cx).size(size))
+        .children(shortcuts.iter().map(button))
+        .child(window_drag_space())
+        .when(expanded && !overflow.is_empty(), |header| {
+            header.child(self.side_toolbar_overflow(right, overflow, dim, cx))
+        })
+        .children(navigation.iter().map(button))
     }
 
     fn side_toolbar_overflow(
         &self,
         right: bool,
-        actions: &'static [LeftToolbarAction],
+        actions: &'static [ToolbarAction],
         dim: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1182,7 +1138,7 @@ impl Workspace {
                 let items: Vec<_> = actions
                     .iter()
                     .map(|action| match action {
-                        LeftToolbarAction::Shortcut(_, label, _, shortcut) => (
+                        ToolbarAction::Shortcut(_, label, _, shortcut) => (
                             *label,
                             can_cycle
                                 || !matches!(
@@ -1190,7 +1146,7 @@ impl Workspace {
                                     GameShortcut::PreviousTab | GameShortcut::NextTab
                                 ),
                         ),
-                        LeftToolbarAction::RightSidebar => (
+                        ToolbarAction::RightSidebar => (
                             if this.sidebar_width() > 0. {
                                 "Hide Instance Sidebar"
                             } else {
@@ -1218,10 +1174,10 @@ impl Workspace {
                     {
                         let _ = cx.update(|window, app| {
                             workspace.update(app, |this, cx| match *action {
-                                LeftToolbarAction::Shortcut(_, _, _, shortcut) => {
+                                ToolbarAction::Shortcut(_, _, _, shortcut) => {
                                     this.handle_shortcut(shortcut, window, cx);
                                 }
-                                LeftToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
+                                ToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
                             })
                         });
                     }
@@ -1276,7 +1232,13 @@ impl Workspace {
                         }))
                         .child(self.tab_bar(show_window_controls, dim, side_width, cx))
                 } else if above {
-                    slot.child(window_chrome(show_window_controls).child(window_drag_space()))
+                    slot.child(
+                        window_chrome(
+                            show_window_controls
+                                .then(|| window_controls_position(self.pane_appearance)),
+                        )
+                        .child(window_drag_space()),
+                    )
                 } else if behavior == Behavior::Hover {
                     slot.child(div().bg(theme::launcher_color()).map(|edge| {
                         if vertical {
@@ -1307,12 +1269,23 @@ impl Workspace {
             .pr_3()
             .bg(theme::launcher_color())
             .when(show_window_controls, |bar| {
-                bar.child(fullscreen_window_controls(None))
+                bar.child(fullscreen_window_controls(window_controls_position(
+                    self.pane_appearance,
+                )))
             })
             .child(
                 control("game-only-show-launcher", "Show Launcher", true)
                     .on_workspace_action(cx, Workspace::focus_tab_bar),
             )
+    }
+
+    fn toolbar_action(&self, action: ToolbarAction, cx: &Context<Self>) -> Stateful<Div> {
+        match action {
+            ToolbarAction::Shortcut(id, label, icon, shortcut) => {
+                self.tab_bar_action(id, label, icon, shortcut, cx)
+            }
+            ToolbarAction::RightSidebar => self.sidebar_toggle(cx),
+        }
     }
 
     fn tab_bar_action(
@@ -1379,25 +1352,42 @@ impl Workspace {
         let above = self.toolbar.layout == Layout::Above;
         let left = self.toolbar.layout == Layout::Left;
         let reserve_scrollbar = self.tab_scroll_handle.max_offset().y > px(0.);
+        let tab_padding = if reserve_scrollbar {
+            scrollbar::TRACK_WIDTH
+        } else {
+            SIDE_TAB_PADDING
+        };
         let axis = if vertical {
             scrollbar::Axis::Vertical
         } else {
             scrollbar::Axis::Horizontal
         };
-        let new_tab_slot = div()
-            .size(TAB_BUTTON_SIZE)
-            .flex_none()
-            .opacity(controls_opacity)
-            .when(!vertical, |slot| slot.ml_1())
-            .when(self.tab_drag.is_none(), |slot| {
-                slot.child(self.tab_bar_action(
-                    "new-tab",
-                    "New Tab",
-                    "new-tab",
-                    GameShortcut::NewTab,
-                    cx,
-                ))
-            });
+        let new_tab_slot = || {
+            div()
+                .h(TAB_BUTTON_SIZE)
+                .flex_none()
+                .opacity(controls_opacity)
+                .map(|slot| {
+                    if vertical {
+                        slot.w_full()
+                    } else {
+                        slot.w(TAB_BUTTON_SIZE).ml_1()
+                    }
+                })
+                .when(self.tab_drag.is_none(), |slot| {
+                    if vertical {
+                        slot.child(self.side_new_tab_button(cx))
+                    } else {
+                        slot.child(self.tab_bar_action(
+                            "new-tab",
+                            "New Tab",
+                            "new-tab",
+                            GameShortcut::NewTab,
+                            cx,
+                        ))
+                    }
+                })
+        };
         let tabs = axis
             .region("workspace-tabs", &self.tab_scroll_handle)
             .accessibility_id("workspace-tabs")
@@ -1408,9 +1398,6 @@ impl Workspace {
                 accesskit::Orientation::Horizontal
             })
             .track_focus(&self.tab_bar_focus)
-            .focus_visible(move |style| {
-                style.border_color(color("window.accent").opacity(controls_opacity))
-            })
             .border_1()
             .border_color(gpui::transparent_black())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1434,15 +1421,7 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap_1()
-            .when(vertical, |tabs| {
-                tabs.flex_col().when(reserve_scrollbar, |tabs| {
-                    if left {
-                        tabs.pr(px(scrollbar::TRACK_WIDTH))
-                    } else {
-                        tabs.pl(px(scrollbar::TRACK_WIDTH))
-                    }
-                })
-            })
+            .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
                     this.track_tab_drag(event.event.position, window, cx);
@@ -1459,7 +1438,7 @@ impl Workspace {
             scrollbar::with_side_scrollbar(
                 "workspace-tab-scrollbar",
                 &self.tab_scroll_handle,
-                tabs,
+                tabs.child(new_tab_slot()),
                 !left,
                 controls_opacity,
             )
@@ -1495,7 +1474,10 @@ impl Workspace {
                         .w(px(side_width))
                         .pb(px(INSTANCE_PANEL_INSET + 1.))
                 } else if above {
-                    bar.h(px(TAB_BAR_HEIGHT)).pr_3().pl(px(88.))
+                    bar.h(px(TAB_BAR_HEIGHT))
+                        .pt(px(top_bar_padding(self.pane_appearance)))
+                        .pr_3()
+                        .pl(px(88. + window_controls_inset(self.pane_appearance)))
                 } else {
                     bar.h(px(BELOW_TAB_BAR_HEIGHT))
                         .px(px(INSTANCE_PANEL_INSET + 1.))
@@ -1521,7 +1503,10 @@ impl Workspace {
                 )
             })
             .when(show_window_controls && !vertical, |bar| {
-                bar.child(fullscreen_window_controls(None).opacity(controls_opacity))
+                bar.child(
+                    fullscreen_window_controls(window_controls_position(self.pane_appearance))
+                        .opacity(controls_opacity),
+                )
             })
             .when(vertical, |bar| {
                 bar.child(self.side_toolbar_header(true, show_window_controls, dim, side_width, cx))
@@ -1535,18 +1520,20 @@ impl Workspace {
                     .min_h_0()
                     .map(|row| {
                         if vertical {
+                            let [edge, _] = super::panes::frame_insets(self.pane_appearance);
+                            let inset = if edge > 0. { edge + 1. } else { 0. };
                             row.flex_col()
-                                .w_full()
-                                .px_1()
-                                .when(left, |row| row.pl(px(LEFT_TAB_INSET - 1.)))
-                                .when(!left, |row| row.pr(px(LEFT_TAB_INSET - 1.)))
+                                .self_start()
+                                .w(px(side_width + inset))
+                                .when(!left, |row| row.ml(px(-inset)))
+                                .px(px(SIDE_TAB_OUTER_PADDING))
                         } else {
                             row.h_full()
                         }
                     })
                     .items_center()
                     .child(tabs)
-                    .when(!vertical, |row| row.child(new_tab_slot))
+                    .when(!vertical, |row| row.child(new_tab_slot()))
                     .when(!vertical, |row| {
                         row.child(window_drag_space().min_w(px(16.)))
                     }),
@@ -1557,20 +1544,59 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .opacity(controls_opacity)
+                    .when(vertical, |controls| {
+                        controls
+                            .w_full()
+                            .px(px(SIDE_TAB_OUTER_PADDING + tab_padding + 1.))
+                            .when(!left, |row| row.justify_end())
+                    })
+                    .when(!vertical || left, |controls| {
+                        controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
+                    })
                     .when(!vertical, |controls| {
-                        controls.child(self.tab_bar_action(
-                            "open-command-palette",
-                            "Open Command Palette",
-                            "command-palette",
-                            GameShortcut::Palette,
-                            cx,
-                        ))
+                        controls.child(self.toolbar_action(PALETTE_ACTION, cx))
                     })
                     .child(self.account_manager_button(cx))
+                    .when(vertical && !left, |controls| {
+                        controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
+                    })
                     .when(!vertical, |controls| {
                         controls.child(self.sidebar_toggle(cx))
                     }),
             )
+    }
+
+    fn side_new_tab_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let label = super::preferences::translate("New Tab");
+        workspace_action(
+            tab_pill(false, 1.)
+                .gap(px(tab_stack::TITLE_GAP))
+                .id("new-tab")
+                .accessibility_id("new-tab")
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .w_full()
+                .cursor_pointer()
+                .hover(|style| {
+                    style
+                        .bg(color("tabs.hoverBackground"))
+                        .text_color(color("tabs.activeText"))
+                })
+                .active(|style| style.bg(color("window.selection")))
+                .focus_visible(|style| style.border_color(color("window.accent")))
+                .child(
+                    div()
+                        .size(px(super::tab_icons::SIDE as f32))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(inherited_glyph("new-tab").size(px(14.))),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+            |this, window, cx| this.handle_shortcut(GameShortcut::NewTab, window, cx),
+            cx,
+        )
     }
 
     fn tab_item(
@@ -1621,6 +1647,9 @@ impl Workspace {
             .role(Role::Tab)
             .aria_label(label.title.clone())
             .aria_selected(active)
+            .when(active && self.toolbar_keyboard_reveal, |tab| {
+                tab.underline()
+            })
             .w_full()
             .cursor_pointer()
             .when(!active && self.tab_drag.is_none(), |tab| {
@@ -1699,22 +1728,37 @@ impl Workspace {
         let tab = if self.tab_drag.is_some() {
             tab.child(div().size(PANE_BUTTON_SIZE).flex_none())
         } else {
-            tab.child(workspace_action(
-                icon_button(
-                    "close-tab",
-                    "Close Tab",
-                    inherited_glyph("close-tab").size(px(14.)),
-                    IconLocation::CloseTab,
+            let enabled = !self.tabs.is_sole_library_pane();
+            let opacity = if enabled {
+                chrome_opacity
+            } else {
+                chrome_opacity * theme::DISABLED_OPACITY
+            };
+            let close = icon_button(
+                "close-tab",
+                "Close Tab",
+                inherited_glyph("close-tab").size(px(14.)),
+                IconLocation::CloseTab,
+                cx,
+            )
+            .opacity(0.)
+            .group_hover("launcher-tab", move |button| button.opacity(opacity));
+            tab.child(if enabled {
+                workspace_action(
+                    close,
+                    move |this, window, cx| {
+                        cx.stop_propagation();
+                        this.request_close_tab(id, window, cx);
+                    },
                     cx,
                 )
-                .opacity(0.)
-                .group_hover("launcher-tab", move |button| button.opacity(chrome_opacity)),
-                move |this, window, cx| {
-                    cx.stop_propagation();
-                    this.request_close_tab(id, window, cx);
-                },
-                cx,
-            ))
+            } else {
+                disabled_control(
+                    close
+                        .cursor_default()
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                )
+            })
         };
         let entry = entry.clone();
         let tab = workspace_action(
@@ -3562,6 +3606,28 @@ mod toolbar_tests {
     use super::*;
 
     #[test]
+    fn top_toolbar_centers_controls_between_window_and_first_pane() {
+        use crate::workspace::pane_appearance::{Preferences, Style};
+        for (style, gap, left) in [(Style::Comfortable, 7., 20.), (Style::Compact, 6., 13.)] {
+            let prefs = Preferences {
+                style,
+                ..Default::default()
+            };
+            let padding = top_bar_padding(prefs);
+            let top = padding + (TAB_BAR_HEIGHT - padding - tab_motion::PILL_HEIGHT) / 2.;
+            let bottom = TAB_BAR_HEIGHT + crate::workspace::panes::frame_insets(prefs)[1]
+                - top
+                - tab_motion::PILL_HEIGHT;
+            assert_eq!([top, bottom], [gap, gap]);
+            assert_eq!(window_controls_position(prefs).x, px(left));
+            assert_eq!(
+                window_controls_position(prefs).y + px(7.),
+                px(top + tab_motion::PILL_HEIGHT / 2.)
+            );
+        }
+    }
+
+    #[test]
     fn toolbar_reserves_the_chosen_edge() {
         assert_eq!(
             toolbar_insets(Layout::Above, Behavior::Always, true, false, TAB_RAIL_WIDTH),
@@ -3604,10 +3670,12 @@ mod toolbar_tests {
         };
         assert_eq!(count(TAB_RAIL_WIDTH), 0);
         assert_eq!(count(140.), 0);
-        assert_eq!(count(195.), 0);
-        assert_eq!(count(196.), 2);
-        assert_eq!(count(218.), 3);
-        assert_eq!(count(240.), LEFT_TOOLBAR_ACTIONS.len());
+        assert_eq!(count(165.), 0);
+        assert_eq!(count(166.), 1);
+        assert_eq!(count(187.), 1);
+        assert_eq!(count(188.), 2);
+        assert_eq!(count(217.), 2);
+        assert_eq!(count(218.), LEFT_TOOLBAR_ACTIONS.len());
         let right = |width| {
             side_toolbar_inline_count(
                 width - RIGHT_TOOLBAR_COLLAPSED_WIDTH,

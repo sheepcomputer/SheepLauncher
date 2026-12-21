@@ -337,7 +337,12 @@ impl Workspace {
                 split,
             ),
             (zoom_icon, zoom_label, PaneAction::Zoom, split),
-            ("pane-close", "Close Pane", PaneAction::Close, true),
+            (
+                "pane-close",
+                "Close Pane",
+                PaneAction::Close,
+                !self.tabs.is_sole_library_pane(),
+            ),
         ];
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
         div()

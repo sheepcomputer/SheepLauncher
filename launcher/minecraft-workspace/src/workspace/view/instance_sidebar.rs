@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::panes::{SidebarEdge, sidebar_seam_color};
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
 use InstanceAction::*;
 use gpui::Rgba;
@@ -206,17 +207,36 @@ impl Workspace {
             self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact;
         let [edge, top] = crate::workspace::panes::frame_insets(self.pane_appearance);
         let sidebar_on_left = self.instance_sidebar_on_left();
-        let seam = compact
-            .then(|| {
-                let [width, height] = self.content_size();
-                crate::workspace::panes::sidebar_seam_color(
-                    &self.tabs.layout(width, height),
+        let (top_seam, bottom_seam) = if compact {
+            let [width, height] = self.content_size();
+            let layout = self.tabs.layout(width, height);
+            let seam = |edge| {
+                sidebar_seam_color(
+                    edge,
+                    &layout,
                     self.tabs.selected(),
                     sidebar_on_left,
                     self.pane_appearance,
                 )
-            })
-            .flatten();
+            };
+            let bottom = if self.toolbar.layout == Layout::Below {
+                seam(SidebarEdge::Bottom)
+            } else {
+                None
+            };
+            (seam(SidebarEdge::Top), bottom)
+        } else {
+            (None, None)
+        };
+        let seam_line = |color: Rgba| {
+            div()
+                .absolute()
+                .left(px(if sidebar_on_left { 0. } else { -1. }))
+                .right(px(if sidebar_on_left { -1. } else { 0. }))
+                .h(pane_units(1.))
+                .bg(color)
+        };
+        let extension = self.compact_frame_extension();
         let panel = library_sidebar_panel(compact, None)
             .map(|panel| {
                 let inset = pane_units(edge);
@@ -228,8 +248,11 @@ impl Workspace {
             })
             .mt(pane_units(top))
             .mb(pane_units(edge + 1.))
+            .when(extension > 0., |panel| {
+                panel.mt(px(-extension)).pt(px(extension))
+            })
             .when(leading_chrome, |panel| {
-                panel.pt(px(self.pane_chrome_height()
+                panel.pt(px(extension + self.pane_chrome_height()
                     - top
                     - self.pane_chrome_top_inset()))
             });
@@ -265,16 +288,11 @@ impl Workspace {
                                 theme::number("sidebar.borderRadius")
                             },
                         ))
-                        .when_some(seam, |sidebar, seam| {
-                            sidebar.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(if sidebar_on_left { 0. } else { -1. }))
-                                    .right(px(if sidebar_on_left { -1. } else { 0. }))
-                                    .h(pane_units(1.))
-                                    .bg(seam),
-                            )
+                        .when_some(top_seam, |sidebar, color| {
+                            sidebar.child(seam_line(color).top(px(-extension)))
+                        })
+                        .when_some(bottom_seam, |sidebar, color| {
+                            sidebar.child(seam_line(color).bottom(px(1.)))
                         }),
                 ),
         )

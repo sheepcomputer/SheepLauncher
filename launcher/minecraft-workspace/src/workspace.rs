@@ -358,7 +358,6 @@ pub struct Workspace {
     focus: FocusHandle,
     tab_bar_focus: FocusHandle,
     toolbar_focus: FocusHandle,
-    window_controls_focus: FocusHandle,
     toolbar_keyboard_reveal: bool,
     toolbar: toolbar::Preferences,
     pane_appearance: pane_appearance::Preferences,
@@ -377,7 +376,7 @@ pub struct Workspace {
     fullscreen_chrome: Option<(bool, f32)>,
     #[cfg(target_os = "macos")]
     native_titlebar_hidden: bool,
-    native_titlebar_inset_controls: Option<f32>,
+    native_controls_position: Option<gpui::Point<Pixels>>,
     focus_dialog: bool,
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
@@ -619,7 +618,6 @@ impl Workspace {
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
             toolbar_focus: cx.focus_handle(),
-            window_controls_focus: cx.focus_handle(),
             toolbar_keyboard_reveal: false,
             toolbar: toolbar::Preferences::default(),
             pane_appearance: pane_appearance::Preferences::default(),
@@ -638,7 +636,7 @@ impl Workspace {
             fullscreen_chrome: None,
             #[cfg(target_os = "macos")]
             native_titlebar_hidden: false,
-            native_titlebar_inset_controls: None,
+            native_controls_position: None,
             focus_dialog: false,
             selection: TabSelection::new(),
             sessions: Vec::new(),
@@ -1231,7 +1229,7 @@ impl Workspace {
     }
 
     fn request_close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_close_pending {
+        if self.tab_close_pending || self.tabs.is_sole_library_pane() {
             return;
         }
         let Some(tab) = self.tabs.tab_by_id(id) else {

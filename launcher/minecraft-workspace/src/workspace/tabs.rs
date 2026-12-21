@@ -766,6 +766,10 @@ impl Tabs {
         self.gutter_width = if compact { 0. } else { GUTTER_WIDTH };
     }
 
+    pub(super) fn is_sole_library_pane(&self) -> bool {
+        self.entries.len() == 1 && !self.has_split() && matches!(self.selected(), Tab::Library(_))
+    }
+
     pub(super) fn has_split(&self) -> bool {
         self.entries[self.selected].has_split()
     }
@@ -992,6 +996,29 @@ fn cyclic_index(index: usize, count: usize, forward: bool) -> usize {
         (index + 1) % count
     } else {
         (index + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_unsplit_library_is_protected() {
+        let mut tabs = Tabs::new();
+        assert!(tabs.is_sole_library_pane());
+        let second = tabs.add_library();
+        assert!(!tabs.is_sole_library_pane());
+        tabs.remove_tab(&second);
+        assert!(tabs.is_sole_library_pane());
+        tabs.split(Direction::Right);
+        assert!(!tabs.is_sole_library_pane());
+        let split = tabs.selected().clone();
+        tabs.remove(&split);
+        assert!(tabs.is_sole_library_pane());
+        let library = tabs.selected().clone();
+        tabs.entries[0].replace(&library, Tab::Game("game".into()));
+        assert!(!tabs.is_sole_library_pane());
     }
 }
 
