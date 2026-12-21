@@ -65,6 +65,7 @@ const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
 const TAB_WIDTH: f32 = 184.;
 const TAB_PADDING: Pixels = px(8.);
 const SIDE_TAB_PADDING: f32 = 5.;
+const SIDE_TAB_OUTER_PADDING: f32 = 4.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
@@ -853,12 +854,12 @@ const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_END_PADDING;
 
 #[derive(Clone, Copy)]
-enum LeftToolbarAction {
+enum ToolbarAction {
     Shortcut(&'static str, &'static str, &'static str, GameShortcut),
     RightSidebar,
 }
 
-impl LeftToolbarAction {
+impl ToolbarAction {
     fn width(self) -> f32 {
         match self {
             Self::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab) => {
@@ -869,44 +870,51 @@ impl LeftToolbarAction {
     }
 }
 
-const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 4] = [
-    LeftToolbarAction::Shortcut(
-        "previous-tab",
-        "Previous Tab",
-        "chevron-left",
-        GameShortcut::PreviousTab,
-    ),
-    LeftToolbarAction::Shortcut(
-        "next-tab",
-        "Next Tab",
-        "chevron-right",
-        GameShortcut::NextTab,
-    ),
-    LeftToolbarAction::Shortcut(
-        "open-command-palette",
-        "Open Command Palette",
-        "command-palette",
-        GameShortcut::Palette,
-    ),
-    LeftToolbarAction::RightSidebar,
-];
+const PALETTE_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "open-command-palette",
+    "Open Command Palette",
+    "command-palette",
+    GameShortcut::Palette,
+);
+const SETTINGS_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "open-launcher-settings",
+    "Launcher Settings",
+    "settings",
+    GameShortcut::Settings,
+);
+const PREVIOUS_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "previous-tab",
+    "Previous Tab",
+    "chevron-left",
+    GameShortcut::PreviousTab,
+);
+const NEXT_ACTION: ToolbarAction = ToolbarAction::Shortcut(
+    "next-tab",
+    "Next Tab",
+    "chevron-right",
+    GameShortcut::NextTab,
+);
 
+// Actions are ordered from the rail toggle inward. The right header reverses its row.
+const LEFT_TOOLBAR_ACTIONS: [ToolbarAction; 4] = [
+    PALETTE_ACTION,
+    ToolbarAction::RightSidebar,
+    PREVIOUS_ACTION,
+    NEXT_ACTION,
+];
 const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
     LEFT_TOOLBAR_BUTTON_SIZE + LEFT_TOOLBAR_DRAG_SPACE + INSTANCE_PANEL_INSET + 1.;
-const RIGHT_TOOLBAR_ACTIONS: [LeftToolbarAction; 3] = [
-    LEFT_TOOLBAR_ACTIONS[1],
-    LEFT_TOOLBAR_ACTIONS[0],
-    LEFT_TOOLBAR_ACTIONS[2],
-];
+const RIGHT_TOOLBAR_ACTIONS: [ToolbarAction; 3] = [PALETTE_ACTION, NEXT_ACTION, PREVIOUS_ACTION];
 
-fn side_toolbar_inline_count(available: f32, actions: &[LeftToolbarAction]) -> usize {
-    let mut used: f32 = actions.iter().copied().map(LeftToolbarAction::width).sum();
+fn side_toolbar_inline_count(available: f32, actions: &[ToolbarAction]) -> usize {
+    let mut used: f32 = actions.iter().copied().map(ToolbarAction::width).sum();
     if used <= available {
         return actions.len();
     }
     for (count, action) in actions.iter().copied().enumerate().rev() {
         used -= action.width();
-        if count != 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
+        // Keep the final navigation pair together.
+        if count != actions.len() - 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
             return count;
         }
     }
@@ -1056,19 +1064,12 @@ impl Workspace {
         };
         let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
-        // Keep overflow priority independent of visual order. The right rail
-        // reverses the row, including the order of the navigation arrows.
-        let (navigation, shortcuts) = inline.split_at(count.min(2));
-        let button = |action: &LeftToolbarAction| {
-            match *action {
-                LeftToolbarAction::Shortcut(id, label, icon, shortcut) => {
-                    self.tab_bar_action(id, label, icon, shortcut, cx)
-                }
-                LeftToolbarAction::RightSidebar => self.sidebar_toggle(cx),
-            }
-            .w(px(action.width()))
-            .h(size)
-            .when(dim, |button| button.opacity(0.64))
+        let (shortcuts, navigation) = inline.split_at(count.min(actions.len() - 2));
+        let button = |action: &ToolbarAction| {
+            self.toolbar_action(*action, cx)
+                .w(px(action.width()))
+                .h(size)
+                .when(dim, |button| button.opacity(0.64))
         };
         inset_window_chrome(
             show_window_controls.then(|| window_controls_position(self.pane_appearance)),
@@ -1099,7 +1100,7 @@ impl Workspace {
     fn side_toolbar_overflow(
         &self,
         right: bool,
-        actions: &'static [LeftToolbarAction],
+        actions: &'static [ToolbarAction],
         dim: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1134,7 +1135,7 @@ impl Workspace {
                 let items: Vec<_> = actions
                     .iter()
                     .map(|action| match action {
-                        LeftToolbarAction::Shortcut(_, label, _, shortcut) => (
+                        ToolbarAction::Shortcut(_, label, _, shortcut) => (
                             *label,
                             can_cycle
                                 || !matches!(
@@ -1142,7 +1143,7 @@ impl Workspace {
                                     GameShortcut::PreviousTab | GameShortcut::NextTab
                                 ),
                         ),
-                        LeftToolbarAction::RightSidebar => (
+                        ToolbarAction::RightSidebar => (
                             if this.sidebar_width() > 0. {
                                 "Hide Instance Sidebar"
                             } else {
@@ -1170,10 +1171,10 @@ impl Workspace {
                     {
                         let _ = cx.update(|window, app| {
                             workspace.update(app, |this, cx| match *action {
-                                LeftToolbarAction::Shortcut(_, _, _, shortcut) => {
+                                ToolbarAction::Shortcut(_, _, _, shortcut) => {
                                     this.handle_shortcut(shortcut, window, cx);
                                 }
-                                LeftToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
+                                ToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
                             })
                         });
                     }
@@ -1275,6 +1276,15 @@ impl Workspace {
             )
     }
 
+    fn toolbar_action(&self, action: ToolbarAction, cx: &Context<Self>) -> Stateful<Div> {
+        match action {
+            ToolbarAction::Shortcut(id, label, icon, shortcut) => {
+                self.tab_bar_action(id, label, icon, shortcut, cx)
+            }
+            ToolbarAction::RightSidebar => self.sidebar_toggle(cx),
+        }
+    }
+
     fn tab_bar_action(
         &self,
         id: &'static str,
@@ -1339,6 +1349,11 @@ impl Workspace {
         let above = self.toolbar.layout == Layout::Above;
         let left = self.toolbar.layout == Layout::Left;
         let reserve_scrollbar = self.tab_scroll_handle.max_offset().y > px(0.);
+        let tab_padding = if reserve_scrollbar {
+            scrollbar::TRACK_WIDTH
+        } else {
+            SIDE_TAB_PADDING
+        };
         let axis = if vertical {
             scrollbar::Axis::Vertical
         } else {
@@ -1380,9 +1395,6 @@ impl Workspace {
                 accesskit::Orientation::Horizontal
             })
             .track_focus(&self.tab_bar_focus)
-            .focus_visible(move |style| {
-                style.border_color(color("window.accent").opacity(controls_opacity))
-            })
             .border_1()
             .border_color(gpui::transparent_black())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1408,11 +1420,7 @@ impl Workspace {
             .gap_1()
             .when(vertical, |tabs| {
                 // Mirror the scrollbar gutter so the tab stack stays centered on either side.
-                tabs.flex_col().px(px(if reserve_scrollbar {
-                    scrollbar::TRACK_WIDTH
-                } else {
-                    SIDE_TAB_PADDING
-                }))
+                tabs.flex_col().px(px(tab_padding))
             })
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
@@ -1520,7 +1528,7 @@ impl Workspace {
                                 .self_start()
                                 .w(px(side_width + inset))
                                 .when(!left, |row| row.ml(px(-inset)))
-                                .px(px(4.))
+                                .px(px(SIDE_TAB_OUTER_PADDING))
                         } else {
                             row.h_full()
                         }
@@ -1538,16 +1546,23 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .opacity(controls_opacity)
+                    .when(vertical, |controls| {
+                        // Include the tab list's one-point focus border.
+                        controls
+                            .w_full()
+                            .px(px(SIDE_TAB_OUTER_PADDING + tab_padding + 1.))
+                            .when(!left, |row| row.justify_end())
+                    })
+                    .when(!vertical || left, |controls| {
+                        controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
+                    })
                     .when(!vertical, |controls| {
-                        controls.child(self.tab_bar_action(
-                            "open-command-palette",
-                            "Open Command Palette",
-                            "command-palette",
-                            GameShortcut::Palette,
-                            cx,
-                        ))
+                        controls.child(self.toolbar_action(PALETTE_ACTION, cx))
                     })
                     .child(self.account_manager_button(cx))
+                    .when(vertical && !left, |controls| {
+                        controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
+                    })
                     .when(!vertical, |controls| {
                         controls.child(self.sidebar_toggle(cx))
                     }),
@@ -1635,6 +1650,9 @@ impl Workspace {
             .role(Role::Tab)
             .aria_label(label.title.clone())
             .aria_selected(active)
+            .when(active && self.toolbar_keyboard_reveal, |tab| {
+                tab.underline()
+            })
             .w_full()
             .cursor_pointer()
             .when(!active && self.tab_drag.is_none(), |tab| {
@@ -3639,11 +3657,12 @@ mod toolbar_tests {
         };
         assert_eq!(count(TAB_RAIL_WIDTH), 0);
         assert_eq!(count(140.), 0);
-        assert_eq!(count(195.), 0);
-        assert_eq!(count(196.), 2);
+        assert_eq!(count(165.), 0);
+        assert_eq!(count(166.), 1);
+        assert_eq!(count(187.), 1);
+        assert_eq!(count(188.), 2);
         assert_eq!(count(217.), 2);
         assert_eq!(count(218.), LEFT_TOOLBAR_ACTIONS.len());
-        assert_eq!(count(240.), LEFT_TOOLBAR_ACTIONS.len());
         let right = |width| {
             side_toolbar_inline_count(
                 width - RIGHT_TOOLBAR_COLLAPSED_WIDTH,

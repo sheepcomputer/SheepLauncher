@@ -69,10 +69,10 @@
 | workspace.next_tab | Select the next workspace tab | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.previous_tab | Select the previous workspace tab | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.rename_tab | Give a workspace tab a custom name | — | `gpui/workspace.rs` | Different | Not run |
-| workspace.close_tab | Close a workspace tab from its close control or keyboard action | — | `gpui/workspace.rs`, `gpui/workspace/view.rs` Remaining tabs stay visible as the strip shrinks. | Different | Not run |
+| workspace.close_tab | Close a workspace tab from its close control or keyboard action | — | `gpui/workspace.rs`, `gpui/workspace/view.rs` Remaining tabs stay visible as the strip shrinks. Repeated close requests preserve the last unsplit library tab and its identity. | Different | Not run |
 | workspace.reorder_tab | Reorder workspace tabs by dragging them | — | `gpui/workspace/view/tab_motion.rs`, `gpui/workspace/view.rs` A faint placeholder appears with the expanded drag preview. The returning preview hands off to the fully opaque tab in its slot. | Different | Not run |
 | workspace.tab_preview | Preview a tab by hovering over it in the tab strip | — | `gpui/workspace/view/tab_preview.rs` | Different | Not run |
-| workspace.focus_tab_bar | Focus the tab bar from the launcher or the game with the configured shortcut | — | `gpui/workspace.rs` | Different | Not run |
+| workspace.focus_tab_bar | Focus the tab bar from the launcher or the game with the configured shortcut. Space and arrow keys leave the strip border clear. | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.inactive_window_appearance | Dim sidebars and headers on window deactivation and restore them on activation | — | `gpui/workspace/theme.rs`, `gpui/workspace/view.rs`, `gpui/workspace/preferences.rs` Tab labels, pill surfaces, and tab bar controls dim when the launcher loses focus. Tab artwork retains its original opacity, and the tab bar background and pane headers retain their colors. | Different | Not run |
 | workspace.caret_blink | Fit the insertion caret to the text, fade it in and out across fields, restart on edits and hide for selection and blur | `ui/instanceview/InstanceDelegate.cpp`, `ui/pages/instance/NotesPage.cpp` Qt manages the caret. | `gpui/workspace/input.rs`, `gpui/workspace/input/caret.rs` Sheep uses the active theme’s accent text color, shares fade timing across its text fields and keeps the caret steady with reduced motion. | Different | Not run |
 | workspace.command_palette | Open the searchable command palette and run a command | — | `gpui/workspace/palette.rs` | Different | Not run |
@@ -95,7 +95,7 @@
 | workspace.resize_pane_keyboard | Resize the focused pane with directional commands | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.balance_panes | Reset split pane proportions to a balanced layout | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.zoom_pane | Zoom the focused pane and restore the previous layout | — | `gpui/workspace/panes.rs` | Different | Not run |
-| workspace.close_pane | Close only the focused pane | — | `gpui/workspace/panes.rs` | Different | Not run |
+| workspace.close_pane | Close only the focused pane, preserving the last library pane | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.close_other_panes | Close the other panes in the current tab | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |
 | workspace.game_sidebar | Toggle the sidebar alongside a game pane | — | `gpui/workspace/view/instance_sidebar.rs` | Different | Not run |

@@ -314,6 +314,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, PaneAction::Close) && self.tabs.is_sole_library_pane() {
+            return;
+        }
         let [w, h] = self.content_size();
         let selected = self.tabs.selected().clone();
         let split = match action {
