@@ -902,7 +902,6 @@ const NEXT_ACTION: ToolbarAction = ToolbarAction::Shortcut(
     GameShortcut::NextTab,
 );
 
-// Actions are ordered from the rail toggle inward. The right header reverses its row.
 const LEFT_TOOLBAR_ACTIONS: [ToolbarAction; 4] = [
     PALETTE_ACTION,
     ToolbarAction::RightSidebar,
@@ -920,7 +919,6 @@ fn side_toolbar_inline_count(available: f32, actions: &[ToolbarAction]) -> usize
     }
     for (count, action) in actions.iter().copied().enumerate().rev() {
         used -= action.width();
-        // Keep the final navigation pair together.
         if count != actions.len() - 1 && used + LEFT_TOOLBAR_BUTTON_SIZE <= available {
             return count;
         }
@@ -1035,8 +1033,6 @@ impl Workspace {
             - self.pane_appearance.chrome_header_height() / 2.
     }
 
-    // Compact frames reach the window edge. Keep the header alignment inset
-    // inside the frame without moving the content or native game viewport.
     pub(super) fn compact_frame_extension(&self) -> f32 {
         if self.pane_appearance.style == super::pane_appearance::Style::Compact
             && self.toolbar.layout != Layout::Above
@@ -1433,7 +1429,6 @@ impl Workspace {
             .items_center()
             .gap_1()
             .when(vertical, |tabs| {
-                // Mirror the scrollbar gutter so the tab stack stays centered on either side.
                 tabs.flex_col().px(px(tab_padding))
             })
             .on_drag_move(
@@ -1534,8 +1529,6 @@ impl Workspace {
                     .min_h_0()
                     .map(|row| {
                         if vertical {
-                            // Measure from the visible pane border, including the
-                            // Comfortable frame inset and its one-point outer edge.
                             let [edge, _] = super::panes::frame_insets(self.pane_appearance);
                             let inset = if edge > 0. { edge + 1. } else { 0. };
                             row.flex_col()
@@ -1561,7 +1554,6 @@ impl Workspace {
                     .flex_none()
                     .opacity(controls_opacity)
                     .when(vertical, |controls| {
-                        // Include the tab list's one-point focus border.
                         controls
                             .w_full()
                             .px(px(SIDE_TAB_OUTER_PADDING + tab_padding + 1.))
