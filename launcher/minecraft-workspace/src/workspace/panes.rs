@@ -59,7 +59,7 @@ impl PaneDrag {
             } else {
                 ratio
             };
-            resized |= tabs.resize(divider.id, ratio);
+            resized |= divider.apply_ratio(tabs, ratio);
         }
         resized
     }
@@ -136,6 +136,17 @@ pub(super) fn layout_size(
 }
 
 impl Divider {
+    fn limits(self) -> Option<(f32, f32)> {
+        self.resize_bounds().filter(|(min, max)| min < max)
+    }
+
+    fn apply_ratio(self, tabs: &mut Tabs, ratio: f32) -> bool {
+        let Some((min, max)) = self.limits() else {
+            return false;
+        };
+        ratio.is_finite() && tabs.resize(self.id, ratio.clamp(min, max))
+    }
+
     fn resize_zone(self, width: f32, height: f32) -> PaneRect {
         let mut zone = self.rect;
         match self.axis {
@@ -634,12 +645,23 @@ impl Workspace {
         }
         for (id, target) in targets.into_iter().enumerate() {
             let cursor = target.cursor;
+            let handle = position(div(), target.rect)
+                .id(("pane-gutter", id))
+                .when(target.secondary.is_none(), |handle| {
+                    self.accessible_pane_divider(handle, target.primary, cx)
+                });
+            if target.primary.limits().is_none()
+                && target
+                    .secondary
+                    .is_none_or(|other| other.limits().is_none())
+            {
+                if target.secondary.is_none() {
+                    area = area.child(handle);
+                }
+                continue;
+            }
             area = area.child(
-                position(div(), target.rect)
-                    .id(("pane-gutter", id))
-                    .when(target.secondary.is_none(), |handle| {
-                        self.accessible_pane_divider(handle, target.primary, cx)
-                    })
+                handle
                     .occlude()
                     .cursor(cursor)
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -717,7 +739,7 @@ impl Workspace {
             } else {
                 accesskit::Orientation::Vertical
             });
-        let Some((min, max)) = divider.resize_bounds().filter(|(min, max)| min < max) else {
+        let Some((min, max)) = divider.limits() else {
             return disabled_control(handle);
         };
         let owner = cx.weak_entity();
@@ -775,18 +797,14 @@ impl Workspace {
             return;
         }
         let [width, height] = self.content_size();
-        let bounds = self
+        let divider = self
             .tabs
             .layout(width, height)
             .dividers
-            .iter()
-            .find(|divider| divider.id == id)
-            .and_then(|divider| divider.resize_bounds());
-        if let Some((min, max)) = bounds
-            && self.tabs.resize(
-                id,
-                (percent / 100.).clamp(f64::from(min), f64::from(max)) as f32,
-            )
+            .into_iter()
+            .find(|divider| divider.id == id);
+        if let Some(divider) = divider
+            && divider.apply_ratio(&mut self.tabs, (percent.clamp(0., 100.) / 100.) as f32)
         {
             self.publish_launcher_focus();
             cx.notify();
@@ -980,8 +998,12 @@ pub(super) fn pane_frame(
 }
 
 pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {
-    pane.when(rect.x > 0., |pane| pane.border_l(px(0.)).pl(px(BORDER)))
-        .when(rect.y > 0., |pane| pane.border_t(px(0.)).pt(px(BORDER)))
+    pane.when(rect.x > 0., |pane| {
+        pane.border_l(px(0.)).pl(gpui::rems(BORDER / 16.))
+    })
+    .when(rect.y > 0., |pane| {
+        pane.border_t(px(0.)).pt(gpui::rems(BORDER / 16.))
+    })
 }
 
 fn position(pane: Div, rect: PaneRect) -> Div {
@@ -1056,6 +1078,27 @@ mod tests {
         let left = native_pane_rect(rect, content, full_size, appearance, 200.);
         assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
         assert_eq!(left[1..], right[1..]);
+    }
+
+    #[test]
+    fn pointer_and_accessibility_respect_the_same_divider_limits() {
+        for compact in [false, true] {
+            let mut tabs = Tabs::new();
+            tabs.set_compact(compact);
+            tabs.split(Direction::Right);
+            let disabled = tabs.layout(140., 400.).dividers[0];
+            assert!(!disabled.apply_ratio(&mut tabs, 0.7));
+            let divider = tabs.layout(400., 400.).dividers[0];
+            assert_eq!(divider.ratio, 0.5);
+            assert!(!divider.apply_ratio(&mut tabs, f32::NAN));
+            assert!(divider.apply_ratio(&mut tabs, 2.));
+            let (_, max) = divider.limits().unwrap();
+            assert_eq!(tabs.layout(1000., 400.).dividers[0].ratio, max);
+            let layout = tabs.layout(400., 400.);
+            let target = resize_targets(&layout, [400., 400.])[0];
+            assert_eq!(target.primary.id, divider.id);
+            assert!(target.rect.x <= layout.dividers[0].rect.x);
+        }
     }
 
     #[test]
