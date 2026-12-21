@@ -914,6 +914,12 @@ fn native_pane_rect(
     left_sidebar: f32,
 ) -> [f32; 4] {
     let [x, y, width, height] = game_bounds(rect, area, appearance);
+    let [left, top] = frame_insets(appearance);
+    let right = (left + (rect.x + rect.width) * area[0] - BORDER).round();
+    let bottom = (top + (rect.y + rect.height) * area[1] - BORDER).round();
+    if x >= right || y >= bottom {
+        return [0.; 4];
+    }
     let axis = |origin: f32, extent: f32, total: f32| {
         if total <= 0. {
             return [0., 0.];
@@ -1092,6 +1098,14 @@ mod tests {
             header_behavior: pane_appearance::HeaderBehavior::Never,
             ..Default::default()
         };
+        let short = PaneRect {
+            height: 0.05,
+            ..rect
+        };
+        assert_eq!(
+            native_pane_rect(short, [300., 300.], [300., 300.], Default::default(), 0.),
+            [0.; 4]
+        );
         assert_eq!(
             native_pane_rect(rect, [300., 300.], [100., 100.], prefs, 49.),
             [0.5, 0.01, 0.5, 0.99]
