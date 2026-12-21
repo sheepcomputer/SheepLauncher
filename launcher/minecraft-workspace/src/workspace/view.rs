@@ -160,6 +160,9 @@ impl Render for Workspace {
         let fullscreen_inset = fullscreen.map_or(0., |(_, inset)| inset);
         let game_only = self.game_only.is_some();
         let pane_chrome_height = self.pane_chrome_height();
+        let inset = window_controls_inset(self.pane_appearance);
+        let left_chrome_width = LEFT_TOOLBAR_COLLAPSED_WIDTH + inset;
+        let below_chrome_width = BELOW_WINDOW_CHROME_WIDTH + inset;
         let below_layout = !game_only && self.toolbar.layout == Layout::Below;
         let compact_bottom_bar =
             below_layout && self.pane_appearance.style == super::pane_appearance::Style::Compact;
@@ -228,7 +231,7 @@ impl Render for Workspace {
                 false
             } else if below_layout {
                 let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
-                self.pane_headers_fit(area, [BELOW_WINDOW_CHROME_WIDTH, 0.])
+                self.pane_headers_fit(area, [below_chrome_width, 0.])
             } else {
                 !side_layout
                     || self.compact_side_header_fits(
@@ -251,11 +254,11 @@ impl Render for Workspace {
         let header_space = if compact_header_inset == 0. {
             [
                 if below_layout {
-                    BELOW_WINDOW_CHROME_WIDTH
+                    below_chrome_width
                 } else if left_layout && !side_rail_open {
-                    LEFT_TOOLBAR_COLLAPSED_WIDTH - insets[0]
+                    left_chrome_width - insets[0]
                 } else if right_layout && self.sidebar_width() == 0. {
-                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                    left_chrome_width
                 } else {
                     0.
                 },
@@ -567,7 +570,7 @@ impl Render for Workspace {
                                 if right_layout {
                                     RIGHT_TOOLBAR_COLLAPSED_WIDTH
                                 } else {
-                                    LEFT_TOOLBAR_COLLAPSED_WIDTH
+                                    left_chrome_width
                                 },
                                 cx,
                             )
@@ -585,10 +588,10 @@ impl Render for Workspace {
                             )
                             .bg(gpui::transparent_black())
                             .when(compact_header_fits, |header| {
-                                header.w(px(BELOW_WINDOW_CHROME_WIDTH))
+                                header.w(px(below_chrome_width))
                             })
                             .when(!compact_header_fits, |header| header.right_0())
-                            .pl(px(WINDOW_CONTROLS_LEFT + 60.))
+                            .pl(position.x + px(60.))
                             .pr_0()
                             .child(window_drag_space())
                             .absolute()
@@ -603,8 +606,8 @@ impl Render for Workspace {
                                 pane_chrome_height,
                             )
                             .bg(gpui::transparent_black())
-                            .w(px(LEFT_TOOLBAR_COLLAPSED_WIDTH))
-                            .pl(px(TRAFFIC_LIGHTS_SPACE))
+                            .w(px(left_chrome_width))
+                            .pl(px(TRAFFIC_LIGHTS_SPACE + inset))
                             .pr(px(LEFT_TOOLBAR_END_PADDING))
                             .child(
                                 self.sidebar_toggle(cx)
@@ -742,9 +745,13 @@ fn controls_center_y(appearance: super::pane_appearance::Preferences) -> f32 {
     (TAB_BAR_HEIGHT + top_bar_padding(appearance)) / 2.
 }
 
+fn window_controls_inset(appearance: super::pane_appearance::Preferences) -> f32 {
+    super::panes::frame_insets(appearance)[0]
+}
+
 fn window_controls_position(appearance: super::pane_appearance::Preferences) -> Point<Pixels> {
     point(
-        px(WINDOW_CONTROLS_LEFT),
+        px(WINDOW_CONTROLS_LEFT + window_controls_inset(appearance)),
         px(controls_center_y(appearance) - 7.),
     )
 }
@@ -929,12 +936,14 @@ impl Workspace {
         right: bool,
         max_side_width: f32,
     ) -> bool {
+        let left_chrome_width =
+            LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance);
         let viewport = window.viewport_size();
         if right {
             let expanded =
                 Self::pane_area(viewport, [0., 0., max_side_width, 0.], fullscreen_inset);
             if self.sidebar_width_for(expanded[0]) == 0.
-                && !self.pane_headers_fit(expanded, [LEFT_TOOLBAR_COLLAPSED_WIDTH, 0.])
+                && !self.pane_headers_fit(expanded, [left_chrome_width, 0.])
             {
                 return false;
             }
@@ -946,7 +955,7 @@ impl Workspace {
         };
         let collapsed = Self::pane_area(viewport, edge, fullscreen_inset);
         let leading = if !right || self.sidebar_width_for(collapsed[0]) == 0. {
-            LEFT_TOOLBAR_COLLAPSED_WIDTH
+            left_chrome_width
         } else {
             0.
         };
@@ -1055,7 +1064,10 @@ impl Workspace {
         let (actions, collapsed_width): (&[_], _) = if right {
             (&RIGHT_TOOLBAR_ACTIONS, RIGHT_TOOLBAR_COLLAPSED_WIDTH)
         } else {
-            (&LEFT_TOOLBAR_ACTIONS, LEFT_TOOLBAR_COLLAPSED_WIDTH)
+            (
+                &LEFT_TOOLBAR_ACTIONS,
+                LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance),
+            )
         };
         let count = if expanded {
             side_toolbar_inline_count(width - collapsed_width, actions)
@@ -1085,7 +1097,9 @@ impl Workspace {
         })
         .when(!right, |header| {
             header
-                .pl(px(TRAFFIC_LIGHTS_SPACE))
+                .pl(px(
+                    TRAFFIC_LIGHTS_SPACE + window_controls_inset(self.pane_appearance)
+                ))
                 .pr(px(LEFT_TOOLBAR_END_PADDING))
         })
         .child(self.side_toolbar_button(expanded, dim, cx).size(size))
@@ -1477,7 +1491,7 @@ impl Workspace {
                     bar.h(px(TAB_BAR_HEIGHT))
                         .pt(px(top_bar_padding(self.pane_appearance)))
                         .pr_3()
-                        .pl(px(88.))
+                        .pl(px(88. + window_controls_inset(self.pane_appearance)))
                 } else {
                     bar.h(px(BELOW_TAB_BAR_HEIGHT))
                         .px(px(INSTANCE_PANEL_INSET + 1.))
@@ -3596,7 +3610,7 @@ mod toolbar_tests {
     #[test]
     fn top_toolbar_centers_controls_between_window_and_first_pane() {
         use crate::workspace::pane_appearance::{Preferences, Style};
-        for (style, gap) in [(Style::Comfortable, 7.), (Style::Compact, 6.)] {
+        for (style, gap, left) in [(Style::Comfortable, 7., 20.), (Style::Compact, 6., 13.)] {
             let prefs = Preferences {
                 style,
                 ..Default::default()
@@ -3607,6 +3621,7 @@ mod toolbar_tests {
                 - top
                 - tab_motion::PILL_HEIGHT;
             assert_eq!([top, bottom], [gap, gap]);
+            assert_eq!(window_controls_position(prefs).x, px(left));
             assert_eq!(
                 window_controls_position(prefs).y + px(7.),
                 px(top + tab_motion::PILL_HEIGHT / 2.)
