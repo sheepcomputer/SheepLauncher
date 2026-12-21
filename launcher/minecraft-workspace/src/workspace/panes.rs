@@ -446,7 +446,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = Instant::now();
-        self.game_header_hover_zones.borrow_mut().clear();
+        self.pane_header_hover_zones.borrow_mut().clear();
         self.pane_header_focus
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(pane).is_some());
@@ -478,6 +478,9 @@ impl Workspace {
             resize_targets(&layout, [w, h])
         };
         let resizing = self.dragging_divider.is_some();
+        let hover_headers =
+            self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover;
+        let mut headers = Vec::new();
         let game_radius = px(self.game_corner_radius());
         let mut area = div()
             .relative()
@@ -602,12 +605,32 @@ impl Workspace {
                     0.
                 },
             ];
+            if hover_headers {
+                headers.push(self.hover_pane_header(
+                    leaf,
+                    header::HoverHeaderGeometry {
+                        frame,
+                        workspace_width: w,
+                        toolbar_space: [top_left_header_space, top_right_header_space],
+                        top_row: rect.y == 0.,
+                    },
+                    window,
+                    cx,
+                ));
+            }
             let header = || {
-                self.pane_header(leaf, show_controls, header_space, window, cx)
-                    .when(
-                        super::theme::full_workspace_glass() && !transparent,
-                        |header| header.bg(gpui::transparent_black()),
-                    )
+                self.pane_header(
+                    leaf,
+                    show_controls,
+                    (frame.width * w - 2. * BORDER).max(0.),
+                    header_space,
+                    window,
+                    cx,
+                )
+                .when(
+                    super::theme::full_workspace_glass() && !transparent,
+                    |header| header.bg(gpui::transparent_black()),
+                )
             };
             area = area.child(
                 pane_frame(
@@ -625,11 +648,7 @@ impl Workspace {
                 .id(id)
                 .group("workspace-pane")
                 .when(header_height > 0., |pane| pane.child(header()))
-                .child(body)
-                .when(
-                    self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover,
-                    |pane| pane.child(header().absolute().top_0().left_0().right_0()),
-                ),
+                .child(body),
             );
         }
         for (id, target) in targets.into_iter().enumerate() {
@@ -676,6 +695,12 @@ impl Workspace {
         }
         if split {
             area = area.child(self.resize_events(cx));
+        }
+        if hover_headers {
+            headers.sort_by_key(|(priority, _)| *priority);
+            area = area
+                .children(headers.into_iter().map(|(_, header)| header))
+                .child(self.hover_pane_header_events(cx));
         }
         if resizing {
             area = area.child(div().absolute().inset_0().occlude());
