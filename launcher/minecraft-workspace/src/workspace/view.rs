@@ -64,7 +64,7 @@ use super::{
 const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
 const TAB_WIDTH: f32 = 184.;
 const TAB_PADDING: Pixels = px(8.);
-const LEFT_TAB_INSET: f32 = WINDOW_CONTROLS_LEFT + 2.;
+const SIDE_TAB_PADDING: f32 = 5.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
     INSTANCE_PANEL_INSET + 1. - (TAB_BAR_HEIGHT - tab_motion::PILL_HEIGHT) / 2.;
@@ -869,7 +869,7 @@ impl LeftToolbarAction {
     }
 }
 
-const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
+const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 4] = [
     LeftToolbarAction::Shortcut(
         "previous-tab",
         "Previous Tab",
@@ -888,17 +888,15 @@ const LEFT_TOOLBAR_ACTIONS: [LeftToolbarAction; 5] = [
         "command-palette",
         GameShortcut::Palette,
     ),
-    LeftToolbarAction::Shortcut("new-tab", "New Tab", "new-tab", GameShortcut::NewTab),
     LeftToolbarAction::RightSidebar,
 ];
 
 const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
     LEFT_TOOLBAR_BUTTON_SIZE + LEFT_TOOLBAR_DRAG_SPACE + INSTANCE_PANEL_INSET + 1.;
-const RIGHT_TOOLBAR_ACTIONS: [LeftToolbarAction; 4] = [
+const RIGHT_TOOLBAR_ACTIONS: [LeftToolbarAction; 3] = [
     LEFT_TOOLBAR_ACTIONS[1],
     LEFT_TOOLBAR_ACTIONS[0],
     LEFT_TOOLBAR_ACTIONS[2],
-    LEFT_TOOLBAR_ACTIONS[3],
 ];
 
 fn side_toolbar_inline_count(available: f32, actions: &[LeftToolbarAction]) -> usize {
@@ -1346,20 +1344,32 @@ impl Workspace {
         } else {
             scrollbar::Axis::Horizontal
         };
-        let new_tab_slot = div()
-            .size(TAB_BUTTON_SIZE)
-            .flex_none()
-            .opacity(controls_opacity)
-            .when(!vertical, |slot| slot.ml_1())
-            .when(self.tab_drag.is_none(), |slot| {
-                slot.child(self.tab_bar_action(
-                    "new-tab",
-                    "New Tab",
-                    "new-tab",
-                    GameShortcut::NewTab,
-                    cx,
-                ))
-            });
+        let new_tab_slot = || {
+            div()
+                .h(TAB_BUTTON_SIZE)
+                .flex_none()
+                .opacity(controls_opacity)
+                .map(|slot| {
+                    if vertical {
+                        slot.w_full()
+                    } else {
+                        slot.w(TAB_BUTTON_SIZE).ml_1()
+                    }
+                })
+                .when(self.tab_drag.is_none(), |slot| {
+                    if vertical {
+                        slot.child(self.side_new_tab_button(cx))
+                    } else {
+                        slot.child(self.tab_bar_action(
+                            "new-tab",
+                            "New Tab",
+                            "new-tab",
+                            GameShortcut::NewTab,
+                            cx,
+                        ))
+                    }
+                })
+        };
         let tabs = axis
             .region("workspace-tabs", &self.tab_scroll_handle)
             .accessibility_id("workspace-tabs")
@@ -1397,13 +1407,12 @@ impl Workspace {
             .items_center()
             .gap_1()
             .when(vertical, |tabs| {
-                tabs.flex_col().when(reserve_scrollbar, |tabs| {
-                    if left {
-                        tabs.pr(px(scrollbar::TRACK_WIDTH))
-                    } else {
-                        tabs.pl(px(scrollbar::TRACK_WIDTH))
-                    }
-                })
+                // Mirror the scrollbar gutter so the tab stack stays centered on either side.
+                tabs.flex_col().px(px(if reserve_scrollbar {
+                    scrollbar::TRACK_WIDTH
+                } else {
+                    SIDE_TAB_PADDING
+                }))
             })
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
@@ -1421,7 +1430,7 @@ impl Workspace {
             scrollbar::with_side_scrollbar(
                 "workspace-tab-scrollbar",
                 &self.tab_scroll_handle,
-                tabs,
+                tabs.child(new_tab_slot()),
                 !left,
                 controls_opacity,
             )
@@ -1503,18 +1512,22 @@ impl Workspace {
                     .min_h_0()
                     .map(|row| {
                         if vertical {
+                            // Measure from the visible pane border, including the
+                            // Comfortable frame inset and its one-point outer edge.
+                            let [edge, _] = super::panes::frame_insets(self.pane_appearance);
+                            let inset = if edge > 0. { edge + 1. } else { 0. };
                             row.flex_col()
-                                .w_full()
-                                .px_1()
-                                .when(left, |row| row.pl(px(LEFT_TAB_INSET - 1.)))
-                                .when(!left, |row| row.pr(px(LEFT_TAB_INSET - 1.)))
+                                .self_start()
+                                .w(px(side_width + inset))
+                                .when(!left, |row| row.ml(px(-inset)))
+                                .px(px(4.))
                         } else {
                             row.h_full()
                         }
                     })
                     .items_center()
                     .child(tabs)
-                    .when(!vertical, |row| row.child(new_tab_slot))
+                    .when(!vertical, |row| row.child(new_tab_slot()))
                     .when(!vertical, |row| {
                         row.child(window_drag_space().min_w(px(16.)))
                     }),
@@ -1539,6 +1552,39 @@ impl Workspace {
                         controls.child(self.sidebar_toggle(cx))
                     }),
             )
+    }
+
+    fn side_new_tab_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let label = super::preferences::translate("New Tab");
+        workspace_action(
+            tab_pill(false, 1.)
+                .gap(px(tab_stack::TITLE_GAP))
+                .id("new-tab")
+                .accessibility_id("new-tab")
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .w_full()
+                .cursor_pointer()
+                .hover(|style| {
+                    style
+                        .bg(color("tabs.hoverBackground"))
+                        .text_color(color("tabs.activeText"))
+                })
+                .active(|style| style.bg(color("window.selection")))
+                .focus_visible(|style| style.border_color(color("window.accent")))
+                .child(
+                    div()
+                        .size(px(super::tab_icons::SIDE as f32))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(inherited_glyph("new-tab").size(px(14.))),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+            |this, window, cx| this.handle_shortcut(GameShortcut::NewTab, window, cx),
+            cx,
+        )
     }
 
     fn tab_item(
@@ -3595,7 +3641,8 @@ mod toolbar_tests {
         assert_eq!(count(140.), 0);
         assert_eq!(count(195.), 0);
         assert_eq!(count(196.), 2);
-        assert_eq!(count(218.), 3);
+        assert_eq!(count(217.), 2);
+        assert_eq!(count(218.), LEFT_TOOLBAR_ACTIONS.len());
         assert_eq!(count(240.), LEFT_TOOLBAR_ACTIONS.len());
         let right = |width| {
             side_toolbar_inline_count(

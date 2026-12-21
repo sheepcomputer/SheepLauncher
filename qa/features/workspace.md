@@ -64,7 +64,7 @@
 | workspace.bundled_tab_icons | Ignore local tab packs, restore grass and uploaded artwork, and fall back from stale keys | — | `gpui/workspace/tab_icons.rs`, `gpui/workspace/sheep.rs`, `gpui/workspace/view.rs` | Different | Passed 2026-12-19 |
 | workspace.application_icon | Verify the app icon variants, absence of the backend label and retired Prism controls | `Application.cpp`, `ui/MainWindow.cpp`, `ui/widgets/AppearanceWidget.cpp`, `ui/pages/modplatform/legacy_ftb/Page.cpp` | `gpui/macos.rs`, `gpui/macos.m`, `gpui/workspace/view.rs` · Switching the Dock to dark icons remains unverified. | Different | Passed 2026-12-15 |
 | workspace.library_icon | Dock artwork on library tabs, in library pane headers, and in General, plus a plain Java glyph in light and dark modes | `ui/MainWindow.cpp`, `Application.cpp` · Static application logo | `gpui/workspace/view.rs`, `gpui/workspace/panes/header.rs`, `gpui/icons.rs`, `gpui/macos/dock_icon.rs` · Library and game pane icons use the same dimensions and retain their own artwork. | Different | Not run |
-| workspace.new_tab | Open a new library tab | — | `gpui/workspace/tabs.rs`, `gpui/workspace/view.rs` | Different | Passed 2026-12-19 |
+| workspace.new_tab | Open a new library tab, including the full-width button after the last tab in either side toolbar | — | `gpui/workspace/tabs.rs`, `gpui/workspace/view.rs` | Different | Not run |
 | workspace.select_tab | Switch directly to a library or game tab | — | `gpui/workspace/view.rs` | Different | Not run |
 | workspace.next_tab | Select the next workspace tab | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.previous_tab | Select the previous workspace tab | — | `gpui/workspace.rs` | Different | Not run |
