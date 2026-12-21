@@ -274,7 +274,11 @@ impl TabPreview {
         }
     }
 
-    fn render(&mut self, window: &mut Window, cx: &mut App) -> Option<(Size<Pixels>, Div)> {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Size<Pixels>, gpui::Stateful<Div>)> {
         let rendered = self
             .workspace
             .update(cx, |workspace, cx| {
@@ -413,6 +417,10 @@ impl TabPreview {
                         .h(body_size.height)
                         .flex_none()
                         .overflow_hidden()
+                        .id(("workspace-tab-preview", self.tab_id))
+                        .accessibility_id(format!("workspace-tab-preview/{}", self.tab_id))
+                        .role(gpui::Role::Image)
+                        .aria_label("Tab preview")
                         .child(ScaledPaneContent {
                             element: row.into_any_element(),
                             rem_size: window.rem_size() * PREVIEW_SCALE,
