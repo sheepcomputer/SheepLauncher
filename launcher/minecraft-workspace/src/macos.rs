@@ -787,8 +787,7 @@ impl TabSelection {
         hovered_pid: Option<u32>,
         ready_backdrops: &[u32],
     ) -> bool {
-        let hovered_pid = hovered_pid
-            .filter(|pid| round_top && self.visible.contains(pid) && self.has_presented_pane(*pid));
+        let hovered_pid = hovered_pid.filter(|pid| self.has_presented_pane(*pid));
         let underlay_pid = hovered_pid.filter(|pid| ready_backdrops.contains(pid));
         if let Some(previous) = self.header_underlay_pid
             && Some(previous) != underlay_pid
@@ -901,6 +900,28 @@ impl TabSelection {
 #[cfg(test)]
 mod toolbar_placement_tests {
     use super::*;
+
+    #[test]
+    fn square_game_pane_still_moves_below_its_hover_header() {
+        let pid = 21;
+        let mut selection = TabSelection::new().unwrap();
+        selection
+            .select_layout(Some(pid), &[(pid, [0., 0., 1., 0.5])], false, true)
+            .unwrap();
+        fs::write(
+            selection.path().with_extension(format!("presented-{pid}")),
+            format!("{} 123\n", selection.revision),
+        )
+        .unwrap();
+
+        assert!(selection.set_header_chrome(false, 0., Some(pid), &[]));
+        assert!(selection.needs_header_backdrop(pid));
+        assert_eq!(selection.header_underlay_pid, None);
+
+        assert!(selection.set_header_chrome(false, 0., Some(pid), &[pid]));
+        assert_eq!(selection.header_underlay_pid, Some(pid));
+        assert!(!selection.round_game_top);
+    }
 
     #[test]
     fn toolbar_placement_preserves_focus_revision_and_previous_game() {
