@@ -10,7 +10,7 @@ use gpui::{
 
 use super::{
     Session, Tab, Workspace,
-    pane_appearance::{self, ProgramFill},
+    pane_appearance::{self, GameFill},
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
     view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, disabled_control, instance_panel},
@@ -185,7 +185,7 @@ impl Workspace {
     }
 
     pub(super) fn preferred_viewport_size(&self, [width, height]: [u32; 2]) -> [f32; 2] {
-        let [pad_x, pad_y] = self.pane_appearance.content_padding();
+        let [pad_x, pad_y] = self.pane_appearance.game_padding();
         let [edge, top_edge] = frame_insets(self.pane_appearance);
         let pane_width = width as f32 + 2. * (BORDER + edge + pad_x as f32);
         let mut content_width = pane_width;
@@ -427,20 +427,16 @@ impl Workspace {
         {
             return 0.;
         }
-        let [horizontal, vertical] = self.pane_appearance.content_padding();
+        let [horizontal, vertical] = self.pane_appearance.game_padding();
         let inset = BORDER + horizontal.max(vertical) as f32;
         (super::theme::number("sidebar.borderRadius") - inset).max(0.)
     }
 
     pub(super) fn pane_program_color(&self, pid: Option<u32>) -> Option<Rgba> {
-        let fill = self.pane_appearance.fill;
-        if fill == ProgramFill::Never {
+        if self.pane_appearance.game_fill == GameFill::Always {
             return None;
         }
-        self.selection
-            .as_ref()
-            .ok()?
-            .pane_program_color(pid?, fill == ProgramFill::Automatic)
+        self.selection.as_ref().ok()?.pane_program_color(pid?, true)
     }
 
     pub(super) fn workspace_panes(
@@ -533,7 +529,10 @@ impl Workspace {
                     frame.width * w - 2. * BORDER,
                     frame.height * h - 2. * BORDER - header_height,
                 ],
-                self.pane_appearance.content_padding(),
+                match leaf {
+                    Tab::Library(_) => self.pane_appearance.content_padding(),
+                    Tab::Game(_) => self.pane_appearance.game_padding(),
+                },
             );
             let opacity = self.pane_appearance.content_alpha(focused);
             let body = match leaf {
@@ -571,8 +570,13 @@ impl Workspace {
                             div()
                                 .size_full()
                                 .when(pid.is_some(), |surface| {
-                                    surface.bg(pane_background(leaf)
-                                        .opacity(self.pane_appearance.surface_alpha(focused)))
+                                    surface
+                                        .rounded_b(game_radius)
+                                        .when(self.round_game_pane_top(), |surface| {
+                                            surface.rounded_t(game_radius)
+                                        })
+                                        .bg(pane_background(leaf)
+                                            .opacity(self.pane_appearance.surface_alpha(focused)))
                                 })
                                 .child(
                                     div()
@@ -868,7 +872,7 @@ fn game_bounds(
     let right = (edge + (rect.x + rect.width) * w - BORDER).round();
     let bottom = (top_edge + (rect.y + rect.height) * h - BORDER).round();
     let [x, y] =
-        pane_appearance::fit_padding([right - left, bottom - top], appearance.content_padding());
+        pane_appearance::fit_padding([right - left, bottom - top], appearance.game_padding());
     [
         left + x,
         top + y,

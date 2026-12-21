@@ -473,8 +473,7 @@ impl Workspace {
                             .is_ok_and(|s| s.has_visible_games());
                     if last_pane_tint_refresh.elapsed() >= Duration::from_secs(2)
                         && workspace.game_only.is_none()
-                        && workspace.pane_appearance.fill != pane_appearance::ProgramFill::Never
-                        && workspace.pane_appearance.padding != [0, 0]
+                        && workspace.pane_appearance.game_padding() != [0, 0]
                         && workspace
                             .selection
                             .as_ref()

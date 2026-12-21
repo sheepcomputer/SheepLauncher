@@ -31,7 +31,7 @@ typedef struct {
 
 static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
                      NSRect *result, NSInteger *level, BOOL *fullScreen,
-                     MWPreviewRequest *preview, double *contentOpacity) {
+                     MWPreviewRequest *preview, double *contentOpacity, NSRect *hostFrame) {
     FILE *stream = fopen(path, "r");
     if (!stream) {
         return NO;
@@ -50,6 +50,7 @@ static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
 
     *level = windowLevel;
     *fullScreen = hostFullScreen != 0;
+    if (hostFrame) *hostFrame = NSMakeRect(x, y, width, height);
     while (fscanf(stream, "%d %llu %d %llu", &request.phase, &request.token,
             &request.pid, &request.revision) == 4) {
         if (preview && request.pid == getpid() && request.phase >= MWLivePanePrewarm && request.phase <= MWLivePaneResume) {
@@ -273,6 +274,44 @@ static NSWindow *findGameWindow(BOOL includeHidden) {
         }
     }
     return game;
+}
+
+static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen) {
+    static char overviewMaskKey;
+    CALayer *layer = view.layer;
+    if (!layer) return;
+    CAShapeLayer *mask = objc_getAssociatedObject(view, &overviewMaskKey);
+    CGFloat radius = fullScreen ? 0 : MIN(14, MIN(NSWidth(overview), NSHeight(overview)) / 2);
+    NSRect interior = NSInsetRect(overview, radius, radius);
+    NSRect game = view.window.frame;
+    BOOL fitsStraightEdges =
+        (NSMinX(game) >= NSMinX(interior) && NSMaxX(game) <= NSMaxX(interior)) ||
+        (NSMinY(game) >= NSMinY(interior) && NSMaxY(game) <= NSMaxY(interior));
+    if (radius <= 0 || fitsStraightEdges) {
+        if (mask && layer.mask == mask) layer.mask = nil;
+        return;
+    }
+    if (layer.mask && layer.mask != mask) return;
+
+    NSRect local = [view convertRect:[view.window convertRectFromScreen:overview] fromView:nil];
+    CGRect outline = [view convertRectToLayer:local];
+    if (mask && layer.mask == mask && mask.path &&
+        CGRectEqualToRect(mask.frame, layer.bounds) &&
+        CGRectEqualToRect(CGPathGetPathBoundingBox(mask.path), outline)) {
+        return;
+    }
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        objc_setAssociatedObject(view, &overviewMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGPathRef path = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = layer.bounds;
+    mask.path = path;
+    layer.mask = mask;
+    [CATransaction commit];
+    CGPathRelease(path);
 }
 
 static BOOL isChildOf(pid_t pid, pid_t parentPID) {
@@ -1100,7 +1139,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         NSInteger level;
         BOOL fullScreen;
         if (!gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                      &frame, &level, &fullScreen, NULL, NULL) || !fullScreen) {
+                      &frame, &level, &fullScreen, NULL, NULL, NULL) || !fullScreen) {
             NSWindowCollectionBehavior behavior = windowedPaneBehavior(window.collectionBehavior);
             if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
             objc_setAssociatedObject(window, &originalBehaviorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1329,12 +1368,13 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 return;
             }
             NSRect frame = NSZeroRect;
+            NSRect hostFrame = NSZeroRect;
             NSInteger level;
             BOOL fullScreen = NO;
             MWPreviewRequest preview = {0};
             double contentOpacity = 1;
             BOOL overviewVisible = gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                                            &frame, &level, &fullScreen, &preview, &contentOpacity);
+                                            &frame, &level, &fullScreen, &preview, &contentOpacity, &hostFrame);
             BOOL show = selection.ownPaneVisible && overviewVisible;
             if (show) {
                 frame = mw_pane_rect(frame, selection.ownPane, NO);
@@ -1451,6 +1491,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!wasShown && !matchesFrame) {
                 return;
             }
+            clipGameToOverview(game.contentView.superview, hostFrame, fullScreen);
             suppressStartupWindow = NO;
             if (visibility == MWPaneHidden) {
                 concealWindow(game);

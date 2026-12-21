@@ -54,9 +54,11 @@ impl Workspace {
             .items_center()
             .px(unit(if compact { 5. } else { 8. }))
             .overflow_hidden()
-            .rounded_t(unit(
-                (number("sidebar.borderRadius") - super::BORDER).max(0.),
-            ))
+            .when(!compact, |header| {
+                header.rounded_t(unit(
+                    (number("sidebar.borderRadius") - super::BORDER).max(0.),
+                ))
+            })
             .when(!overlay, |header| header.bg(super::pane_background(leaf)))
     }
 
