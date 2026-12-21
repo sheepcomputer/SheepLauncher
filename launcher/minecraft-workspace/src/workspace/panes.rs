@@ -262,16 +262,14 @@ impl Workspace {
             .into_iter()
             .filter_map(|(pane, rect)| {
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
-                Some((
-                    pid,
-                    native_pane_rect(
-                        rect,
-                        [w, h],
-                        self.pane_size,
-                        self.pane_appearance,
-                        left_sidebar,
-                    ),
-                ))
+                let placement = native_pane_rect(
+                    rect,
+                    [w, h],
+                    self.pane_size,
+                    self.pane_appearance,
+                    left_sidebar,
+                );
+                (placement[2] > 0. && placement[3] > 0.).then_some((pid, placement))
             })
             .collect()
     }
@@ -447,6 +445,7 @@ impl Workspace {
     ) -> Div {
         let now = Instant::now();
         self.game_header_hover_zones.borrow_mut().clear();
+        self.game_pane_bounds.borrow_mut().clear();
         self.pane_header_focus
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(pane).is_some());
@@ -515,14 +514,31 @@ impl Workspace {
                             .is_some_and(|focus| focus.contains_focused(window, cx))
                     {
                         window.blur(cx);
-                        if this.publish_game_header_chrome(None) {
+                        if this.publish_game_header_chrome(&[]) {
                             cx.notify();
                         }
                     }
                     if &key != this.tabs.selected() {
                         this.select_tab(key.clone(), cx);
                     }
-                }));
+                }))
+                .when_some(
+                    pid.filter(|_| {
+                        self.pane_appearance.header_behavior
+                            == pane_appearance::HeaderBehavior::Hover
+                    }),
+                    |body, pid| {
+                        let game_bounds = self.game_pane_bounds.clone();
+                        body.child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, _, _| game_bounds.borrow_mut().push((pid, bounds)),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    },
+                );
             let header_height = self.pane_appearance.header_height();
             let [x, y] = pane_appearance::fit_padding(
                 [
@@ -898,12 +914,17 @@ fn native_pane_rect(
     left_sidebar: f32,
 ) -> [f32; 4] {
     let [x, y, width, height] = game_bounds(rect, area, appearance);
-    [
-        (x + left_sidebar).min(full_w - width) / full_w,
-        y.min(full_h - height) / full_h,
-        width / full_w,
-        height / full_h,
-    ]
+    let axis = |origin: f32, extent: f32, total: f32| {
+        if total <= 0. {
+            return [0., 0.];
+        }
+        let start = origin.clamp(0., total);
+        let end = (origin + extent).clamp(start, total);
+        [start / total, (end - start) / total]
+    };
+    let [x, width] = axis(x + left_sidebar, width, full_w);
+    let [y, height] = axis(y, height, full_h);
+    [x, y, width, height]
 }
 
 fn game_pane_background() -> Rgba {
@@ -1056,6 +1077,29 @@ mod tests {
         let left = native_pane_rect(rect, content, full_size, appearance, 200.);
         assert!((left[0] - right[0] - 0.25).abs() < f32::EPSILON);
         assert_eq!(left[1..], right[1..]);
+    }
+
+    #[test]
+    fn native_placement_clips_to_host_without_sliding_over_neighbors() {
+        let rect = PaneRect {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+        };
+        let prefs = pane_appearance::Preferences {
+            style: pane_appearance::Style::Compact,
+            header_behavior: pane_appearance::HeaderBehavior::Never,
+            ..Default::default()
+        };
+        assert_eq!(
+            native_pane_rect(rect, [300., 300.], [100., 100.], prefs, 49.),
+            [0.5, 0.01, 0.5, 0.99]
+        );
+        assert_eq!(
+            native_pane_rect(rect, [300., 300.], [0., 0.], prefs, 0.),
+            [0.; 4]
+        );
     }
 
     #[test]
