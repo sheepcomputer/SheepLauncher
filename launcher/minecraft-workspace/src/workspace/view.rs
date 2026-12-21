@@ -3044,8 +3044,8 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
                         }))
                     };
                     tab_pill(active, 1.)
-                        .w_full()
-                        .max_w(px(220.))
+                        .max_w_full()
+                        .pr(TAB_PADDING)
                         .id(("tab-icon-preview", index))
                         .child(TabLabel {
                             title: super::preferences::translate(title),

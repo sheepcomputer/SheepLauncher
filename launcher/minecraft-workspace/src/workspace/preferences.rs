@@ -62,6 +62,7 @@ enum Field {
     ),
     Action(&'static str, &'static str),
     Custom(&'static str),
+    Subpage(&'static PageSpec),
     SectionNotice(&'static str, &'static str),
     Appearance,
     ToolbarLayout,
@@ -106,6 +107,7 @@ impl Field {
             | Self::Action(_, label)
             | Self::SectionNotice(_, label)
             | Self::Custom(label) => label,
+            Self::Subpage(page) => page.label,
             Self::Appearance => "Color scheme, interface style, glass, theme tint",
             Self::ToolbarLayout => "Toolbar layout",
             Self::PaneAnimation => "Animation style",
@@ -142,7 +144,10 @@ const PAGE_GROUPS: &[&[&PageSpec]] = &[
 ];
 
 fn pages() -> impl Iterator<Item = &'static PageSpec> {
-    PAGE_GROUPS.iter().flat_map(|group| group.iter().copied())
+    PAGE_GROUPS
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .chain(std::iter::once(&launcher::CUSTOMIZE_PANES))
 }
 
 pub(super) struct Preferences {
@@ -820,22 +825,37 @@ impl Preferences {
             let page_match = matches(page.label)
                 || (page.label == launcher::APPEARANCE_PAGE && matches("Themes"))
                 || (page.label == shortcuts::SHORTCUTS_PAGE.label && matches("Keyboard Shortcuts"));
+            let matches_section = |group: &Group| {
+                matches(group.label)
+                    || group.fields.iter().any(|field| {
+                        matches(field.label())
+                            || matches!(field, Field::Folder("InstanceDir", ..))
+                                && matches("Additional Instance Folders")
+                    })
+            };
+            let mut destination = page;
             let matching_section = if page_match {
                 None
+            } else if let Some(index) = page.sections.iter().position(matches_section) {
+                Some(index)
             } else {
-                let Some(index) = page.sections.iter().position(|group| {
-                    matches(group.label)
-                        || group.fields.iter().any(|field| {
-                            matches(field.label())
-                                || matches!(field, Field::Folder("InstanceDir", ..))
-                                    && matches("Additional Instance Folders")
-                        })
-                }) else {
+                let subpage_match = (page.label == launcher::INTERFACE_SETTINGS.label)
+                    .then(|| {
+                        launcher::CUSTOMIZE_PANES
+                            .sections
+                            .iter()
+                            .position(matches_section)
+                    })
+                    .flatten();
+                let Some(index) = subpage_match else {
                     continue;
                 };
+                destination = &launcher::CUSTOMIZE_PANES;
                 Some(index)
             };
             let active = self.page.label == page.label
+                || (self.page.label == launcher::CUSTOMIZE_PANES.label
+                    && page.label == launcher::INTERFACE_SETTINGS.label)
                 || (self.page.label == runtime::JAVA_DOWNLOAD_PAGE.label
                     && page.label == runtime::JAVA_PAGE.label);
             let label = translate(page.label);
@@ -853,7 +873,7 @@ impl Preferences {
                 true,
                 cx,
                 move |this, _, cx| {
-                    this.select(page, matching_section, cx);
+                    this.select(destination, matching_section, cx);
                     this.navigation.scroll_to_item(index);
                 },
             );
@@ -922,6 +942,33 @@ impl Preferences {
         let control = match field {
             Field::NotificationPosition => {
                 return self.notification_position_row(cx).into_any_element();
+            }
+            Field::Subpage(page) => {
+                let label = translate(page.label);
+                let id = "preferences-customize-panes";
+                return shell::action(
+                    shell::setting_row()
+                        .id(id)
+                        .role(gpui::Role::Button)
+                        .aria_label(label.clone())
+                        .mx(gpui::rems(-0.75))
+                        .px_3()
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .active(|row| row.opacity(0.55))
+                        .focus_visible(|row| row.underline())
+                        .child(label)
+                        .child(crate::icons::inherited_glyph("chevron-right").size(px(16.))),
+                    id,
+                    true,
+                    cx,
+                    move |this, window, cx| {
+                        this.select(page, None, cx);
+                        window.focus(&this.focus, cx);
+                    },
+                )
+                .into_any_element();
             }
             Field::Folder("InstanceDir", ..) => return self.instance_folders(window, cx),
             Field::Folder(key, label, _) => return self.launcher_folder(key, label, cx),

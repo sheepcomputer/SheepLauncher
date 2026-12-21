@@ -51,6 +51,7 @@ registry! {
         "miscellaneous" => "Miscellaneous", "sliders-horizontal", ["settings"];
     }
     "Instances" {
+        "edit-instance" => "Edit instance", "settings-2", ["instances"];
         "instances" => "Instances", "boxes", ["instance-settings", "manage", "launcher"];
         "version" => "Version", "box", ["minecraft"];
         "minecraft" => "Minecraft", "box", ["version"];
@@ -103,6 +104,8 @@ registry! {
         "pane-layout" => "Pane layout", "columns-2";
         "split-horizontal" => "Horizontal split", "panel-left";
         "split-vertical" => "Vertical split", "panel-top";
+        "toolbar-above" => "Toolbar above", "panel-top", ["split-vertical"];
+        "toolbar-below" => "Toolbar below", "panel-bottom", ["pane-split-down", "split-vertical"];
         "move-pane-to-tab" => "Move pane to tab", "copy";
         "zoom-pane" => "Zoom pane", "maximize-2";
         "restore-pane" => "Restore pane", "minimize-2";

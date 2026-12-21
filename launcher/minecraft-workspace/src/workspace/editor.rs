@@ -253,6 +253,7 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
             let title = if forward { "Forward" } else { "Back" };
             let control = div()
                 .id(title)
+                .group(title)
                 .aria_label(title)
                 .role(Role::Button)
                 .w(px(34.))
@@ -263,23 +264,30 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
                 .when(!enabled, |b| {
                     b.opacity(crate::workspace::theme::DISABLED_OPACITY)
                 })
-                .when(enabled, |b| {
-                    b.cursor_pointer()
-                        .focusable()
-                        .tab_stop(true)
-                        .rounded_full()
-                        .hover(|s| s.bg(color("controls.navHover")))
-                })
+                .when(enabled, |b| b.cursor_pointer().focusable().tab_stop(true))
                 .child(
-                    glyph(
-                        if forward {
-                            "chevron-right"
-                        } else {
-                            "chevron-left"
-                        },
-                        color("controls.text").into(),
-                    )
-                    .size(px(17.)),
+                    div()
+                        .size(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .when(enabled, |highlight| {
+                            highlight.group_hover(title, |s| s.bg(color("controls.navHover")))
+                        })
+                        .child(
+                            glyph(
+                                if forward {
+                                    "chevron-right"
+                                } else {
+                                    "chevron-left"
+                                },
+                                color("controls.text").into(),
+                            )
+                            .size(px(17.))
+                            .relative()
+                            .left(px(if forward { 1. } else { -1. })),
+                        ),
                 );
             super::preferences::shell::action(
                 control,

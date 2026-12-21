@@ -109,6 +109,19 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
     icon: "game-windows",
     sections: &[
         Group {
+            label: "Tab icons",
+            fields: &[
+                Field::Custom("tab-icon-preview"),
+                Field::AppearanceSlider(tab_icons::COUNT),
+                Field::Choice(
+                    tab_icons::COLOR_KEY,
+                    "Use color for tab icons",
+                    "always",
+                    tab_icons::Color::OPTIONS,
+                ),
+            ],
+        },
+        Group {
             label: "Toolbar",
             fields: &[
                 Field::ToolbarLayout,
@@ -130,8 +143,26 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
                     "always",
                     pane_appearance::HeaderBehavior::OPTIONS,
                 ),
+                Field::Choice(
+                    pane_appearance::GAME_FILL,
+                    "Fill pane with game",
+                    "always",
+                    pane_appearance::GameFill::OPTIONS,
+                ),
+                Field::Subpage(&CUSTOMIZE_PANES),
             ],
         },
+        Group {
+            label: "Animation",
+            fields: &[Field::PaneAnimation],
+        },
+    ],
+};
+
+pub(super) static CUSTOMIZE_PANES: PageSpec = PageSpec {
+    label: "Customize panes",
+    icon: "game-windows",
+    sections: &[
         Group {
             label: "Padding",
             fields: &[
@@ -141,17 +172,7 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
                     "6",
                 ),
                 Field::Number(pane_appearance::PADDING_Y, "Minimum vertical padding", "6"),
-                Field::Choice(
-                    pane_appearance::GAME_FILL,
-                    "Fill pane with game",
-                    "always",
-                    pane_appearance::GameFill::OPTIONS,
-                ),
             ],
-        },
-        Group {
-            label: "Animation",
-            fields: &[Field::PaneAnimation],
         },
         Group {
             label: "Active Panes",
@@ -176,19 +197,6 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
                     0,
                     100,
                 )),
-            ],
-        },
-        Group {
-            label: "Tab icons",
-            fields: &[
-                Field::Custom("tab-icon-preview"),
-                Field::AppearanceSlider(tab_icons::COUNT),
-                Field::Choice(
-                    tab_icons::COLOR_KEY,
-                    "Use color for tab icons",
-                    "always",
-                    tab_icons::Color::OPTIONS,
-                ),
             ],
         },
     ],
