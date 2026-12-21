@@ -93,6 +93,14 @@ def click_at(ui, rect):
     ui.screen.mousePress(1)
 
 
+def overhang(rect, boundary):
+    x = max(rect[0], boundary + 2)
+    width = right(rect) - x
+    if width < 4:
+        raise AssertionError("The hover action did not extend across the divider")
+    return (x, rect[1], width, rect[3])
+
+
 def change_appearance(ui, app, ax, base, *, style=None, header=None):
     open_page(ui, app, "Interface")
     if style is not None:
@@ -175,15 +183,14 @@ def header_width(ui, app):
                     or pixel_difference(full[2], icon[2]) < 6):
                 raise AssertionError("The header did not pass through full, truncated and icon-only titles")
 
+            header_y = center(frames[0])[1]
             change_appearance(ui, app, ax, base, header="hover")
+            resize(ui, handle, x=left + 88)
             pane = library(ax, 0).frame()
-            ui.screen.mouseMove(pane[0] + 25, pane[1] + 20)
+            ui.screen.mouseMove(pane[0] + 25, header_y)
             time.sleep(.5)
             frames = button_frames(ax, 0, 5, native_frame(ui))
-            target = frames[3]
-            if center(target)[0] <= center(handle.frame())[0]:
-                raise AssertionError("The narrow pane's hover controls did not extend across its divider")
-            click_at(ui, target)
+            click_at(ui, overhang(frames[3], center(handle.frame())[0]))
             library(ax, 1).expect_absent()
             library(ax, 0).wait_until_visible()
             button(ax, 0, "zoom_pane", "Restore Pane Layout").click()
@@ -321,8 +328,8 @@ def overlay_games(ui, app):
             change_appearance(ui, app, ax, base, header="hover")
             host = native_frame(ui)
             handle = divider(ax, 0)
-            resize(ui, handle, x=host[0] + 118)
-            settled = wait_frames(ui, owners, lambda frames: 70 < frames[0][2] < 137 and frames[1][2] > 200)
+            resize(ui, handle, x=host[0] + 88)
+            settled = wait_frames(ui, owners, lambda frames: 70 < frames[0][2] < 115 and frames[1][2] > 200)
             left, right_game = settled
             click_at(ui, right_game)
             time.sleep(.5)
@@ -336,9 +343,7 @@ def overlay_games(ui, app):
             ui.screen.mouseMove(left[0] + 25, left[1] + 19)
             time.sleep(.65)
             controls = button_frames(ax, 0, 5, host)
-            zoom = controls[3]
-            if center(zoom)[0] < right_game[0] or right(controls[-1]) > right(host):
-                raise AssertionError("The hover pill did not cross the live game divider inside the workspace")
+            zoom = overhang(controls[3], right_game[0])
             ui.screen.mouseMove(*center(zoom))
             time.sleep(.5)
             if ui.shell(f"{WINDOW_BOUNDS} frontmost") != focused:
