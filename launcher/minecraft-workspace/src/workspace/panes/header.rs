@@ -56,14 +56,18 @@ impl Render for LibraryTime {
 
 impl Workspace {
     pub(in crate::workspace) fn pane_heading(&self, leaf: &Tab, scale: f32) -> Div {
-        self.pane_heading_shell(leaf, scale)
+        self.pane_heading_shell(scale)
             .child(self.pane_title(leaf, scale, Title::Full, true))
     }
 
-    fn pane_heading_shell(&self, leaf: &Tab, scale: f32) -> Div {
+    fn pane_surface_alpha(&self, leaf: &Tab) -> f32 {
+        self.pane_appearance
+            .surface_alpha(leaf == self.tabs.selected())
+    }
+
+    fn pane_heading_shell(&self, scale: f32) -> Div {
         let unit = |value: f32| px(value * scale);
         let compact = self.pane_appearance.style == Style::Compact;
-        let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         div()
             .h(unit(self.pane_appearance.chrome_header_height()))
             .flex_none()
@@ -76,7 +80,6 @@ impl Workspace {
                     (number("sidebar.borderRadius") - super::BORDER).max(0.),
                 ))
             })
-            .when(!overlay, |header| header.bg(super::pane_background(leaf)))
     }
 
     fn pane_title(&self, leaf: &Tab, scale: f32, title: Title, shown: bool) -> Div {
@@ -93,7 +96,7 @@ impl Workspace {
                     .rounded_full()
                     .px(unit(TITLE_PILL_PADDING))
                     .h(unit(HOVER_HEADER_PILL_HEIGHT))
-                    .bg(color("controls.button").alpha(1.))
+                    .bg(color("controls.button").alpha(self.pane_surface_alpha(leaf)))
             })
             .min_w(unit(
                 layout::ICON_WIDTH + if overlay { 2. * TITLE_PILL_PADDING } else { 4. },
@@ -146,7 +149,8 @@ impl Workspace {
         let focus = self.pane_header_focus(leaf, cx);
         let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
         let pane = leaf.clone();
-        self.pane_heading_shell(leaf, 1.)
+        self.pane_heading_shell(1.)
+            .bg(super::pane_background(leaf).opacity(self.pane_surface_alpha(leaf)))
             .id("workspace-pane-header")
             .track_focus(&focus)
             .tab_stop(false)
@@ -356,7 +360,7 @@ impl Workspace {
                     .rounded_full()
                     .h(px(HOVER_HEADER_PILL_HEIGHT))
                     .px(px(CONTROLS_PILL_PADDING))
-                    .bg(color("controls.button").alpha(1.))
+                    .bg(color("controls.button").alpha(self.pane_surface_alpha(leaf)))
             })
             .children(controls.into_iter().take(layout.controls).map(
                 |(icon, label, action, enabled)| {

@@ -364,9 +364,11 @@ impl TabPreview {
                                 |pane| super::super::panes::compact_pane_borders(pane, rect),
                             )
                             .when(geometry.header_height > 0., |pane| {
-                                pane.child(workspace.pane_heading(leaf, PREVIEW_SCALE).opacity(
-                                    workspace.pane_appearance.content_alpha(active) * surface,
-                                ))
+                                pane.child(
+                                    workspace
+                                        .pane_heading(leaf, PREVIEW_SCALE)
+                                        .opacity(workspace.pane_appearance.content_alpha(active)),
+                                )
                             })
                             .child(
                                 div()

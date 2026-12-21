@@ -211,22 +211,23 @@ def inactive_opacity(ui, app):
         ax.get_by_id("split_pane_right").click()
         ax.get_by_id("pane/1/instance/WoolSource").wait_until_visible()
         shaded = focus_header(middle)
-        # Press over the hidden Close button. The first click must only reveal.
-        restored = focus_header(middle - 54)
+        ax.get_by_id("close_pane", name="Close Pane").wait_until_actionable()
+        restored = focus_header(x)
         ax.get_by_id("pane-divider/0").wait_until_visible()
         canvas = shaded.getpixel((x + 40, max(rows) + 4))
         header = (x + 8, top + 6, x + 125, top + 28)
         border = (x + 40, top, middle - 40, top + 2)
         body = (x + 12, top + 50, middle - 25, max(rows) - 20)
-        for box in (header, border):
+        header_background = (x + 8, top + 2, middle - 25, top + 5)
+        for box in (header_background, border):
             difference = max(max(abs(lo - c), abs(hi - c))
                              for (lo, hi), c in zip(shaded.crop(box).getextrema(), canvas))
             if difference > 10:
                 raise AssertionError(f"Inactive header or border differs from canvas (delta {difference})")
-        if contrast(restored.crop(header)) < 50:
-            raise AssertionError("Clicking the faded header did not restore the pane")
-        if contrast(restored.crop(body)) < 50 or contrast(shaded.crop(body)) < .9 * contrast(restored.crop(body)):
-            raise AssertionError("Surface opacity faded the library content")
+        for label, box in (("header content", header), ("library content", body)):
+            baseline = contrast(restored.crop(box))
+            if baseline < 50 or contrast(shaded.crop(box)) < .9 * baseline:
+                raise AssertionError(f"Surface opacity faded the {label}")
         focus_header(middle)
         ax.get_by_id("close_pane/1").click()
         ax.get_by_id("pane-divider/0").expect_absent()

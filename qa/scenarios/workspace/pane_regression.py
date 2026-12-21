@@ -323,11 +323,11 @@ def verify_game_content(ui, owners, frames):
                 headers.append(hi - lo)
                 lo, hi = image.crop((x + 15, y + 15, x + w - 15, y + h - 15)).getextrema()
                 games.append(hi - lo)
-            if headers[active] > 50 and headers[1 - active] <= 10 and min(games) > 60:
+            if min(headers) > 50 and min(games) > 60:
                 contrasts.append(games)
                 break
         else:
-            raise AssertionError("Expected a faded inactive header and two visible game images")
+            raise AssertionError("Expected two visible game titles and game images")
     for index in (0, 1):
         if contrasts[index][index] < .9 * contrasts[1 - index][index]:
             raise AssertionError("Surface opacity faded the inactive game")

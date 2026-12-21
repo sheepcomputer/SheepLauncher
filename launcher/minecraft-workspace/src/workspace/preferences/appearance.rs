@@ -333,7 +333,7 @@ impl Preferences {
                     prefs.set_appearance_slider(control, value - 1, cx);
                 });
             });
-        let mut caption = div().flex().items_center().gap_2();
+        let mut controls = div().flex().items_center().gap_3();
         if matches!(
             key,
             pane_appearance::CONTENT_OPACITY | pane_appearance::SURFACE_OPACITY
@@ -346,15 +346,15 @@ impl Preferences {
                 .px_0()
                 .aria_label(format!("{hint} ({label})"))
                 .child(glyph("undo-2", color("window.mutedText").into()).size(px(14.)));
-            caption = caption.child(hint_below(
+            controls = controls.child(hint_below(
                 shell::action(button, id, enabled, cx, move |prefs, _, cx| {
                     prefs.set_appearance_slider(control, 100, cx)
                 }),
                 hint,
             ));
         }
-        shell::setting_row().child(caption.child(label)).child(
-            div().flex().items_center().gap_3().child(slider).child(
+        shell::setting_row().child(label).child(
+            controls.child(slider).child(
                 div()
                     .w(px(48.))
                     .text_right()

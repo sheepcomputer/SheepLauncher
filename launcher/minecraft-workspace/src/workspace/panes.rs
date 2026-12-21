@@ -624,8 +624,7 @@ impl Workspace {
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
             let header_space = header_space(rect, [top_left_header_space, top_right_header_space]);
-            let covered = surface == 0.;
-            if hover_headers && !covered {
+            if hover_headers {
                 let (priority, header) = self.hover_pane_header(
                     leaf,
                     header::HoverHeaderGeometry {
@@ -638,7 +637,7 @@ impl Workspace {
                     window,
                     cx,
                 );
-                headers.push((priority, header.opacity(opacity * surface)));
+                headers.push((priority, header.opacity(opacity)));
             }
             let header = || {
                 self.pane_header(
@@ -675,19 +674,7 @@ impl Workspace {
                 .id(id)
                 .group("workspace-pane")
                 .when(header_height > 0., |pane| {
-                    if covered {
-                        let pane_key = leaf.clone();
-                        pane.child(div().h(px(header_height)).flex_none().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if !this.game_overlay_open() {
-                                    this.select_tab(pane_key.clone(), cx);
-                                }
-                            }),
-                        ))
-                    } else {
-                        pane.child(header().opacity(opacity * surface))
-                    }
+                    pane.child(header().opacity(opacity))
                 })
                 .child(body),
             );

@@ -496,7 +496,7 @@ CASES = (
              pane_regression.header_width, manages_app=True),
     Scenario("workspace.pane_layout_recovery", "Resize nested splits, zoom and restore, and verify proportions after changing style and window size",
              pane_regression.layout_recovery, manages_app=True),
-    Scenario("workspace.pane_surface_games", "Check that inactive headers fade while both game images remain visible",
+    Scenario("workspace.pane_surface_games", "Check that both game titles and images remain visible at zero surface opacity",
              pane_regression.surface_games, manages_app=True, game=True),
     Scenario("workspace.pane_overlay_games", "Reveal a shared hover header above two signed-in games and check focus, click routing and surface recovery",
              pane_regression.overlay_games, manages_app=True, game=True),
