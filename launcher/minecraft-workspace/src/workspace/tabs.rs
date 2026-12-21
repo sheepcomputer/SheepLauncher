@@ -130,6 +130,17 @@ pub(super) struct Divider {
 impl Divider {
     pub(super) const SNAP_RATIO: f32 = 0.5;
 
+    pub(super) fn limits(self) -> Option<(f32, f32)> {
+        self.resize_bounds().filter(|(min, max)| min < max)
+    }
+
+    pub(super) fn apply_ratio(self, tabs: &mut Tabs, ratio: f32) -> bool {
+        let Some((min, max)) = self.limits() else {
+            return false;
+        };
+        ratio.is_finite() && tabs.resize(self.id, ratio.clamp(min, max))
+    }
+
     pub(super) fn ratio_at(self, x: f32, y: f32) -> f32 {
         let pointer = match self.axis {
             Axis::Horizontal => x,
@@ -848,7 +859,7 @@ impl Tabs {
         } else {
             -KEYBOARD_RESIZE_STEP
         };
-        self.resize(divider.id, divider.ratio + step)
+        divider.apply_ratio(self, divider.ratio + step)
     }
 
     pub(super) fn swap_focused(&mut self, direction: Direction, width: f32, height: f32) -> bool {

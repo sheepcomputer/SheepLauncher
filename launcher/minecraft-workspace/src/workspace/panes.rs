@@ -59,7 +59,7 @@ impl PaneDrag {
             } else {
                 ratio
             };
-            resized |= tabs.resize(divider.id, ratio);
+            resized |= divider.apply_ratio(tabs, ratio);
         }
         resized
     }
@@ -660,12 +660,23 @@ impl Workspace {
         }
         for (id, target) in targets.into_iter().enumerate() {
             let cursor = target.cursor;
+            let handle = position(div(), target.rect)
+                .id(("pane-gutter", id))
+                .when(target.secondary.is_none(), |handle| {
+                    self.accessible_pane_divider(handle, target.primary, cx)
+                });
+            if target.primary.limits().is_none()
+                && target
+                    .secondary
+                    .is_none_or(|other| other.limits().is_none())
+            {
+                if target.secondary.is_none() {
+                    area = area.child(handle);
+                }
+                continue;
+            }
             area = area.child(
-                position(div(), target.rect)
-                    .id(("pane-gutter", id))
-                    .when(target.secondary.is_none(), |handle| {
-                        self.accessible_pane_divider(handle, target.primary, cx)
-                    })
+                handle
                     .occlude()
                     .cursor(cursor)
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -749,7 +760,7 @@ impl Workspace {
             } else {
                 accesskit::Orientation::Vertical
             });
-        let Some((min, max)) = divider.resize_bounds().filter(|(min, max)| min < max) else {
+        let Some((min, max)) = divider.limits() else {
             return disabled_control(handle);
         };
         let owner = cx.weak_entity();
@@ -807,18 +818,14 @@ impl Workspace {
             return;
         }
         let [width, height] = self.content_size();
-        let bounds = self
+        let divider = self
             .workspace_layout([width, height])
             .split
             .dividers
-            .iter()
-            .find(|divider| divider.id == id)
-            .and_then(|divider| divider.resize_bounds());
-        if let Some((min, max)) = bounds
-            && self.tabs.resize(
-                id,
-                (percent / 100.).clamp(f64::from(min), f64::from(max)) as f32,
-            )
+            .into_iter()
+            .find(|divider| divider.id == id);
+        if let Some(divider) = divider
+            && divider.apply_ratio(&mut self.tabs, (percent.clamp(0., 100.) / 100.) as f32)
         {
             self.publish_launcher_focus();
             cx.notify();
@@ -1105,8 +1112,12 @@ pub(super) fn pane_frame(
 }
 
 pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {
-    pane.when(rect.x > 0., |pane| pane.border_l(px(0.)).pl(px(BORDER)))
-        .when(rect.y > 0., |pane| pane.border_t(px(0.)).pt(px(BORDER)))
+    pane.when(rect.x > 0., |pane| {
+        pane.border_l(px(0.)).pl(gpui::rems(BORDER / 16.))
+    })
+    .when(rect.y > 0., |pane| {
+        pane.border_t(px(0.)).pt(gpui::rems(BORDER / 16.))
+    })
 }
 
 fn position(pane: Div, rect: PaneRect) -> Div {
@@ -1120,6 +1131,30 @@ fn position(pane: Div, rect: PaneRect) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_padding_tracks_fill_style_and_available_space() {
+        use pane_appearance::{GameFill, Preferences, Style};
+        let rect = PaneRect {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+        };
+        let preview_padding = |size, prefs, game| resolve_pane(rect, size, prefs, game).padding;
+        let mut prefs = Preferences {
+            padding: [12, 10],
+            ..Default::default()
+        };
+        let size = [120., 100.];
+        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
+        assert_eq!(preview_padding(size, prefs, false), [12., 10.]);
+        prefs.game_fill = GameFill::Never;
+        assert_eq!(preview_padding(size, prefs, true), [12., 10.]);
+        assert_eq!(preview_padding([15., 45.], prefs, true), [6., 4.]);
+        prefs.style = Style::Compact;
+        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
+    }
 
     #[test]
     fn snapshot_aligns_targets_content_and_clipped_games() {
@@ -1328,6 +1363,28 @@ mod tests {
             native_pane_rect(rect, [300., 300.], [0., 0.], prefs, 0.),
             [0.; 4]
         );
+    }
+
+    #[test]
+    fn pointer_and_accessibility_respect_the_same_divider_limits() {
+        for compact in [false, true] {
+            let mut tabs = Tabs::new();
+            tabs.set_compact(compact);
+            tabs.split(Direction::Right);
+            let disabled = tabs.layout(140., 400.).dividers[0];
+            assert!(!disabled.apply_ratio(&mut tabs, 0.7));
+            assert!(!tabs.resize_focused(Direction::Left, 140., 400.));
+            let divider = tabs.layout(400., 400.).dividers[0];
+            assert_eq!(divider.ratio, 0.5);
+            assert!(!divider.apply_ratio(&mut tabs, f32::NAN));
+            assert!(divider.apply_ratio(&mut tabs, 2.));
+            let (_, max) = divider.limits().unwrap();
+            assert_eq!(tabs.layout(1000., 400.).dividers[0].ratio, max);
+            let layout = tabs.layout(400., 400.);
+            let target = resize_targets(&layout, [400., 400.])[0];
+            assert_eq!(target.primary.id, divider.id);
+            assert!(target.rect.x <= layout.dividers[0].rect.x);
+        }
     }
 
     #[test]
