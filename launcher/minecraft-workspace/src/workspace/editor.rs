@@ -285,7 +285,6 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
                                 color("controls.text").into(),
                             )
                             .size(px(17.))
-                            // The stroke has more visual weight toward the open side.
                             .relative()
                             .left(px(if forward { 1. } else { -1. })),
                         ),
