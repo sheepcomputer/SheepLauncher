@@ -676,7 +676,6 @@ impl Workspace {
                 .group("workspace-pane")
                 .when(header_height > 0., |pane| {
                     if covered {
-                        // Keep the header space clickable without invisible buttons.
                         let pane_key = leaf.clone();
                         pane.child(div().h(px(header_height)).flex_none().on_mouse_down(
                             MouseButton::Left,
@@ -1167,7 +1166,6 @@ pub(super) fn surface_color(fill: Rgba, opacity: f32) -> Rgba {
         return fill;
     }
     let canvas = super::theme::launcher_color();
-    // Blend alpha too so a translucent workspace stays translucent at zero.
     fill.blend(canvas.alpha(1. - opacity))
         .alpha(canvas.a + (fill.a - canvas.a) * opacity)
 }

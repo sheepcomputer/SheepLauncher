@@ -273,8 +273,6 @@ impl Preferences {
             GameFill::Always => [0, 0],
             GameFill::Never => self.content_padding(),
         };
-        // Keep native game windows clear of the second border point even
-        // before focus moves to them, so focusing never resizes a game.
         let extra = u32::from(self.active_edges && self.highlight_opacity > 0);
         padding.map(|pad| pad.max(extra))
     }

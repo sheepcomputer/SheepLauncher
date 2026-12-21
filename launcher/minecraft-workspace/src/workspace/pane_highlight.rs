@@ -67,7 +67,6 @@ impl Highlight {
                             || Layer::new(*rect),
                             |motion| motion.position(Layer::new(*rect), now),
                         );
-                    // Smoothstep is symmetric. Reverse a fade at its current opacity.
                     let start = self
                         .transition
                         .as_ref()
@@ -134,13 +133,9 @@ impl Transition {
         if elapsed >= MOVE_DURATION {
             return target;
         }
-        // Underdamped step response. The first peak is 1.8% past the
-        // destination at 135 ms, then the outline settles in one pass.
         let phase = elapsed.as_secs_f32() / 0.135;
         let (sin, cos) = (std::f32::consts::PI * phase).sin_cos();
         let t = 1. - (-4. * phase).exp() * (cos + 4. / std::f32::consts::PI * sin);
-        // The pane area already excludes the launcher padding. Let the inner
-        // edge rebound, but ease the outer edge to rest at the spring peak.
         let peak = 1. + (-4_f32).exp();
         let approach = if phase >= 1. { 1. } else { t / peak };
         let edge = |a: f32, b: f32| {
