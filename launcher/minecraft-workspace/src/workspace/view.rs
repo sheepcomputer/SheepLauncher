@@ -968,20 +968,13 @@ impl Workspace {
     fn pane_headers_fit(&self, pane_size: [f32; 2], [leading, trailing]: [f32; 2]) -> bool {
         let [width, height] = self.content_size_for(pane_size);
         let heading_width = f32::from(PANE_BUTTON_SIZE) * 5. + 48.;
-        self.tabs
-            .layout(width, height)
+        self.workspace_layout([width, height])
+            .split
             .panes
             .iter()
             .all(|(_, rect)| {
-                if rect.y != 0. {
-                    return true;
-                }
-                let left_space = if rect.x == 0. { leading } else { 0. };
-                let right_space = if rect.x + rect.width >= 1. - f32::EPSILON {
-                    trailing
-                } else {
-                    0.
-                };
+                let [left_space, right_space] =
+                    super::panes::header_space(*rect, [leading, trailing]);
                 (left_space == 0. && right_space == 0.)
                     || rect.width * width >= left_space + heading_width + right_space
             })
