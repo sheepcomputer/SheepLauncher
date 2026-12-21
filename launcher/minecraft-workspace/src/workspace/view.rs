@@ -276,7 +276,9 @@ impl Render for Workspace {
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
-        let game_header_can_overlay = self.round_game_pane_top()
+        let game_header_can_overlay = !game_only
+            && self.pane_appearance.header_behavior
+                == super::pane_appearance::HeaderBehavior::Hover
             && self
                 .selection
                 .as_ref()

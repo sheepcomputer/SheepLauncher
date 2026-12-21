@@ -1029,7 +1029,8 @@ impl Workspace {
 
     fn round_game_pane_top(&self) -> bool {
         self.game_only.is_none()
-            && self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover
+            && self.pane_appearance.style == pane_appearance::Style::Comfortable
+            && self.pane_appearance.header_behavior != pane_appearance::HeaderBehavior::Always
     }
 
     fn publish_game_header_chrome(&mut self, hovered_pid: Option<u32>) -> bool {
