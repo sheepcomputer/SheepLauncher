@@ -1086,3 +1086,56 @@ mod tests {
         assert_layout_matches_tree(&tabs, id, SIZE);
     }
 }
+
+#[cfg(test)]
+mod pane_regression {
+    use super::*;
+
+    #[test]
+    fn nested_resize_survives_zoom_constraints_and_style_changes() {
+        for compact in [false, true] {
+            for direction in [
+                Direction::Left,
+                Direction::Right,
+                Direction::Up,
+                Direction::Down,
+            ] {
+                let mut tabs = Tabs::new();
+                tabs.set_compact(compact);
+                tabs.split(direction);
+                tabs.split(Direction::Down);
+                let id = tabs.layout(1024., 768.).dividers[0].id;
+                assert!(tabs.resize(id, 0.63));
+                let snapshot = |tabs: &Tabs| {
+                    tabs.layout(1024., 768.)
+                        .panes
+                        .into_iter()
+                        .map(|(tab, rect)| (tab.clone(), rect))
+                        .collect::<Vec<_>>()
+                };
+                let before = snapshot(&tabs);
+                assert_eq!(before.len(), 3);
+                assert!(!tabs.resize(id, f32::NAN));
+                assert!(tabs.toggle_zoom());
+                assert!(!tabs.resize(id, 0.2));
+                let zoomed = tabs.layout(1024., 768.);
+                assert_eq!(zoomed.panes, vec![(tabs.selected(), PaneRect::FULL)]);
+                assert!(zoomed.dividers.is_empty());
+                assert!(tabs.toggle_zoom());
+                tabs.set_compact(!compact);
+                let constrained = tabs.layout(145., 121.);
+                for (_, rect) in constrained.panes {
+                    assert!(rect.width > 0. && rect.height > 0.);
+                    assert!(rect.x >= 0. && rect.y >= 0.);
+                    assert!(rect.x + rect.width <= 1. + f32::EPSILON);
+                    assert!(rect.y + rect.height <= 1. + f32::EPSILON);
+                }
+                tabs.set_compact(compact);
+                assert_eq!(snapshot(&tabs), before);
+                assert!(tabs.cycle_pane(true));
+                assert!(tabs.cycle_pane(false));
+                assert_eq!(snapshot(&tabs), before);
+            }
+        }
+    }
+}

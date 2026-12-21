@@ -3,9 +3,45 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+static pid_t sheepPID(void) {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:
+        @"SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher"];
+    pid_t pid = 0;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.executableURL.path isEqualToString:path]) {
+            if (pid) return 0;
+            pid = app.processIdentifier;
+        }
+    }
+    return pid;
+}
+
+static NSUInteger largestWindow(NSArray<NSDictionary *> *windows, pid_t pid, CGRect *frame) {
+    NSUInteger index = NSNotFound;
+    *frame = CGRectZero;
+    for (NSUInteger i = 0; i < windows.count; ++i) {
+        NSDictionary *window = windows[i];
+        if ([window[(id)kCGWindowOwnerPID] intValue] != pid ||
+            [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+        CGRect rect;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) continue;
+        if (rect.size.width * rect.size.height > frame->size.width * frame->size.height) {
+            *frame = rect;
+            index = i;
+        }
+    }
+    return index;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 1;
+        BOOL fullFrame = argc == 3 && !strcmp(argv[2], "frame");
+        BOOL order = argc == 3 && !strcmp(argv[2], "order");
+        if (argc != 2 && !fullFrame && !order) return 1;
+        if (!strcmp(argv[1], "frontmost") && argc == 2) {
+            printf("%d\n", NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+            return 0;
+        }
         if (!strcmp(argv[1], "screen") || !strcmp(argv[1], "visible")) {
             NSScreen *screen = NSScreen.mainScreen;
             if (!screen) return 7;
@@ -19,17 +55,19 @@ int main(int argc, const char **argv) {
         BOOL editorClose = !strcmp(argv[1], "editor-close");
         BOOL preferences = strcmp(argv[1], "preferences") == 0;
         if (prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
-            NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher"];
-            for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-                if ([app.executableURL.path isEqualToString:path]) {
-                    if (pid) return 2;
-                    pid = app.processIdentifier;
-                }
-            }
+            pid = sheepPID();
         }
         if (pid <= 0) return 3;
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
-        CGRect largest = CGRectZero, editor = CGRectZero, prefs = CGRectZero;
+        CGRect largest, editor = CGRectZero, prefs = CGRectZero;
+        NSUInteger index = largestWindow(windows, pid, &largest);
+        if (order) {
+            CGRect host;
+            NSUInteger hostIndex = largestWindow(windows, sheepPID(), &host);
+            if (hostIndex == NSNotFound) return 11;
+            puts(index == NSNotFound ? "hidden" : index < hostIndex ? "above" : "below");
+            return 0;
+        }
         int prefsID = 0;
         for (NSDictionary *window in windows) {
             if ([window[(id)kCGWindowOwnerPID] intValue] != pid ||
@@ -47,7 +85,6 @@ int main(int argc, const char **argv) {
                 prefs = rect;
                 prefsID = [window[(id)kCGWindowNumber] intValue];
             }
-            if (rect.size.width * rect.size.height > largest.size.width * largest.size.height) largest = rect;
         }
         if (prefsClose) {
             if (CGRectIsEmpty(prefs)) return 10;
@@ -71,7 +108,11 @@ int main(int argc, const char **argv) {
             printf("%.0f %.0f\n", largest.origin.x+54, largest.origin.y+15);
             return 0;
         }
-        printf("%.0f %.0f\n", largest.size.width, largest.size.height);
+        if (fullFrame) {
+            printf("%.0f %.0f %.0f %.0f\n", largest.origin.x, largest.origin.y, largest.size.width, largest.size.height);
+        } else {
+            printf("%.0f %.0f\n", largest.size.width, largest.size.height);
+        }
     }
     return 0;
 }

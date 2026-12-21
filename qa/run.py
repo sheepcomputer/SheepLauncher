@@ -455,6 +455,7 @@ def main():
                         Path(__file__).with_name("glass-backdrop.m"), "-o", payload / "glass-backdrop"], check=True)
             library_bounds = {
                 "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
+                "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games",
                 "workspace.quit", "launching.console_auto_close", "launching.console_in_game_crash",
                 "instance_management.restore_selection", "instance_management.total_playtime",
                 "launcher_settings.minecraft_use_system_glfw",
