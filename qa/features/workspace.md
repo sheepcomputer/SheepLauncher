@@ -98,6 +98,7 @@
 | workspace.close_pane | Close only the focused pane, preserving the last library pane | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.close_other_panes | Close the other panes in the current tab | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.pane_header_width | Shrink each style through full title, truncation and icon only. Always shows only whole buttons. Hover keeps controls inside the workspace and targets the original pane across a divider. Verify accessible action names and targets. | — | `gpui/workspace/panes/header.rs` | Different | Not run |
+| workspace.pane_surface_games | Keep both game titles and images visible when the inactive header background fades. | — | `gpui/workspace/panes.rs`, `gpui/game_window_agent.m`, `gpui/macos.m` | Different | Passed 2026-12-21 |
 | workspace.pane_overlay_games | Cross two running games with a hover header. Verify controls remain clickable, game focus stays unchanged on hover and both surfaces return on exit. | — | `gpui/workspace/panes.rs`, `gpui/game_window_agent.m` | Different | Not run |
 | workspace.pane_layout_recovery | Resize nested splits, zoom and restore, toggle compact style and constrain the window. Compare restored proportions, focus and native frames with the original layout. | — | `gpui/workspace/tabs.rs` | Different | Not run |
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |

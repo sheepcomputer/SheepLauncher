@@ -10,7 +10,8 @@ use gpui::{
 
 use super::{
     Session, Tab, Workspace,
-    pane_appearance::{self, GameFill},
+    pane_appearance::{self, GameFill, HighlightAnimation},
+    pane_highlight,
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
     view::{INSTANCE_PANEL_INSET, INSTANCE_PANEL_TOP_INSET, disabled_control, instance_panel},
@@ -443,6 +444,7 @@ impl Workspace {
     pub(super) fn workspace_panes(
         &mut self,
         [top_left_header_space, top_right_header_space]: [f32; 2],
+        dim_highlight: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -461,7 +463,8 @@ impl Workspace {
         let [w, h] = self.content_size();
         let layout = WorkspaceLayout::new(self.tabs.layout(w, h), [w, h], self.pane_appearance);
         let split = layout.split.panes.len() > 1;
-        let progress = if self.pane_motion.enabled(macos::reduce_motion())
+        let reduced_motion = macos::reduce_motion();
+        let progress = if self.pane_motion.enabled(reduced_motion)
             && !layout.split.panes.iter().any(|(pane, _)| {
                 self.pane_session(pane)
                     .is_some_and(|session| session.game.is_some())
@@ -491,10 +494,17 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .when(extension == 0., |area| area.overflow_hidden());
+        let mut active_frame = None;
         for (leaf, rect, geometry) in layout.panes() {
             let frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
             let key = leaf.clone();
             let focused = leaf == self.tabs.selected();
+            if focused
+                && self.pane_appearance.active_edges
+                && self.pane_appearance.highlight_opacity > 0
+            {
+                active_frame = Some(frame);
+            }
             let pid = self
                 .pane_session(leaf)
                 .and_then(|s| s.game.as_ref())
@@ -559,6 +569,7 @@ impl Workspace {
             let [x, y] = geometry.padding;
             let header_height = geometry.header_height;
             let opacity = self.pane_appearance.content_alpha(focused);
+            let surface = self.pane_appearance.surface_alpha(focused);
             let body = match leaf {
                 Tab::Library(id) => body.px(px(x)).py(px(y)).child(
                     div().size_full().opacity(opacity).child(self.library(
@@ -571,8 +582,7 @@ impl Workspace {
                     let body = if pid.is_some() {
                         let padding_fill = self
                             .pane_program_color(pid)
-                            .unwrap_or_else(|| pane_background(leaf))
-                            .opacity(self.pane_appearance.surface_alpha(focused));
+                            .unwrap_or_else(|| pane_background(leaf));
                         body.rounded_b(game_radius)
                             .when(self.round_game_pane_top(), |body| {
                                 body.rounded_t(game_radius)
@@ -581,7 +591,7 @@ impl Workspace {
                             .border_r(px(x))
                             .border_t(px(y))
                             .border_b(px(y))
-                            .border_color(padding_fill)
+                            .border_color(surface_color(padding_fill, surface))
                     } else {
                         body.rounded_b(px(
                             (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
@@ -593,14 +603,13 @@ impl Workspace {
                         body.child(
                             div()
                                 .size_full()
-                                .when(pid.is_some(), |surface| {
-                                    surface
+                                .when(pid.is_some(), |panel| {
+                                    panel
                                         .rounded_b(game_radius)
                                         .when(self.round_game_pane_top(), |surface| {
                                             surface.rounded_t(game_radius)
                                         })
-                                        .bg(pane_background(leaf)
-                                            .opacity(self.pane_appearance.surface_alpha(focused)))
+                                        .bg(surface_color(pane_background(leaf), surface))
                                 })
                                 .child(
                                     div()
@@ -616,7 +625,7 @@ impl Workspace {
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
             let header_space = header_space(rect, [top_left_header_space, top_right_header_space]);
             if hover_headers {
-                headers.push(self.hover_pane_header(
+                let (priority, header) = self.hover_pane_header(
                     leaf,
                     header::HoverHeaderGeometry {
                         frame,
@@ -627,7 +636,8 @@ impl Workspace {
                     },
                     window,
                     cx,
-                ));
+                );
+                headers.push((priority, header.opacity(opacity)));
             }
             let header = || {
                 self.pane_header(
@@ -663,9 +673,38 @@ impl Workspace {
                 })
                 .id(id)
                 .group("workspace-pane")
-                .when(header_height > 0., |pane| pane.child(header()))
+                .when(header_height > 0., |pane| {
+                    pane.child(header().opacity(opacity))
+                })
                 .child(body),
             );
+        }
+        if let Some(frame) = active_frame {
+            let mode = if reduced_motion || resizing || progress.is_some() {
+                HighlightAnimation::Off
+            } else {
+                self.pane_appearance.highlight_animation
+            };
+            let (active, fading) =
+                self.pane_highlight
+                    .layers(&layout.split, self.tabs.selected(), frame, mode, now);
+            if self.pane_highlight.animating() {
+                window.request_animation_frame();
+            }
+            if let Some(previous) = fading {
+                area = area.child(pane_highlight::outline(
+                    previous,
+                    self.pane_appearance,
+                    extension,
+                    dim_highlight,
+                ));
+            }
+            area = area.child(pane_highlight::outline(
+                active,
+                self.pane_appearance,
+                extension,
+                dim_highlight,
+            ));
         }
         for (id, target) in targets.into_iter().enumerate() {
             let cursor = target.cursor;
@@ -1065,15 +1104,8 @@ fn pane_background(leaf: &Tab) -> Rgba {
     super::theme::workspace_panel_color(fill)
 }
 
-fn pane_border_color(
-    leaf: &Tab,
-    split: bool,
-    focused: bool,
-    appearance: pane_appearance::Preferences,
-) -> Rgba {
-    if focused && appearance.active_edges {
-        color("panes.activeBorder")
-    } else if split {
+fn pane_border_color(leaf: &Tab, split: bool) -> Rgba {
+    if split {
         color("panes.divider")
     } else if matches!(leaf, Tab::Library(_)) {
         preset_color("workspace.libraryBorder", "sidebar.border")
@@ -1110,12 +1142,19 @@ pub(super) fn sidebar_seam_color(
                 rect.x + rect.width >= 1. - f32::EPSILON
             }
     })?;
-    Some(pane_border_color(
-        leaf,
-        layout.panes.len() > 1,
-        *leaf == focused,
-        appearance,
+    Some(surface_color(
+        pane_border_color(leaf, layout.panes.len() > 1),
+        appearance.surface_alpha(*leaf == focused),
     ))
+}
+
+pub(super) fn surface_color(fill: Rgba, opacity: f32) -> Rgba {
+    if opacity >= 1. {
+        return fill;
+    }
+    let canvas = super::theme::launcher_color();
+    fill.blend(canvas.alpha(1. - opacity))
+        .alpha(canvas.a + (fill.a - canvas.a) * opacity)
 }
 
 pub(super) fn pane_frame(
@@ -1126,14 +1165,15 @@ pub(super) fn pane_frame(
     leaf: &Tab,
     appearance: pane_appearance::Preferences,
 ) -> Div {
+    let surface = appearance.surface_alpha(focused);
     position(instance_panel(), rect)
         .overflow_hidden()
         .when(
             appearance.style == pane_appearance::Style::Compact,
             |pane| pane.rounded_none(),
         )
-        .bg(pane_background(leaf).opacity(appearance.surface_alpha(focused)))
-        .border_color(pane_border_color(leaf, split, focused, appearance))
+        .bg(surface_color(pane_background(leaf), surface))
+        .border_color(surface_color(pane_border_color(leaf, split), surface))
         .when(transparent, |pane| pane.bg(gpui::transparent_black()))
 }
 
@@ -1175,6 +1215,9 @@ mod tests {
         let size = [120., 100.];
         assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
         assert_eq!(preview_padding(size, prefs, false), [12., 10.]);
+        prefs.active_edges = true;
+        assert_eq!(preview_padding(size, prefs, true), [1., 1.]);
+        prefs.active_edges = false;
         prefs.game_fill = GameFill::Never;
         assert_eq!(preview_padding(size, prefs, true), [12., 10.]);
         assert_eq!(preview_padding([15., 45.], prefs, true), [6., 4.]);
@@ -1271,8 +1314,7 @@ mod tests {
                                 assert!(x + width <= (left + (rect.x + rect.width) * w).round());
                                 assert!(y + height <= (top + (rect.y + rect.height) * h).round());
                                 let dimmed = Preferences {
-                                    active_edges: true,
-                                    content_opacity: 1,
+                                    content_opacity: pane_appearance::MIN_CONTENT_OPACITY,
                                     surface_opacity: 0,
                                     ..prefs
                                 };

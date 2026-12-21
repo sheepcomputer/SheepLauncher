@@ -984,6 +984,9 @@ impl Preferences {
             Field::DockIcon => return self.dock_icon_card(window, cx),
             Field::ThemeTools => return self.theme_tools(cx),
             Field::IconThemes => return self.icon_themes(window, cx).into_any_element(),
+            Field::Custom("Highlight color") => {
+                return self.highlight_colors(cx).into_any_element();
+            }
             Field::Custom("tab-icon-preview") => {
                 let prefs = tab_icons::Preferences::from_values(
                     &self.get(tab_icons::COUNT.key, cx),

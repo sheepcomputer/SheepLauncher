@@ -175,12 +175,27 @@ pub(super) static CUSTOMIZE_PANES: PageSpec = PageSpec {
             ],
         },
         Group {
-            label: "Active Panes",
-            fields: &[Field::Toggle(
-                pane_appearance::ACTIVE_EDGES,
-                "Highlight active pane edges",
-                false,
-            )],
+            label: "Active Pane",
+            fields: &[
+                Field::Toggle(
+                    pane_appearance::ACTIVE_EDGES,
+                    "Highlight active pane edges",
+                    false,
+                ),
+                Field::Custom("Highlight color"),
+                Field::AppearanceSlider(Control::percent(
+                    pane_appearance::HIGHLIGHT_OPACITY,
+                    "Highlight opacity",
+                    0,
+                    100,
+                )),
+                Field::Choice(
+                    pane_appearance::HIGHLIGHT_ANIMATION,
+                    "Animate active pane highlight",
+                    "fade",
+                    pane_appearance::HighlightAnimation::OPTIONS,
+                ),
+            ],
         },
         Group {
             label: "Inactive Panes",
@@ -188,7 +203,7 @@ pub(super) static CUSTOMIZE_PANES: PageSpec = PageSpec {
                 Field::AppearanceSlider(Control::percent(
                     pane_appearance::CONTENT_OPACITY,
                     "Content opacity",
-                    1,
+                    pane_appearance::MIN_CONTENT_OPACITY as i32,
                     100,
                 )),
                 Field::AppearanceSlider(Control::percent(
