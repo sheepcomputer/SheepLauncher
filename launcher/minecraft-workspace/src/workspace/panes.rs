@@ -269,7 +269,7 @@ impl Workspace {
             .filter_map(|(pane, _, geometry)| {
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
                 let placement = geometry.native_rect(self.pane_size, left_sidebar);
-                (placement[2] > 0. && placement[3] > 0.).then_some((pid, placement))
+                Some((pid, placement))
             })
             .collect()
     }
