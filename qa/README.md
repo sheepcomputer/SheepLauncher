@@ -118,6 +118,28 @@ frames. Only on explicit request use a disposable signed-out diagnostic with
 Only a reviewer-requested offline reproduction may use `--review-screenshots`.
 Remove its files after review.
 
+### Pane layout regressions
+
+Use a build containing the responsive headers, layout resolution and native
+placement changes. Run the three pane scenarios with the existing Compact
+split check on the same signed-in build.
+
+```sh
+build/qa/venv/bin/python -B qa/run.py --record \
+  --scenario launcher_settings.compact_split \
+  --scenario workspace.pane_header_width \
+  --scenario workspace.pane_layout_recovery \
+  --scenario workspace.pane_overlay_games
+```
+
+The runner checks named AX buttons and measures their bounds. It uses
+in-memory image crops for library titles and pointer input for divider,
+header and native window interactions. The live case starts two tagged
+Minecraft instances, checks the frontmost process and WindowServer ordering,
+and verifies that the original game windows recover their frames. The
+nested library case checks the native Sheep window frame. A signed-in
+session and two playable synthetic Java clients are required.
+
 ### Local FTB App imports
 
 Run `build/qa/venv/bin/python -B qa/run.py --record --scenario modpacks.ftb_app_import`
