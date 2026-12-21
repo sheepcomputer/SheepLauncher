@@ -341,6 +341,7 @@ struct TabStripDrag {
 
 type PaneHeaderHoverKey = (Tab, &'static str);
 type PaneHeaderHoverZone = (PaneHeaderHoverKey, gpui::Bounds<Pixels>, bool);
+type GamePaneBounds = (u32, gpui::Bounds<Pixels>);
 
 pub struct Workspace {
     game_only: Option<u32>,
@@ -400,7 +401,8 @@ pub struct Workspace {
     sidebar_scroll: ScrollHandle,
     game_sidebar_open: bool,
     hovered_pane_header: Option<PaneHeaderHoverKey>,
-    game_header_hover_zones: Rc<RefCell<Vec<PaneHeaderHoverZone>>>,
+    pane_header_hover_zones: Rc<RefCell<Vec<PaneHeaderHoverZone>>>,
+    game_pane_bounds: Rc<RefCell<Vec<GamePaneBounds>>>,
     pane_header_focus: RefCell<HashMap<Tab, FocusHandle>>,
     library_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     library_keyboard: RefCell<HashMap<u64, view::LibraryKeyboard>>,
@@ -489,40 +491,43 @@ impl Workspace {
                         workspace.hovered_game = hovered;
                         cx.notify();
                     }
-                    let mut header_pid = None;
+                    let mut header_pids = Vec::new();
                     if watch_game_hover_header {
-                        let zones = workspace.game_header_hover_zones.borrow();
-                        let current_native_header = workspace
-                            .hovered_pane_header
-                            .as_ref()
-                            .is_some_and(|active| zones.iter().any(|(key, _, _)| key == active));
                         let next = pointer
                             .filter(|_| {
                                 !cx.has_active_drag() && workspace.dragging_divider.is_none()
                             })
-                            .and_then(|point| {
-                                zones.iter().find(|(_, bounds, _)| bounds.contains(&point))
-                            })
-                            .map(|(key, _, _)| key.clone());
-                        let focused = zones.iter().find(|(_, _, focused)| *focused);
-                        header_pid = next
-                            .as_ref()
-                            .or_else(|| focused.filter(|_| watch_games).map(|(key, _, _)| key))
-                            .and_then(|(pane, _)| {
-                                workspace
-                                    .pane_session(pane)?
-                                    .game
-                                    .as_ref()
-                                    .map(RunningGame::id)
-                            });
-                        if (current_native_header || next.is_some())
-                            && workspace.hovered_pane_header != next
-                        {
+                            .and_then(|position| workspace.pane_header_at(position));
+                        let zones = workspace.pane_header_hover_zones.borrow();
+                        if watch_games {
+                            let game_panes = workspace.game_pane_bounds.borrow();
+                            header_pids = game_panes
+                                .iter()
+                                .filter_map(|(pid, game_bounds)| {
+                                    zones
+                                        .iter()
+                                        .any(|((pane, _), bounds, focused)| {
+                                            let active = *focused
+                                                || next
+                                                    .as_ref()
+                                                    .is_some_and(|(hovered, _)| hovered == pane);
+                                            active
+                                                && (bounds.intersects(game_bounds)
+                                                    || workspace
+                                                        .pane_session(pane)
+                                                        .and_then(|session| session.game.as_ref())
+                                                        .is_some_and(|game| game.id() == *pid))
+                                        })
+                                        .then_some(*pid)
+                                })
+                                .collect();
+                        }
+                        if watch_games && workspace.hovered_pane_header != next {
                             workspace.hovered_pane_header = next;
                             cx.notify();
                         }
                     }
-                    if workspace.publish_game_header_chrome(header_pid) {
+                    if workspace.publish_game_header_chrome(&header_pids) {
                         cx.notify();
                     }
                     Duration::from_millis(if chrome.is_some() || watch_games {
@@ -657,7 +662,8 @@ impl Workspace {
             sidebar_scroll: ScrollHandle::new(),
             game_sidebar_open: false,
             hovered_pane_header: None,
-            game_header_hover_zones: Rc::default(),
+            pane_header_hover_zones: Rc::default(),
+            game_pane_bounds: Rc::default(),
             pane_header_focus: RefCell::default(),
             library_scrolls: RefCell::default(),
             library_keyboard: RefCell::default(),
@@ -1033,14 +1039,14 @@ impl Workspace {
             && self.pane_appearance.header_behavior != pane_appearance::HeaderBehavior::Always
     }
 
-    fn publish_game_header_chrome(&mut self, hovered_pid: Option<u32>) -> bool {
+    fn publish_game_header_chrome(&mut self, hovered_pids: &[u32]) -> bool {
         let round_top = self.round_game_pane_top();
         let radius = self.game_corner_radius();
         if let Ok(selection) = &mut self.selection
             && selection.set_header_chrome(
                 round_top,
                 radius,
-                hovered_pid,
+                hovered_pids,
                 &self.presented_backdrops,
             )
         {
@@ -1102,7 +1108,7 @@ impl Workspace {
         if sidebar_side_changed {
             let panes = self.visible_games();
             if let Ok(selection) = &mut self.selection
-                && selection.has_visible_games()
+                && (selection.has_visible_games() || !panes.is_empty())
             {
                 let _ = selection.update_placement(&panes);
             }
@@ -1124,7 +1130,7 @@ impl Workspace {
         self.pane_appearance = prefs;
         let panes = self.visible_games();
         if let Ok(selection) = &mut self.selection
-            && selection.has_visible_games()
+            && (selection.has_visible_games() || !panes.is_empty())
         {
             let _ = selection.update_placement(&panes);
         }

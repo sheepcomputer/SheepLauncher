@@ -1003,7 +1003,7 @@ static void clearLivePanes(void) {
 
 static void readTabSelection(void) {
     NSMutableDictionary<NSNumber *, NSValue *> *panes = [NSMutableDictionary dictionary];
-    tabSelection = mw_read_tab_selection(selectionFile.fileSystemRepresentation, ^(pid_t pid, CGRect bounds) {
+    tabSelection = mw_read_tab_selection(selectionFile.fileSystemRepresentation, ^(pid_t pid, CGRect bounds, bool __unused underlay) {
         panes[@(pid)] = [NSValue valueWithRect:bounds];
     }, NULL);
     selectedPanes = panes;

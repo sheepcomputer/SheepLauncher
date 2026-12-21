@@ -32,21 +32,6 @@ fn preview_size([width, height]: [f32; 2], sidebar: f32) -> Size<Pixels> {
     )
 }
 
-fn preview_padding(
-    [w, h]: [f32; 2],
-    prefs: crate::workspace::pane_appearance::Preferences,
-    game: bool,
-) -> [f32; 2] {
-    crate::workspace::pane_appearance::fit_padding(
-        [w - 2., h - 2. - prefs.header_height()],
-        if game {
-            prefs.game_padding()
-        } else {
-            prefs.content_padding()
-        },
-    )
-}
-
 struct ReturnToSlot {
     from: Point<Pixels>,
     to: Point<Pixels>,
@@ -304,9 +289,14 @@ impl TabPreview {
                     workspace
                         .tabs
                         .layout_for_tab(self.tab_id, source_width, source_height)?;
-                let split = layout.panes.len() > 1;
+                let layout = super::super::panes::WorkspaceLayout::new(
+                    layout,
+                    [source_width, source_height],
+                    workspace.pane_appearance,
+                );
+                let split = layout.split.panes.len() > 1;
                 let sidebar_seam = super::super::panes::sidebar_seam_color(
-                    &layout,
+                    &layout.split,
                     focused,
                     workspace.instance_sidebar_on_left(),
                     workspace.pane_appearance,
@@ -325,23 +315,15 @@ impl TabPreview {
                     .text_size(pane_units(14.));
 
                 let mut present_games = HashSet::new();
-                for (leaf, rect) in layout.panes {
+                for (leaf, rect, geometry) in layout.panes() {
                     let id = match leaf {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
                         Tab::Game(path) => ElementId::Path(path.as_path().into()),
                     };
-                    let [x, y] = preview_padding(
-                        [rect.width * source_width, rect.height * source_height],
-                        workspace.pane_appearance,
-                        matches!(leaf, Tab::Game(_)),
-                    );
+                    let [x, y] = geometry.padding;
                     let body = match leaf {
                         Tab::Library(id) => workspace
-                            .library_preview(
-                                *id,
-                                (rect.width * source_width - 2. - 2. * x).max(1.),
-                                PREVIEW_SCALE,
-                            )
+                            .library_preview(*id, geometry.bounds[2].max(1.), PREVIEW_SCALE)
                             .into_any_element(),
                         Tab::Game(_) => {
                             let frame = workspace
@@ -379,7 +361,7 @@ impl TabPreview {
                                     == super::super::pane_appearance::Style::Compact,
                                 |pane| super::super::panes::compact_pane_borders(pane, rect),
                             )
-                            .when(workspace.pane_appearance.header_height() > 0., |pane| {
+                            .when(geometry.header_height > 0., |pane| {
                                 pane.child(workspace.pane_heading(leaf, PREVIEW_SCALE))
                             })
                             .child(
@@ -510,27 +492,5 @@ impl Element for ScaledPaneContent {
         cx: &mut App,
     ) {
         window.with_rem_size(Some(self.rem_size), |window| self.element.paint(window, cx));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::preview_padding;
-    use crate::workspace::pane_appearance::{GameFill, Preferences, Style};
-
-    #[test]
-    fn preview_padding_tracks_fill_style_and_available_space() {
-        let mut prefs = Preferences {
-            padding: [12, 10],
-            ..Default::default()
-        };
-        let size = [120., 100.];
-        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
-        assert_eq!(preview_padding(size, prefs, false), [12., 10.]);
-        prefs.game_fill = GameFill::Never;
-        assert_eq!(preview_padding(size, prefs, true), [12., 10.]);
-        assert_eq!(preview_padding([15., 45.], prefs, true), [6., 4.]);
-        prefs.style = Style::Compact;
-        assert_eq!(preview_padding(size, prefs, true), [0., 0.]);
     }
 }

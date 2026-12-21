@@ -506,17 +506,19 @@ pub struct TabTarget {
 }
 
 pub struct TabSelection {
+    published_layout: String,
     directory: TempDir,
     path: PathBuf,
     revision: u64,
     selected_pid: u32,
+    requested_pid: u32,
     previous_pid: u32,
     visible: Vec<u32>,
     mode: PaneSelectionMode,
     round_game_top: bool,
     game_corner_radius: f32,
-    header_hover_pid: Option<u32>,
-    header_underlay_pid: Option<u32>,
+    header_hover_pids: Vec<u32>,
+    header_underlay_pids: Vec<u32>,
     header_restoring: HashMap<u32, Instant>,
     restore_deadline: Option<Instant>,
     pane_colors: RefCell<HashMap<u32, PaneColorSample>>,
@@ -657,17 +659,19 @@ impl TabSelection {
             .tempdir()?;
         let path = directory.path().join("selection");
         let mut selection = Self {
+            published_layout: String::new(),
             directory,
             path,
             revision: 0,
             selected_pid: 0,
+            requested_pid: 0,
             previous_pid: 0,
             visible: Vec::new(),
             mode: PaneSelectionMode::FocusTabBar,
             round_game_top: false,
             game_corner_radius: 0.,
-            header_hover_pid: None,
-            header_underlay_pid: None,
+            header_hover_pids: Vec::new(),
+            header_underlay_pids: Vec::new(),
             header_restoring: HashMap::new(),
             restore_deadline: None,
             pane_colors: RefCell::default(),
@@ -777,27 +781,36 @@ impl TabSelection {
     }
 
     pub(crate) fn needs_header_backdrop(&self, pid: u32) -> bool {
-        self.header_hover_pid == Some(pid) || self.header_restoring.contains_key(&pid)
+        self.header_hover_pids.contains(&pid) || self.header_restoring.contains_key(&pid)
     }
 
     pub(crate) fn set_header_chrome(
         &mut self,
         round_top: bool,
         radius: f32,
-        hovered_pid: Option<u32>,
+        hovered_pids: &[u32],
         ready_backdrops: &[u32],
     ) -> bool {
-        let hovered_pid = hovered_pid.filter(|pid| self.has_presented_pane(*pid));
-        let underlay_pid = hovered_pid.filter(|pid| ready_backdrops.contains(pid));
-        if let Some(previous) = self.header_underlay_pid
-            && Some(previous) != underlay_pid
-        {
-            self.header_restoring.insert(previous, Instant::now());
+        let hovered_pids: Vec<_> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|pid| hovered_pids.contains(pid) && self.has_presented_pane(*pid))
+            .collect();
+        let underlay_pids: Vec<_> = hovered_pids
+            .iter()
+            .copied()
+            .filter(|pid| ready_backdrops.contains(pid))
+            .collect();
+        for &previous in &self.header_underlay_pids {
+            if !underlay_pids.contains(&previous) {
+                self.header_restoring.insert(previous, Instant::now());
+            }
         }
         let pending = self.header_restoring.len();
         self.header_restoring.retain(|&pid, since| {
             self.visible.contains(&pid)
-                && Some(pid) != underlay_pid
+                && !underlay_pids.contains(&pid)
                 && since.elapsed() < Duration::from_millis(500)
                 && (since.elapsed() < Duration::from_millis(60)
                     || !unsafe { mw_game_pane_is_above_host(pid as libc::pid_t) })
@@ -806,24 +819,26 @@ impl TabSelection {
             || (
                 self.round_game_top,
                 self.game_corner_radius,
-                self.header_hover_pid,
-                self.header_underlay_pid,
-            ) != (round_top, radius, hovered_pid, underlay_pid);
+                &self.header_hover_pids,
+                &self.header_underlay_pids,
+            ) != (round_top, radius, &hovered_pids, &underlay_pids);
         self.round_game_top = round_top;
         self.game_corner_radius = radius;
-        self.header_hover_pid = hovered_pid;
-        self.header_underlay_pid = underlay_pid;
+        self.header_hover_pids = hovered_pids;
+        self.header_underlay_pids = underlay_pids;
         changed
     }
 
     pub(crate) fn update_placement(&mut self, panes: &[(u32, [f32; 4])]) -> io::Result<()> {
-        let pid = self.selected_pid;
+        let pid = self.requested_pid;
         let pid = if panes.iter().any(|pane| pane.0 == pid) {
             pid
         } else {
             0
         };
-        self.write_layout(pid, self.previous_pid, self.revision, self.mode, panes)?;
+        if !self.write_layout(pid, self.previous_pid, self.revision, self.mode, panes)? {
+            return Ok(());
+        }
         self.selected_pid = pid;
         self.visible = panes.iter().map(|pane| pane.0).collect();
         unsafe { mw_selection_changed(self.behind_overlay()) };
@@ -850,6 +865,7 @@ impl TabSelection {
         };
         self.write_layout(pid, self.selected_pid, revision, mode, panes)?;
         self.revision = revision;
+        self.requested_pid = focused.unwrap_or(0);
         self.previous_pid = self.selected_pid;
         self.selected_pid = pid;
         self.visible = panes.iter().map(|pane| pane.0).collect();
@@ -865,19 +881,20 @@ impl TabSelection {
     }
 
     fn write_layout(
-        &self,
+        &mut self,
         pid: u32,
         previous_pid: u32,
         revision: u64,
         mode: PaneSelectionMode,
         panes: &[(u32, [f32; 4])],
-    ) -> io::Result<()> {
-        let next = self.directory.path().join("next");
+    ) -> io::Result<bool> {
         let split = !panes.is_empty() && panes != [(pid, [0., 0., 1., 1.])];
         let count = if split { panes.len() } else { 0 };
         let hovered = self
-            .header_underlay_pid
-            .filter(|hovered| split && panes.iter().any(|pane| pane.0 == *hovered))
+            .header_underlay_pids
+            .iter()
+            .copied()
+            .find(|hovered| split && panes.iter().any(|pane| pane.0 == *hovered))
             .unwrap_or(0);
         let round_top = u8::from(split && self.round_game_top);
         let radius = if split { self.game_corner_radius } else { 0. };
@@ -888,18 +905,42 @@ impl TabSelection {
         if split {
             use std::fmt::Write as _;
             for &(pane_pid, [x, y, width, height]) in panes {
-                let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height}");
+                let underlay = u8::from(self.header_underlay_pids.contains(&pane_pid));
+                let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height} {underlay}");
             }
         }
         data.push('\n');
-        fs::write(&next, data)?;
-        fs::rename(next, &self.path)
+        if self.published_layout == data {
+            return Ok(false);
+        }
+        let next = self.directory.path().join("next");
+        fs::write(&next, &data)?;
+        fs::rename(next, &self.path)?;
+        self.published_layout = data;
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod toolbar_placement_tests {
     use super::*;
+
+    #[test]
+    fn identical_placements_skip_publication_but_focus_revisions_do_not() {
+        use std::os::unix::fs::MetadataExt;
+        let mut selection = TabSelection::new().unwrap();
+        let panes = [(21, [0., 0., 0.5, 1.])];
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        let original = fs::metadata(selection.path()).unwrap().ino();
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(fs::metadata(selection.path()).unwrap().ino(), original);
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        assert_ne!(fs::metadata(selection.path()).unwrap().ino(), original);
+    }
 
     #[test]
     fn square_game_pane_still_moves_below_its_hover_header() {
@@ -914,13 +955,57 @@ mod toolbar_placement_tests {
         )
         .unwrap();
 
-        assert!(selection.set_header_chrome(false, 0., Some(pid), &[]));
+        assert!(selection.set_header_chrome(false, 0., &[pid], &[]));
         assert!(selection.needs_header_backdrop(pid));
-        assert_eq!(selection.header_underlay_pid, None);
+        assert!(selection.header_underlay_pids.is_empty());
 
-        assert!(selection.set_header_chrome(false, 0., Some(pid), &[pid]));
-        assert_eq!(selection.header_underlay_pid, Some(pid));
+        assert!(selection.set_header_chrome(false, 0., &[pid], &[pid]));
+        assert_eq!(selection.header_underlay_pids, [pid]);
         assert!(!selection.round_game_top);
+    }
+
+    #[test]
+    fn transient_clipping_restores_only_the_requested_game() {
+        let mut selection = TabSelection::new().unwrap();
+        let panes = [(21, [0., 0., 0.5, 1.])];
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        let revision = selection.revision;
+        selection.update_placement(&[]).unwrap();
+        assert_eq!(selection.selected_pid, 0);
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(selection.selected_pid, 21);
+        assert_eq!(selection.revision, revision);
+        selection.select_layout(None, &[], false, false).unwrap();
+        selection.update_placement(&panes).unwrap();
+        assert_eq!(selection.selected_pid, 0);
+    }
+
+    #[test]
+    fn expanded_header_puts_every_ready_game_below_the_host() {
+        let mut selection = TabSelection::new().unwrap();
+        let panes = [(21, [0., 0., 0.5, 1.]), (22, [0.5, 0., 0.5, 1.])];
+        selection
+            .select_layout(Some(21), &panes, false, true)
+            .unwrap();
+        for (pid, _) in panes {
+            fs::write(
+                selection.path().with_extension(format!("presented-{pid}")),
+                format!("{} 123\n", selection.revision),
+            )
+            .unwrap();
+        }
+        assert!(selection.set_header_chrome(false, 0., &[21, 22], &[21]));
+        assert!(selection.needs_header_backdrop(22));
+        assert_eq!(selection.header_underlay_pids, [21]);
+        assert!(selection.set_header_chrome(false, 0., &[21, 22], &[21, 22]));
+        selection.update_placement(&panes).unwrap();
+        let placement = fs::read_to_string(selection.path()).unwrap();
+        assert!(placement.contains("\n21 0 0 0.5 1 1\n22 0.5 0 0.5 1 1\n"));
+        assert!(selection.set_header_chrome(false, 0., &[22], &[21, 22]));
+        assert_eq!(selection.header_underlay_pids, [22]);
+        assert!(selection.needs_header_backdrop(21));
     }
 
     #[test]
@@ -940,7 +1025,7 @@ mod toolbar_placement_tests {
         let placement = fs::read_to_string(selection.path()).unwrap();
 
         assert_eq!(header.lines().next(), placement.lines().next());
-        assert!(placement.contains("\n22 0.6 0 0.3 1\n"));
+        assert!(placement.contains("\n22 0.6 0 0.3 1 0\n"));
     }
 }
 
