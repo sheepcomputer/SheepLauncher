@@ -997,6 +997,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_geometry_respects_customization_and_split_boundaries() {
+        use pane_appearance::{HeaderBehavior, Preferences, Style};
+        for style in [Style::Compact, Style::Comfortable] {
+            for header_behavior in [
+                HeaderBehavior::Always,
+                HeaderBehavior::Hover,
+                HeaderBehavior::Never,
+            ] {
+                for game_fill in [GameFill::Always, GameFill::Never] {
+                    for padding in [[0, 0], [6, 13], [64, 0], [0, 64], [64, 64]] {
+                        let prefs = Preferences {
+                            style,
+                            header_behavior,
+                            game_fill,
+                            padding,
+                            ..Preferences::default()
+                        };
+                        let mut tabs = Tabs::new();
+                        tabs.set_compact(style == Style::Compact);
+                        tabs.split(Direction::Right);
+                        tabs.split(Direction::Down);
+                        for area in [[241., 213.], [1201., 801.]] {
+                            let [w, h] = area;
+                            let [left, top] = frame_insets(prefs);
+                            for (_, rect) in tabs.layout(w, h).panes {
+                                let bounds = game_bounds(rect, area, prefs);
+                                let [x, y, width, height] = bounds;
+                                assert!(width >= 1. && height >= 1.);
+                                assert!(x >= (left + rect.x * w).round());
+                                assert!(y >= (top + rect.y * h).round() + prefs.header_height());
+                                assert!(x + width <= (left + (rect.x + rect.width) * w).round());
+                                assert!(y + height <= (top + (rect.y + rect.height) * h).round());
+                                let dimmed = Preferences {
+                                    active_edges: true,
+                                    content_opacity: 1,
+                                    surface_opacity: 0,
+                                    ..prefs
+                                };
+                                assert_eq!(bounds, game_bounds(rect, area, dimmed));
+                                if style == Style::Compact || game_fill == GameFill::Always {
+                                    assert_eq!(
+                                        bounds,
+                                        game_bounds(
+                                            rect,
+                                            area,
+                                            Preferences {
+                                                padding: [0, 0],
+                                                ..prefs
+                                            }
+                                        )
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_splits_touch_and_keep_a_resize_target() {
         let mut tabs = Tabs::new();
         tabs.split(Direction::Right);
