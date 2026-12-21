@@ -406,10 +406,10 @@ impl Preferences {
             toolbar::LAYOUT_KEY,
             &self.get(toolbar::LAYOUT_KEY, cx),
             &[
-                ("above", "Above", Some("split-vertical")),
+                ("above", "Above", Some("toolbar-above")),
                 ("left", "Left", Some("sidebar-left")),
                 ("right", "Right", Some("sidebar-toggle")),
-                ("below", "Below", Some("pane-split-down")),
+                ("below", "Below", Some("toolbar-below")),
             ],
             window,
             cx,
@@ -460,9 +460,27 @@ impl Preferences {
         window: &mut Window,
         cx: &Context<Preferences>,
     ) -> Div {
+        let segments = self.appearance_segments(title, key, current, options, window, cx);
+        let row = shell::setting_row().child(translate(title)).child(segments);
+        let interface = key == "InterfaceStyle";
+        if interface || key == "ColorScheme" {
+            shell::card_row(interface).child(row)
+        } else {
+            row
+        }
+    }
+
+    pub(super) fn appearance_segments(
+        &self,
+        title: &'static str,
+        key: &'static str,
+        current: &str,
+        options: &[(&'static str, &'static str, Option<&'static str>)],
+        window: &mut Window,
+        cx: &Context<Preferences>,
+    ) -> gpui::Stateful<Div> {
         let group_id = format!("preferences-appearance/{key}");
         let label = translate(title);
-        let interface = key == "InterfaceStyle";
         let selected_index = options.iter().position(|&(value, _, _)| value == current);
         let slide = self.appearance_slides.get(key).copied();
         let moving = slide
@@ -479,7 +497,7 @@ impl Preferences {
         let segment_height = px(25.);
         let segment_gap = px(4.);
         let track_padding = px(4.);
-        let segments = div()
+        div()
             .id(group_id.clone())
             .accessibility_id(group_id.clone())
             .role(Role::RadioGroup)
@@ -532,6 +550,9 @@ impl Preferences {
                                 }
                                 if key == "ColorScheme" {
                                     prefs.choose_scheme(value, cx);
+                                } else if key == "IconPreviewMode" {
+                                    prefs.icon_gallery.set_preview_light(value == "light");
+                                    cx.notify();
                                 } else {
                                     prefs.set(key, value, cx);
                                 }
@@ -589,13 +610,7 @@ impl Preferences {
                             move |prefs, _, cx| select(prefs, cx),
                         )
                     }),
-            );
-        let row = shell::setting_row().child(label).child(segments);
-        if interface || key == "ColorScheme" {
-            shell::card_row(interface).child(row)
-        } else {
-            row
-        }
+            )
     }
 }
 

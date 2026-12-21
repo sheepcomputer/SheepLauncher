@@ -53,6 +53,10 @@ impl IconGallery {
             packs: Vec::new(),
         }
     }
+    pub(super) fn set_preview_light(&mut self, light: bool) {
+        self.light = Some(light);
+    }
+
     pub(in crate::workspace::preferences) fn invalidate(&mut self) {
         self.packs.clear();
     }
@@ -97,7 +101,7 @@ impl IconGallery {
 impl Preferences {
     pub(in crate::workspace::preferences) fn icon_themes(
         &mut self,
-        window: &gpui::Window,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let viewport = window.viewport_size();
@@ -261,49 +265,23 @@ impl Preferences {
         )
     }
 
-    fn icon_background_toggle(light: bool, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .p(px(2.))
-            .rounded(px(7.))
-            .bg(color("controls.search"))
-            .children([(true, "Light"), (false, "Dark")].map(|(mode, label)| {
-                div()
-                    .id(("icon-background", mode as usize))
-                    .role(Role::Button)
-                    .aria_label(translate(label))
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .rounded(px(5.))
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(color("controls.secondary"))
-                    .when(mode == light, |d| {
-                        d.bg(color("controls.button"))
-                            .text_color(color("window.text"))
-                    })
-                    .focus_visible(|s| s.bg(color("window.selection")))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.icon_gallery.light = Some(mode);
-                        cx.notify();
-                    }))
-                    .child(translate(label))
-            }))
-    }
-
     fn icon_preview_panel(
         &self,
         pack: &Pack,
         compact: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let gallery = &self.icon_gallery;
         let light = gallery.light.unwrap_or_else(theme::light_mode);
-        let toggle = Self::icon_background_toggle(light, cx);
+        let toggle = self.appearance_segments(
+            "Preview background",
+            "IconPreviewMode",
+            if light { "light" } else { "dark" },
+            &[("light", "Light", None), ("dark", "Dark", None)],
+            window,
+            cx,
+        );
         let secondary = theme::mode_color(light, "controls.secondary");
         let font_size = px(if compact { 10. } else { 11. });
         let caption_padding = px(4.);

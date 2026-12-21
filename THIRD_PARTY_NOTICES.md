@@ -193,7 +193,7 @@
 
 ## Kubai Icons
 
-The Kubai Two-tone pack uses the monochrome Two-tone SVGs from `kubai-icons-static` 0.24.2 with their light and dark tones swapped. The stacked split rotates the Two-tone Split View artwork by 90 degrees. The Kubai Line Solid pack uses the `fill` output from the 0.24.2 line renderer. [Kubai Icons](https://icons.kubai.design/docs/)
+The Kubai Line and Kubai Two-tone packs use SVGs from `kubai-icons-static` 0.31.0. Kubai Two-tone swaps the light and dark tones of the monochrome artwork, rotates Split View by 90 degrees for the stacked split, and mirrors Panel Bottom vertically for the Above toolbar option. Two-tone also includes custom Change group and Appearance icons. The Kubai Line Solid pack uses the `fill` output from the `kubai-icons` 0.31.0 line renderer. [Kubai Icons](https://icons.kubai.design/docs/)
 
     MIT License
 
