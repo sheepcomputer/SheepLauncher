@@ -239,6 +239,10 @@ impl Workspace {
     }
 
     pub(super) fn game_overlay_open(&self) -> bool {
+        self.toolbar_menu.is_some() || self.toolbar_menu_blocked()
+    }
+
+    pub(super) fn toolbar_menu_blocked(&self) -> bool {
         self.palette.is_some()
             || self.tab_overlay_open()
             || self.tab_close_pending

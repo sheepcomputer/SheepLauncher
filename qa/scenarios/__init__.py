@@ -489,6 +489,7 @@ CASES = (
     Scenario("workspace.library_background_menu", "Open the pane menu, cancel instance creation and persist only a confirmed empty group", library_actions.exercise, manages_app=True),
     Scenario("launcher_settings.inactive_pane_opacity", "Verify independent resets for inactive pane opacity", interface.inactive_opacity, manages_app=True),
     Scenario("launcher_settings.pane_active_edges", "Verify active pane highlight settings across restart", interface.active_edges, manages_app=True),
+    Scenario("launcher_settings.toolbar_menu", "Customize toolbar and pane controls from the GPUI toolbar menu", interface.toolbar_menu, manages_app=True),
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
