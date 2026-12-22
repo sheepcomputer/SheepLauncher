@@ -9,8 +9,15 @@ from .world_refresh import guest_check, set_filter
 
 def menu(ui, ax, title):
     # AX has no secondary-click action. Only target the tagged row in this fixture.
-    ax.get_by_id("resource-pack-row/0", name=title + ".zip").wait_until_visible()
-    ui.click(title, button=3)
+    row = ax.get_by_id("resource-pack-row/0", name=title + ".zip").wait_until_visible()
+    try:
+        ui.click(title, button=3)
+        method = "secondary click"
+    except TimeoutError:
+        # A restored narrow name column can leave the filename unreadable to OCR.
+        row.focus()
+        ui.key("shift-f10")
+        method = "AX focus and Shift-F10"
     ax.get_by_id("resource-pack-row-menu").wait_until_visible()
     for key, label in (("open-folder", "Open in Folder…"), ("check-resource", "Check Version…"),
                        ("reset-metadata", "Reset Update Metadata"), ("remove", "Remove")):
@@ -19,7 +26,7 @@ def menu(ui, ax, title):
             raise AssertionError("Missing pack action " + key)
     ax.get_by_id("resource-pack-open-modrinth").expect_absent()
     ax.get_by_id("mod-verify-dependencies-open").expect_absent()
-    print("Verified four pack menu actions after native secondary click", flush=True)
+    print("Verified four pack menu actions after " + method, flush=True)
 
 
 # The synthetic copy fixture uses Prism's unversioned, flat INI syntax.

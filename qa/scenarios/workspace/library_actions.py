@@ -2,7 +2,7 @@
 """Exercise the library background menu and verify an empty group after restart."""
 import time
 
-from . import library_menu, open_creation, window_controls
+from . import library_menu, open_creation, pointer_scale
 from ..instance_management.group_icon import groups, verify
 
 
@@ -15,9 +15,10 @@ def exercise(ui, app):
             ax.get_by_id(old_id).expect_absent()
         menu = ax.get_by_id("pane/0/library-menu", name="Library actions")
         ax.get_by_id("pane/0/library", name="Installed instances").wait_until_visible()
-        # Use the empty pane padding just left of the group headers.
-        x, y = window_controls(ui)
-        ui.screen.mouseMove(x - 41, y + 130)
+        # WoolSource is the only card in its group. Click the empty grid beside it.
+        scale = pointer_scale(ui)
+        x, y = ui.wait("WoolSource", exact=True, leftmost=True)
+        ui.screen.mouseMove(x + 180 * scale, y)
         time.sleep(.2)
         ui.screen.mousePress(3)
         menu.wait_until_visible()
