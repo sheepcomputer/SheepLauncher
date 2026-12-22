@@ -10,7 +10,6 @@ use super::{Dialog, TextInput, Workspace};
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
     pub name: String,
-    pub resource_type: String,
     section: String,
     source_revision: String,
     pub instances: Vec<TargetInstance>,
@@ -19,7 +18,7 @@ pub(super) struct Target {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TargetInstance {
-    id: String,
+    pub id: String,
     identity: String,
     pub name: String,
     pub game_version: String,
@@ -32,7 +31,7 @@ pub(super) struct ResourceTarget {
     pub result: Option<Result<Target, String>>,
     pub query: Entity<TextInput>,
     pub selected: Option<usize>,
-    pub show_all: bool,
+    pub list_view: bool,
     pub installed: bool,
 }
 
@@ -46,26 +45,17 @@ impl ResourceTarget {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, instance)| {
-                (self.show_all || instance.compatible)
-                    && instance.name.to_lowercase().contains(&query)
-            })
+            .filter(|(_, instance)| instance.name.to_lowercase().contains(&query))
             .collect()
     }
 
     pub fn chosen(&self, cx: &Context<Workspace>) -> Option<usize> {
         let candidates = self.visible(cx);
         candidates
-            .iter()
+            .into_iter()
             .filter(|(_, instance)| instance.available)
-            .map(|(i, _)| *i)
-            .find(|index| Some(*index) == self.selected)
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, instance)| instance.available)
-                    .map(|(index, _)| *index)
-            })
+            .min_by_key(|(index, instance)| (Some(*index) != self.selected, !instance.compatible))
+            .map(|(index, _)| index)
     }
 }
 
@@ -80,20 +70,14 @@ impl Workspace {
                 .accessible_label("Filter instances")
                 .accessible_id("resource-target-search")
         });
-        cx.observe(&query, |this, _, cx| {
-            if let Some(Dialog::ResourceTarget(dialog)) = &mut this.dialog {
-                dialog.selected = None;
-                cx.notify();
-            }
-        })
-        .detach();
+        cx.observe(&query, |_, _, cx| cx.notify()).detach();
         self.show_dialog(
             Dialog::ResourceTarget(Box::new(ResourceTarget {
                 path: path.clone(),
                 result: None,
                 query: query.clone(),
                 selected: None,
-                show_all: false,
+                list_view: false,
                 installed: false,
             })),
             cx,

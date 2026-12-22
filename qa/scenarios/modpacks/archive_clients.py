@@ -17,7 +17,7 @@ REVIEWED = {
 }
 
 
-def start(ui, app, name, *, require_update):
+def start(ui, app, name, *, require_update=False):
     from . import import_launch
     import_launch.prepare(ui, name)
     ui.import_launch_fixture = name

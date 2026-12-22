@@ -1,5 +1,6 @@
 use std::{
     fs::File,
+    io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -173,26 +174,79 @@ enum Import {
     Archive(String),
 }
 
-fn pack_zip(path: &Path) -> bool {
+#[derive(PartialEq)]
+pub(super) enum ZipKind {
+    Modpack,
+    Resource,
+}
+
+pub(super) fn zip_kind(path: &Path) -> Option<ZipKind> {
+    #[cfg(target_os = "macos")]
+    let (path, flags) = {
+        let path = if path.starts_with("/tmp") || path.starts_with("/var") {
+            Path::new("/private").join(path.strip_prefix("/").ok()?)
+        } else {
+            path.to_owned()
+        };
+        (path, libc::O_NOFOLLOW_ANY)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let flags = libc::O_NOFOLLOW;
     let file = File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
-    let Ok(file) = file else { return false };
-    if !file.metadata().is_ok_and(|info| info.is_file()) {
-        return false;
+        .custom_flags(flags | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
     }
-    let Ok(zip) = zip::ZipArchive::new(file) else {
-        return false;
-    };
-    zip.file_names().any(|entry| {
-        matches!(
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut kind = None;
+    for entry in zip.file_names() {
+        if matches!(
             entry,
-            "modrinth.index.json" | "manifest.json" | "instance.cfg"
+            "modrinth.index.json" | "instance.cfg" | "bin/modpack.jar" | "bin/version.json"
         ) || entry
             .split_once('/')
             .is_some_and(|(_, leaf)| leaf == "instance.cfg")
-    })
+        {
+            return Some(ZipKind::Modpack);
+        }
+        if matches!(
+            entry,
+            "pack.mcmeta"
+                | "pack.txt"
+                | "level.dat"
+                | "fabric.mod.json"
+                | "quilt.mod.json"
+                | "mcmod.info"
+                | "forgeversion.properties"
+                | "META-INF/mods.toml"
+                | "META-INF/neoforge.mods.toml"
+                | "META-INF/nil/mappings.json"
+        ) || entry.ends_with("/level.dat")
+            || entry
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case("shaders"))
+        {
+            kind = Some(ZipKind::Resource);
+        }
+    }
+    if let Ok(manifest) = zip.by_name("manifest.json") {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        if kind.is_none() || manifest.size() > LIMIT {
+            return Some(ZipKind::Modpack);
+        }
+        let mut data = Vec::new();
+        manifest.take(LIMIT + 1).read_to_end(&mut data).ok()?;
+        if data.len() as u64 > LIMIT
+            || serde_json::from_slice::<serde_json::Value>(&data)
+                .is_ok_and(|value| value.get("manifestType").is_some())
+        {
+            return Some(ZipKind::Modpack);
+        }
+    }
+    kind
 }
 
 fn import_target(raw: &str) -> Result<Import, String> {
@@ -222,7 +276,7 @@ fn import_target(raw: &str) -> Result<Import, String> {
             .and_then(|e| e.to_str())
             .unwrap_or_default();
         if ext.eq_ignore_ascii_case("mrpack")
-            || (ext.eq_ignore_ascii_case("zip") && pack_zip(&path))
+            || (ext.eq_ignore_ascii_case("zip") && zip_kind(&path) == Some(ZipKind::Modpack))
         {
             return Ok(Import::Archive(url.into()));
         }

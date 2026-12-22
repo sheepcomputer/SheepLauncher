@@ -195,7 +195,7 @@ def forward_import(ui, app):
         print("Awaiting forwarded resource-target-file", flush=True)
         send(ui, cwd, "Canopy.jar")
         resource = ax.within("resource-target-dialog")
-        resource.get_by_id("resource-target-file", name="mod · Canopy.jar").wait_until_visible(30)
+        resource.get_by_id("resource-target-file", name="File: Canopy.jar").wait_until_visible(30)
         resource.get_by_id("resource-target-cancel", name="Cancel").click()
         ax.get_by_id("resource-target-dialog").expect_absent()
         archives.unchanged(ui, base)

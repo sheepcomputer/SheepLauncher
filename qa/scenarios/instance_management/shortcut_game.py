@@ -129,14 +129,22 @@ def check_player(ui, base, secondary):
 
 
 def create_world(ui):
+    from ..modpacks.import_launch import click
+
     # A fresh saves folder goes to Create New World on the first Singleplayer click.
     ui.click("Singleplayer")
     # 1.20.1's pixel font can confuse OCR on the long confirmation label.
     # The World tab is centered and the two bottom buttons are symmetric.
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
+        time.sleep(1)
         words = ui.words() + ui.enlarged_words()
         locations = {label.strip().casefold(): (x, y) for label, x, y in words}
+        # The embedded client can consume the initial press to take focus.
+        # Retry only on a fresh title screen, using the current button position.
+        if "singleplayer" in locations and "quit game" in locations:
+            click(ui, locations["singleplayer"])
+            continue
         if all(label in locations for label in ("world", "new world", "cancel")):
             center, tabs_y = locations["world"]
             name_x, name_y = locations["new world"]
@@ -153,7 +161,6 @@ def create_world(ui):
                 ui.screen.mouseMove(x, y)
                 ui.screen.mousePress(1)
                 return
-        time.sleep(1)
     raise TimeoutError("Could not confirm the new world with the default English name.")
 
 
