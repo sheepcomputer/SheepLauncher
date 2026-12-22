@@ -3,7 +3,7 @@
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
 | workspace.main_window | Open the main library window and navigate to launcher settings | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/keybindings.rs` · Open Settings with ⌘, | Present | Not run |
-| workspace.library_background_menu | Open New Instance or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · The library pane keeps its appearance when Shift+F10 becomes available through keyboard focus. | Different | Passed 2026-12-19 |
+| workspace.library_background_menu | Open New Instance or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · The library pane keeps its appearance when Shift+F10 becomes available through keyboard focus. | Different | Blocked 2026-12-21 |
 | workspace.close_window | Close the current launcher or auxiliary window | `Application.cpp` | `gpui/main.rs` | Present | Not run |
 | workspace.quit | Quit with Settings open and reopen the launcher | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/macos.m` | Present | Passed 2026-12-17 |
 | workspace.window_geometry | Restore main-window position and size on startup | `Application.cpp` | — | Missing | Not run |
@@ -23,7 +23,7 @@
 | workspace.help_reddit | Open the project subreddit from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.about | Open the build, credits and license information dialog | `ui/dialogs/AboutDialog.cpp` | — | Missing | Not run |
 | workspace.launcher_log | Open the launcher’s own application log | `ui/ViewLogWindow.cpp` | — | Missing | Not run |
-| workspace.clear_metadata | Retry a failed backend connection, clear cached metadata silently and show a dialog on failure | `ui/MainWindow.cpp`, `net/HttpMetaCache.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `sheep/main.cpp`, `net/HttpMetaCache.cpp` · Only the meta base is cleared to preserve offline libraries and assets. | Different | Passed 2026-12-15 |
+| workspace.clear_metadata | Retry a failed backend connection, clear cached metadata silently and show a dialog on failure | `ui/MainWindow.cpp`, `net/HttpMetaCache.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `sheep/main.cpp`, `net/HttpMetaCache.cpp` · Only the meta base is cleared to preserve offline libraries and assets. | Different | Passed 2026-12-21 |
 | workspace.launcher_data_folder | Open the launcher data folder from the main window | `ui/MainWindow.cpp` | `gpui/workspace/preferences/launcher.rs` · Opens the workspace root from Settings | Partial | Not run |
 | workspace.instances_folder | Open the instances root folder from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.central_mods_folder | Open the central mods folder from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
@@ -64,7 +64,7 @@
 | workspace.bundled_tab_icons | Ignore local tab packs, restore grass and uploaded artwork, and fall back from stale keys | — | `gpui/workspace/tab_icons.rs`, `gpui/workspace/sheep.rs`, `gpui/workspace/view.rs` | Different | Passed 2026-12-19 |
 | workspace.application_icon | Verify the app icon variants, absence of the backend label and retired Prism controls | `Application.cpp`, `ui/MainWindow.cpp`, `ui/widgets/AppearanceWidget.cpp`, `ui/pages/modplatform/legacy_ftb/Page.cpp` | `gpui/macos.rs`, `gpui/macos.m`, `gpui/workspace/view.rs` · Switching the Dock to dark icons remains unverified. | Different | Passed 2026-12-15 |
 | workspace.library_icon | Dock artwork on library tabs, in library pane headers, and in General, plus a plain Java glyph in light and dark modes | `ui/MainWindow.cpp`, `Application.cpp` · Static application logo | `gpui/workspace/view.rs`, `gpui/workspace/panes/header.rs`, `gpui/icons.rs`, `gpui/macos/dock_icon.rs` · Library and game pane icons use the same dimensions and retain their own artwork. | Different | Not run |
-| workspace.new_tab | Open a new library tab, including the full-width button after the last tab in either side toolbar | — | `gpui/workspace/tabs.rs`, `gpui/workspace/view.rs` | Different | Not run |
+| workspace.new_tab | Open a new library tab, including the full-width button after the last tab in either side toolbar | — | `gpui/workspace/tabs.rs`, `gpui/workspace/view.rs` | Different | Passed 2026-12-21 |
 | workspace.select_tab | Switch directly to a library or game tab | — | `gpui/workspace/view.rs` | Different | Not run |
 | workspace.next_tab | Select the next workspace tab | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.previous_tab | Select the previous workspace tab | — | `gpui/workspace.rs` | Different | Not run |

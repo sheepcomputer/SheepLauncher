@@ -5,6 +5,8 @@ mod runtime;
 mod services;
 pub(in crate::workspace) mod shell;
 mod shortcuts;
+mod toolbar_menu;
+pub(super) use toolbar_menu::ToolbarMenu;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -205,6 +207,10 @@ impl Workspace {
             editor::settings::Tab::Minecraft => &runtime::MINECRAFT_PAGE,
             editor::settings::Tab::Java => &runtime::JAVA_PAGE,
         });
+        self.open_preferences_page(target, cx);
+    }
+
+    fn open_preferences_page(&mut self, target: Option<&'static PageSpec>, cx: &mut Context<Self>) {
         if let Some(handle) = self.preferences
             && handle
                 .update(cx, |prefs, window, cx| {

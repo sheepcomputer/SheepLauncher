@@ -54,6 +54,104 @@ def settings(ui, app):
         saved(ui, base, "PaneHeaderBehavior", "hover")
 
 
+def toolbar_menu(ui, app):
+    from ..workspace import pointer_scale, tab_count, window_controls
+
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        ui.shell(base + r"""
+            sed -Ei '' '/^(ToolbarLayout|ToolbarBehavior|PaneStyle|PaneHeaderBehavior|ShowNewTab|ShowPaneSplitRight|ColorScheme|InterfaceStyle)=/d' "$localcfg"
+            printf '\nToolbarLayout=above\nToolbarBehavior=always\nPaneStyle=comfortable\nPaneHeaderBehavior=always\n' >> "$localcfg"
+        """)
+        ax = start(ui, app)
+        ax.get_by_id("workspace-toolbar").wait_until_visible()
+        ax.get_by_id("new-tab").wait_until_actionable()
+        scale = pointer_scale(ui)
+
+        def row(key, name=None):
+            return ax.get_by_id("toolbar-menu/" + key, name=name)
+
+        def menu():
+            x, y = window_controls(ui)
+            x, y = x + 130, y + 5
+            ui.screen.mouseMove(x * scale, y * scale)
+            time.sleep(.2)
+            ui.screen.mousePress(3)
+            row("customize-view", "Customize View").wait_until_actionable()
+            return x, y
+
+        def submenu(*path):
+            menu()
+            for key in ("customize-view", *path):
+                row(key).click()
+                row(key + "/options").wait_until_visible()
+
+        def choose(*path):
+            print("Selecting Customize View", " / ".join(path), flush=True)
+            submenu(*path[:-1])
+            row(path[-1]).click()
+
+        menu()
+        ui.key("down")
+        ui.key("right")
+        row("color-scheme").wait_until_actionable()
+        ui.key("left")
+        row("color-scheme").expect_absent()
+        ui.key("esc")
+        row("new-tab").expect_absent()
+        # Hover the second row, then click the backdrop outside both menus.
+        x, y = menu()
+        ui.screen.mouseMove((x + 80) * scale, (y + 50) * scale)
+        row("change-theme").wait_until_actionable()
+        ui.screen.mouseMove((x - 40) * scale, (y + 125) * scale)
+        ui.screen.mousePress(1)
+        row("new-tab").expect_absent()
+        tab_count(ui, 1)
+        menu()
+        row("new-tab", "New Tab").click()
+        tab_count(ui, 2)
+        ui.click("Tab", exact=True)
+        ui.click("Close Tab")
+        tab_count(ui, 1)
+        submenu("tab-buttons")
+        row("ShowNewTab", "New Tab").expect_checked()
+        row("ShowNewTab").click()
+        saved(ui, base, "ShowNewTab", "false")
+        ax.get_by_id("new-tab").expect_absent()
+        submenu("pane-buttons")
+        row("ShowPaneSplitRight", "Split Right").expect_checked()
+        row("ShowPaneSplitRight").click()
+        saved(ui, base, "ShowPaneSplitRight", "false")
+        ax.get_by_id("split_pane_right").expect_absent()
+        ax.get_by_id("split_pane_down").wait_until_actionable()
+        choose("color-scheme", "ColorScheme/dark")
+        saved(ui, base, "ColorScheme", "dark")
+        choose("interface-style", "InterfaceStyle/glass")
+        saved(ui, base, "InterfaceStyle", "glass")
+        choose("change-theme")
+        ax.get_by_id("preferences-appearance/InterfaceStyle/glass").expect_checked()
+        ax.get_by_id("preferences-appearance/ColorScheme/dark").expect_checked()
+        ui.stop(app, menu=False)
+        ax = start(ui, app)
+        choose("pane-style", "PaneStyle/compact")
+        saved(ui, base, "PaneStyle", "compact")
+        submenu("pane-style", "pane-headers")
+        row("PaneHeaderBehavior/always").expect_checked()
+        row("PaneHeaderBehavior/hover").click()
+        saved(ui, base, "PaneHeaderBehavior", "hover")
+        submenu("toolbar-layout")
+        row("ToolbarLayout/above").expect_checked()
+        row("ToolbarBehavior/always").expect_checked()
+        row("ToolbarLayout/below").click()
+        saved(ui, base, "ToolbarLayout", "below")
+        ui.stop(app, menu=False)
+        ax = start(ui, app)
+        ax.get_by_id("workspace-toolbar").wait_until_visible()
+        ax.get_by_id("new-tab").expect_absent()
+        saved(ui, base, "PaneHeaderBehavior", "hover")
+        saved(ui, base, "ShowPaneSplitRight", "false")
+        saved(ui, base, "ToolbarLayout", "below")
+
+
 def active_edges(ui, app):
     def customize():
         ax = start(ui, app)
@@ -278,7 +376,8 @@ def changed_columns(before, after):
 def compact_split(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         ui.shell(base + r"""
-            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|ToolbarLayout|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            # The ten-action check needs the default button set regardless of prior customization.
+            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|ToolbarLayout|InactivePaneSurfaceOpacity|ShowPaneSplitRight|ShowPaneSplitDown|ShowPaneMove|ShowPaneZoom|ShowPaneClose)=/d' "$localcfg"
             printf '\nPaneStyle=compact\nPaneHeaderBehavior=always\nPaneAnimation=off\nToolbarLayout=above\nInactivePaneSurfaceOpacity=100\n' >> "$localcfg"
         """)
         ax = start(ui, app)

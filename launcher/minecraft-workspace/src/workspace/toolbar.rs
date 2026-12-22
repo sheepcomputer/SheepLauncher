@@ -122,9 +122,87 @@ pub(super) fn is_key(key: &str) -> bool {
     matches!(key, LAYOUT_KEY | BEHAVIOR_KEY)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Button {
+    Navigation,
+    Palette,
+    NewTab,
+    SplitRight,
+    SplitDown,
+    Move,
+    Zoom,
+    Close,
+}
+
+impl Button {
+    pub const TAB: [Self; 3] = [Self::Navigation, Self::Palette, Self::NewTab];
+    pub const PANE: [Self; 5] = [
+        Self::SplitRight,
+        Self::SplitDown,
+        Self::Move,
+        Self::Zoom,
+        Self::Close,
+    ];
+
+    pub fn spec(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Navigation => ("ShowTabNavigation", "Navigation", "chevron-left"),
+            Self::Palette => ("ShowCommandPalette", "Command Palette", "command-palette"),
+            Self::NewTab => ("ShowNewTab", "New Tab", "new-tab"),
+            Self::SplitRight => ("ShowPaneSplitRight", "Split Right", "pane-split-right"),
+            Self::SplitDown => ("ShowPaneSplitDown", "Split Down", "pane-split-down"),
+            Self::Move => (
+                "ShowPaneMove",
+                "Move Pane to New Tab",
+                "pane-move-to-new-tab",
+            ),
+            Self::Zoom => ("ShowPaneZoom", "Zoom Pane", "pane-zoom"),
+            Self::Close => ("ShowPaneClose", "Close Pane", "pane-close"),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Buttons {
+    hidden: Vec<Button>,
+}
+
+impl Buttons {
+    pub fn from_config(config: &str) -> Self {
+        Self {
+            hidden: Button::TAB
+                .into_iter()
+                .chain(Button::PANE)
+                .filter(|button| setting(config, button.spec().0).as_deref() == Some("false"))
+                .collect(),
+        }
+    }
+
+    pub fn visible(&self, button: Button) -> bool {
+        !self.hidden.contains(&button)
+    }
+
+    pub fn pane_count(&self) -> usize {
+        Button::PANE
+            .into_iter()
+            .filter(|button| self.visible(*button))
+            .count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_buttons_are_independent_and_visible_by_default() {
+        let buttons = Buttons::from_config("ShowPaneSplitRight=false\nShowCommandPalette=false\n");
+        assert_eq!(buttons.pane_count(), 4);
+        assert!(!buttons.visible(Button::Palette));
+        assert!(buttons.visible(Button::Navigation));
+        assert!(buttons.visible(Button::NewTab));
+        assert_eq!(Buttons::from_config("").pane_count(), 5);
+    }
 
     #[test]
     fn toolbar_collapse_only_overrides_vertical_layouts() {

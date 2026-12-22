@@ -4,7 +4,7 @@ use gpui::{
 
 use crate::workspace::theme::{self, color};
 
-pub(in crate::workspace) const ROW_HEIGHT: f32 = 28.;
+pub(in crate::workspace) const ROW_HEIGHT: f32 = 24.;
 
 pub(in crate::workspace) fn surface(
     id: impl Into<ElementId>,
@@ -16,6 +16,7 @@ pub(in crate::workspace) fn surface(
         .id(id)
         .accessibility_id(accessibility_id)
         .role(Role::Menu)
+        .text_size(px(12.))
         .aria_label(label)
         .flex()
         .flex_col()

@@ -55,6 +55,20 @@ def window_controls(ui):
     return tuple(map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" fullscreen-control').split()))
 
 
+def pointer_scale(ui):
+    """AppKit reports points, while the guest VNC pointer uses framebuffer pixels."""
+    from io import BytesIO
+    from PIL import Image
+
+    width, height = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" screen').split())
+    ui.words()
+    with Image.open(BytesIO(ui.frame)) as frame:
+        for scale in (1, 2):
+            if frame.size == (width * scale, height * scale):
+                return scale
+    raise RuntimeError("Guest framebuffer does not match the display bounds")
+
+
 def tab_count(ui, expected):
     tabs = ui.ax("sheep").within("workspace-tabs")
     deadline = time.monotonic() + 12

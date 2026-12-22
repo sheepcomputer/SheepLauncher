@@ -145,6 +145,7 @@ impl Workspace {
             width - 2. * padding - leading_space - trailing_space,
             false,
             compact,
+            self.toolbar_buttons.pane_count(),
         );
         let focus = self.pane_header_focus(leaf, cx);
         let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
@@ -225,7 +226,13 @@ impl Workspace {
             width,
             spill,
             content,
-        } = HoverLayout::new(local, workspace, shown, compact);
+        } = HoverLayout::new(
+            local,
+            workspace,
+            shown,
+            compact,
+            self.toolbar_buttons.pane_count(),
+        );
         let title = if spill { Title::Hidden } else { content.title };
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
         let pane = leaf.clone();
@@ -265,7 +272,9 @@ impl Workspace {
                     .when(title != Title::Hidden, |header| {
                         header.child(
                             self.hover_header_column()
-                                .pr(px(layout::PILL_GAP))
+                                .when(content.controls > 0, |column| {
+                                    column.pr(px(layout::PILL_GAP))
+                                })
                                 .child(self.pane_header_zone(leaf, TITLE_ZONE, focused))
                                 .child(self.pane_title(leaf, 1., title, shown).on_mouse_down(
                                     MouseButton::Left,
@@ -362,11 +371,17 @@ impl Workspace {
                     .px(px(CONTROLS_PILL_PADDING))
                     .bg(color("controls.button").alpha(self.pane_surface_alpha(leaf)))
             })
-            .children(controls.into_iter().take(layout.controls).map(
-                |(icon, label, action, enabled)| {
-                    pane_control(leaf, pane_index, icon, label, action, enabled, cx)
-                },
-            ))
+            .children(
+                super::super::toolbar::Button::PANE
+                    .into_iter()
+                    .zip(controls)
+                    .filter(|(button, _)| self.toolbar_buttons.visible(*button))
+                    .map(|(_, control)| control)
+                    .take(layout.controls)
+                    .map(|(icon, label, action, enabled)| {
+                        pane_control(leaf, pane_index, icon, label, action, enabled, cx)
+                    }),
+            )
     }
 
     fn hover_header_column(&self) -> Div {

@@ -57,7 +57,7 @@ use super::{
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
     tab_icons::Selection as TabIconSelection,
-    toolbar::{Behavior, Layout},
+    toolbar::{Behavior, Button as ToolbarButton, Layout},
     version_list,
 };
 
@@ -131,6 +131,14 @@ fn instance_panel_content() -> Div {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.dismiss_unavailable_library_menu(window, cx);
+        if self.toolbar_menu.as_ref().is_some_and(|menu| {
+            !menu.focused(window)
+                || !window.is_window_active()
+                || self.toolbar_menu_blocked()
+                || self.tab_drag.is_some()
+        }) {
+            self.dismiss_toolbar_menu(window, cx);
+        }
         if self.tab_drag.is_some() && !cx.has_active_drag() {
             self.end_tab_drag(cx);
         }
@@ -579,6 +587,7 @@ impl Render for Workspace {
                                 },
                                 cx,
                             )
+                            .capture_any_mouse_down(cx.listener(Self::toolbar_context_click))
                             .absolute()
                             .top_0()
                             .when(left_layout, |header| header.left_0())
@@ -640,6 +649,7 @@ impl Render for Workspace {
                 })
             })
             .children(self.library_context_menu(window, cx))
+            .children(self.toolbar_context_menu(window, cx))
             .children(
                 self.dialog
                     .as_ref()
@@ -972,7 +982,8 @@ impl Workspace {
 
     fn pane_headers_fit(&self, pane_size: [f32; 2], [leading, trailing]: [f32; 2]) -> bool {
         let [width, height] = self.content_size_for(pane_size);
-        let heading_width = f32::from(PANE_BUTTON_SIZE) * 5. + 48.;
+        let heading_width =
+            f32::from(PANE_BUTTON_SIZE) * self.toolbar_buttons.pane_count() as f32 + 48.;
         self.workspace_layout([width, height])
             .split
             .panes
@@ -1063,14 +1074,35 @@ impl Workspace {
                 LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance),
             )
         };
+        let actions: Vec<_> = actions
+            .iter()
+            .copied()
+            .filter(|action| match action {
+                ToolbarAction::Shortcut(_, _, _, GameShortcut::Palette) => {
+                    self.toolbar_buttons.visible(ToolbarButton::Palette)
+                }
+                ToolbarAction::Shortcut(
+                    _,
+                    _,
+                    _,
+                    GameShortcut::PreviousTab | GameShortcut::NextTab,
+                ) => self.toolbar_buttons.visible(ToolbarButton::Navigation),
+                _ => true,
+            })
+            .collect();
         let count = if expanded {
-            side_toolbar_inline_count(width - collapsed_width, actions)
+            side_toolbar_inline_count(width - collapsed_width, &actions)
         } else {
             0
         };
         let (inline, overflow) = actions.split_at(count);
         let size = px(LEFT_TOOLBAR_BUTTON_SIZE);
-        let (shortcuts, navigation) = inline.split_at(count.min(actions.len() - 2));
+        let (shortcuts, navigation) = inline.split_at(inline.partition_point(|action| {
+            !matches!(
+                action,
+                ToolbarAction::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab)
+            )
+        }));
         let button = |action: &ToolbarAction| {
             self.toolbar_action(*action, cx)
                 .w(px(action.width()))
@@ -1108,10 +1140,11 @@ impl Workspace {
     fn side_toolbar_overflow(
         &self,
         right: bool,
-        actions: &'static [ToolbarAction],
+        actions: &[ToolbarAction],
         dim: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let actions = actions.to_vec();
         let anchor = Rc::new(Cell::new(Point::default()));
         let bounds_anchor = anchor.clone();
         workspace_action(
@@ -1173,6 +1206,7 @@ impl Workspace {
                 let Some(selection) = macos::show_context_menu(window, anchor.get(), &items) else {
                     return;
                 };
+                let actions = actions.clone();
                 cx.spawn_in(window, async move |workspace, cx| {
                     if let Ok(index) = selection.recv().await
                         && let Some(action) = actions.get(index)
@@ -1193,6 +1227,21 @@ impl Workspace {
         )
     }
 
+    fn toolbar_context_click(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Right
+            || (event.button == MouseButton::Left && event.modifiers.control)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            self.show_toolbar_menu(event.position, window, cx);
+        }
+    }
+
     fn toolbar_slot(
         &self,
         visible: bool,
@@ -1204,8 +1253,26 @@ impl Workspace {
         let vertical = self.vertical_tab_bar();
         let above = self.toolbar.layout == Layout::Above;
         let behavior = super::toolbar::effective_behavior(self.toolbar, self.side_toolbar_open);
+        let workspace = cx.weak_entity();
+        let anchor = Rc::new(Cell::new(Point::default()));
+        let bounds_anchor = anchor.clone();
         div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    bounds_anchor.set(bounds.origin);
+                }
+            })
             .id("workspace-toolbar-slot")
+            .accessibility_id("workspace-toolbar")
+            .aria_expanded(self.toolbar_menu.is_some())
+            .role(Role::Toolbar)
+            .aria_label(super::preferences::translate("Toolbar"))
+            .capture_any_mouse_down(cx.listener(Self::toolbar_context_click))
+            .on_a11y_action(AccessibleAction::ShowContextMenu, move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.show_toolbar_menu(anchor.get(), window, cx)
+                });
+            })
             .flex()
             .flex_none()
             .when(!vertical, |slot| slot.flex_col())
@@ -1367,6 +1434,7 @@ impl Workspace {
         } else {
             scrollbar::Axis::Horizontal
         };
+        let show_new = self.toolbar_buttons.visible(ToolbarButton::NewTab);
         let new_tab_slot = || {
             div()
                 .h(TAB_BUTTON_SIZE)
@@ -1443,7 +1511,7 @@ impl Workspace {
             scrollbar::with_side_scrollbar(
                 "workspace-tab-scrollbar",
                 &self.tab_scroll_handle,
-                tabs.child(new_tab_slot()),
+                tabs.when(show_new, |tabs| tabs.child(new_tab_slot())),
                 !left,
                 controls_opacity,
             )
@@ -1516,7 +1584,10 @@ impl Workspace {
             .when(vertical, |bar| {
                 bar.child(self.side_toolbar_header(true, show_window_controls, dim, side_width, cx))
             })
-            .when(!vertical, |bar| bar.child(self.tab_navigation(dim, cx)))
+            .when(
+                !vertical && self.toolbar_buttons.visible(ToolbarButton::Navigation),
+                |bar| bar.child(self.tab_navigation(dim, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -1538,7 +1609,7 @@ impl Workspace {
                     })
                     .items_center()
                     .child(tabs)
-                    .when(!vertical, |row| row.child(new_tab_slot()))
+                    .when(!vertical && show_new, |row| row.child(new_tab_slot()))
                     .when(!vertical, |row| {
                         row.child(window_drag_space().min_w(px(16.)))
                     }),
@@ -1558,9 +1629,10 @@ impl Workspace {
                     .when(!vertical || left, |controls| {
                         controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
                     })
-                    .when(!vertical, |controls| {
-                        controls.child(self.toolbar_action(PALETTE_ACTION, cx))
-                    })
+                    .when(
+                        !vertical && self.toolbar_buttons.visible(ToolbarButton::Palette),
+                        |controls| controls.child(self.toolbar_action(PALETTE_ACTION, cx)),
+                    )
                     .child(self.account_manager_button(cx))
                     .when(vertical && !left, |controls| {
                         controls.child(self.toolbar_action(SETTINGS_ACTION, cx))
