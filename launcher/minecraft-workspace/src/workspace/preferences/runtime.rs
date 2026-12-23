@@ -1328,7 +1328,7 @@ impl Preferences {
         };
         let (provider, major) = (catalog.provider(), catalog.major);
         match action {
-            CatalogAction::Open | CatalogAction::Abort | CatalogAction::Close => {}
+            CatalogAction::Open | CatalogAction::Abort => {}
             CatalogAction::Provider(provider) => {
                 self.load_download_catalog(Some(provider), major, false, cx)
             }

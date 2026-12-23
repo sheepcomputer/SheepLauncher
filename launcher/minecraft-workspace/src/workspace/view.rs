@@ -10,6 +10,7 @@ mod export;
 mod groups;
 mod instance_icons;
 mod instance_sidebar;
+use instance_sidebar::SidebarComponentDrag;
 mod launch_account;
 mod launch_progress;
 mod library_keyboard;
@@ -259,6 +260,9 @@ impl Render for Workspace {
             insets[3] += BELOW_TAB_BAR_OVERLAP;
         }
         self.update_pane_size(window, fullscreen_inset, insets);
+        if self.sidebar_width() == 0. {
+            self.dismiss_sidebar_customization(cx);
+        }
         let header_space = if compact_header_inset == 0. {
             [
                 if below_layout {
@@ -407,6 +411,14 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && this.dialog.is_none()
+                    && this.dismiss_sidebar_customization(cx)
+                {
+                    cx.stop_active_drag(window);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.tab_drag.is_some() {
                     cx.stop_active_drag(window);
                     this.end_tab_drag(cx);
@@ -475,6 +487,11 @@ impl Render for Workspace {
                 }
                 cx.stop_propagation();
             }))
+            .on_drop(
+                cx.listener(|this, drag: &SidebarComponentDrag, window, cx| {
+                    this.drop_sidebar_component(drag, window, cx);
+                }),
+            )
             .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
                 this.drop_tab(drag.id, window, cx);
             }))
@@ -650,6 +667,7 @@ impl Render for Workspace {
             })
             .children(self.library_context_menu(window, cx))
             .children(self.toolbar_context_menu(window, cx))
+            .children(self.instance_sidebar_overlays(window, cx))
             .children(
                 self.dialog
                     .as_ref()

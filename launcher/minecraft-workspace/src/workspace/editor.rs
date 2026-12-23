@@ -317,6 +317,7 @@ pub(super) enum Page {
     InstallLoader(u64),
     ChangeVersion(u64),
     Settings(settings::Tab),
+    JavaDownload,
     Logs,
     ArchivedLog(usize),
 }
@@ -542,6 +543,7 @@ impl Workspace {
                                 .await;
                             if editor
                                 .update(cx, |editor, cx| {
+                                    editor.autosave_instance_settings(false, cx);
                                     if editor.page == Page::Logs {
                                         editor.refresh_log(cx);
                                     } else if matches!(editor.page, Page::ArchivedLog(_)) {
@@ -683,6 +685,7 @@ impl Editor {
         if self.applying_resource_updates()
             || self.resolving_loader_conflicts()
             || self.mod_version_popup_busy()
+            || (self.page == Page::JavaDownload && self.installing_instance_java())
         {
             return;
         }
@@ -745,12 +748,13 @@ impl Editor {
                 if changed {
                     self.reset_settings_scroll();
                 }
-                if !changed || !matches!(previous, Page::Settings(_)) {
+                if !changed || !matches!(previous, Page::Settings(_) | Page::JavaDownload) {
                     self.load_settings(cx);
                 }
             }
             Page::Files(section) => self.load_content(section, changed, cx),
             Page::ArchivedLog(index) => self.open_archived_log(index, cx),
+            Page::JavaDownload => self.open_instance_java_catalog(cx),
             Page::Logs => {
                 self.refresh_log(cx);
                 if self.log.follows_saved_log() {
@@ -855,6 +859,7 @@ impl Render for Editor {
                         cx,
                     ),
                     Page::Logs | Page::ArchivedLog(_) => self.log_panel(window, cx),
+                    Page::JavaDownload => self.instance_java_download_view(cx),
                 };
                 if matches!(self.page, Page::Settings(_)) {
                     body
@@ -872,6 +877,7 @@ impl Render for Editor {
                 .map(|menu| gpui::deferred(menu).with_priority(2)),
         )
         .children(self.version_notification_popup(cx).map(gpui::deferred))
+        .children(self.settings_notification(cx).map(gpui::deferred))
         .children(self.metadata_reset_notification(cx).map(gpui::deferred))
         .children(self.empty_component_popup(cx).map(gpui::deferred))
         .children(self.file_edit_popup(cx).map(gpui::deferred))

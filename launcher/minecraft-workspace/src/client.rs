@@ -48,6 +48,7 @@ pub struct LauncherSettings {
     pub selected_instance: Option<String>,
     pub collapsed_groups: std::collections::BTreeSet<String>,
     pub instance_sidebar_hidden: bool,
+    pub instance_sidebar_components: Option<Vec<String>>,
     pub tab_icons: std::collections::BTreeMap<String, String>,
     pub keybindings: TabKeybindings,
 }
@@ -115,6 +116,10 @@ impl WorkspaceStore {
 
     pub fn save_sidebar_hidden(&self, hidden: bool) -> io::Result<()> {
         self.save_setting("instance_sidebar_hidden", hidden)
+    }
+
+    pub fn save_instance_sidebar_components(&self, components: &[String]) -> io::Result<()> {
+        self.save_setting("instance_sidebar_components", components)
     }
 
     pub fn save_tab_icons(

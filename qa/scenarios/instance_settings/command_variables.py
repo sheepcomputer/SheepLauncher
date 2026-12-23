@@ -50,21 +50,25 @@ def check_reference(ui, ax, enabled):
 
     group_id = "instance-command-variables"
     group = ax.get_by_id(group_id, name="Command variables")
-    group.wait_until_visible()
-    if group.inspect() != ["AXGroup", "id"]:
-        raise AssertionError("Expected a read-only, identified command variables group.")
-    for suffix, expected in VARIABLES.items():
-        label = ax.within(group_id).get_by_id("instance-command-var-" + suffix, name=expected)
-        label.wait_until_visible()
-        if label.inspect() != ["AXStaticText", "id"]:
-            raise AssertionError("Expected static text for the command variable.")
+    if enabled:
+        group.wait_until_visible()
+        if group.inspect() != ["AXGroup", "id"]:
+            raise AssertionError("Expected a read-only, identified command variables group.")
+        for suffix, expected in VARIABLES.items():
+            label = ax.within(group_id).get_by_id("instance-command-var-" + suffix, name=expected)
+            label.wait_until_visible()
+            if label.inspect() != ["AXStaticText", "id"]:
+                raise AssertionError("Expected static text for the command variable.")
+
+    else:
+        group.expect_absent()
 
     field = ax.get_by_role("AXTextField", name="Pre-load command")
     if enabled:
         field.run("value", value="qa-command-fixture")
     else:
         field.expect_absent()
-    ax.get_by_id("save-settings").expect_disabled()
+    ax.get_by_id("save-settings").expect_absent()
 
 
 def exercise(ui, app):

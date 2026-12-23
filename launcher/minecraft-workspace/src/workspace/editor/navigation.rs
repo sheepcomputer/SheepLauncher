@@ -3,7 +3,7 @@ use super::*;
 use settings::Tab;
 
 impl Page {
-    fn info(self) -> (&'static str, &'static str) {
+    pub(in crate::workspace) fn info(self) -> (&'static str, &'static str) {
         match self {
             Self::Overview => ("Overview", "instances"),
             Self::PackVersions => ("Update Modpack", "version"),
@@ -24,6 +24,7 @@ impl Page {
             Self::Notes => ("Notes", "notes"),
             Self::Logs => ("Console", "console"),
             Self::ArchivedLog(_) => ("Log Details", "logs"),
+            Self::JavaDownload => ("Download Java", "java"),
             Self::Files(section) => section.info(),
         }
     }
@@ -48,6 +49,28 @@ const PAGES: &[Page] = &[
 ];
 
 impl Page {
+    pub(in crate::workspace) fn settings_pages() -> &'static [Page] {
+        PAGES
+    }
+
+    pub(in crate::workspace) fn settings_page_key(self) -> Option<&'static str> {
+        Some(match self {
+            Page::Overview => "overview",
+            Page::Settings(Tab::Minecraft) => "minecraft",
+            Page::Settings(Tab::Java) => "java",
+            Page::Version => "version",
+            Page::Notes => "notes",
+            Page::Logs => "console",
+            Page::Files(section) => section.key(),
+            _ => return None,
+        })
+    }
+
+    pub(in crate::workspace) fn settings_page_available(self, instance: &Instance) -> bool {
+        self.pack_supported(instance)
+            && (self != Page::Files(Section::DataPacks) || instance.global_data_packs_enabled)
+    }
+
     pub(super) fn pack_supported(self, instance: &Instance) -> bool {
         match self {
             Self::Files(Section::TexturePacks) => instance.supports_texture_packs,
@@ -59,9 +82,7 @@ impl Page {
 
 fn matching_pages<'a>(query: &'a str, instance: &'a Instance) -> impl Iterator<Item = Page> + 'a {
     PAGES.iter().copied().filter(move |page| {
-        if !page.pack_supported(instance)
-            || (*page == Page::Files(Section::DataPacks) && !instance.global_data_packs_enabled)
-        {
+        if !page.settings_page_available(instance) {
             return false;
         }
         if query.is_empty() {
@@ -105,6 +126,7 @@ impl Editor {
         if !self.available
             || (!self.running && !self.editable())
             || self.settings.saving
+            || (!self.running && self.settings.dirty(cx))
             || self.content.saving
             || self.applying_resource_updates()
         {
@@ -146,6 +168,7 @@ impl Editor {
             Page::Files(s) if s.is_mod() => Page::MODS,
             Page::ModExport => Page::MODS,
             Page::ArchivedLog(_) => Page::Files(Section::Logs),
+            Page::JavaDownload => Page::JAVA,
             Page::Files(Section::DataPacks) if self.content.viewing_world_data_packs() => {
                 Page::Files(Section::Worlds)
             }
@@ -188,6 +211,7 @@ impl Editor {
             || self.resolving_loader_conflicts()
             || self.mod_version_popup_busy()
             || !self.can_navigate_history(forward)
+            || (self.page == Page::JavaDownload && self.installing_instance_java())
         {
             return;
         }
@@ -210,18 +234,11 @@ impl Editor {
         if pages.peek().is_none() {
             rows = rows.child(div().p_2().child(translate("No matching settings")));
         }
-        let applying = self.applying_resource_updates();
+        let applying = self.applying_resource_updates()
+            || (self.page == Page::JavaDownload && self.installing_instance_java());
         for page in pages {
             let (label, icon) = page.info();
             let selected = page == self.active_page();
-            let dirty = match page {
-                Page::Settings(tab) => self.settings.tab_dirty(tab, cx),
-                Page::Notes => self.details.dirty(cx),
-                Page::Files(section) => {
-                    self.content.draft_section() == Some(section) && self.content.dirty(cx)
-                }
-                _ => false,
-            };
             let select = move |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if editor.applying_resource_updates() || editor.resolving_loader_conflicts() {
                     return;
@@ -286,15 +303,6 @@ impl Editor {
                     },
                 )
                 .when(applying, super::super::view::disabled_control)
-                .when(dirty, |r| {
-                    r.child(
-                        div()
-                            .ml_auto()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(color("window.accent")),
-                    )
-                })
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     select(editor, window, cx);
                 })),
@@ -356,9 +364,11 @@ impl Editor {
         } else {
             page.info().0
         };
-        let applying = self.applying_resource_updates();
+        let applying = self.applying_resource_updates()
+            || (self.page == Page::JavaDownload && self.installing_instance_java());
         let launch = (self.editable() || (self.running && self.available))
             && !self.settings.saving
+            && (self.running || !self.settings.dirty(cx))
             && !self.content.show_saving()
             && !applying;
         shell::header(

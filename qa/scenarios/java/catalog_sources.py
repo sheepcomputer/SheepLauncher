@@ -113,10 +113,10 @@ def instance_sources(ui, app, case):
             panel.get_by_id("java-catalog-empty-majors").expect_absent()
             for major in majors(ui, "net.minecraft.java"):
                 action(panel.get_by_id(f"java-catalog-major/{major}", name=f"Java {major}"))
-        action(panel.get_by_id("java-catalog-close", name="Cancel")).click()
+        action(ax.get_by_id("history-back", name="Back")).click()
         ax.get_by_id("java-download-catalog").expect_absent()
         ax.get_by_id("instance-java-executable").run("value", value="")
-        ax.get_by_id("save-settings").expect_disabled()
+        ax.get_by_id("save-settings").expect_absent()
         ui.stop(app, menu=False)
         guest_check(ui, base + r"""
             list_runtimes > WoolSource/after

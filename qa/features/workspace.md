@@ -8,6 +8,7 @@
 | workspace.quit | Quit with Settings open and reopen the launcher | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/macos.m` | Present | Passed 2026-12-17 |
 | workspace.window_geometry | Restore main-window position and size on startup | `Application.cpp` | — | Missing | Not run |
 | workspace.status_bar | Show or hide the main-window status bar | `ui/MainWindow.cpp` | — | Missing | Not run |
+| workspace.instance_sidebar_customization | Open the instance sidebar context menu, move the picker by its header, toggle actions and Edit Instance pages, drag components using insertion indicators to reorder or remove, and retain the layout after restart | `ui/MainWindow.cpp` · Prism exposes a movable instance toolbar. | `gpui/workspace/view/instance_sidebar/customize.rs` · Sheep exposes a component picker including reusable dividers. | Different | Not run |
 | workspace.instance_toolbar | Show or hide the instance actions toolbar | `ui/MainWindow.cpp` | `gpui/workspace/view/instance_sidebar.rs` · Sheep has a separate sidebar toggle and no movable toolbar. | Unavailable | Not run |
 | workspace.news_toolbar | Show or hide the news toolbar | `ui/MainWindow.cpp` | — Sheep uses workspace panes and native menus. | Unavailable | Not run |
 | workspace.lock_toolbars | Lock movable launch and instance toolbars | `ui/MainWindow.cpp` | — Sheep uses workspace panes and native menus. | Unavailable | Not run |

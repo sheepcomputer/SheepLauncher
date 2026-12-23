@@ -24,7 +24,6 @@ impl Editor {
         if self.settings_locked()
             || !self.settings.enabled("OverrideJavaLocation")
             || self.settings.java_detection.active()
-            || self.settings.java_download.active()
         {
             return;
         }
@@ -100,9 +99,7 @@ impl Editor {
         Self::java_action(
             "instance-java-detect",
             "Detect",
-            !self.settings_locked()
-                && !self.settings.java_detection.active()
-                && !self.settings.java_download.active(),
+            !self.settings_locked() && !self.settings.java_detection.active(),
             Self::detect_java,
             cx,
         )
