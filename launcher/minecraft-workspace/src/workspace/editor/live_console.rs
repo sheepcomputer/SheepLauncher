@@ -2,8 +2,8 @@ use super::*;
 mod upload;
 use crate::backend::LogLevel;
 use gpui::{
-    HighlightStyle, IndentAdjustment, KeyDownEvent, LineFragment, ListHorizontalSizingBehavior,
-    StyledText,
+    CursorStyle, HighlightStyle, IndentAdjustment, KeyDownEvent, LineFragment,
+    ListHorizontalSizingBehavior, MouseButton, Point, StyledText,
 };
 use std::path::Path;
 
@@ -42,6 +42,10 @@ pub(super) struct LogView {
     missed: bool,
     pub(super) search: Entity<TextInput>,
     scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    anchor: usize,
+    cursor: usize,
+    selecting: bool,
 }
 
 fn source_range(line: &str, folded: Range<usize>) -> Range<usize> {
@@ -152,6 +156,10 @@ impl LogView {
             hit: None,
             missed: false,
             scroll: Default::default(),
+            focus: cx.focus_handle(),
+            anchor: 0,
+            cursor: 0,
+            selecting: false,
         }
     }
 
@@ -175,6 +183,11 @@ impl LogView {
             || !text.starts_with(&self.text)
         {
             self.rows.clear();
+            if self.saved_log != saved_log || !text.starts_with(&self.text) {
+                self.anchor = 0;
+                self.cursor = 0;
+                self.selecting = false;
+            }
             self.hit = None;
             self.missed = false;
         } else if self.hit.is_some() || self.missed {
@@ -195,6 +208,114 @@ impl LogView {
         self.levels = levels;
         self.text = text;
         self.saved_log = saved_log;
+    }
+
+    fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    fn select(&mut self, offset: usize, extend: bool) {
+        if !extend {
+            self.anchor = offset;
+        }
+        self.cursor = offset;
+        if self.tracking == Tracking::Following {
+            self.tracking = Tracking::Browsing;
+        }
+    }
+
+    fn row_layout(&self, row: &Row, window: &Window) -> Arc<gpui::LineLayout> {
+        let (font, points) = theme::console_font();
+        measure_line(
+            window.text_system(),
+            &self.text[row.range.clone()],
+            &gpui::font(font),
+            points,
+        )
+    }
+
+    fn offset_at(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
+        let (_, points) = theme::console_font();
+        let scroll = &self.scroll.0.borrow().base_handle;
+        let bounds = scroll.bounds();
+        let origin = bounds.origin + scroll.offset();
+        let index = (f32::from(position.y - origin.y) / (points + 8.)) as usize;
+        let row = self
+            .rows
+            .get(index.min(self.rows.len().saturating_sub(1)))?;
+        let x = position.x - origin.x - px(8.);
+        Some(row.range.start + self.row_layout(row, window).closest_index_for_x(x))
+    }
+
+    fn row_index(&self, offset: usize) -> usize {
+        self.rows
+            .partition_point(|row| row.range.start <= offset)
+            .saturating_sub(1)
+    }
+
+    fn keyboard_select(&mut self, event: &KeyDownEvent, window: &Window) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let index = self.row_index(self.cursor);
+        let Some(row) = self.rows.get(index) else {
+            return false;
+        };
+        let selection = self.selection();
+        let offset = match key {
+            "a" if modifiers.platform => {
+                self.anchor = 0;
+                self.select(self.text.len(), true);
+                return true;
+            }
+            "left" if !modifiers.shift && !selection.is_empty() => selection.start,
+            "right" if !modifiers.shift && !selection.is_empty() => selection.end,
+            "left" if modifiers.platform => row.range.start,
+            "right" if modifiers.platform => row.range.end,
+            "left" => self.text[..self.cursor]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i),
+            "right" => {
+                self.cursor
+                    + self.text[self.cursor..]
+                        .chars()
+                        .next()
+                        .map_or(0, char::len_utf8)
+            }
+            "home" | "up" if modifiers.platform => 0,
+            "end" | "down" if modifiers.platform => self.text.len(),
+            "home" => row.range.start,
+            "end" => row.range.end,
+            "up" | "down" => {
+                let next = if key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(self.rows.len() - 1)
+                };
+                let target = &self.rows[next];
+                let x = self
+                    .row_layout(row, window)
+                    .x_for_index(self.cursor.min(row.range.end) - row.range.start);
+                target.range.start + self.row_layout(target, window).closest_index_for_x(x)
+            }
+            _ => return false,
+        };
+        self.select(offset, modifiers.shift);
+        let row_index = self.row_index(offset);
+        self.scroll
+            .scroll_to_item(row_index, gpui::ScrollStrategy::Nearest);
+        if !self.display.wrap {
+            let row = &self.rows[row_index];
+            let x = self
+                .row_layout(row, window)
+                .x_for_index(offset.min(row.range.end) - row.range.start)
+                + px(8.);
+            let scroll = &self.scroll.0.borrow().base_handle;
+            let current = scroll.offset();
+            let left = reveal_offset(-current.x, scroll.bounds().size.width, x..x);
+            scroll.set_offset(gpui::point(-left, current.y));
+        }
+        true
     }
 
     fn reveal_hit(&self, window: &Window, font: SharedString, points: f32) {
@@ -326,6 +447,9 @@ impl Editor {
         }
         if self.log.launch_revision != snapshot.launch_revision {
             self.log.upload = Default::default();
+            self.log.anchor = 0;
+            self.log.cursor = 0;
+            self.log.selecting = false;
         }
         self.log.launch_revision = snapshot.launch_revision;
         self.log.revision = Some(snapshot.revision);
@@ -398,9 +522,8 @@ impl Editor {
 
     fn toggle_log_follow(&mut self, cx: &mut Context<Self>) {
         match self.log.tracking {
-            Tracking::Following => console::set_paused(&self.directory, true),
+            Tracking::Following | Tracking::Browsing => console::set_paused(&self.directory, true),
             Tracking::Paused => console::set_paused(&self.directory, false),
-            Tracking::Browsing => self.log.tracking = Tracking::Following,
         }
         self.refresh_log(cx);
         if self.log.tracking == Tracking::Following {
@@ -419,16 +542,8 @@ impl Editor {
     ) -> Stateful<Div> {
         let mut display = self.log.display;
         let checked = *property(&mut display);
-        let mark = if checked { "✓" } else { "□" };
         downloads::download_control(
-            button(id, format!("{mark} {label}"), true)
-                .role(Role::CheckBox)
-                .aria_label(label)
-                .aria_toggled(if checked {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                }),
+            shell::launcher_toggle(id, label.into(), checked, true),
             id,
             true,
             cx,
@@ -466,11 +581,13 @@ impl Editor {
                         } else {
                             (None, None)
                         };
-                        let highlight = log.hit.as_ref().and_then(|hit| {
-                            let start = hit.range.start.max(row.range.start);
-                            let end = hit.range.end.min(row.range.end);
-                            (start < end).then(|| {
-                                (
+                        let selection = log.selection();
+                        let mut highlights = Vec::new();
+                        let mut highlight = |range: Range<usize>| {
+                            let start = range.start.max(row.range.start);
+                            let end = range.end.min(row.range.end);
+                            if start < end {
+                                highlights.push((
                                     start - row.range.start..end - row.range.start,
                                     HighlightStyle {
                                         color: theme::override_color("controls.selectedLogText")
@@ -482,9 +599,16 @@ impl Editor {
                                         ),
                                         ..Default::default()
                                     },
-                                )
-                            })
-                        });
+                                ));
+                            }
+                        };
+                        if let Some(hit) = &log.hit {
+                            highlight(hit.range.start..hit.range.end.min(selection.start));
+                        }
+                        highlight(selection.clone());
+                        if let Some(hit) = &log.hit {
+                            highlight(hit.range.start.max(selection.end)..hit.range.end);
+                        }
                         Some(
                             div()
                                 .h(px(points + 8.))
@@ -493,7 +617,9 @@ impl Editor {
                                 .pr(px(20.))
                                 .when_some(foreground, |row, color| row.text_color(color))
                                 .when_some(background, |row, color| row.bg(color))
-                                .child(StyledText::new(text.to_owned()).with_highlights(highlight)),
+                                .child(
+                                    StyledText::new(text.to_owned()).with_highlights(highlights),
+                                ),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -506,6 +632,7 @@ impl Editor {
         .size_full()
         .track_scroll(&self.log.scroll)
         .text_size(px(points))
+        .line_height(px(points + 8.))
         .font_family(font);
         let find = |id, label, reverse| {
             downloads::download_control(
@@ -520,15 +647,19 @@ impl Editor {
             .log
             .hit
             .as_ref()
-            .map(|hit| format!("Match {} of {}", hit.index + 1, hit.total))
-            .or_else(|| self.log.missed.then(|| "No matching log lines.".into()));
-        let (follow, follow_status) = match self.log.tracking {
-            Tracking::Following if self.log.saved_log => ("Pause", "No live console output"),
-            Tracking::Following => ("Pause", "Following console output"),
-            Tracking::Browsing => ("Follow", "Viewing a search result"),
-            Tracking::Paused => ("Follow", "Console output is paused"),
-        };
-        let can_follow = (ready && !self.log.saved_log) || self.log.tracking != Tracking::Following;
+            .map(|hit| {
+                (
+                    format!("{} of {}", hit.index + 1, hit.total),
+                    format!("Match {} of {}", hit.index + 1, hit.total),
+                )
+            })
+            .or_else(|| {
+                self.log
+                    .missed
+                    .then(|| ("0 matches".into(), "No matching log lines.".into()))
+            });
+        let paused = self.log.tracking == Tracking::Paused;
+        let can_pause = (ready && !self.log.saved_log) || paused;
         div()
             .px_5()
             .py_3()
@@ -537,6 +668,46 @@ impl Editor {
             .flex()
             .flex_col()
             .gap_2()
+            .child(section_title(translate("Console")))
+            .child(shell::preferences_card().mb_3()
+                .child(shell::card_row(false).child(shell::setting_row()
+                    .child(translate("Wrap lines"))
+                    .child(self.console_toggle("console-wrap", "Wrap lines", |display| &mut display.wrap, cx))))
+                .child(shell::card_row(true).child(shell::setting_row()
+                    .child(translate("Colors"))
+                    .child(self.console_toggle("console-colors", "Colors", |display| &mut display.colors, cx))))
+                .child(shell::card_row(true).child(shell::setting_row()
+                    .child(translate("Pause"))
+                    .child(downloads::download_control(
+                        shell::launcher_toggle("console-follow", translate("Pause"), paused, can_pause),
+                        "console-follow",
+                        can_pause,
+                        cx,
+                        |editor, _, cx| editor.toggle_log_follow(cx),
+                    ))))
+                .child(shell::card_row(true).child(shell::setting_row()
+                    .child(translate("Share console output"))
+                    .child(downloads::download_control(
+                        button("console-upload", "Upload Log", self.can_upload_console()),
+                        "console-upload",
+                        self.can_upload_console(),
+                        cx,
+                        |editor, _, cx| editor.prepare_console_upload(cx),
+                    )))))
+            .when(self.log.tracking == Tracking::Browsing && !self.log.saved_log, |panel| {
+                panel.child(div().flex().child(downloads::download_control(
+                            button("console-resume-following", "Follow", true),
+                            "console-resume-following",
+                            true,
+                            cx,
+                            |editor, _, cx| {
+                                editor.log.tracking = Tracking::Following;
+                                editor.log.reveal_pending = false;
+                                editor.log.scroll_to_latest();
+                                cx.notify();
+                            },
+                        )))
+            })
             .child(
                 div()
                     .flex()
@@ -547,6 +718,21 @@ impl Editor {
                         crate::workspace::preferences::shell::search_field(self.log.search.clone())
                             .flex_1()
                             .min_w(px(125.))
+                            .when_some(status, |field, (count, status)| {
+                                field.child(
+                                    div()
+                                        .id("console-search-status")
+                                        .accessibility_id("console-search-status")
+                                        .role(Role::Status)
+                                        .aria_label(status)
+                                        .flex_none()
+                                        .rounded_full()
+                                        .px_2()
+                                        .text_size(px(11.))
+                                        .bg(color("controls.button"))
+                                        .child(count),
+                                )
+                            })
                             .on_key_down(cx.listener(
                                 |editor, event: &KeyDownEvent, window, cx| {
                                     if event.keystroke.key == "enter"
@@ -560,52 +746,7 @@ impl Editor {
                             )),
                     )
                     .child(find("console-previous", "Find Previous", true))
-                    .child(find("console-next", "Find Next", false)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(self.console_toggle(
-                        "console-wrap",
-                        "Wrap lines",
-                        |display| &mut display.wrap,
-                        cx,
-                    ))
-                    .child(self.console_toggle(
-                        "console-colors",
-                        "Colors",
-                        |display| &mut display.colors,
-                        cx,
-                    ))
-                    .child(downloads::download_control(
-                        button("console-follow", follow, can_follow)
-                            .aria_description(follow_status),
-                        "console-follow",
-                        can_follow,
-                        cx,
-                        |editor, _, cx| editor.toggle_log_follow(cx),
-                    ))
-                    .child(downloads::download_control(
-                        button("console-copy", "Copy Log", ready),
-                        "console-copy",
-                        ready,
-                        cx,
-                        |editor, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                editor.log.text.clone(),
-                            ))
-                        },
-                    ))
-                    .child(downloads::download_control(
-                        button("console-upload", "Upload Log", self.can_upload_console()),
-                        "console-upload",
-                        self.can_upload_console(),
-                        cx,
-                        |editor, _, cx| editor.prepare_console_upload(cx),
-                    ))
+                    .child(find("console-next", "Find Next", false))
                     .child(downloads::download_control(
                         button("console-clear", "Clear", ready),
                         "console-clear",
@@ -615,32 +756,30 @@ impl Editor {
                             editor.clear_log(cx);
                             window.focus(&editor.focus, cx);
                         },
+                    ))
+                    .child(downloads::download_control(
+                        super::super::account_window::hint_below(
+                            button("console-copy", "", ready)
+                                .aria_label(translate("Copy Log"))
+                                .w(px(29.))
+                                .px_0()
+                                .child(crate::icons::inherited_glyph("copy").size(px(15.))),
+                            translate("Copy Log"),
+                        ),
+                        "console-copy",
+                        ready,
+                        cx,
+                        |editor, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                editor.log.text.clone(),
+                            ))
+                        },
                     )),
             )
             .children(self.console_upload_status(cx))
-            .when(ready && self.log.saved_log, |panel| {
-                panel.child(
-                    div()
-                        .id("console-saved-log")
-                        .accessibility_id("console-saved-log")
-                        .role(Role::Status)
-                        .aria_label("Latest saved game log")
-                        .text_color(color("window.mutedText"))
-                        .child("Latest saved game log"),
-                )
-            })
-            .when_some(status, |panel, status| {
-                panel.child(
-                    div()
-                        .id("console-search-status")
-                        .accessibility_id("console-search-status")
-                        .role(Role::Status)
-                        .aria_label(status.clone())
-                        .child(status),
-                )
-            })
             .child(
                 div()
+                    .id("console-output")
                     .flex_1()
                     .min_h_0()
                     .rounded(px(6.))
@@ -648,6 +787,53 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .bg(color("controls.logBackground"))
+                    .when(ready, |body| {
+                        body.accessibility_id("console-output")
+                            .role(Role::Region)
+                            .aria_label("Console output")
+                            .aria_description("Use Shift and arrow keys to select, Command+A to select all, and Command+C to copy.")
+                            .track_focus(&self.log.focus)
+                            .tab_stop(true)
+                            .cursor(CursorStyle::IBeam)
+                            .on_mouse_down(MouseButton::Left, cx.listener(|editor, event: &gpui::MouseDownEvent, window, cx| {
+                                let bounds = editor.log.scroll.0.borrow().base_handle.bounds();
+                                if bounds.contains(&event.position)
+                                    && let Some(offset) = editor.log.offset_at(event.position, window)
+                                {
+                                    window.focus(&editor.log.focus, cx);
+                                    editor.log.selecting = true;
+                                    editor.log.select(offset, event.modifiers.shift);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, window, cx| {
+                                if editor.log.selecting
+                                    && event.pressed_button == Some(MouseButton::Left)
+                                    && let Some(offset) = editor.log.offset_at(event.position, window)
+                                {
+                                    editor.log.select(offset, true);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.log.selecting = false))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(|editor, _, _, _| editor.log.selecting = false))
+                            .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                                if !editor.log.focus.is_focused(window) {
+                                    return;
+                                }
+                                if event.keystroke.modifiers.platform && event.keystroke.key == "c" {
+                                    let selection = editor.log.selection();
+                                    if !selection.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(editor.log.text[selection].to_owned()));
+                                    }
+                                } else if !editor.log.keyboard_select(event, window) {
+                                    return;
+                                }
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
+                    })
                     .when_else(
                         ready,
                         |body| {

@@ -162,14 +162,14 @@ pub(super) const PRESETS: &[Preset] = &[
     } },
     Preset { id: "builtin/tokyo-night-light", name: "Tokyo Night Light", light: true, palette: BuiltinPalette {
         canvas: 0xd6d8df, pane: 0xe6e7ed, border: 0xc1c2c7, active_tab: 0xdadce3, active_border: 0xe3e5ec,
-        sidebar: 0xd6d8df, sidebar_border: 0xb4b7c3, selected: 0xe6e7ed, search: 0xe6e7ed, text_selection: None, card: 0xe6e7ed,
+        sidebar: 0xd6d8df, sidebar_border: 0xb4b7c3, selected: 0xe6e7ed, search: 0xe6e7ed, text_selection: Some(0xa8badf), card: 0xe6e7ed,
         switch_track: 0x2959aa, switch_knob: 0xffffff, raised: 0xd6d8df, overlay_control: 0xe6e7ed,
         strong_border: 0xadb0be, scrollbar: 0x9296a7, text: 0x343b59, secondary: 0x5b5c68, tertiary: 0x707280,
         control: 50, hover: 100, pressed: 165,
         accent: 0x2959aa, on_accent: 0xffffff, accent_container: 0xb5c0d5, accent_border: 0x2959aa,
         danger: 0x8c4351, danger_container: 0xded8df, success: 0x33635c, success_container: 0xcdd5d9, warning: 0x8f5e15,
         terminal: 0xd6d8df, terminal_text: 0x343b58, terminal_cursor: 0x363c4d, terminal_debug: 0x5b5c68,
-        terminal_selection: 0xd7d9e1, terminal_selected_text: 0x343b58,
+        terminal_selection: 0xa8badf, terminal_selected_text: 0x292f48,
         ansi: [0x343b58, 0x8c4351, 0x33635c, 0x8f5e15, 0x2959aa, 0x7b43ba, 0x006c86, 0x707280],
     } },
     Preset { id: "builtin/rose-pine", name: "Rosé Pine", light: false, palette: BuiltinPalette {
@@ -601,7 +601,7 @@ pub(super) const PRESETS: &[Preset] = &[
         accent: 0xd498ee, on_accent: 0x1b1320, accent_container: 0x33243b, accent_border: 0xd498ee,
         danger: 0xff7b72, danger_container: 0x2e2125, success: 0x3fb950, success_container: 0x162822, warning: 0xd29922,
         terminal: 0x291c2d, terminal_text: 0xe1cfe6, terminal_cursor: 0xd498ee, terminal_debug: 0xa091a5,
-        terminal_selection: 0xd498ee, terminal_selected_text: 0x1b1320,
+        terminal_selection: 0x654a72, terminal_selected_text: 0xf8eefb,
         ansi: [0xe1cfe6, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0x3b2941],
     } },
     Preset { id: "builtin/polar-aurora", name: "Polar Aurora", light: false, palette: BuiltinPalette {
@@ -661,7 +661,7 @@ pub(super) const PRESETS: &[Preset] = &[
         accent: 0x767676, on_accent: 0x000000, accent_container: 0x222222, accent_border: 0x767676,
         danger: 0xb4b4b4, danger_container: 0x292929, success: 0x898989, success_container: 0x222222, warning: 0xb4b4b4,
         terminal: 0x171717, terminal_text: 0xb4b4b4, terminal_cursor: 0xf4f4f4, terminal_debug: 0x707070,
-        terminal_selection: 0xb4b4b4, terminal_selected_text: 0x1a1a1a,
+        terminal_selection: 0x515151, terminal_selected_text: 0xf4f4f4,
         ansi: [0x1a1a1a, 0xb4b4b4, 0x707070, 0xb4b4b4, 0x707070, 0xb4b4b4, 0x707070, 0xb4b4b4],
     } },
     Preset { id: "builtin/silver-point-light", name: "Silver Point Light", light: true, palette: BuiltinPalette {

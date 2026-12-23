@@ -35,11 +35,11 @@
 | launching.console_show_on_launch | Open the live console automatically at launch when configured | `LaunchController.cpp` | `gpui/workspace.rs` | Present | Passed 2026-12-17 |
 | launching.console_show_on_error | Open the live console after a failed launch or crash when configured | `LaunchController.cpp` | `gpui/workspace.rs` VM coverage uses a failed pre-launch command. An in-game JVM crash was not exercised. | Present | Passed 2026-12-17 |
 | launching.console_auto_close | Close the live console after successful game exit when configured | `Application.cpp` | `gpui/workspace.rs` Sheep also requires the editor to be on Logs with no unsaved drafts. | Different | Passed 2026-12-17 |
-| launching.console_copy | Copy live console text to the clipboard | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` | Present | Not run |
+| launching.console_copy | Copy live console text to the clipboard | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` · Copy Log copies the full buffer. Command+C copies selected text. | Present | Not run |
 | launching.console_clear | Clear the live console buffer | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` | Present | Not run |
 | launching.console_bottom | Jump to the end of live console output | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` · Enabling Follow jumps to the latest line | Partial | Not run |
-| launching.console_follow | Toggle following of new live console output | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` | Present | Not run |
-| launching.console_search | Search live console text and navigate between matches | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
+| launching.console_follow | Toggle following of new live console output | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` · Pause suspends new output. Follow returns from browsing to the latest output. | Present | Not run |
+| launching.console_search | Search live console text and navigate between matches | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` · Result count appears inside Find. | Present | Not run |
 | launching.console_wrap | Toggle wrapping in the live console | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
 | launching.console_colors | Toggle message coloring in the live console | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
 | launching.console_upload | Upload the live console log to the configured paste service | `ui/pages/instance/LogPage.cpp`, `ui/GuiUtil.cpp` | `gpui/workspace/editor/live_console/upload.rs`, `sheep/InstanceUpload.cpp` · Uses the archived upload limit instead of truncating oversized pastes. | Different | Passed 2026-12-17 |
