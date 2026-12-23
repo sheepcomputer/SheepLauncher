@@ -1,8 +1,13 @@
 use super::*;
+use crate::workspace::editor::Page;
 use crate::workspace::panes::{SidebarEdge, sidebar_seam_color};
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
 use InstanceAction::*;
 use gpui::Rgba;
+
+mod customize;
+pub(super) use customize::SidebarComponentDrag;
+use customize::{CHANGE_ICON, SidebarComponent};
 
 const MIN_INSTANCE_SIDEBAR_WIDTH: f32 = 196.;
 
@@ -148,6 +153,7 @@ impl Workspace {
         {
             return;
         }
+        self.dismiss_sidebar_customization(cx);
         if self.has_game_tab() {
             self.game_sidebar_open = !self.game_sidebar_open;
             self.publish_game_layout(false);
@@ -257,6 +263,9 @@ impl Workspace {
                     - self.pane_chrome_top_inset()))
             });
         let panel = self.sidebar_panel(panel, Some(cx), 1.);
+        let bounds = self.sidebar_bounds.clone();
+        let anchor = bounds.clone();
+        let owner = cx.weak_entity();
         let label = self.sidebar_instance().map_or_else(
             || translate("Instance Sidebar"),
             |instance| format!("{} {}", translate("Selected instance:"), instance.name).into(),
@@ -274,10 +283,38 @@ impl Workspace {
                         .accessibility_id("instance-sidebar")
                         .role(Role::Group)
                         .aria_label(label)
+                        .aria_expanded(self.sidebar_menu.is_some() || self.customizing_sidebar)
+                        .capture_any_mouse_down(cx.listener(
+                            |this, event: &gpui::MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Right
+                                    || (event.button == MouseButton::Left
+                                        && event.modifiers.control)
+                                {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    this.open_sidebar_context_menu(event.position, cx);
+                                }
+                            },
+                        ))
+                        .on_a11y_action(AccessibleAction::ShowContextMenu, move |_, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.open_sidebar_context_menu(anchor.get().origin, cx)
+                            });
+                        })
+                        .on_drop(
+                            cx.listener(|this, drag: &SidebarComponentDrag, window, cx| {
+                                this.drop_sidebar_component(drag, window, cx);
+                            }),
+                        )
                         .size_full()
                         .relative()
                         .flex()
                         .flex_col()
+                        .child(
+                            canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
                         .child(theme::dim_inactive_chrome(
                             panel,
                             window,
@@ -379,20 +416,29 @@ impl Workspace {
             .chain(instance.group.as_deref())
             .collect::<Vec<_>>()
             .join(" · ");
-        let icon = self.sidebar_action(
-            instance,
-            ChangeIcon,
-            "sidebar-change-icon",
-            div()
-                .size(pane_units(50.))
-                .rounded(pane_units(number("sidebar.rowRadius")))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(self.instance_artwork(instance).size(pane_units(42.))),
-            cx,
-        );
+        let components = self.sidebar_components();
+        let icon = div()
+            .size(pane_units(50.))
+            .rounded(pane_units(number("sidebar.rowRadius")))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.instance_artwork(instance).size(pane_units(42.)));
+        let icon = if let Some(index) = components
+            .iter()
+            .position(|component| *component == CHANGE_ICON)
+        {
+            self.sidebar_component_drag(
+                self.sidebar_action(instance, ChangeIcon, "sidebar-change-icon", icon, cx),
+                CHANGE_ICON,
+                index,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            icon.into_any_element()
+        };
         let mut body = instance_panel_content()
             .flex()
             .flex_col()
@@ -474,30 +520,29 @@ impl Workspace {
                             }),
                     ),
             );
-        for (action, key) in [
-            (Launch, "sidebar-launch"),
-            (Profiler, "sidebar-profiler"),
-            (LaunchOffline, "sidebar-launch-offline"),
-            (Stop, "sidebar-stop"),
-            (Restart, "sidebar-restart"),
-            (Edit, "sidebar-overview"),
-            (Content, "sidebar-content"),
-            (Notes, "sidebar-notes"),
-            (Memory, "sidebar-memory"),
-            (Worlds, "sidebar-worlds"),
-            (Screenshots, "sidebar-screenshots"),
-            (Logs, "sidebar-logs"),
-            (MinecraftFolder, "sidebar-minecraft-folder"),
-            (InstanceFolder, "sidebar-instance-folder"),
-            (ModsFolder, "sidebar-mods-folder"),
-            (ConfigFolder, "sidebar-config-folder"),
-            (Rename, "sidebar-rename"),
-            (ChangeGroup, "sidebar-group"),
-            (Copy, "sidebar-copy"),
-            (Export, "sidebar-export-instance"),
-            (Shortcut, "sidebar-create-shortcut"),
-            (Delete, "sidebar-delete"),
-        ] {
+        for (index, component) in components.iter().copied().enumerate() {
+            if component == SidebarComponent::Divider {
+                if self.settings.instance_sidebar_components.is_some()
+                    || self.customizing_sidebar
+                    || matches!(components.get(index + 1), Some(SidebarComponent::Action(action, _))
+                        if self.instance_action_enabled(instance, *action))
+                {
+                    body = body.child(self.sidebar_divider(index, cx));
+                }
+                continue;
+            }
+            if let SidebarComponent::Page(page) = component {
+                if page.settings_page_available(instance) {
+                    body = body.child(self.sidebar_page(instance, page, index, cx));
+                }
+                continue;
+            }
+            let SidebarComponent::Action(action, key) = component else {
+                continue;
+            };
+            if action == ChangeIcon {
+                continue;
+            }
             if !self.instance_action_enabled(instance, action)
                 && !(matches!(action, Stop | Restart)
                     && self.session_for(id).is_some_and(|session| {
@@ -506,16 +551,6 @@ impl Workspace {
                     }))
             {
                 continue;
-            }
-            if matches!(action, Edit | MinecraftFolder | Rename) {
-                body = body.child(
-                    div()
-                        .mx_2()
-                        .my(pane_units(3.))
-                        .flex_none()
-                        .h(pane_units(1.))
-                        .bg(color("window.border")),
-                );
             }
             let label = translate(self.instance_action_label(id, action));
             let row = div()
@@ -541,9 +576,12 @@ impl Workspace {
                 row.text_color(color("window.danger"))
             });
             let row = row.child(div().min_w_0().truncate().child(label));
-            body = body.child(self.sidebar_action(instance, action, key, row, cx));
+            let row = self.sidebar_action(instance, action, key, row, cx);
+            body = body.child(self.sidebar_component_drag(row, component, index, cx));
         }
-        body
+        body.when(self.customizing_sidebar && cx.is_some(), |body| {
+            body.child(self.sidebar_end_placement())
+        })
     }
 
     fn sidebar_action(
@@ -564,6 +602,9 @@ impl Workspace {
             .accessibility_id(key)
             .role(Role::Button)
             .aria_label(translate(self.instance_action_label(id, action)));
+        if self.customizing_sidebar {
+            return disabled_control(button);
+        }
         if !enabled {
             return disabled_control(button.opacity(theme::DISABLED_OPACITY));
         }
@@ -602,7 +643,7 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
         Memory => "memory",
         Notes => "notes",
         Content => "mods",
-        Worlds => "worlds",
+        Worlds => "viewfolder",
         Screenshots => "screenshots",
         Logs => "logs",
         Export => {

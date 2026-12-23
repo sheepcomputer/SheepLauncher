@@ -3,7 +3,7 @@ use super::*;
 use settings::Tab;
 
 impl Page {
-    fn info(self) -> (&'static str, &'static str) {
+    pub(in crate::workspace) fn info(self) -> (&'static str, &'static str) {
         match self {
             Self::Overview => ("Overview", "instances"),
             Self::PackVersions => ("Update Modpack", "version"),
@@ -47,6 +47,28 @@ const PAGES: &[Page] = &[
 ];
 
 impl Page {
+    pub(in crate::workspace) fn settings_pages() -> &'static [Page] {
+        PAGES
+    }
+
+    pub(in crate::workspace) fn settings_page_key(self) -> Option<&'static str> {
+        Some(match self {
+            Page::Overview => "overview",
+            Page::Settings(Tab::Minecraft) => "minecraft",
+            Page::Settings(Tab::Java) => "java",
+            Page::Version => "version",
+            Page::Notes => "notes",
+            Page::Logs => "console",
+            Page::Files(section) => section.key(),
+            _ => return None,
+        })
+    }
+
+    pub(in crate::workspace) fn settings_page_available(self, instance: &Instance) -> bool {
+        self.pack_supported(instance)
+            && (self != Page::Files(Section::DataPacks) || instance.global_data_packs_enabled)
+    }
+
     pub(super) fn pack_supported(self, instance: &Instance) -> bool {
         match self {
             Self::Files(Section::TexturePacks) => instance.supports_texture_packs,
@@ -58,9 +80,7 @@ impl Page {
 
 fn matching_pages<'a>(query: &'a str, instance: &'a Instance) -> impl Iterator<Item = Page> + 'a {
     PAGES.iter().copied().filter(move |page| {
-        if !page.pack_supported(instance)
-            || (*page == Page::Files(Section::DataPacks) && !instance.global_data_packs_enabled)
-        {
+        if !page.settings_page_available(instance) {
             return false;
         }
         if query.is_empty() {

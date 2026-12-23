@@ -47,7 +47,7 @@ impl Section {
             Logs => ("Other Logs", "logs"),
         }
     }
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Mods => "mods",
             CoreMods => "coremods",
