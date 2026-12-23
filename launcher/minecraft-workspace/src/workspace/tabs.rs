@@ -704,7 +704,6 @@ impl Tabs {
         self.entries.iter().position(|entry| entry.id == id)
     }
 
-    // A drag preview must not add temporary destinations to navigation history.
     pub(super) fn preview_entry(&mut self, id: u64) -> bool {
         let Some(index) = self.entry_index(id) else {
             return false;
