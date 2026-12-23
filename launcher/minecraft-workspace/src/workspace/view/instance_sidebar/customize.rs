@@ -128,7 +128,6 @@ impl Render for SidebarComponentDrag {
             workspace.as_ref().map(|workspace| workspace.read(cx)),
             px(15.),
         );
-        // GPUI positions the preview using the source row's original cursor offset.
         div()
             .w(px(166.).max(self.cursor_offset.x + px(8.)))
             .min_h(px(26.).max(self.cursor_offset.y + px(4.)))
