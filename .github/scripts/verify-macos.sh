@@ -21,6 +21,17 @@ cmake -S . -B build/sheep -G Ninja -DSHEEP_BACKEND=ON -DBUILD_TESTING=ON \
 cmake --build build/sheep --target sheep-backend LauncherTests --parallel 4
 ctest --test-dir build/sheep -L '^backend$' --no-tests=error --output-on-failure
 
+# Use a separate compilation database without Apple Clang precompiled headers.
+cmake -S . -B build/sheep-tidy -G Ninja -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DSHEEP_BACKEND=ON -DBUILD_TESTING=ON \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix libarchive)"
+cmake --build build/sheep-tidy --target Launcher_logic_autogen sheep-backend_autogen LauncherTests_autogen --parallel 4
+llvm_bin="$(brew --prefix llvm)/bin"
+git ls-files -z -- 'launcher/sheep/*.cpp' 'launcher/sheep/*.cc' 'launcher/sheep/*.cxx' \
+  'launcher/sheep/*.mm' 'launcher/sheep/*.h' 'launcher/sheep/*.hpp' 'launcher/sheep/*.hh' 'launcher/sheep/*.hxx' |
+  xargs -0 -P 3 -n 1 "$llvm_bin/clang-tidy" -p build/sheep-tidy --quiet --warnings-as-errors='*' \
+    --header-filter='.*/launcher/sheep/.*'
+
 export SHEEP_TEST_BACKEND="$PWD/build/sheep/sheep-backend"
 unset SHEEP_QR_CHECK_ONLY SHEEP_QR_LIB_DIR
 (

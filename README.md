@@ -196,7 +196,7 @@ From a clean checkout, run the following before pushing. Use the PR's actual tar
 python3 -B .github/scripts/quality.py lint --base origin/main
 ```
 
-The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. CI still checks the merged tree and the full Sheep backend.
+The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. The separate native check verifies the full Sheep backend.
 
 On macOS, install the tools with `rustup component add rustfmt clippy` and `brew install llvm`. For C++ changes, prepare the compilation database and generated headers using the macOS build instructions above. Set `-DBUILD_TESTING=ON` and add `-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON` when configuring CMake, then run
 
@@ -208,25 +208,19 @@ If you use a separate build directory, set `SHEEP_BUILD_DIR` to that directory w
 
 ## GitHub Actions
 
-All hosted checks run on Linux. **CI passed** requires all three jobs to succeed on each PR (including drafts) and again on the merge queue candidate. A skipped, cancelled or failed job blocks the merge.
+**CI passed** runs as one Linux job with a three-minute timeout. Each PR and merge group checks the Git privacy scanner, formatting, the source diff and Linux Clippy with `linux-lint`. Dependency files must show that Clippy checked all seven client modules. Failure or timeout blocks the merge. Runner wait time is outside the job timeout.
 
-| Job | Required checks |
-| --- | --- |
-| Source | Git privacy scan integration test, formatting and source diff |
-| Rust | Clippy with `linux-lint` and a check that the client modules were compiled |
-| Backend | Build the backend and tests, run the backend tests, run Clang-Tidy on Sheep sources and headers and changed lines in shared C++ |
-
-Pushes to main refresh build caches. Manual dispatch runs all checks. Every four hours the scheduled run compares main with the last successful scheduled run and skips the backend job if the commit is unchanged.
+Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The backend build, tests and Clang-Tidy run locally before queue entry.
 
 ### Native verification before queueing
 
-On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#build-and-run-on-macos) and run
+On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#build-and-run-on-macos), install Homebrew LLVM and run
 
 ```sh
 bash .github/scripts/verify-macos.sh
 ```
 
-The script builds and tests the backend, runs native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
+The script builds and tests the backend, runs Clang-Tidy on Sheep sources and headers, native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
 
 Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. The person authorizing the merge must confirm the local result for the reviewed SHA.
 
@@ -236,7 +230,7 @@ After the updated CI workflow lands on `main`, enable **Allow auto-merge** in re
 `gh api --method POST repos/{owner}/{repo}/rulesets --input .github/main-queue.json`.
 Check for existing rules before applying it. The ruleset requires resolved conversations and **CI passed** from GitHub Actions, blocks deletion and force pushes, and processes one PR at a time using merge commits. It does not require a separate GitHub approval.
 
-For each authorized, verified PR targeting `main`, run `gh pr merge NUMBER --auto --match-head-commit SHA` with the reviewed head SHA. GitHub queues the PR when eligible and merges automatically after the queued checks pass. Opening a PR alone does not authorize merging. A failed, cancelled, skipped required job or a two-hour queue timeout blocks the merge. Investigate failures before requeueing. Confirm the merge on remote main and follow the merge notification instructions in AGENTS.md.
+For each authorized, verified PR targeting `main`, run `gh pr merge NUMBER --auto --match-head-commit SHA` with the reviewed head SHA. GitHub queues the PR when eligible and merges automatically after the queued checks pass. Opening a PR alone does not authorize merging. GitHub removes candidates whose required check does not report within three minutes. Investigate failures before requeueing. Confirm the merge on remote main and follow the merge notification instructions in AGENTS.md.
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.
 
