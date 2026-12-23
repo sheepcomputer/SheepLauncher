@@ -76,8 +76,11 @@ jobs:
         run: |
           cargo clippy --locked --features linux-lint -- -D warnings
           # A normal Linux build only compiles the unsupported-platform message.
+          shopt -s globstar nullglob
+          depfiles=(target/**/minecraft_workspace.d target/**/minecraft_workspace-*.d)
+          test "${#depfiles[@]}" -gt 0
           for module in backend client icons keybindings launch macos workspace; do
-            grep -Fq "src/$module.rs" target/debug/deps/minecraft_workspace-*.d
+            grep -Fq "src/$module.rs" "${depfiles[@]}"
           done
 
   backend:
