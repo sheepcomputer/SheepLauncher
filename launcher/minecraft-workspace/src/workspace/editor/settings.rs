@@ -838,7 +838,7 @@ impl Editor {
                                         .as_str()
                                         .map(str::to_owned)
                                         .unwrap_or_else(|| value.to_string());
-                                    if input.read(cx).value() != &text {
+                                    if input.read(cx).value() != text {
                                         input.update(cx, |input, cx| input.set_value(text, cx));
                                     }
                                 }
