@@ -43,6 +43,8 @@ enum QuickPlay {
 #[derive(Default)]
 struct LaunchOptions<'a> {
     offline_name: Option<String>,
+    demo_name: Option<String>,
+    allow_invalid_username: bool,
     expected_uuid: Option<&'a str>,
     target: Option<QuickPlay>,
     restart: Option<&'a RestartLaunch>,
@@ -118,7 +120,7 @@ struct Session {
     canceling_preparation: bool,
     preparation: LaunchPreparation,
     deferred_start_error: Option<String>,
-    temporary_offline: bool,
+    temporary_player_name: bool,
     uuid: String,
     id: String,
     key: PathBuf,
@@ -139,7 +141,7 @@ impl Session {
     }
 
     fn can_restart(&self) -> bool {
-        !self.temporary_offline && !self.launch_stop_pending()
+        !self.temporary_player_name && !self.launch_stop_pending()
     }
 
     fn restart_launch(&self, viewport: Size<Pixels>, preparing: bool) -> RestartLaunch {
@@ -243,6 +245,15 @@ enum Dialog {
     Shortcut(Box<shortcut::ShortcutDialog>),
     ResourceTarget(Box<resource_target::ResourceTarget>),
     OfflineLaunch {
+        allow_invalid: bool,
+        rejected_name: Option<String>,
+        id: String,
+        uuid: String,
+        name: Entity<TextInput>,
+    },
+    DemoLaunch {
+        allow_invalid: bool,
+        rejected_name: Option<String>,
         id: String,
         uuid: String,
         name: Entity<TextInput>,
@@ -285,6 +296,7 @@ impl Dialog {
     fn input(&self) -> Option<&Entity<TextInput>> {
         Some(match self {
             Self::OfflineLaunch { name, .. }
+            | Self::DemoLaunch { name, .. }
             | Self::Add { name, .. }
             | Self::RenameTab { name, .. }
             | Self::CreateGroup { name }
@@ -1381,30 +1393,28 @@ impl Workspace {
             self.tab_selected(cx);
             return;
         }
-        if let Some(error) = self.sheep.account_error.clone() {
+        let demo = options.demo_name.is_some();
+        if !demo && let Some(error) = self.sheep.account_error.clone() {
             self.report_error(error, cx);
             return;
         }
         let restart_preparation = restart.and_then(|restart| restart.preparation.as_ref());
-        if restart_preparation.is_some_and(|launch| launch.profile.is_none())
-            && (self.active_account().is_some()
-                || instance.instance_account_id.is_some()
-                || !self.sheep.demo_selected)
-        {
+        if restart_preparation.is_some_and(|launch| launch.profile.is_none()) {
             self.report_error(
                 "The launch account preferences have changed. Launch the instance again.".into(),
                 cx,
             );
             return;
         }
-        let pinned = restart_preparation
-            .and_then(|launch| launch.profile.as_deref())
-            .or_else(|| shortcut.and_then(|shortcut| shortcut.profile.as_deref()))
-            .or(instance.instance_account_id.as_deref());
-        if pinned.is_none()
-            && account_choice.is_none()
-            && self.active_account().is_none()
-            && !self.sheep.demo_selected
+        let pinned = if demo {
+            None
+        } else {
+            restart_preparation
+                .and_then(|launch| launch.profile.as_deref())
+                .or_else(|| shortcut.and_then(|shortcut| shortcut.profile.as_deref()))
+                .or(instance.instance_account_id.as_deref())
+        };
+        if !demo && pinned.is_none() && account_choice.is_none() && self.active_account().is_none()
         {
             if self.dialog.is_none() && self.palette.is_none() {
                 if !self
@@ -1425,6 +1435,7 @@ impl Workspace {
                     source_pane,
                     shortcut.cloned(),
                     options.offline_name,
+                    options.allow_invalid_username,
                     cx,
                 );
                 self.show_dialog(Dialog::LaunchAccount(Box::new(dialog)), cx);
@@ -1511,7 +1522,14 @@ impl Workspace {
         let id = id.to_owned();
         let name = instance.name.clone();
         let console = ConsoleBehavior::load(&launcher, instance);
-        let pinned = pinned.or(account_choice.map(|choice| choice.profile_id.as_str()));
+        let profile = if demo {
+            None
+        } else {
+            pinned
+                .or(account_choice.map(|choice| choice.profile_id.as_str()))
+                .or_else(|| self.active_account().map(|account| account.id.as_str()))
+                .map(str::to_owned)
+        };
         let backend_id = self.sheep.next_launch();
         let replaced_tab = self
             .tabs
@@ -1522,12 +1540,10 @@ impl Workspace {
             canceling_preparation: false,
             preparation: LaunchPreparation {
                 target: options.target.clone(),
-                profile: pinned
-                    .or_else(|| self.active_account().map(|account| account.id.as_str()))
-                    .map(str::to_owned),
+                profile,
             },
             deferred_start_error: None,
-            temporary_offline: options.offline_name.is_some(),
+            temporary_player_name: options.offline_name.is_some() || demo,
             uuid: instance.uuid.clone(),
             id: id.clone(),
             key: key.clone(),
@@ -1970,7 +1986,9 @@ impl Workspace {
             Some(Dialog::Export(_)) => self.submit_export(cx),
             Some(Dialog::Shortcut(_)) => self.submit_shortcut(cx),
             Some(Dialog::ResourceTarget(_)) => self.submit_resource_target(cx),
-            Some(Dialog::OfflineLaunch { .. }) => self.submit_offline_launch(cx),
+            Some(Dialog::OfflineLaunch { .. } | Dialog::DemoLaunch { .. }) => {
+                self.submit_named_launch(cx)
+            }
             Some(Dialog::LaunchRecovery { recovery, .. }) => {
                 let recovery = recovery.clone();
                 self.close_dialog(cx);

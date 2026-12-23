@@ -88,7 +88,8 @@ def account_window(ui):
     ax = ui.ax("sheep")
     ax.get_by_id("account-manager").click(45)
     menu(ui, "Manage Accounts")
-    ax.get_by_id("demo-account").wait_until_actionable()
+    ax.get_by_id("account-default-mode-ask").wait_until_visible()
+    ax.get_by_id("demo-account").expect_absent(1)
     return ax
 
 
@@ -133,8 +134,6 @@ def ask_mode(ui, base, *, quick):
             menu(ui, "Ask Each Time")
         else:
             ax = ui.ax("sheep")
-            # Navigate to the panel only. Never select its demo launch option.
-            ax.get_by_id("demo-account").click()
             choice = ax.get_by_id("account-default-mode-ask", name="Ask Each Time")
             choice.click()
             choice.expect_checked()

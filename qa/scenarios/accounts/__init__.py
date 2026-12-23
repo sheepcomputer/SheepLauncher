@@ -120,7 +120,7 @@ def account_check(ui, signed_in):
     time.sleep(.4)
     ui.screen.mousePress(1)
     ui.click("Manage Accounts")
-    ui.wait("Demo Mode")
+    ui.wait("Ask Each Time")
     ui.shell('test ! -s "$HOME/SheepQA/sheep/accounts.json"')
     ui.stop("sheep")
     print("PASS Sheep account manager (offline UI only)")

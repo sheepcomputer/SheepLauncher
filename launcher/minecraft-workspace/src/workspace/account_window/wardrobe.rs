@@ -93,8 +93,7 @@ impl Capes {
         }
     }
 
-    fn selected_id<'a>(&'a self, profile: Option<&'a Account>) -> Option<&'a str> {
-        let profile = profile?;
+    fn selected_id<'a>(&'a self, profile: &'a Account) -> Option<&'a str> {
         if let Some(selection) = &self.selection {
             return selection.as_deref();
         }
@@ -231,16 +230,14 @@ impl Wardrobe {
         }
     }
 
-    fn set_profile(&mut self, profile: Option<&Account>, cx: &mut App) {
-        let id = profile.map(|account| account.id.as_str());
-        let texture = profile.and_then(|account| account.skin.as_deref());
-        let model =
-            Model::from_variant(profile.and_then(|account| account.skin_variant.as_deref()));
-        let changed_account = self.profile_id.as_deref() != id;
-        let renamed = matches!(
-            (&self.profile_tile, profile),
-            (Some(tile), Some(account)) if tile.skin.name.as_ref() != account.name.as_str()
-        );
+    fn set_profile(&mut self, profile: &Account, cx: &mut App) {
+        let texture = profile.skin.as_deref();
+        let model = Model::from_variant(profile.skin_variant.as_deref());
+        let changed_account = self.profile_id.as_deref() != Some(profile.id.as_str());
+        let renamed = self
+            .profile_tile
+            .as_ref()
+            .is_some_and(|tile| tile.skin.name.as_ref() != profile.name.as_str());
         if !changed_account
             && !renamed
             && self.profile_texture.as_deref() == texture
@@ -249,7 +246,7 @@ impl Wardrobe {
             return;
         }
         if changed_account {
-            self.profile_id = id.map(str::to_owned);
+            self.profile_id = Some(profile.id.clone());
             self.prompt = None;
             self.selection = None;
             self.model_override = None;
@@ -263,7 +260,8 @@ impl Wardrobe {
             cx.drop_image(old, None);
         }
         self.profile_tile = profile
-            .and_then(|account| Skin::from_png(account.name.clone(), model, account.skin_png()?))
+            .skin_png()
+            .and_then(|png| Skin::from_png(profile.name.clone(), model, png))
             .map(Tile::new);
     }
 
@@ -357,7 +355,7 @@ impl Wardrobe {
 }
 
 impl AccountsWindow {
-    fn load_capes(&mut self, profile: Option<&Account>, cx: &mut Context<Self>) {
+    fn load_capes(&mut self, profile: &Account, cx: &mut Context<Self>) {
         let backend = self.session.backend.clone();
         let gallery = &mut self.wardrobe.cape_gallery;
         let same_backend = match (&gallery.backend, &backend) {
@@ -370,9 +368,6 @@ impl AccountsWindow {
             gallery.backend = backend.clone();
             gallery.in_flight = None;
         }
-        let Some(profile) = profile else {
-            return;
-        };
         let owns = |id: &str| profile.capes.iter().any(|cape| cape.id == id);
         gallery.textures.retain(|id, _| owns(id));
         gallery.thumbnails.retain(|id, image| {
@@ -489,7 +484,7 @@ impl AccountsWindow {
 
     pub(super) fn appearance(
         &mut self,
-        profile: Option<&Account>,
+        profile: &Account,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -802,12 +797,12 @@ impl AccountsWindow {
         skin: &Skin,
         model: Model,
         selected_cape: Option<&str>,
-        profile: Option<&Account>,
+        profile: &Account,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut tiles = Vec::new();
-        let capes = profile.map_or(&[][..], |account| account.capes.as_slice());
+        let capes = &profile.capes;
         let mut cape_notice = None;
         if self.wardrobe.capes {
             let gallery = &mut self.wardrobe.cape_gallery;
@@ -939,13 +934,11 @@ impl AccountsWindow {
             );
         }
         if self.wardrobe.capes && capes.is_empty() {
-            grid = grid.child(div().text_color(color("window.mutedText")).child(
-                if profile.is_some() {
-                    translate("This account has no capes.")
-                } else {
-                    translate("The demo has no capes.")
-                },
-            ));
+            grid = grid.child(
+                div()
+                    .text_color(color("window.mutedText"))
+                    .child(translate("This account has no capes.")),
+            );
         }
         div()
             .flex_1()

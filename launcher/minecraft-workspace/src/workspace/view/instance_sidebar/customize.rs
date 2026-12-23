@@ -14,6 +14,7 @@ const ACTIONS: &[(InstanceAction, &str)] = &[
     (Launch, "sidebar-launch"),
     (Profiler, "sidebar-profiler"),
     (LaunchOffline, "sidebar-launch-offline"),
+    (LaunchDemo, "sidebar-launch-demo"),
     (Stop, "sidebar-stop"),
     (Restart, "sidebar-restart"),
     (Edit, "sidebar-overview"),
@@ -67,8 +68,7 @@ impl SidebarComponent {
 
     fn icon(self) -> &'static str {
         match self {
-            Self::Action(Launch | LaunchOffline, _) => "play",
-            Self::Action(Profiler, _) => "java",
+            Self::Action(Launch | LaunchOffline | LaunchDemo | Profiler, _) => "play",
             Self::Action(Stop, _) => "pane-close",
             Self::Action(Restart, _) => "refresh",
             Self::Action(ChangeIcon, _) => "icon-themes",
@@ -359,6 +359,9 @@ impl Workspace {
             .aria_label(translate(label));
         if self.customizing_sidebar {
             return self.sidebar_component_drag(disabled_control(row), component, index, Some(cx));
+        }
+        if self.dialog.is_some() {
+            return disabled_control(row);
         }
         let id = instance.id.clone();
         if !self.instance_action_enabled(instance, Edit) {

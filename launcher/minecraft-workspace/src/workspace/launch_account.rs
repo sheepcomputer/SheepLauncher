@@ -20,6 +20,15 @@ pub(super) struct LaunchAccountDialog {
     source_pane: Option<u64>,
     shortcut: Option<ShortcutLaunch>,
     offline_name: Option<String>,
+    allow_invalid_username: bool,
+}
+
+pub(super) fn launch_name_allowed(name: &str, allow_invalid: bool) -> bool {
+    if allow_invalid {
+        !name.is_empty() && !name.contains(['\0', '\n', '\r'])
+    } else {
+        super::account_window::offline::valid_name(name)
+    }
 }
 
 impl LaunchAccountDialog {
@@ -29,6 +38,7 @@ impl LaunchAccountDialog {
         source_pane: Option<u64>,
         shortcut: Option<ShortcutLaunch>,
         offline_name: Option<String>,
+        allow_invalid_username: bool,
         cx: &Context<Workspace>,
     ) -> Self {
         Self {
@@ -42,6 +52,7 @@ impl LaunchAccountDialog {
             source_pane,
             shortcut,
             offline_name,
+            allow_invalid_username,
         }
     }
 
@@ -60,10 +71,7 @@ impl LaunchAccountDialog {
                 "The requested instance or its launch preferences changed. Close this dialog and launch again.",
             );
         }
-        if workspace.active_account().is_some()
-            || workspace.sheep.demo_selected
-            || workspace.sheep.account_error.is_some()
-        {
+        if workspace.active_account().is_some() || workspace.sheep.account_error.is_some() {
             return Some(
                 "The launch account preferences changed. Close this dialog and launch again.",
             );
@@ -107,6 +115,7 @@ impl Workspace {
         let source_pane = dialog.source_pane;
         let shortcut = dialog.shortcut.clone();
         let offline_name = dialog.offline_name.clone();
+        let allow_invalid_username = dialog.allow_invalid_username;
         self.close_dialog(cx);
         let home = self.home;
         cx.defer(move |cx| {
@@ -118,6 +127,7 @@ impl Workspace {
                     super::LaunchOptions {
                         target,
                         offline_name,
+                        allow_invalid_username,
                         shortcut: shortcut.as_ref(),
                         account_choice: Some(&choice),
                         ..Default::default()
@@ -159,31 +169,16 @@ impl Workspace {
     }
 
     pub(super) fn open_offline_launch(&mut self, instance: Instance, cx: &mut Context<Self>) {
-        let profile = match &instance.instance_account_id {
-            Some(id) => self
-                .profiles()
-                .iter()
-                .find(|account| account.id.eq_ignore_ascii_case(id)),
-            None => self.active_account(),
-        };
-        if instance.instance_account_id.is_none() && self.sheep.demo_selected {
-            self.prompt_launch_recovery(
-                crate::backend::AccountRecovery::SignIn,
-                "Launch Offline requires a licensed account. Select one in Accounts or sign in."
-                    .into(),
-                cx,
-            );
-            return;
-        }
-        let initial = profile.map_or("", |account| &account.name);
         let name = cx.new(|cx| {
-            super::TextInput::new(initial, "Player name", cx)
+            super::TextInput::new("", "Player name", cx)
                 .accessible_id("launch-offline-name")
                 .accessible_label("Offline player name")
         });
-        cx.observe(&name, |_, _, cx| cx.notify()).detach();
+        cx.observe(&name, Self::launch_name_changed).detach();
         self.show_dialog(
             Dialog::OfflineLaunch {
+                allow_invalid: false,
+                rejected_name: None,
                 id: instance.id,
                 uuid: instance.uuid,
                 name,
@@ -192,42 +187,118 @@ impl Workspace {
         );
     }
 
-    pub(super) fn submit_offline_launch(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::OfflineLaunch { id, uuid, name }) = &self.dialog else {
-            return;
-        };
-        let name = name.read(cx).value();
-        if !super::account_window::offline::valid_name(name) {
+    pub(super) fn open_demo_launch(&mut self, instance: Instance, cx: &mut Context<Self>) {
+        if !instance.supports_demo {
+            self.report_error("This instance does not support demo mode.".into(), cx);
             return;
         }
-        let (id, uuid, name) = (id.clone(), uuid.clone(), name.to_owned());
+        let name = cx.new(|cx| {
+            super::TextInput::new("", "Player name", cx)
+                .accessible_id("launch-demo-name")
+                .accessible_label("Demo player name")
+        });
+        cx.observe(&name, Self::launch_name_changed).detach();
+        self.show_dialog(
+            Dialog::DemoLaunch {
+                allow_invalid: false,
+                rejected_name: None,
+                id: instance.id,
+                uuid: instance.uuid,
+                name,
+            },
+            cx,
+        );
+    }
+
+    fn launch_name_changed(
+        &mut self,
+        input: gpui::Entity<super::TextInput>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(
+            Dialog::OfflineLaunch {
+                name,
+                rejected_name,
+                ..
+            }
+            | Dialog::DemoLaunch {
+                name,
+                rejected_name,
+                ..
+            },
+        ) = &mut self.dialog
+            && name == &input
+            && rejected_name.as_deref() != Some(input.read(cx).value())
+        {
+            *rejected_name = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn submit_named_launch(&mut self, cx: &mut Context<Self>) {
+        let (id, uuid, name, allow_invalid_username, rejected_name, demo) = match &mut self.dialog {
+            Some(Dialog::OfflineLaunch {
+                id,
+                uuid,
+                name,
+                allow_invalid,
+                rejected_name,
+            }) => (id, uuid, name, *allow_invalid, rejected_name, false),
+            Some(Dialog::DemoLaunch {
+                id,
+                uuid,
+                name,
+                allow_invalid,
+                rejected_name,
+            }) => (id, uuid, name, *allow_invalid, rejected_name, true),
+            _ => return,
+        };
+        let name = name.read(cx).value();
+        if name.is_empty() {
+            return;
+        }
+        if !launch_name_allowed(name, allow_invalid_username) {
+            *rejected_name = Some(name.to_owned());
+            cx.notify();
+            return;
+        }
+        let (id, uuid) = (id.clone(), uuid.clone());
+        let (offline_name, demo_name) = if demo {
+            (None, Some(name.to_owned()))
+        } else {
+            (Some(name.to_owned()), None)
+        };
         self.close_dialog(cx);
         let home = self.home;
         cx.defer(move |cx| {
-            let _ =
-                home.update(cx, |workspace, window, cx| {
-                    if !workspace.instances.iter().any(|instance| {
-                        instance.id == id && instance.uuid == uuid && !instance.locked
-                    }) || workspace.session_for(&id).is_some()
-                    {
-                        workspace.report_error(
-                            "The requested instance changed. Launch the instance again.".into(),
-                            cx,
-                        );
-                        return;
-                    }
-                    workspace.launch_with_options(
-                        &id,
-                        None,
-                        window.viewport_size(),
-                        super::LaunchOptions {
-                            offline_name: Some(name),
-                            expected_uuid: Some(&uuid),
-                            ..Default::default()
-                        },
+            let _ = home.update(cx, |workspace, window, cx| {
+                if !workspace.instances.iter().any(|instance| {
+                    instance.id == id
+                        && instance.uuid == uuid
+                        && !instance.locked
+                        && (!demo || instance.supports_demo)
+                }) || workspace.session_for(&id).is_some()
+                {
+                    workspace.report_error(
+                        "The requested instance changed. Launch the instance again.".into(),
                         cx,
                     );
-                });
+                    return;
+                }
+                workspace.launch_with_options(
+                    &id,
+                    None,
+                    window.viewport_size(),
+                    super::LaunchOptions {
+                        offline_name,
+                        allow_invalid_username,
+                        demo_name,
+                        expected_uuid: Some(&uuid),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
         });
     }
 }

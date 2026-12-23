@@ -448,6 +448,27 @@ impl Render for Workspace {
                     return;
                 }
                 let key = &event.keystroke;
+                if key.key == "o"
+                    && key.modifiers.platform
+                    && key.modifiers.alt
+                    && !key.modifiers.shift
+                    && !key.modifiers.control
+                    && !event.is_held
+                    && matches!(this.tabs.selected(), Tab::Library(_))
+                    && this.can_open_library_menu()
+                    && this.library_menu.is_none()
+                    && let Some(id) = this.sidebar_instance().map(|instance| instance.id.clone())
+                {
+                    this.run_instance_action(
+                        &id,
+                        super::instance_actions::InstanceAction::LaunchDemo,
+                        window,
+                        cx,
+                    );
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if key.key == "tab"
                     && !key.modifiers.control
                     && !key.modifiers.alt
@@ -2370,6 +2391,7 @@ impl Workspace {
             &[
                 Launch,
                 LaunchOffline,
+                LaunchDemo,
                 Stop,
                 Restart,
                 Edit,
@@ -2640,6 +2662,9 @@ impl Workspace {
         );
         let download_failure = matches!(dialog, Dialog::DownloadFailure(_));
         let profiler_dialog = matches!(dialog, Dialog::Profiler(_));
+        let demo_dialog = matches!(dialog, Dialog::DemoLaunch { .. });
+        let flat_launch_dialog =
+            profiler_dialog || demo_dialog || matches!(dialog, Dialog::OfflineLaunch { .. });
         let account_dialog = matches!(
             dialog,
             Dialog::LaunchAccount(_) | Dialog::OfflineLaunch { .. } | Dialog::LaunchRecovery { .. }
@@ -2652,6 +2677,7 @@ impl Workspace {
         ) || shortcut_dialog
             || destructive_dialog
             || account_dialog
+            || demo_dialog
             || profiler_dialog
             || icon_dialog
             || resource_target_dialog
@@ -2730,13 +2756,46 @@ impl Workspace {
                     .into_any_element(),
                 shortcut.created.is_none().then(|| ("Create Shortcut", ready && shortcut.ready(cx), false)),
             ),
-            Dialog::OfflineLaunch { name, .. } => (
-                "Launch Offline",
-                form().child(field("Player name", name.clone()))
-                    .child(super::preferences::translate("Use 3–16 letters, numbers or underscores. This name applies only to this launch."))
-                    .into_any_element(),
-                Some(("Launch Offline", ready && super::account_window::offline::valid_name(name.read(cx).value()), false)),
-            ),
+            Dialog::OfflineLaunch { name, allow_invalid, rejected_name, .. }
+            | Dialog::DemoLaunch { name, allow_invalid, rejected_name, .. } => {
+                let (title, id) = if demo_dialog {
+                    ("Launch Demo", "launch-demo-allow-invalid")
+                } else {
+                    ("Launch Offline", "launch-offline-allow-invalid")
+                };
+                let value = name.read(cx).value();
+                let warn = !*allow_invalid && rejected_name.as_deref() == Some(value);
+                let hint = super::preferences::translate("Invalid usernames may prevent you from joining servers or opening singleplayer worlds.");
+                (
+                    title,
+                    form()
+                        .child(field_with_status("Player name", name.clone(), warn.then_some((
+                            if demo_dialog { "launch-demo-invalid-name" } else { "launch-offline-invalid-name" },
+                            "Invalid username",
+                        ))))
+                        .child(copy::option_row(
+                            id,
+                            super::preferences::translate("Allow invalid usernames"),
+                            *allow_invalid,
+                            false,
+                        ).map(|row| {
+                            if !ready {
+                                return disabled_control(row);
+                            }
+                            let row = super::account_window::hint_below(row.aria_description(hint.clone()), hint);
+                            workspace_button_action(row, cx, |this, _, cx| {
+                                if let Some(Dialog::OfflineLaunch { allow_invalid, rejected_name, .. }
+                                    | Dialog::DemoLaunch { allow_invalid, rejected_name, .. }) = &mut this.dialog {
+                                    *allow_invalid = !*allow_invalid;
+                                    *rejected_name = None;
+                                    cx.notify();
+                                }
+                            })
+                        }))
+                        .into_any_element(),
+                    Some((title, ready && !value.is_empty(), false)),
+                )
+            }
             Dialog::LaunchRecovery { recovery, reason, .. } => {
                 let reauth = matches!(recovery, crate::backend::AccountRecovery::Reauthenticate { .. });
                 (if reauth { "Sign in again" } else { "Microsoft sign-in required" },
@@ -2872,6 +2931,7 @@ impl Workspace {
         let (body_error, footer_error) = if matches!(dialog, Dialog::CreateGroup { .. })
             || shortcut_dialog
             || account_dialog
+            || demo_dialog
             || profiler_dialog
             || icon_dialog
             || fallback_dialog
@@ -2897,6 +2957,7 @@ impl Workspace {
             Dialog::DownloadFailure(_) => ("launch-download-failure-close", "confirm-dialog"),
             Dialog::Icon(_) => ("instance-icon-done", "confirm-dialog"),
             Dialog::OfflineLaunch { .. } => ("launch-offline-cancel", "launch-offline-submit"),
+            Dialog::DemoLaunch { .. } => ("launch-demo-cancel", "launch-demo-submit"),
             Dialog::LaunchRecovery { .. } => ("launch-recovery-cancel", "launch-recovery-submit"),
             Dialog::LaunchAccount(_) => ("launch-account-cancel", "launch-account-submit"),
             Dialog::Profiler(_) => ("instance-profiler-cancel", "instance-profiler-apply"),
@@ -2927,6 +2988,7 @@ impl Workspace {
             Dialog::Icon(_) => Some(("instance-icon-dialog", title.to_owned())),
             Dialog::Profiler(_) => Some(("instance-profiler-dialog", title.to_owned())),
             Dialog::OfflineLaunch { .. } => Some(("launch-offline-dialog", title.to_owned())),
+            Dialog::DemoLaunch { .. } => Some(("launch-demo-dialog", title.to_owned())),
             Dialog::LaunchRecovery { reason, .. } => {
                 Some(("launch-recovery-dialog", format!("{title}: {reason}")))
             }
@@ -2976,11 +3038,17 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(color("window.modalBackdrop"))
+            .when(!flat_launch_dialog, |layer| {
+                layer.bg(color("window.modalBackdrop"))
+            })
             .occlude()
             .child(
                 div()
-                    .id("workspace-dialog-card")
+                    .id(if demo_dialog {
+                        "launch-demo-dialog"
+                    } else {
+                        "workspace-dialog-card"
+                    })
                     .when_some(accessible_dialog, |card, (id, label)| {
                         card.accessibility_id(id)
                             .role(Role::Dialog)
@@ -3005,12 +3073,18 @@ impl Workspace {
                     .min_h_0()
                     .max_h_full()
                     .w_full()
-                    .max_w(px(if resource_target_dialog { 600. } else { 480. }))
+                    .max_w(px(match dialog {
+                        Dialog::ResourceTarget(_) => 600.,
+                        _ if flat_launch_dialog => 360.,
+                        _ => 480.,
+                    }))
                     .rounded(px(9.))
                     .border_1()
                     .border_color(color("window.border"))
                     .bg(color("window.surface"))
-                    .when(theme::shadows(), |dialog| dialog.shadow_lg())
+                    .when(!flat_launch_dialog && theme::shadows(), |dialog| {
+                        dialog.shadow_lg()
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -3030,6 +3104,8 @@ impl Workspace {
                             "instance-icon-error"
                         } else if account_dialog {
                             "launch-account-error"
+                        } else if demo_dialog {
+                            "launch-demo-error"
                         } else if resource_target_dialog {
                             "resource-target-error"
                         } else if export_dialog {
@@ -3057,8 +3133,9 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .border_t_1()
-                            .border_color(color("window.border"))
+                            .when(!flat_launch_dialog, |footer| {
+                                footer.border_t_1().border_color(color("window.border"))
+                            })
                             .when(!ready, |footer| {
                                 let status = match dialog {
                                     Dialog::Export(export) => export.status(),
@@ -3131,7 +3208,9 @@ impl Workspace {
                                 if resource_target_dialog {
                                     submit.element = submit.element.w(px(96.));
                                 }
-                                footer.child(if fallback_dialog && enabled {
+                                footer.child(if flat_launch_dialog && !enabled {
+                                    disabled_control(submit.element)
+                                } else if fallback_dialog && enabled {
                                     permanent_delete_action(submit.element, cx)
                                 } else if use_accessible_actions {
                                     submit.on_workspace_action(cx, |this, _, cx| {
@@ -3565,6 +3644,14 @@ fn form() -> Div {
 }
 
 fn field(label: &'static str, element: impl IntoElement) -> Div {
+    field_with_status(label, element, None)
+}
+
+fn field_with_status(
+    label: &'static str,
+    element: impl IntoElement,
+    status: Option<(&'static str, &'static str)>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -3574,7 +3661,20 @@ fn field(label: &'static str, element: impl IntoElement) -> Div {
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(super::preferences::translate(label)),
+                .child(super::preferences::translate(label))
+                .when_some(status, |title, (id, message)| {
+                    let message = super::preferences::translate(message);
+                    title.flex().items_center().gap_2().child(
+                        div()
+                            .id(id)
+                            .accessibility_id(id)
+                            .role(Role::Status)
+                            .aria_label(message.clone())
+                            .text_xs()
+                            .text_color(color("window.danger"))
+                            .child(message),
+                    )
+                }),
         )
         .child(element)
 }

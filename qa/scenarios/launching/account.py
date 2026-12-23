@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Temporary Minecraft identity and launch-time account recovery in signed-in Tart."""
+from ax import AXError
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
-from . import expect_console_diagnostic
+from . import expect_quiet_abort
 from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
@@ -25,23 +27,115 @@ def dialog(ax, identifier, label):
     return ax.within(identifier)
 
 
+def unchecked(control):
+    try:
+        control.expect_checked(0)
+    except AXError as error:
+        if error.reason == "unchecked":
+            return
+        raise
+    raise AssertionError("Allow invalid usernames unexpectedly checked")
+
+
+def allow_invalid(scope, mode):
+    control = scope.get_by_id(f"launch-{mode}-allow-invalid", name="Allow invalid usernames")
+    control.run("actionable", role="AXCheckBox")
+    unchecked(control)
+    scope.get_by_id(f"launch-{mode}-name-hint").expect_absent()
+    return control
+
+
+def check_username_hint(ui, control):
+    x, y, w, h = control.frame()
+
+    def visible():
+        ui.words()
+        words = ui.labels + ui.enlarged_words((x - 100, y, x + w + 150, y + 180))
+        text = " ".join(s.lower() for s, _, _ in words)
+        if "english letters" in text or "numbers or underscores" in text:
+            raise AssertionError("Username tooltip repeated the input rules")
+        return all(term in text for term in ("servers", "singleplayer"))
+
+    ui.screen.mouseMove(x + 12, y + h // 2)
+    time.sleep(1)
+    if not visible():
+        raise AssertionError("Hover did not show the multiplayer/singleplayer warning")
+    ui.screen.mouseMove(x + 12, y - 16)
+    time.sleep(.4)
+    if visible():
+        raise AssertionError("Username tooltip did not clear on pointer exit")
+
+
+def check_override(ui, scope, field, mode):
+    control = allow_invalid(scope, mode)
+    submit = scope.get_by_id(f"launch-{mode}-submit")
+    warning = scope.get_by_id(f"launch-{mode}-invalid-name", name="Invalid username")
+    warning.expect_absent()
+    check_username_hint(ui, control)
+    field.fill("Q7")
+    warning.expect_absent()
+    submit.click()
+    warning.wait_until_visible()
+    field.wait_until_visible()
+    field.fill("Q8")
+    warning.expect_absent()
+    submit.click()
+    warning.wait_until_visible()
+    control.click()
+    control.expect_checked()
+    warning.expect_absent()
+    submit.wait_until_actionable()
+    field.fill("")
+    submit.expect_disabled()
+    ui.key("enter")
+    field.wait_until_visible()
+    field.fill("invalid name")
+    submit.wait_until_actionable()
+    control.click()
+    unchecked(control)
+    warning.expect_absent()
+    submit.click()
+    warning.wait_until_visible()
+    field.fill("")
+    submit.expect_disabled()
+    warning.expect_absent()
+    field.fill("Player")
+    warning.expect_absent()
+    field.fill("invalid name")
+    submit.wait_until_actionable()
+    warning.expect_absent()
+    ui.words()
+    if any("this name applies only" in label.casefold() or "letters, numbers or underscores" in label.casefold()
+           for label, _, _ in ui.labels):
+        raise AssertionError("Obsolete temporary-name note remained visible")
+
+
 def offline_dialog(ax):
     button(ax, "sidebar-launch-offline", "Launch Offline").click()
     scope = dialog(ax, "launch-offline-dialog", "Launch Offline")
     field = scope.get_by_id("launch-offline-name", name="Offline player name").wait_until_visible()
     if not {"AXTextField", "id"}.issubset(field.inspect()):
         raise AssertionError("Missing offline player field semantics")
-    button(scope, "launch-offline-submit", "Launch Offline")
+    field.run("value", value="")
+    scope.get_by_id("launch-offline-submit", name="Launch Offline").expect_disabled()
+    allow_invalid(scope, "offline")
     return scope, field
 
 
-def check_saved(ui, base, name):
-    ui.shell(base + f'name={name}\n' + r'''
+def check_saved(ui, base, name, pin=None):
+    ui.shell(base + f"pin={pin or ''}\nname={name}\n" + r'''
+        if test -n "$pin"; then
+            grep -iqx UseAccountForInstance=true WoolSource/instance.cfg || exit 63
+            grep -Fqx "InstanceAccountId=$pin" WoolSource/instance.cfg || exit 64
+        elif grep -Eiq '^(UseAccountForInstance=true|InstanceAccountId=.)' WoolSource/instance.cfg; then exit 63; fi
         set -- ../accounts.json WoolSource/instance.cfg
         if test -e "$settings"; then set -- "$@" "$settings"; fi
+        pattern=$name
+        # Short names may occur inside opaque tokens. Match a complete identifier.
+        if test "${#name}" -eq 2; then pattern="(^|[^a-zA-Z0-9_])${name}([^a-zA-Z0-9_]|$)"; fi
         for file in "$@"; do
             test ! -L "$file" && test -s "$file" || exit 61
-            if grep -Fq "$name" "$file"; then exit 62; else test "$?" = 1; fi
+            if grep -Eq "$pattern" "$file"; then exit 62; else test "$?" = 1; fi
         done
     ''')
 
@@ -51,19 +145,30 @@ def validation(ui, app):
     with preserve_workspace(ui, app) as base:
         ax = select_instance(ui, app)
         scope, field = offline_dialog(ax)
+        check_override(ui, scope, field, "offline")
         submit = scope.get_by_id("launch-offline-submit")
+        warning = scope.get_by_id("launch-offline-invalid-name", name="Invalid username")
         field.fill(name[:2])
-        submit.expect_disabled()
+        warning.expect_absent()
+        submit.wait_until_actionable()
         ui.key("enter")
         field.wait_until_visible()
+        warning.wait_until_visible()
         field.fill(name[:3])
+        warning.expect_absent()
         submit.wait_until_actionable()
         field.fill(name[:3] + " ")
-        submit.expect_disabled()
+        warning.expect_absent()
+        submit.click()
+        warning.wait_until_visible()
         field.fill(name)
         submit.wait_until_actionable()
         field.fill(name + "x")
-        submit.expect_disabled()
+        warning.expect_absent()
+        submit.click()
+        warning.wait_until_visible()
+        allow_invalid(scope, "offline").click()
+        submit.wait_until_actionable()
         ui.key("esc")
         field.expect_absent()
         scope, field = offline_dialog(ax)
@@ -92,7 +197,12 @@ def missing_metadata(ui, app):
         reason = ("Instance update failed because: Minecraft component metadata is missing or invalid. "
                   "Launch online first, then try offline again.")
         ax.get_by_id("sidebar-launch-offline").wait_until_actionable(60)
-        expect_console_diagnostic(ax, reason)
+        expect_quiet_abort(ax)
+        open_menu(ui, ax)
+        ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", name="View Logs").click()
+        ax.get_by_id("console-search").fill("[Launcher] " + reason)
+        ax.get_by_id("console-next").click()
+        ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
         ui.stop(app, menu=False)
         ui.shell(base + r"""
             test ! -e ../meta/net.minecraft/qa-uninstalled.json
@@ -102,8 +212,107 @@ def missing_metadata(ui, app):
         print("Missing offline metadata rejected without starting Minecraft", flush=True)
 
 
-def offline(ui, app):
-    missing_metadata(ui, app)
+def open_menu(ui, ax):
+    card = ax.get_by_id("instance/WoolSource")
+    try:
+        card.focus(1)
+    except AXError as error:
+        if error.reason != "unsupported":
+            raise
+        left, top, width, height = ax.get_by_id("pane/0/library").frame()
+        ui.screen.mouseMove(left + width // 2, top + height // 2)
+        for _ in range(20):
+            x, y, w, h = card.frame()
+            if top + 10 < y + h // 2 < top + height - 10:
+                ui.screen.mouseMove(x + w // 2, y + h // 2)
+                ui.screen.mousePress(1)
+                break
+            for _ in range(min(40, max(1, abs(y - top) // 45))):
+                ui.screen.mousePress(5 if y > top else 4)
+            time.sleep(.3)
+        else:
+            raise AssertionError("The synthetic card did not scroll into view")
+    ui.key("shift-f10")
+    ax.get_by_id("pane/0/instance-context-menu").wait_until_visible()
+
+
+def demo_dialog(ui, ax):
+    button(ax, "sidebar-launch-demo", "Launch Demo").click()
+    scope = dialog(ax, "launch-demo-dialog", "Launch Demo")
+    field = scope.get_by_id("launch-demo-name").wait_until_visible()
+    scope.get_by_id("launch-demo-name", name="Demo player name").run("visible", role="AXTextField")
+    field.run("value", value="")
+    scope.get_by_id("launch-demo-submit").expect_disabled()
+    check_override(ui, scope, field, "demo")
+    field.fill("bad name")
+    warning = scope.get_by_id("launch-demo-invalid-name", name="Invalid username")
+    warning.expect_absent()
+    scope.get_by_id("launch-demo-submit").wait_until_actionable()
+    ui.key("enter")
+    warning.wait_until_visible()
+    field.wait_until_visible()
+    allow_invalid(scope, "demo").click()
+    button(scope, "launch-demo-cancel", "Cancel").click()
+    field.expect_absent()
+    open_menu(ui, ax)
+    ax.get_by_id("pane/0/instance-context-menu/launch-demo", name="Launch Demo").click()
+    allow_invalid(dialog(ax, "launch-demo-dialog", "Launch Demo"), "demo")
+    ui.key("esc")
+    field.expect_absent()
+    ui.key("meta-alt-o")
+    scope = dialog(ax, "launch-demo-dialog", "Launch Demo")
+    field = scope.get_by_id("launch-demo-name").wait_until_visible()
+    field.run("value", value="")
+    scope.get_by_id("launch-demo-submit").expect_disabled()
+    return scope, field
+
+
+def verify_demo_menu(ui):
+    from io import BytesIO
+    from PIL import Image
+
+    # Read the white Minecraft bitmap text separately from its drop shadow
+    # and animated background. Keep the guest frame exclusively in memory.
+    qx, qy = ui.wait("Quit Game", timeout=180)
+    for _ in range(3):
+        ui.words()
+        original = ui.frame
+        image = Image.open(BytesIO(original)).convert("L")
+        try:
+            for threshold in (205, 170):
+                buf = BytesIO()
+                image.point(lambda p: 0 if p > threshold else 255).save(buf, "PNG")
+                ui.frame = buf.getvalue()
+                words = ui.enlarged_words((qx - 330, qy - 240, qx + 165, qy))
+                for label, x, y in words:
+                    value = label.casefold()
+                    if value == "play demo world":
+                        return
+                    if value[1:] != "lay demo world":
+                        continue
+                    # Vision can mistake Minecraft's blocky capital P for F.
+                    # Verify the initial glyph's closed bowl and vertical stem.
+                    scale = round((qy - y) / 84)
+                    if scale < 1:
+                        continue
+                    area = (x - 48 * scale, y - 5 * scale, x + 48 * scale, y + 5 * scale)
+                    line = image.crop(area).point(lambda p: 255 if p > threshold else 0)
+                    bounds = line.getbbox()
+                    if bounds:
+                        left, top = bounds[:2]
+                        bitmap = tuple("".join("#" if line.getpixel((left + col * scale, top + row * scale))
+                                               else "." for col in range(5)) for row in range(7))
+                        if bitmap == ("####.", "#...#", "####.", "#....", "#....", "#....", "#...."):
+                            return
+        finally:
+            ui.frame = original
+    raise AssertionError("Play Demo World was not visible in the live client")
+
+
+def offline(ui, app, *, demo=False):
+    if not demo:
+        missing_metadata(ui, app)
+    mode = "demo" if demo else "offline"
     name = "qa" + uuid.uuid4().hex[:12]
     with preserve_workspace(ui, app) as base:
         base += 'log=WoolSource/.minecraft/logs/latest.log\n'
@@ -120,24 +329,56 @@ def offline(ui, app):
 JSON
             printf 'OverrideConsole=true\nShowConsole=false\nShowConsoleOnError=false\n' >> WoolSource/instance.cfg
         ''')
+        pin = None
+        if demo:
+            pin = str(uuid.uuid4())
+            ui.shell(base + f"""
+                printf '\\nUseAccountForInstance=true\\nInstanceAccountId={pin}\\n' >> WoolSource/instance.cfg
+                sed -i '' 's/1.20.1/1.2.5/g' WoolSource/mmc-pack.json
+                if test -f "$settings" && plutil -extract instance_sidebar_components json -o - "$settings" >/dev/null 2>&1; then
+                    plutil -remove instance_sidebar_components "$settings"
+                fi
+            """)
+            ax = select_instance(ui, app)
+            ax.get_by_id("sidebar-launch-demo").expect_absent()
+            open_menu(ui, ax)
+            ax.get_by_id("pane/0/instance-context-menu/launch-demo").expect_absent()
+            ui.key("esc")
+            ui.key("meta-alt-o")
+            ax.get_by_id("launch-demo-dialog").expect_absent()
+            ui.stop(app, menu=False)
+            ui.shell(base + """test ! -e "$log" && sed -i '' 's/1.2.5/1.20.1/g' WoolSource/mmc-pack.json""")
+            print("Demo unavailable for 1.2.5", flush=True)
         ax = select_instance(ui, app)
-        scope, field = offline_dialog(ax)
-        field.fill(name)
+        scope, field = demo_dialog(ui, ax) if demo else offline_dialog(ax)
+        if demo:
+            # A short name requires the override all the way into Minecraft.
+            name = "Q7"
+            field.fill(name)
+            scope.get_by_id("launch-demo-submit").wait_until_actionable()
+            scope.get_by_id("launch-demo-invalid-name").expect_absent()
+            allow_invalid(scope, mode).click()
+        else:
+            field.fill(name)
         game.mark_launch(ui, base)
-        button(scope, "launch-offline-submit", "Launch Offline").click()
+        button(scope, f"launch-{mode}-submit", "Launch Demo" if demo else "Launch Offline").click()
         field.expect_absent()
         ax.get_by_id("cancel-launch", name="Cancel Launch").wait_until_actionable(30)
         ax.get_by_id("restart-launch", name="Restart Launch").expect_disabled()
         game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
-                      "No fresh offline Minecraft client startup", 360, starting=True)
-        ui.wait("Singleplayer", timeout=180)
+                      "No fresh Minecraft client startup", 360, starting=True)
+        if demo:
+            verify_demo_menu(ui)
+            print("Verified Play Demo World in the live client", flush=True)
+        else:
+            ui.wait("Singleplayer", timeout=180)
         ui.wait("Quit Game")
         # Check the real client identity inside Tart. Singleplayer is
         # replaced by Play Demo World on the demo title screen.
         if ui.shell(base + f'''if grep -q 'Setting user: {name}$' "$log"; then echo matched; fi''') != "matched":
             raise AssertionError("Minecraft did not use the temporary player name")
-        print("Live non-demo Minecraft client reported the temporary player", flush=True)
+        print(f"Live {mode} client reported the temporary player", flush=True)
         ui.shell(base + r'''
             set -C
             /usr/sbin/lsof -a -c java -t "$log" > "WoolSource/owner-$tag"
@@ -146,6 +387,7 @@ JSON
         button(ax, "toggle-instance-sidebar", "Show Instance Sidebar").click()
         stop = button(ax, "sidebar-stop", "Stop Game")
         ax.get_by_id("sidebar-launch-offline").expect_absent()
+        ax.get_by_id("sidebar-launch-demo").expect_absent()
         ax.get_by_id("sidebar-restart").expect_absent()
         print("Offline launch and restart hidden in active game sidebar", flush=True)
         stop.click()
@@ -155,9 +397,17 @@ JSON
             ! kill -0 "$(head -1 "WoolSource/owner-$tag")" 2>/dev/null''', "Offline client failed to stop", 60)
         ax.get_by_id("instance/WoolSource").wait_until_visible(30)
         ax.get_by_id("sidebar-stop").expect_absent()
+        ax.get_by_id("instance/WoolSource").click()
+        button(ax, f"sidebar-launch-{mode}").click()
+        reopened = dialog(ax, f"launch-{mode}-dialog", "Launch Demo" if demo else "Launch Offline")
+        allow_invalid(reopened, mode)
+        reopened.get_by_id(f"launch-{mode}-name").run("value", value="")
+        reopened.get_by_id(f"launch-{mode}-invalid-name").expect_absent()
+        reopened.get_by_id(f"launch-{mode}-submit").expect_disabled()
+        ui.key("esc")
         ui.stop(app, menu=False)
-        check_saved(ui, base, name)
-        print("Temporary offline identity verified in the running client and absent from settings", flush=True)
+        check_saved(ui, base, name, pin)
+        print("Temporary player identity verified in the running client and absent from settings", flush=True)
 
 
 def recovery(ui, app, action):

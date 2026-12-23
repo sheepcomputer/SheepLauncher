@@ -358,6 +358,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "group", list->getInstanceGroup(instance->id()) },
             { "lastLaunch", qMax<qint64>(0, instance->lastLaunch()) },
             { "version", version },
+            { "supportsDemo", instance->supportsDemo() },
             { "supportsResourcePacks", packSupport == PackSupport::Resource },
             { "supportsTexturePacks", packSupport == PackSupport::Texture },
             { "icon", customIconKeys.contains(instance->iconKey()) ? instance->iconKey() : defaultInstanceIcon() },

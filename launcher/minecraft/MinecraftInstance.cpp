@@ -402,7 +402,7 @@ QString MinecraftInstance::getLocalLibraryPath() const
 
 bool MinecraftInstance::supportsDemo() const
 {
-    Version instance_ver{ getPackProfile()->getComponentVersion("net.minecraft") };
+    Version instance_ver{ getPackProfile()->storedComponentVersion("net.minecraft") };
     // Demo mode was introduced in 1.3.1: https://minecraft.wiki/w/Demo_mode#History
     // FIXME: Due to Version constraints atm, this can't handle well non-release versions
     return instance_ver >= Version("1.3.1");
@@ -1212,9 +1212,10 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         return makeShared<TaskStepWrapper>(pptr, task);
     };
     const auto mode = session->launchMode != LaunchMode::Offline ? Net::Mode::Online : Net::Mode::Offline;
-    const auto prepareRuntime = [this, pptr, mode, updateStep] {
+    const bool requireDemo = options.headless && session->launchMode == LaunchMode::Demo;
+    const auto prepareRuntime = [this, pptr, mode, requireDemo, updateStep] {
         QList<shared_qobject_ptr<LaunchStep>> steps;
-        steps.append(updateStep(makeShared<MinecraftLoadAndCheck>(this, mode, pptr->options().headless)));
+        steps.append(updateStep(makeShared<MinecraftLoadAndCheck>(this, mode, pptr->options().headless, requireDemo)));
         if (pptr->options().javaPath.isEmpty()) {
             steps.append(makeShared<AutoInstallJava>(pptr));
         }

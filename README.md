@@ -2,11 +2,13 @@
 
 SheepLauncher is a Minecraft Java Edition launcher for macOS. You can run two instances side by side in one window, move between them with keyboard shortcuts, and keep other instances open in tabs. Each game runs in its own JVM.
 
-Choose **Accounts → Manage Accounts → Add Account** to open the Microsoft sign-in window. Scan the QR code or enter the displayed code on Microsoft's device sign-in page. The copy icon beside the code puts it on the clipboard. Click **Microsoft** below the code to sign in through your browser without entering a code. Use the Accounts menu to switch profiles or choose Minecraft Demo. Skin and cape previews are local and leave your online appearance unchanged.
+Choose **Accounts → Manage Accounts → Add Account** to open the Microsoft sign-in window. Scan the QR code or enter the displayed code on Microsoft's device sign-in page. The copy icon beside the code puts it on the clipboard. Click **Microsoft** below the code to sign in through your browser without entering a code. Use the Accounts menu to switch profiles. Skin and cape previews are local and leave your online appearance unchanged.
 
 SheepLauncher is an independent fork of [Prism Launcher](https://prismlauncher.org/). The Prism Launcher project is unaffiliated with SheepLauncher and does not endorse it.
 
 ## Using the workspace
+
+To play the demo once, right-click a supported instance, choose **Launch Demo** (⌘⌥O), and enter a player name. This leaves your default and per-instance account selections unchanged.
 
 Right-click an empty area of the instance pane and choose **New Instance** to create a vanilla instance or **New Group** to organize instances. To play side by side, launch one instance, press `⌘D` to split the pane, then launch a different instance in the new pane.
 
@@ -114,7 +116,7 @@ To add a built-in theme, give it a stable ID and fill in one [palette](launcher/
 
 Install a current Rust toolchain with Cargo, Xcode with the Metal toolchain, and Homebrew. Run these commands from the repository root.
 
-Sheep's public Microsoft application ID is the [CMake build default](CMakeLists.txt), used by local builds and packaged builds. Set `LAUNCHER_MSA_CLIENT_ID` before configuring to use a different registration, or set it to an empty string for demo mode. CMake caches the override. To return an existing build to Sheep's default, unset the environment variable and add `-U Launcher_MSA_CLIENT_ID` when configuring. Changing registrations requires signing in again.
+Sheep's public Microsoft application ID is the [CMake build default](CMakeLists.txt), used by local builds and packaged builds. Set `LAUNCHER_MSA_CLIENT_ID` before configuring to use a different registration, or set it to an empty string to disable Microsoft sign-in. CMake caches the override. To return an existing build to Sheep's default, unset the environment variable and add `-U Launcher_MSA_CLIENT_ID` when configuring. Changing registrations requires signing in again.
 
 For browser sign-in, register `http://localhost` as a **Mobile and desktop applications** redirect URI on the Microsoft app registration. Sheep listens on a temporary local port. Device-code sign-in uses the **Allow public client flows** setting.
 
