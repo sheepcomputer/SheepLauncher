@@ -3,7 +3,7 @@
 Use Prism only as a source reference. Never build, package, enroll, launch or
 test it for QA. Keep existing account data outside the runtime untouched.
 
-These signed-in desktop checks run locally. The macOS CI build runs the
+These signed-in desktop checks run locally. The Linux CI build runs the
 [shared C++ backend tests](../README.md#github-actions) separately. A backend
 pass does not update the desktop checklist.
 

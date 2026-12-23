@@ -1,4 +1,4 @@
-"""Choose the full macOS jobs and the base for changed-line checks."""
+"""Choose the Linux backend checks and the base for changed-line checks."""
 import os
 import subprocess
 
@@ -9,10 +9,10 @@ def plan(event, sha, repository, before):
             raise ValueError("Missing merge group base SHA")
         return True, before
     if event != "schedule":
-        return event == "workflow_dispatch", before or "HEAD^"
+        return True, before or "HEAD^"
 
-    # Only successful scheduled runs establish coverage. PR and cache jobs
-    # can succeed on the same commit without ever building the bundle.
+    # Only successful scheduled runs establish coverage. Compare scheduled
+    # runs independently of pull request and merge queue history.
     try:
         last = subprocess.check_output([
             "gh", "api", f"repos/{repository}/actions/workflows/ci.yml/runs"

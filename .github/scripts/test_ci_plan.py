@@ -15,8 +15,8 @@ class PlanTests(unittest.TestCase):
 
     def test_non_scheduled_events(self):
         with patch("ci_plan.subprocess.check_output") as history:
-            self.assertEqual(plan("pull_request", "head", "repo", ""), (False, "HEAD^"))
-            self.assertEqual(plan("push", "head", "repo", "base"), (False, "base"))
+            self.assertEqual(plan("pull_request", "head", "repo", "target"), (True, "target"))
+            self.assertEqual(plan("push", "head", "repo", "base"), (True, "base"))
             self.assertEqual(plan("workflow_dispatch", "head", "repo", ""), (True, "HEAD^"))
             history.assert_not_called()
 

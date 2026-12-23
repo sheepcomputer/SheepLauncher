@@ -11,7 +11,7 @@ if [[ "$(uname -s)" == Linux ]]; then
   echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' |
     sudo tee /etc/apt/sources.list.d/llvm.list
   sudo apt-get update
-  sudo apt-get install -y --no-install-recommends clang-23 clang-tidy-23 ninja-build extra-cmake-modules \
+  sudo apt-get install -y --no-install-recommends clang-23 clang-tidy-23 ccache ninja-build extra-cmake-modules \
     qt6-base-dev qt6-networkauth-dev libqt6opengl6-dev cmark libcmark-dev libqrencode-dev \
     libtomlplusplus-dev libarchive-dev pkg-config
   export JAVA_HOME="${JAVA_HOME_17_X64}"

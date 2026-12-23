@@ -208,15 +208,27 @@ If you use a separate build directory, set `SHEEP_BUILD_DIR` to that directory w
 
 ## GitHub Actions
 
-**CI passed** is the required PR check. New revisions cancel superseded PR runs.
+All hosted checks run on Linux. **CI passed** requires all three jobs to succeed on each PR (including drafts) and again on the merge queue candidate. A skipped, cancelled or failed job blocks the merge.
 
-| Trigger | Checks |
+| Job | Required checks |
 | --- | --- |
-| Every PR, including drafts | Source diff and formatting, CI decision tests, parallel macOS jobs for all-target Clippy and console unit tests |
-| Merge queue candidate | Repeat PR checks against the queued merge, plus the full macOS build, backend and Rust tests (same theme exclusions), bundle verification and Clang-Tidy against the queue base |
-| Cargo manifest, lockfile, Rust toolchain, Cargo config, QR sources, Rust build script or CI workflow changes on `main` | Run the PR checks and warm the shared Rust dependency cache |
-| Every four hours at 17 minutes past the hour UTC | Build and verify the macOS app bundle, run backend and Rust tests (excluding theme tests), and run Clang-Tidy |
-| Manual dispatch | Force the full build and test jobs |
+| Source | CI decision tests, formatting and source diff |
+| Rust | Clippy with `linux-lint` and a check that the client modules were compiled |
+| Backend | Build the backend and tests, run the backend tests, run Clang-Tidy on Sheep sources and headers and changed lines in shared C++ |
+
+Pushes to main refresh build caches. Manual dispatch runs all checks. Every four hours the scheduled run compares main with the last successful scheduled run and skips the backend job if the commit is unchanged.
+
+### Native verification before queueing
+
+On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#build-and-run-on-macos) and run
+
+```sh
+bash .github/scripts/verify-macos.sh
+```
+
+The script builds and tests the backend, runs native all-target Clippy and Rust tests (including console tests, with the existing theme exclusions), links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
+
+Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. The person authorizing the merge must confirm the local result for the reviewed SHA.
 
 ### Main merge queue
 
@@ -225,19 +237,6 @@ After the updated CI workflow lands on `main`, enable **Allow auto-merge** in re
 Check for existing rules before applying it. The ruleset requires resolved conversations and **CI passed** from GitHub Actions, blocks deletion and force pushes, and processes one PR at a time using merge commits. It does not require a separate GitHub approval.
 
 For each authorized, verified PR targeting `main`, run `gh pr merge NUMBER --auto --match-head-commit SHA` with the reviewed head SHA. GitHub queues the PR when eligible and merges automatically after the queued checks pass. Opening a PR alone does not authorize merging. A failed, cancelled, skipped required job or a two-hour queue timeout blocks the merge. Investigate failures before requeueing. Confirm the merge on remote main and follow the merge notification instructions in AGENTS.md.
-
-### Build details
-
-Clippy type-checks every Rust target without linking the QR renderer. Console tests and full builds share the compiled QR and OpenCV libraries. CI rebuilds them on a cache miss or when the QR sources, pinned dependencies, build script, compiler, Xcode, SDK, deployment target or architecture change. Local builds still use Cargo’s own build directory.
-
-PRs read separate Clippy and test dependency caches. Only `main` saves these Rust caches. Scheduled builds skip commits that already passed the last successful scheduled run and retry failures. Clang-Tidy checks Sheep backend sources and headers plus changed lines in other C++ code since the previous successful scheduled run. The full build also caches C and C++ compiler outputs.
-
-Each fresh macOS bundle job runs the shared C++ backend tests before building the GPUI client. To run just those tests locally, configure the Sheep build with `-DBUILD_TESTING=ON`, then run
-
-```sh
-cmake --build build/sheep --target LauncherTests
-ctest --test-dir build/sheep -L '^backend$' --no-tests=error --output-on-failure
-```
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.
 

@@ -208,6 +208,7 @@ impl Render for Workspace {
                 && (self.toolbar_hovered || self.moving_pane.is_some()));
         let position = window_controls_position(self.pane_appearance);
         if self.native_controls_position != Some(position) {
+            #[cfg(target_os = "macos")]
             window.set_traffic_light_position(position);
             self.native_controls_position = Some(position);
         }
