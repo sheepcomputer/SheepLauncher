@@ -45,8 +45,9 @@ QString LaunchSession::start()
 
     const bool allowInvalid = m_options.value("allowInvalidUsername").toBool();
     const auto validLaunchName = [allowInvalid](const QString& name) {
-        if (!allowInvalid)
+        if (!allowInvalid) {
             return Accounts::validOfflineName(name);
+        }
         return !name.isEmpty() && !name.contains(QChar::Null) && !name.contains('\n') && !name.contains('\r');
     };
     const auto demoName = m_options.value("demoName");
