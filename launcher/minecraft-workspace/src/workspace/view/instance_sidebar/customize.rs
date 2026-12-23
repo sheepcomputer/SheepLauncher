@@ -430,10 +430,9 @@ impl Workspace {
                     .inset_0()
                     .child(div().absolute().inset_0().occlude().capture_any_mouse_down(
                         cx.listener(|this, _, window, cx| {
-                            this.sidebar_menu = None;
+                            this.dismiss_sidebar_customization(cx);
                             window.prevent_default();
                             cx.stop_propagation();
-                            cx.notify();
                         }),
                     ))
                     .child(context_menu::at(
@@ -574,6 +573,10 @@ impl Workspace {
                         .justify_between()
                         .child(
                             div()
+                                .id("instance-sidebar-picker-header")
+                                .accessibility_id("instance-sidebar-picker-header")
+                                .role(Role::Group)
+                                .aria_label(translate("Components"))
                                 .flex_1()
                                 .cursor(gpui::CursorStyle::OpenHand)
                                 .on_mouse_down(
