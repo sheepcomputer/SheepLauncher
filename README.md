@@ -212,7 +212,7 @@ All hosted checks run on Linux. **CI passed** requires all three jobs to succeed
 
 | Job | Required checks |
 | --- | --- |
-| Source | Formatting and source diff |
+| Source | Git privacy scan integration test, formatting and source diff |
 | Rust | Clippy with `linux-lint` and a check that the client modules were compiled |
 | Backend | Build the backend and tests, run the backend tests, run Clang-Tidy on Sheep sources and headers and changed lines in shared C++ |
 
