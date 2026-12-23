@@ -3900,10 +3900,10 @@ impl Editor {
         if c.section == Screenshots && !c.screenshot_rows {
             return row
                 .h(px(136.))
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .flex_col()
-                .items_start()
+                .items_center()
                 .gap_1()
                 .p_2()
                 .border_0()
@@ -3925,7 +3925,7 @@ impl Editor {
                             )
                         }),
                 )
-                .child(self.screenshot_name(item, cx));
+                .child(self.screenshot_name(item, cx).w_full().text_center());
         }
         if c.section.uses_local_table() {
             let section = c.section;
@@ -4560,6 +4560,15 @@ impl Editor {
                                 )
                             }),
                     )
+                    .when(section == Screenshots, |card| {
+                        card.child(
+                            shell::card_row(true).child(
+                                shell::setting_row()
+                                    .child(translate("Share screenshots"))
+                                    .child(self.upload_button(Screenshots, cx)),
+                            ),
+                        )
+                    })
                     .when(section.is_mod(), |card| {
                         card.child(
                             shell::card_row(true).child(
@@ -4777,9 +4786,6 @@ impl Editor {
             .flex_none()
             .items_center()
             .gap_2()
-            .when(section == Screenshots, |bar| {
-                bar.child(self.screenshot_layout_control(cx))
-            })
             .child(
                 if section.uses_installed_download_toolbar() || section == DataPacks {
                     div()
@@ -4790,21 +4796,6 @@ impl Editor {
                         .min_w(px(120.))
                         .child(shell::search_field(c.query.clone()).flex_1().min_w_0())
                         .child(self.resource_update_button(change, cx))
-                        .child(super::super::table::padding_button(
-                            "instance-resources",
-                            cx,
-                        ))
-                } else if section == Screenshots {
-                    shell::search_field(c.query.clone()).flex_1().min_w_0()
-                } else if section.uses_local_table() {
-                    let id = match section {
-                        Servers => "instance-servers",
-                        Screenshots => "instance-screenshots",
-                        _ => "instance-worlds",
-                    };
-                    super::super::table::search(id, c.query.clone(), cx)
-                } else if section.is_resource() {
-                    super::super::table::search("instance-resources", c.query.clone(), cx)
                 } else {
                     shell::search_field(c.query.clone()).flex_1().min_w_0()
                 },
@@ -4900,7 +4891,7 @@ impl Editor {
                 )
             })
             .when(section == Screenshots, |r| {
-                r.child(self.upload_button(Screenshots, cx)).child(
+                r.child(self.screenshot_layout_control(cx)).child(
                     super::super::table::padding_button_enabled(
                         "instance-screenshots",
                         !screenshot_grid,
@@ -4908,6 +4899,17 @@ impl Editor {
                     ),
                 )
             })
+            .when(
+                matches!(section, Worlds | Servers) || section.is_resource(),
+                |r| {
+                    let id = match section {
+                        Worlds => "instance-worlds",
+                        Servers => "instance-servers",
+                        _ => "instance-resources",
+                    };
+                    r.child(super::super::table::padding_button(id, cx))
+                },
+            )
             .when(!section.uses_file_table(), |r| {
                 r.children(column_control.take())
             })
@@ -5046,13 +5048,18 @@ impl Editor {
                                     .flex()
                                     .gap_2()
                                     .children((0..columns).map(|column| {
-                                        if let Some(&index) = visible.get(row * columns + column)
-                                            && index < editor.content.listing.items.len()
-                                        {
-                                            editor.file_row(index, cx).into_any_element()
-                                        } else {
-                                            div().flex_1().min_w_0().h(px(136.)).into_any_element()
-                                        }
+                                        let tile = visible
+                                            .get(row * columns + column)
+                                            .filter(|&&index| {
+                                                index < editor.content.listing.items.len()
+                                            })
+                                            .map(|&index| editor.file_row(index, cx));
+                                        div()
+                                            .id(("screenshot-grid-cell", column))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(136.))
+                                            .children(tile)
                                     }))
                             })
                             .collect::<Vec<_>>()

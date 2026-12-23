@@ -1859,12 +1859,13 @@ impl Editor {
                 .child(
                     table::card().child(
                         table::toolbar()
-                            .child(table::search(
-                                "instance-components",
-                                self.versions.component_search.clone(),
-                                cx,
-                            ))
-                            .child(self.reload_components_button(cx)),
+                            .child(
+                                shell::search_field(self.versions.component_search.clone())
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(self.reload_components_button(cx))
+                            .child(table::padding_button("instance-components", cx)),
                     ),
                 )
                 .child(div().p_3().child(if self.versions.busy {
@@ -2519,11 +2520,11 @@ impl Editor {
             })
             .children(rows);
         let toolbar = table::toolbar()
-            .child(table::search(
-                "instance-components",
-                self.versions.component_search.clone(),
-                cx,
-            ))
+            .child(
+                shell::search_field(self.versions.component_search.clone())
+                    .flex_1()
+                    .min_w_0(),
+            )
             .child(self.reload_components_button(cx))
             .child(self.import_component_button(editable, cx))
             .when(!profile.loaders.is_empty(), |bar| {
@@ -2534,7 +2535,8 @@ impl Editor {
                     cx,
                     Self::open_loader_page,
                 ))
-            });
+            })
+            .child(table::padding_button("instance-components", cx));
         div()
             .min_h_0()
             .flex_1()
