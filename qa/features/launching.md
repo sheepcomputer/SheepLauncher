@@ -39,8 +39,8 @@
 | launching.console_clear | Clear the live console buffer | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` | Present | Not run |
 | launching.console_bottom | Jump to the end of live console output | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` · Enabling Follow jumps to the latest line | Partial | Not run |
 | launching.console_follow | Toggle following of new live console output | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` | Present | Not run |
-| launching.console_search | Search live console text and navigate between matches | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor.rs` · Find Next only | Partial | Not run |
-| launching.console_wrap | Toggle wrapping in the live console | `ui/pages/instance/LogPage.cpp` | — | Missing | Not run |
+| launching.console_search | Search live console text and navigate between matches | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
+| launching.console_wrap | Toggle wrapping in the live console | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
 | launching.console_colors | Toggle message coloring in the live console | `ui/pages/instance/LogPage.cpp` | `gpui/workspace/editor/live_console.rs` | Present | Not run |
 | launching.console_upload | Upload the live console log to the configured paste service | `ui/pages/instance/LogPage.cpp`, `ui/GuiUtil.cpp` | `gpui/workspace/editor/live_console/upload.rs`, `sheep/InstanceUpload.cpp` · Uses the archived upload limit instead of truncating oversized pastes. | Different | Passed 2026-12-17 |
 | launching.console_limits | Apply line limits and overflow behavior to the live console | `ui/pages/instance/LogPage.cpp` | `gpui/launch/console.rs` | Present | Not run |

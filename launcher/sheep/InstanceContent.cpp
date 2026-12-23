@@ -392,16 +392,36 @@ QJsonObject describeWorld(const Folder& world, const World::LevelMetadata& data)
     return result;
 }
 
-bool copyRegular(const Folder& source,
-                 const QString& from,
-                 const Folder& destination,
-                 const QString& to,
-                 const struct stat* expected = nullptr)
+Descriptor openSelectedResource(const QString& path)
 {
-    const auto input = openRegular(source.fd(), from);
+    if (path.isEmpty() || !validName(QFileInfo(path).fileName())) {
+        return {};
+    }
+#if defined(Q_OS_MACOS) && defined(O_NOFOLLOW_ANY)
+    return Descriptor(openFile(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY));
+#else
+    QString error;
+    const QFileInfo file(path);
+    const auto parent = openAbsolute(file.absolutePath(), error);
+    return openRegular(parent.fd(), file.fileName());
+#endif
+}
+
+std::optional<struct stat> selectedResourceInfo(const Descriptor& input)
+{
+    struct stat info = {};
+    if (!input || ::fstat(input.get(), &info) != 0 || !isRegular(info)) {
+        return std::nullopt;
+    }
+    return info;
+}
+
+bool copyRegular(const Descriptor& input, const Folder& destination, const QString& to, const struct stat* expected)
+{
     struct stat before = {};
     struct stat after = {};
-    if (!input || (expected && (::fstat(input.get(), &before) != 0 || fileRevision(before) != fileRevision(*expected)))) {
+    if (!input ||
+        (expected && (::fstat(input.get(), &before) != 0 || !isRegular(before) || fileRevision(before) != fileRevision(*expected)))) {
         return false;
     }
     const Descriptor output(openFileAt(destination.fd(), QFile::encodeName(to).constData(), g_newFileFlags, 0600));
@@ -418,6 +438,15 @@ bool copyRegular(const Folder& source,
     }
     return reader.error() == QFileDevice::NoError && writer.flush() &&
            ((expected == nullptr) || (::fstat(input.get(), &after) == 0 && fileRevision(after) == fileRevision(*expected)));
+}
+
+bool copyRegular(const Folder& source,
+                 const QString& from,
+                 const Folder& destination,
+                 const QString& to,
+                 const struct stat* expected = nullptr)
+{
+    return copyRegular(openRegular(source.fd(), from), destination, to, expected);
 }
 
 bool copyEntry(const Folder& source, const QString& from, const Folder& destination, const QString& to, int depth = 0)
@@ -2058,8 +2087,9 @@ QJsonObject addContent(MinecraftInstance* instance,
             error = tr("Choose a local path outside its destination folder.");
             return {};
         }
-        const auto source = openAbsolute(candidate.absolutePath(), error);
-        const auto info = fileInfo(source.fd(), sourceName);
+        const auto source = revision.isUndefined() ? openAbsolute(candidate.absolutePath(), error) : Folder{};
+        const auto selected = revision.isUndefined() ? Descriptor{} : openSelectedResource(path);
+        const auto info = revision.isUndefined() ? fileInfo(source.fd(), sourceName) : selectedResourceInfo(selected);
         if (!revision.isUndefined() && (!info || !isRegular(*info) || fileRevision(*info) != revision.toString())) {
             error = tr("The resource changed. Open the file again before importing it.");
             return {};
@@ -2078,6 +2108,12 @@ QJsonObject addContent(MinecraftInstance* instance,
             error = tr("The destination already contains content with this name.");
             return {};
         }
+        const auto copyFile = [&](const Folder& folder, const QString& filename) {
+            if (revision.isUndefined()) {
+                return copyRegular(source, sourceName, folder, filename, &*info);
+            }
+            return copyRegular(selected, folder, filename, &*info);
+        };
         const bool regular = !zip && isRegular(*info);
         if (zip) {
             if (revision.isUndefined()) {
@@ -2086,7 +2122,7 @@ QJsonObject addContent(MinecraftInstance* instance,
                 }
             } else {
                 const Staging input(staged);
-                if (!input.folder.descriptor || !copyRegular(source, sourceName, input.folder, sourceName, &*info)) {
+                if (!input.folder.descriptor || !copyFile(input.folder, sourceName)) {
                     error = tr("The selected world archive changed. Open the file again.");
                     return {};
                 }
@@ -2102,8 +2138,7 @@ QJsonObject addContent(MinecraftInstance* instance,
                 input.emplace(staged);
             }
             const auto& target = input ? input->folder : staged;
-            if (!target.descriptor ||
-                !(regular ? copyRegular(source, sourceName, target, name, &*info) : copyEntry(source, sourceName, target, name))) {
+            if (!target.descriptor || !(regular ? copyFile(target, name) : copyEntry(source, sourceName, target, name))) {
                 error = tr("Could not copy the selected entry. The file may have changed or may be linked.");
                 return {};
             }
@@ -2870,8 +2905,8 @@ QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error)
         return {};
     }
 
-    const auto directory = openAbsolute(file.absolutePath(), error);
-    const auto before = fileInfo(directory.fd(), file.fileName());
+    const auto selected = openSelectedResource(path);
+    const auto before = selectedResourceInfo(selected);
     if (!before || !isRegular(*before) || before->st_size <= 0 || before->st_size > 512LL * 1024 * 1024) {
         error = tr("The resource must be a readable local file up to 512 MiB.");
         return {};
@@ -2884,7 +2919,7 @@ QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error)
     }
     const auto staged = openAbsolute(absolutePickerPath(temporary.path()), error);
     const auto stagedName = "resource." + suffix;
-    if (!staged.descriptor || !copyRegular(directory, file.fileName(), staged, stagedName, &*before)) {
+    if (!staged.descriptor || !copyRegular(selected, staged, stagedName, &*before)) {
         error = tr("The resource could not be read safely. Open the file again.");
         return {};
     }
@@ -2948,7 +2983,7 @@ QJsonObject instanceResourceTarget(const QJsonObject& params, QString& error)
             error = tr("This file is not a supported Minecraft resource.");
             return {};
     }
-    const auto after = fileInfo(directory.fd(), file.fileName());
+    const auto after = selectedResourceInfo(openSelectedResource(path));
     if (!after || fileRevision(*before) != fileRevision(*after)) {
         error = tr("The resource changed. Open the file again before importing it.");
         return {};
@@ -3020,9 +3055,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
             return {};
         }
         const auto paths = params.value("paths").toArray();
-        const QFileInfo source(absolutePickerPath(paths.at(0).toString()));
-        const auto parent = openAbsolute(source.absolutePath(), error);
-        const auto info = fileInfo(parent.fd(), source.fileName());
+        const auto info = selectedResourceInfo(openSelectedResource(absolutePickerPath(paths.at(0).toString())));
         if (paths.size() != 1 || !info || !isRegular(*info) || fileRevision(*info) != params.value("sourceRevision").toString()) {
             error = tr("The resource changed. Open the file again before importing it.");
             return {};

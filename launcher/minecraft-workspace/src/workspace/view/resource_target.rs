@@ -1,7 +1,15 @@
 use gpui::{Context, Div, Role, Toggled, div, prelude::*, px};
 
-use super::{Button, Dialog, Workspace, color, control, form};
-use crate::workspace::resource_target::{ResourceTarget, target_status};
+use super::{Button, Dialog, Workspace, color, control, form, library_thumbnail};
+use crate::workspace::{
+    preferences::{shell, translate},
+    resource_target::{ResourceTarget, target_status},
+    table,
+};
+
+fn checked(value: bool) -> Toggled {
+    if value { Toggled::True } else { Toggled::False }
+}
 
 impl Workspace {
     pub(super) fn resource_target_body(&self, dialog: &ResourceTarget, cx: &Context<Self>) -> Div {
@@ -16,102 +24,150 @@ impl Workspace {
         let list = dialog.visible(cx);
         let selected = dialog.chosen(cx);
         let ready = !self.busy;
-        let file = format!("{} · {}", target.resource_type, target.name);
+        let grid = !dialog.list_view;
+        let file = format!("File: {}", target.name);
+        let modes = [
+            ("resource-target-grid", "Grid view", false),
+            ("resource-target-list", "List view", true),
+        ];
+        let switcher =
+            div()
+                .flex()
+                .flex_none()
+                .gap_1()
+                .children(modes.map(|(id, label, list_view)| {
+                    let active = dialog.list_view == list_view;
+                    let button = control(id, label, ready)
+                        .visual()
+                        .role(Role::RadioButton)
+                        .aria_toggled(checked(active))
+                        .when(active, |button| {
+                            button
+                                .bg(color("window.selection"))
+                                .border_color(color("window.accent"))
+                        });
+                    Button::new(button, ready).on_workspace_action(cx, move |this, _, cx| {
+                        if let Some(Dialog::ResourceTarget(dialog)) = &mut this.dialog {
+                            dialog.list_view = list_view;
+                            cx.notify();
+                        }
+                    })
+                }));
+        let icons: std::collections::HashMap<_, _> = self
+            .instances
+            .iter()
+            .map(|instance| (instance.id.as_str(), instance.icon_key.as_str()))
+            .collect();
+        let columns = |name: Div, version: Div| {
+            [
+                name.flex_1().min_w_0(),
+                version.flex_none().w(px(100.)).truncate(),
+            ]
+        };
+        let choices = list.iter().enumerate().map(|(row, &(index, instance))| {
+            let id = format!("resource-target-instance-{index}");
+            let chosen = selected == Some(index);
+            let available = ready && instance.available;
+            let key = icons.get(instance.id.as_str()).copied().unwrap_or("grass");
+            let element = div()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::RadioButton)
+                .aria_label(format!("{} · {}", instance.name, instance.game_version))
+                .aria_toggled(checked(chosen))
+                .when(!available, |row| {
+                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .rounded_md()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(chosen, |row| {
+                    row.bg(color("window.selection"))
+                        .border_color(color("window.accent"))
+                });
+            let element = if grid {
+                self.instance_card(
+                    element,
+                    div(),
+                    key,
+                    instance.name.clone().into(),
+                    chosen,
+                    available,
+                )
+            } else {
+                let name = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        library_thumbnail(self.launcher.as_ref(), key, px(4.))
+                            .flex_none()
+                            .size(px(22.)),
+                    )
+                    .child(Self::instance_title(instance.name.clone().into()).flex_1());
+                element.child(table::row(
+                    cx,
+                    columns(name, div().child(instance.game_version.clone())),
+                ))
+            };
+            let choice =
+                Button::new(element, available).on_workspace_action(cx, move |this, _, cx| {
+                    if let Some(Dialog::ResourceTarget(dialog)) = &mut this.dialog {
+                        dialog.selected = Some(index);
+                        cx.notify();
+                    }
+                });
+            if grid {
+                choice
+            } else {
+                table::entry(("resource-target-row", index), row > 0, choice)
+            }
+        });
+        let panel = table::card()
+            .flex_none()
+            .child(
+                table::toolbar()
+                    .child(shell::search_field(dialog.query.clone()).flex_1().min_w_0())
+                    .child(switcher),
+            )
+            .when(!grid, |panel| {
+                panel.child(table::header(columns(
+                    div().child(translate("Instance")),
+                    div().child(translate("Version")),
+                )))
+            })
+            .when(!list.is_empty() && selected.is_none(), |panel| {
+                panel.child(
+                    div()
+                        .p_2()
+                        .child(target_status("No available instances for this resource.")),
+                )
+            })
+            .when(list.is_empty(), |panel| {
+                panel.child(div().p_2().child(target_status("No matching instances.")))
+            })
+            .when(!list.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .when(grid, |items| items.grid().grid_cols(4).gap_2().p_2())
+                        .when(!grid, |items| items.flex().flex_col())
+                        .children(choices),
+                )
+            });
         form()
+            .gap_2()
             .child(
                 div()
                     .id("resource-target-file")
                     .accessibility_id("resource-target-file")
                     .role(Role::Label)
                     .aria_label(file.clone())
+                    .text_size(px(12.))
+                    .truncate()
                     .child(file),
             )
-            .child(dialog.query.clone())
-            .when(
-                target.instances.iter().any(|instance| !instance.compatible),
-                |body| {
-                    body.child(
-                        Button::new(
-                            control("resource-target-show-all", "Show All Instances", ready)
-                                .visual()
-                                .role(Role::CheckBox)
-                                .aria_toggled(if dialog.show_all {
-                                    Toggled::True
-                                } else {
-                                    Toggled::False
-                                })
-                                .when(dialog.show_all, |control| {
-                                    control.bg(color("window.selection"))
-                                }),
-                            ready,
-                        )
-                        .on_workspace_action(cx, |this, _, cx| {
-                            if let Some(Dialog::ResourceTarget(dialog)) = &mut this.dialog {
-                                dialog.show_all = !dialog.show_all;
-                                dialog.selected = None;
-                                cx.notify();
-                            }
-                        }),
-                    )
-                },
-            )
-            .when(!list.is_empty() && selected.is_none(), |body| {
-                body.child(target_status("No available instances for this resource."))
-            })
-            .when(list.is_empty(), |body| {
-                body.child(target_status("No matching instances."))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(list.into_iter().map(|(index, instance)| {
-                        let id = format!("resource-target-instance-{index}");
-                        let chosen = selected == Some(index);
-                        let available = ready && instance.available;
-                        let label = format!("{} · {}", instance.name, instance.game_version);
-                        let element = div()
-                            .id(id.clone())
-                            .accessibility_id(id)
-                            .role(Role::RadioButton)
-                            .aria_label(label.clone())
-                            .aria_toggled(if chosen {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .when(!available, |row| {
-                                row.a11y_synthetic_children(|tree| {
-                                    tree.parent_node().set_disabled()
-                                })
-                            })
-                            .rounded_md()
-                            .px_3()
-                            .py_1()
-                            .bg(if chosen {
-                                color("window.selection")
-                            } else {
-                                color("window.control")
-                            })
-                            .when(!available, |row| {
-                                row.opacity(crate::workspace::theme::DISABLED_OPACITY)
-                            })
-                            .when(available, |row| {
-                                row.hover(|row| row.bg(color("window.hover")))
-                            })
-                            .min_h(px(28.0))
-                            .child(label);
-                        Button::new(element, available).on_workspace_action(
-                            cx,
-                            move |this, _, cx| {
-                                if let Some(Dialog::ResourceTarget(dialog)) = &mut this.dialog {
-                                    dialog.selected = Some(index);
-                                    cx.notify();
-                                }
-                            },
-                        )
-                    })),
-            )
+            .child(panel)
     }
 }

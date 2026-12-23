@@ -2091,6 +2091,65 @@ impl Workspace {
             .children(self.library_groups(pane, width, ready, cx))
     }
 
+    fn instance_title(name: SharedString) -> Div {
+        div()
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .overflow_hidden()
+            .whitespace_normal()
+            .line_clamp(2)
+            .map(|mut title| {
+                title.text_style().text_overflow = Some(gpui::TextOverflow::Truncate("...".into()));
+                title
+            })
+            .child(name)
+    }
+
+    fn instance_card(
+        &self,
+        tile: Stateful<Div>,
+        icon: Div,
+        icon_key: &str,
+        name: SharedString,
+        selected: bool,
+        ready: bool,
+    ) -> Stateful<Div> {
+        tile.w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .p(pane_units(INSTANCE_TILE_PADDING))
+            .when(ready, |tile| tile.child(instance_hover_background()))
+            .child(
+                icon.w_full()
+                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .max_h(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .aspect_square()
+                    .flex_none()
+                    .rounded(pane_units(INSTANCE_CORNER_RADIUS))
+                    .child(
+                        library_thumbnail(
+                            self.launcher.as_ref(),
+                            icon_key,
+                            pane_units(INSTANCE_CORNER_RADIUS),
+                        )
+                        .size_full(),
+                    ),
+            )
+            .child(
+                Self::instance_title(name)
+                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .flex_none()
+                    .when(selected, |label| {
+                        label.text_color(color("window.accentText"))
+                    }),
+            )
+    }
+
     fn instance_tile(
         &self,
         instance: &Instance,
@@ -2116,59 +2175,19 @@ impl Workspace {
         let anchor = Rc::new(Cell::new(Point::default()));
         let keyboard_anchor = anchor.clone();
         let selected = self.library_selection(pane) == Some(id.as_str());
-        let tile = div()
-            .id(tile_id.clone())
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_1()
-            .p(pane_units(INSTANCE_TILE_PADDING))
-            .when(cx.is_some() && ready, |tile| {
-                tile.child(instance_hover_background())
+        let icon = div().when(cx.is_some(), |icon| {
+            icon.on_children_prepainted(move |bounds, _, _| {
+                keyboard_anchor.set(bounds[0].bottom_left());
             })
-            .child(
-                div()
-                    .when(cx.is_some(), |icon| {
-                        icon.on_children_prepainted(move |bounds, _, _| {
-                            keyboard_anchor.set(bounds[0].bottom_left());
-                        })
-                    })
-                    .w_full()
-                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
-                    .max_h(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
-                    .aspect_square()
-                    .flex_none()
-                    .rounded(pane_units(INSTANCE_CORNER_RADIUS))
-                    .child(
-                        library_thumbnail(
-                            self.launcher.as_ref(),
-                            &instance.icon_key,
-                            pane_units(INSTANCE_CORNER_RADIUS),
-                        )
-                        .size_full(),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
-                    .min_w_0()
-                    .flex_none()
-                    .text_sm()
-                    .whitespace_normal()
-                    .line_clamp(2)
-                    .map(|mut title| {
-                        title.text_style().text_overflow =
-                            Some(gpui::TextOverflow::Truncate("...".into()));
-                        title
-                    })
-                    .when(selected, |label| {
-                        label.text_color(color("window.accentText"))
-                    })
-                    .child(name.clone()),
+        });
+        let tile = self
+            .instance_card(
+                div().id(tile_id.clone()),
+                icon,
+                &instance.icon_key,
+                name.clone(),
+                selected,
+                cx.is_some() && ready,
             )
             .when_some(status, |tile, status| {
                 tile.child(
@@ -2703,7 +2722,11 @@ impl Workspace {
                 Some(("Launch", ready && account.ready(self), false)),
             ),
             Dialog::ResourceTarget(target) => (
-                "Import Resource",
+                if !target.installed && matches!(target.result, Some(Ok(_))) {
+                    "Choose an instance"
+                } else {
+                    "Import Resource"
+                },
                 self.resource_target_body(target, cx).into_any_element(),
                 (!target.installed && !matches!(target.result, Some(Err(_))))
                     .then(|| ("Import", ready && target.chosen(cx).is_some(), false)),
@@ -2953,7 +2976,7 @@ impl Workspace {
                     .min_h_0()
                     .max_h_full()
                     .w_full()
-                    .max_w(px(480.))
+                    .max_w(px(if resource_target_dialog { 600. } else { 480. }))
                     .rounded(px(9.))
                     .border_1()
                     .border_color(color("window.border"))
@@ -3051,7 +3074,10 @@ impl Workspace {
                             })
                             .child({
                                 let label = if confirm.is_some() { "Cancel" } else { "Done" };
-                                let close = control(close_id, label, ready);
+                                let mut close = control(close_id, label, ready);
+                                if resource_target_dialog && confirm.is_some() {
+                                    close.element = close.element.w(px(96.));
+                                }
                                 if use_accessible_actions {
                                     close.on_workspace_action(cx, |this, _, cx| {
                                         this.close_dialog(cx)
@@ -3063,7 +3089,7 @@ impl Workspace {
                                 }
                             })
                             .when_some(confirm, |footer, (label, enabled, danger)| {
-                                let submit = button(
+                                let mut submit = button(
                                     submit_id,
                                     label,
                                     enabled,
@@ -3073,6 +3099,9 @@ impl Workspace {
                                         Style::Primary
                                     },
                                 );
+                                if resource_target_dialog {
+                                    submit.element = submit.element.w(px(96.));
+                                }
                                 footer.child(if fallback_dialog && enabled {
                                     permanent_delete_action(submit.element, cx)
                                 } else if use_accessible_actions {

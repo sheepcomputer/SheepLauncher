@@ -98,7 +98,7 @@ impl Workspace {
             return target;
         }
         let description = if self.can_drop_pack() {
-            "Drop a modpack archive or URL. Show library actions."
+            "Drop a Minecraft resource, modpack archive or modpack URL. Show library actions."
         } else {
             "Show library actions"
         };

@@ -72,7 +72,8 @@ def grid_icon(ui):
 def verify_selection(ui, app, root):
     from PIL import Image, ImageChops
 
-    label = "Azalea Valley Orchard With Snowy Mountain Peaks"
+    # Sort the fixture near the start, away from the rightmost scrollbar.
+    label = "000 Azalea Valley Orchard With Snowy Mountain Peaks"
     ui.shell(root + f"""test -f "WoolSource/$tag" && sed -i '' 's/^name=WoolSource$/name={label}/' WoolSource/instance.cfg""")
     ui.launch(app)
     ax = ui.ax(app)
@@ -107,16 +108,21 @@ def verify_selection(ui, app, root):
               (x + size // 2, y - 6), (x - 6, y + size + 12)]
     for pointer_y in (y + size // 2, y + size + 12, None):
         if pointer_y is None:
-            ui.screen.mouseMove(78, 14)
+            # Stay inside the window so the menu bar cannot swallow the exit move.
+            ui.screen.mouseMove(x + size + 12, y + size // 2)
         else:
             ui.screen.mouseMove(x + size // 2, pointer_y)
-        time.sleep(0.25)
-        ui.words()
-        frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-        for point in points:
-            delta = max(abs(c - d) for c, d in zip(image.getpixel(point), frame.getpixel(point)))
-            if (delta > 2) != (pointer_y is not None):
-                raise AssertionError("Instance hover did not cover the tile or clear on mouse exit")
+        deadline = time.monotonic() + 4
+        while True:
+            time.sleep(0.25)
+            ui.words()
+            frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+            deltas = [max(abs(c - d) for c, d in zip(image.getpixel(point), frame.getpixel(point)))
+                      for point in points]
+            if all((delta > 2) == (pointer_y is not None) for delta in deltas):
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Instance hover did not cover the tile or clear on mouse exit: {deltas}")
     item.click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
     ui.wait("Azalea", leftmost=True)

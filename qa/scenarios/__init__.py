@@ -291,6 +291,7 @@ CASES = (
                          ("local_add_shader_packs", "shader_packs"), ("local_add_texture_packs", "texture_packs"),
                          ("local_add_global_data_packs", "data_packs"), ("world_data_pack_add", "world_data_packs"))),
     Scenario("instance_content.open_resource_target", "Validate a compatible import target before copying an OS-opened resource", open_resource_target.exercise, manages_app=True),
+    Scenario("workspace.drop_resource", "Drop local resources and a pack together, cancel drafts and verify confirmed copies after restart", open_resource_target.drop_resource, manages_app=True),
     Scenario("workspace.open_file_event", "Receive resource documents through macOS LaunchServices", open_resource_target.exercise, manages_app=True),
     *(Scenario("instance_content.update_" + kind, "Review and apply an update to " + kind.replace("_", " "),
                with_pack_metadata(partial(resource_updates.type_update, kind=kind))

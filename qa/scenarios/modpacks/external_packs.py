@@ -5,6 +5,7 @@ import subprocess
 import time
 
 from ..instance_content.resource_drag_drop import drag
+from ..workspace import pointer_scale
 from .archives import (
     action, cancel, check, dismiss_launcher_error, expect_error, name_field, persisted,
     prepare_archive, sample, source_field, submit, unchanged,
@@ -19,12 +20,13 @@ HTTPS_ERROR = (
 
 
 def drop(ui, *values, cancel=False):
+    scale = pointer_scale(ui)
     command = 'exec "$HOME/SheepQA/runtime/pack-drag" ' + shlex.join(values)
     with subprocess.Popen([*ui.remote, command], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as source:
         x, y, tx, ty = map(int, source.stdout.readline().split())
         time.sleep(.4)
-        drag(ui, (x, y), (tx, ty), cancel=cancel)
+        drag(ui, (x * scale, y * scale), (tx * scale, ty * scale), cancel=cancel)
         if source.wait(timeout=8):
             raise AssertionError("Native drag source did not finish")
 

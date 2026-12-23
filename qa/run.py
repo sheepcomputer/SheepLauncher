@@ -453,7 +453,9 @@ def main():
             if any(case.id == "launcher_settings.glass_controls" for case in cases):
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
                         Path(__file__).with_name("glass-backdrop.m"), "-o", payload / "glass-backdrop"], check=True)
+            pack_drops = ("workspace.drop_resource", "modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project")
             library_bounds = {
+                *pack_drops,
                 "launcher_settings.toolbar_menu", "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
                 "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
                 "workspace.quit", "launching.console_auto_close", "launching.console_in_game_crash",
@@ -470,7 +472,7 @@ def main():
                 native = Path(__file__).resolve().parents[1] / "launcher/minecraft-workspace/src/macos.m"
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "Carbon", "-framework", "QuartzCore",
                         Path(__file__).with_name("window-kvo.m"), native, "-o", payload / "window-kvo"], check=True)
-            if any(case.id in ("modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project") for case in cases):
+            if any(case.id in pack_drops for case in cases):
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
                         Path(__file__).with_name("pack-drag.m"), "-o", payload / "pack-drag"], check=True)
             if any(case.id == "workspace.application_icon" for case in cases):
