@@ -402,10 +402,10 @@ QString MinecraftInstance::getLocalLibraryPath() const
 
 bool MinecraftInstance::supportsDemo() const
 {
-    Version instance_ver{ getPackProfile()->storedComponentVersion("net.minecraft") };
+    const Version instanceVer{ getPackProfile()->storedComponentVersion("net.minecraft") };
     // Demo mode was introduced in 1.3.1: https://minecraft.wiki/w/Demo_mode#History
     // FIXME: Due to Version constraints atm, this can't handle well non-release versions
-    return instance_ver >= Version("1.3.1");
+    return instanceVer >= Version("1.3.1");
 }
 
 QString MinecraftInstance::jarModsDir() const
