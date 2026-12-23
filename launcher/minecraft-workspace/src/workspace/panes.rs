@@ -240,7 +240,11 @@ impl Workspace {
     }
 
     pub(super) fn game_overlay_open(&self) -> bool {
-        self.moving_pane.is_some() || self.toolbar_menu.is_some() || self.toolbar_menu_blocked()
+        self.moving_pane.is_some()
+            || self.toolbar_menu.is_some()
+            || self.sidebar_menu.is_some()
+            || self.customizing_sidebar
+            || self.toolbar_menu_blocked()
     }
 
     pub(super) fn toolbar_menu_blocked(&self) -> bool {
