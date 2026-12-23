@@ -105,11 +105,14 @@ def title_drag(ui, app):
             lo, hi = hovered.crop(icon).convert("L").getextrema()
             if hi - lo < 40:
                 raise AssertionError(f"{pack}: missing move glyph")
-            # Check the background in the icon gap and beside the text.
             glyph = hovered.crop(icon).convert("L")
-            for box in ((6, 0, 12, 5), (6, 13, 12, 18), (0, 6, 5, 12), (13, 6, 18, 12), (7, 7, 11, 11)):
+            # A 12px glyph is centered in the 18px artwork slot.
+            if glyph.point(lambda value: 255 if value > lo + (hi - lo) // 10 else 0).getbbox() != (3, 3, 15, 15):
+                raise AssertionError(f"{pack}: move glyph did not occupy the centered 12px square")
+            for box in ((7, 3, 11, 6), (7, 12, 11, 15), (3, 7, 6, 11), (12, 7, 15, 11), (8, 8, 10, 10)):
                 if glyph.crop(box).getextrema()[1] < lo + (hi - lo) // 3:
                     raise AssertionError(f"{pack}: missing move glyph stroke at {box}")
+            # Check the background in the icon gap and above the text.
             for offset in (23, width // 2):
                 if width <= offset + 3 or max(ImageStat.Stat(diff.crop(
                         (x + offset, y + 3, x + offset + 3, y + 6))).median) < 2:
@@ -191,9 +194,32 @@ def title_drag(ui, app):
             raise AssertionError(f"Expected two Library tab titles, found {len(titles)}")
         x, y = titles[1]
         with dragging(ui, origin, (x, y)):
+            time.sleep(.6)
+            # Leave before the first deadline and return. The original timer
+            # would now have switched tabs if leaving had not cancelled it.
+            library(ax, 0).wait_until_visible()
+            ui.screen.mouseMove(*titles[0])
+            time.sleep(.5)
+            ui.screen.mouseMove(x, y)
+            entered = time.monotonic()
             if blue_change(before, frame(ui), (x - 45, y - 10, x + 45, y + 6)) < 6:
                 raise AssertionError("Destination tab did not highlight")
+            time.sleep(max(0, entered + 1.55 - time.monotonic()))
+            library(ax, 0).wait_until_visible(0)
+            time.sleep(max(0, entered + 2.25 - time.monotonic()))
+            library(ax, 2).wait_until_visible(1)
+            library(ax, 3).wait_until_visible()
+            library(ax, 0).expect_absent()
+            ui.key("esc")
             library(ax, 0).wait_until_visible()
+            preview.expect_absent()
+        library(ax, 1).wait_until_visible()
+        library(ax, 2).expect_absent()
+        expect_bounds(ui, half(bounds, "left"))
+
+        # Release well before the dwell deadline for the original shortcut.
+        with dragging(ui, origin, (x, y)):
+            pass
         library(ax, 2).wait_until_visible()
         for pane in (0, 2, 3):
             library(ax, pane).wait_until_visible()
@@ -206,3 +232,26 @@ def title_drag(ui, app):
         ax.get_by_id("workspace-tab/0").click()
         library(ax, 1).wait_until_visible()
         divider(ax, 4).expect_absent()
+
+        # Dwell again and explicitly choose the left half of the upper pane,
+        # away from the default insertion point beside the lower pane.
+        button(ax, 0, *CONTROLS[0]).click()
+        library(ax, 4).wait_until_visible()
+        handle(ax, 0).click()
+        with dragging(ui, origin, (x, y)):
+            time.sleep(1.9)
+            library(ax, 2).wait_until_visible(1)
+            library(ax, 1).expect_absent()
+            target = half(bounds, "up")
+            before = frame(ui)
+            ui.screen.mouseMove(left + 16, (top + target[3]) // 2)
+            verify_half(before, frame(ui), target, "left")
+        for pane in (1, 2, 3):
+            library(ax, pane).wait_until_visible()
+        library(ax, 4).expect_absent()
+        expect_bounds(ui, half(target, "left"))
+        button(ax, 0, *CONTROLS[4]).click()
+        library(ax, 1).expect_absent()
+        library(ax, 2).wait_until_visible()
+        ax.get_by_id("workspace-tab/0").click()
+        library(ax, 4).wait_until_visible()

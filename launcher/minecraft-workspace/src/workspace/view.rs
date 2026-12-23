@@ -1731,7 +1731,7 @@ impl Workspace {
             .id(("workspace-tab", id))
             .accessibility_id(format!("workspace-tab/{id}"))
             .group("launcher-tab")
-            .when(!active, |tab| self.tab_pane_drop_target(tab, id, cx))
+            .map(|tab| self.tab_pane_drop_target(tab, id, cx))
             .role(Role::Tab)
             .aria_label(label.title.clone())
             .aria_selected(active)

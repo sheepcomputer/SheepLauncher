@@ -175,7 +175,68 @@ impl Workspace {
         id: u64,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        tab.drag_over::<MovingPane>(|style, _, _, _| {
+        let source_tab = self
+            .moving_pane
+            .as_ref()
+            .and_then(|pane| self.tabs.tab_id(pane));
+        tab.on_drag_move(cx.listener(
+            move |this, event: &gpui::DragMoveEvent<MovingPane>, window, cx| {
+                let pending = this
+                    .pane_tab_timer
+                    .as_ref()
+                    .is_some_and(|(target, _)| *target == id);
+                let bounds = event.bounds;
+                if !bounds.contains(&event.event.position) {
+                    if pending {
+                        this.pane_tab_timer = None;
+                    }
+                    return;
+                }
+                if pending || this.tabs.tab_id(this.tabs.selected()) == Some(id) {
+                    return;
+                }
+                let delay = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs(2));
+                let task = cx.spawn_in(window, async move |workspace, cx| {
+                    delay.await;
+                    let _ = cx.update(|window, app| {
+                        workspace.update(app, |this, cx| {
+                            if !this
+                                .pane_tab_timer
+                                .as_ref()
+                                .is_some_and(|(target, _)| *target == id)
+                            {
+                                return;
+                            }
+                            this.pane_tab_timer = None;
+                            if cx.has_active_drag()
+                                && this.moving_pane.is_some()
+                                && this
+                                    .tabs
+                                    .entry_index(id)
+                                    .and_then(|index| this.tab_scroll_handle.bounds_for_item(index))
+                                    .is_some_and(|slot| {
+                                        slot.contains(
+                                            &(window.mouse_position()
+                                                - this.tab_scroll_handle.offset()),
+                                        )
+                                    })
+                                && this.tabs.preview_entry(id)
+                            {
+                                this.publish_game_layout(false);
+                                cx.notify();
+                            }
+                        })
+                    });
+                });
+                this.pane_tab_timer = Some((id, task));
+            },
+        ))
+        .drag_over::<MovingPane>(move |style, _, _, _| {
+            if source_tab == Some(id) {
+                return style;
+            }
             style
                 .bg(color("window.accent").opacity(0.18))
                 .border_color(color("window.accent").opacity(0.5))
@@ -216,7 +277,12 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn cancel_pane_move(&mut self, cx: &mut Context<Self>) {
-        self.moving_pane = None;
+        self.pane_tab_timer = None;
+        if let Some(source) = self.moving_pane.take()
+            && let Some(id) = self.tabs.tab_id(&source)
+        {
+            self.tabs.preview_entry(id);
+        }
         self.publish_selection();
         cx.notify();
     }
@@ -240,6 +306,7 @@ impl Workspace {
             self.cancel_pane_move(cx);
             return;
         }
+        self.pane_tab_timer = None;
         self.moving_pane = None;
         if let Some(previous) = start {
             self.pane_motion.begin(id, previous, Some(direction), now);
