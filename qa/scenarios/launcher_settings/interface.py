@@ -160,7 +160,11 @@ def active_edges(ui, app):
         return ax
 
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
-        ui.shell(base + """sed -i '' '/^PaneActiveEdges=/d; /^PaneHighlight/d' "$localcfg" """)
+        ui.shell(base + r"""
+            # Measure red intensity against a consistent opaque background.
+            sed -Ei '' '/^PaneActiveEdges=/d; /^PaneHighlight/d; /^(InterfaceStyle|ColorScheme|DarkTheme|Theme)=/d' "$localcfg"
+            printf '\nInterfaceStyle=classic\nColorScheme=dark\nDarkTheme=dark\nTheme=dark\n' >> "$localcfg"
+        """)
         ax = customize()
         toggle = ax.get_by_id("preferences-toggle/PaneActiveEdges")
         for enabled in ("true", "false", "true"):
@@ -193,7 +197,7 @@ def active_edges(ui, app):
         check_edge_focus(ui)
 
 
-def red_edge_rows(ui):
+def red_edge_rows(ui, *, min_width=None):
     # Measure the long red horizontal strokes, ignoring text and icons.
     ui.words()
     active = frame(ui)
@@ -202,7 +206,7 @@ def red_edge_rows(ui):
     for y in range(active.height):
         xs = [x for x in range(active.width)
               if pixels[x, y][0] - max(pixels[x, y][1:]) > 105]
-        if len(xs) > active.width // 4:
+        if len(xs) > (min_width or active.width // 4):
             rows[y] = xs
     if len(rows) != 4:
         raise AssertionError(f"Expected two 2px horizontal edges, got {len(rows)} red rows")
@@ -247,7 +251,9 @@ def check_edge_focus(ui):
 def inactive_opacity(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         ui.shell(base + r"""
-            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|ToolbarLayout|PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            sed -Ei '' '/^(InterfaceStyle|ColorScheme|DarkTheme|Theme)=/d' "$localcfg"
+            printf '\nInterfaceStyle=classic\nColorScheme=dark\nDarkTheme=dark\nTheme=dark\n' >> "$localcfg"
+            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|ToolbarLayout|ShowPaneSplitRight|ShowPaneClose|PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
             printf '%s\n' PaneStyle=comfortable PaneHeaderBehavior=always ToolbarLayout=above \
                 PaneActiveEdges=true PaneHighlightColor=red PaneHighlightOpacity=100 \
                 InactivePaneContentOpacity=10 InactivePaneSurfaceOpacity=100 >> "$localcfg"

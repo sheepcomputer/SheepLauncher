@@ -56,6 +56,7 @@ kubai_icons! {
     "split-vertical" | "pane-split-down" => "square-split-vertical" ("split-view-stacked"),
     "toolbar-below" => "panel-bottom",
     "move-pane-to-tab" | "pane-move-to-new-tab" | "copy" => "copy",
+    "move" | "pane-move" => "move",
     "zoom-pane" | "pane-zoom" => "maximize",
     "restore-pane" | "pane-restore" => "minimize",
     "sidebar-left" => "sidebar",

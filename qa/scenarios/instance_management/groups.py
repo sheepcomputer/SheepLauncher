@@ -7,15 +7,15 @@ import time
 from ax import AXError
 from . import group_icon
 from ..workspace import library_menu
-from ..instance_content.resource_drag_drop import drag
+
 
 ACTIONS = {
-    "edit": "Reveal Edit only on group-name hover or keyboard focus and dismiss its menu",
+    "edit": "Reveal the More button on title hover and keyboard focus and dismiss its menu",
     "display": "Check headings and isolate members by folding each section",
     "create": "Create a group from the selected instance and verify its member",
     "assign": "Move the tagged card into an existing group with the picker",
     "unassign": "Remove membership without removing the instance",
-    "drag": "Drag the tagged card onto the peer group and check persisted membership",
+    "drag": "Check the floating icon and title beside the pointer, then drop and verify membership after restart",
     "collapse": "Remember both folded and expanded states on restart",
     "rename": "Cancel and apply a group rename, preserving members",
     "remove": "Cancel and confirm group removal, retaining instance data",
@@ -84,12 +84,19 @@ def check_members(ui, base, action):
         raise AssertionError(f"Group {action} did not preserve the expected membership ({error.returncode})") from None
 
 
+def display_scale(ui):
+    return int(ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor'"""))
+
+
 def edit_menu(ui, ax):
     # Fold unrelated cards so the lower heading is in the visible viewport.
     ax.get_by_id("pane/0/group/").click()
     button = group_icon.options(ax, 2, "WoolPeer")
-    button.wait_until_actionable()
-    ax.get_by_role("AXButton", "Edit WoolPeer").wait_until_actionable()
+    if not {"AXButton", "AXPress", "id"}.issubset(button.wait_until_actionable().inspect()):
+        raise AssertionError("Group options needs an accessible button and press action")
+    ax.get_by_role("AXButton", "Group options for WoolPeer").wait_until_actionable()
+    ax.get_by_role("AXButton", "Edit WoolPeer").expect_absent()
+    scale = display_scale(ui)
     # The accessibility tree updates before the folded grid finishes repainting.
     ui.screen.mouseMove(3, 3)
     deadline = time.monotonic() + 12
@@ -103,15 +110,14 @@ def edit_menu(ui, ax):
     else:
         raise AssertionError("Group name did not settle after folding the grid")
 
-    # A count sits beside Edit. Compare the small glyph region to its hidden
-    # state rather than depending on OCR separating the label and count.
+    # AX exposes the button even while hidden. Measure only the synthetic heading.
     from io import BytesIO
-    from PIL import Image, ImageChops
+    from PIL import Image, ImageChops, ImageDraw
 
     def area():
         time.sleep(.4)
         ui.words()
-        return Image.open(BytesIO(ui.frame)).convert("RGB").crop((x + 5, y - 14, x + 98, y + 14))
+        return Image.open(BytesIO(ui.frame)).convert("RGB").crop((x + 5 * scale, y - 14 * scale, x + 98 * scale, y + 14 * scale))
 
     def changes(frame):
         diff = ImageChops.difference(hidden, frame).convert("L")
@@ -119,18 +125,54 @@ def edit_menu(ui, ax):
 
     ui.screen.mouseMove(x + 240, y)
     hidden = area()
+    blank = hidden.crop((38 * scale, 0, hidden.width, hidden.height))
+    if any(high - low > 20 for low, high in blank.getextrema()):
+        raise AssertionError("Unexpected group count or visible control after the title")
     ui.screen.mouseMove(x - 8, y)
     deadline = time.monotonic() + 5
     text = changes(area())
     while not text.getbbox() and time.monotonic() < deadline:
         text = changes(area())
     left, top, right, bottom = text.getbbox() or (0, 0, 0, 0)
-    if not (13 <= right - left <= 36 and 6 <= bottom - top <= 18):
-        raise AssertionError(f"Expected plain Edit on title hover, changed region {text.getbbox()}")
-    print("Group hover revealed Edit glyphs beside title", flush=True)
+    runs = 0
+    last = False
+    for column in range(left, right):
+        ink = bool(text.crop((column, top, column + 1, bottom)).getbbox())
+        runs += ink and not last
+        last = ink
+    if runs != 3 or not (8 * scale <= right - left <= 16 * scale and 1 <= bottom - top <= 5 * scale):
+        raise AssertionError(f"Expected three dots on title hover, measured {runs} marks in {text.getbbox()}")
+    print("Three-dot group options revealed on hover without a count", flush=True)
+    ui.screen.mouseMove(x + 5 * scale + (left + right) // 2, y)
+    # Compare the actual hover fill with a disk, including the corner cutouts.
+    hover = ImageChops.difference(area(), hidden).convert("L")
+    mask = hover.point(lambda level: 255 if level > 5 else 0)
+    bounds = mask.getbbox()
+    if not bounds:
+        raise AssertionError("Group options did not paint a hover background")
+    x0, y0, x1, y1 = bounds
+    if any(abs(size - 24 * scale) > scale for size in (x1 - x0, y1 - y0)):
+        raise AssertionError(f"Expected 24-point group options circle, got {bounds} at {scale}x")
+    circle = Image.new("L", hidden.size)
+    ImageDraw.Draw(circle).ellipse((x0, y0, x1 - 1, y1 - 1), fill=255)
+    mismatch = ImageChops.difference(mask, circle).histogram()[255]
+    if mismatch > circle.histogram()[255] * .08:
+        raise AssertionError("Group options hover background is not circular")
+    # The last glyph can end slightly before the title's layout box.
+    surface = Image.new("RGB", hidden.size, blank.getpixel((0, 0)))
+    title = ImageChops.difference(hidden, surface).convert("L").point(lambda level: 255 if level > 30 else 0)
+    ink = title.getbbox()
+    if not ink or not 5 * scale <= x0 - ink[2] <= 9 * scale:
+        raise AssertionError(f"Unexpected gap between group title {ink} and options {bounds}")
+    print("Group options diameter, title ink gap and display scale", x1 - x0, x0 - ink[2], scale, flush=True)
+    ui.screen.mousePress(1)
+    group_icon.menu_without_icons(ax)
+    ui.key("esc")
+    ax.get_by_role("AXMenuItem", "Add Instance…").expect_absent()
+    ax.get_by_id("instance/Seed").wait_until_visible()
     ui.screen.mouseMove(x + 240, y)
     if changes(area()).getbbox():
-        raise AssertionError("Edit remained visible beside the group name on mouse-out")
+        raise AssertionError("Group options remained visible after pointer exit")
     # Start from a real pointer press. AX focus does not enter keyboard mode.
     ui.screen.mouseMove(x - 8, y)
     ui.screen.mousePress(1)
@@ -139,27 +181,89 @@ def edit_menu(ui, ax):
     ax.get_by_id("instance/Seed").wait_until_visible()
     ui.screen.mouseMove(x + 240, y)
 
-    def keyboard_edit():
-        overlap = ImageChops.multiply(text, changes(area())).histogram()[255]
+    def keyboard_options():
+        # Keyboard focus paints a button background underneath the dots.
+        # Compare antialiased ink against the current fill, not the hidden header.
+        frame = area()
+        background = frame.getpixel((left - 2 * scale, (top + bottom) // 2))
+        ink = ImageChops.difference(frame, Image.new("RGB", frame.size, background)).convert("L")
+        ink = ink.point(lambda level: 255 if level > 20 else 0)
+        overlap = ImageChops.multiply(text, ink).histogram()[255]
         return overlap >= text.histogram()[255] * .85
 
     ui.key("tab")
-    if not keyboard_edit():
-        raise AssertionError("Tab did not reveal the same Edit label as hover")
+    if not keyboard_options():
+        raise AssertionError("Tab did not reveal the same More glyph as hover")
     ui.screen.keyDown("shift")
     try:
         ui.key("tab")
     finally:
         ui.screen.keyUp("shift")
-    if keyboard_edit():
-        raise AssertionError("Shift-Tab did not leave Edit")
+    if keyboard_options():
+        raise AssertionError("Shift-Tab did not leave the options button")
     ui.key("tab")
-    if not keyboard_edit():
-        raise AssertionError("Tab did not restore Edit focus")
-    print("Keyboard focus revealed the same Edit glyphs", flush=True)
+    if not keyboard_options():
+        raise AssertionError("Tab did not restore group options focus")
+    print("Keyboard focus revealed the same More glyph", flush=True)
     ui.key("enter")
     group_icon.menu_without_icons(ax)
     ui.key("esc")
+    ax.get_by_role("AXMenuItem", "Add Instance…").expect_absent()
+
+
+def drag_with_preview(ui, start, target, scale):
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image, ImageChops, ImageStat
+
+    def frame():
+        time.sleep(.35)
+        ui.words()
+        return Image.open(BytesIO(ui.frame)).convert("RGB")
+
+    x, y = target
+    box = (x - 165 * scale, y - 30 * scale, x + 15 * scale, y + 30 * scale)
+    ui.screen.mouseMove(*start)
+    ui.screen.mouseDown(1)
+    try:
+        # Compare two positions in the same section so its drop highlight cancels out.
+        for step in range(1, 21):
+            ui.screen.mouseMove(round(start[0] + (x + 190 * scale - start[0]) * step / 20),
+                                round(start[1] + (y - start[1]) * step / 20))
+            time.sleep(.035)
+        before = frame()
+        ui.screen.mouseMove(x, y)
+        after = frame()
+        diff = ImageChops.difference(before.crop(box), after.crop(box))
+        mask = diff.convert("L").point(lambda value: 255 if value > 10 else 0)
+        bounds = mask.getbbox()
+        if not bounds:
+            raise AssertionError("No visible drag preview")
+        left, top, right, bottom = bounds
+        gap = x - box[0] - right
+        center = box[1] + (top + bottom) / 2 - y
+        if abs(gap - 8 * scale) > 2 * scale or abs(center) > 2 * scale:
+            raise AssertionError(f"Preview pointer gap {gap}, vertical offset {center}, scale {scale}")
+        preview = after.crop(box).crop(bounds)
+        # Compare the central turf and stone pixels with the actual fixture artwork.
+        size = 24 * scale
+        asset = Path(__file__).resolve().parents[3] / "launcher/minecraft-workspace/resources/grass.png"
+        with Image.open(asset) as original:
+            icon = original.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+        inset = 4 * scale
+        errors = []
+        for offset in range(4 * scale, 6 * scale + 1):
+            part = preview.crop((offset, (preview.height - size) // 2, offset + size, (preview.height + size) // 2))
+            error = ImageChops.difference(icon, part).crop((inset, inset, size - inset, size - inset))
+            errors.append(max(ImageStat.Stat(error).mean))
+        if min(errors) > 24:
+            raise AssertionError("Drag preview did not show the source icon")
+        region = (box[0] + left + 30 * scale, box[1] + top, box[0] + right, box[1] + bottom)
+        if not any("meadow" in word.casefold() for word, _, _ in ui.enlarged_words(region)):
+            raise AssertionError("Expected the instance name beside its preview icon")
+        print(f"Drag preview icon and name verified, gap {gap}, center offset {center}, scale {scale}", flush=True)
+    finally:
+        ui.screen.mouseUp(1)
 
 
 def exercise(ui, app, action):
@@ -237,10 +341,11 @@ def exercise(ui, app, action):
             by_id("instance-sidebar", name="Selected instance: Meadow").wait_until_visible()
             print("Source card hit point verified", flush=True)
             target = ui.wait("WoolPeer", leftmost=True)
-            if not (start[0] < 850 and target[0] < 850 and target[1] > start[1]):
+            scale = display_scale(ui)
+            if not (start[0] < 850 * scale and target[0] < 850 * scale and target[1] > start[1]):
                 raise RuntimeError("Could not isolate the card and lower group heading")
             # Aim into the open section next to its first card, away from buttons.
-            drag(ui, start, (target[0] + 175, target[1] + 38))
+            drag_with_preview(ui, start, (target[0] + 335 * scale, target[1] + 65 * scale), scale)
             ui.screen.mouseMove(80, 70)
             deadline = time.monotonic() + 8
             while True:

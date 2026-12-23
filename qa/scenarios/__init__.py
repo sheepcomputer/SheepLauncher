@@ -26,7 +26,7 @@ from .mod_loaders import download_all, conflicting_loaders, refresh_minecraft_ca
 from .java import catalog_sources, global_installation, pins, download_abort, instance_download, catalog_filter_refresh, instance_detect, instance_memory_notice
 from .launching import account as launch_identity
 from .launching import prelaunch_profile, restart, stop
-from .workspace import bundled_tabs, application_icon, caret_blink, library_actions, clear_metadata, pane_regression, single_instance
+from .workspace import bundled_tabs, application_icon, caret_blink, library_actions, clear_metadata, pane_drag, pane_regression, single_instance
 
 
 @dataclass(frozen=True)
@@ -494,6 +494,8 @@ CASES = (
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
+    Scenario("workspace.pane_title_drag", "Drag titles to four pane edges and a nested tab, and cancel a drag",
+             pane_drag.title_drag, manages_app=True),
     Scenario("workspace.pane_header_width", "Check whole header controls, title thresholds and across-divider targeting in both pane styles",
              pane_regression.header_width, manages_app=True),
     Scenario("workspace.pane_layout_recovery", "Resize nested splits, zoom and restore, and verify proportions after changing style and window size",

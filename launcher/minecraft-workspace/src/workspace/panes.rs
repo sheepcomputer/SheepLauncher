@@ -1,4 +1,5 @@
 mod header;
+mod movement;
 
 use std::time::Instant;
 
@@ -239,7 +240,8 @@ impl Workspace {
     }
 
     pub(super) fn game_overlay_open(&self) -> bool {
-        self.toolbar_menu.is_some()
+        self.moving_pane.is_some()
+            || self.toolbar_menu.is_some()
             || self.sidebar_menu.is_some()
             || self.customizing_sidebar
             || self.toolbar_menu_blocked()
@@ -352,31 +354,9 @@ impl Workspace {
             );
         let tab_id = self.tabs.tab_id(&selected);
         let now = Instant::now();
-        let previous = (animates && self.pane_motion.enabled(macos::reduce_motion()))
-            .then(|| {
-                let layout = self.tabs.layout(w, h);
-                if layout.panes.iter().any(|(pane, _)| {
-                    self.pane_session(pane)
-                        .is_some_and(|session| session.game.is_some())
-                }) {
-                    return None;
-                }
-                let tab_id = tab_id?;
-                let progress = self.pane_motion.progress(tab_id, now);
-                Some(
-                    layout
-                        .panes
-                        .into_iter()
-                        .map(|(pane, rect)| {
-                            let rect = progress.map_or(rect, |progress| {
-                                self.pane_motion.rect(pane, rect, progress)
-                            });
-                            (pane.clone(), rect)
-                        })
-                        .collect(),
-                )
-            })
-            .flatten();
+        let previous = tab_id
+            .filter(|_| animates)
+            .and_then(|id| self.motion_start(id, now));
         let changed = match action {
             PaneAction::Split(_) | PaneAction::SplitAuto => {
                 self.tabs.split(split.expect("split direction"));
@@ -774,6 +754,13 @@ impl Workspace {
             area = area
                 .children(headers.into_iter().map(|(_, header)| header))
                 .child(self.hover_pane_header_events(cx));
+        }
+        if let Some(source) = &self.moving_pane {
+            for (index, (leaf, rect, _)) in layout.panes().enumerate() {
+                if leaf != source {
+                    area = area.child(self.pane_drop_target(index, leaf, rect, cx));
+                }
+            }
         }
         if resizing {
             area = area.child(div().absolute().inset_0().occlude());

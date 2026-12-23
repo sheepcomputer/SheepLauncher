@@ -112,6 +112,7 @@ registry! {
         "pane-split-right" => "Split right", "split-right" in "pane-controls", ["split-horizontal"];
         "pane-split-down" => "Split down", "split-down" in "pane-controls", ["split-vertical"];
         "pane-move-to-new-tab" => "Move to new tab", "move-to-new-tab" in "pane-controls", ["move-pane-to-tab"];
+        "move" => "Move pane", "move" in "pane-controls", ["pane-move"];
         "pane-zoom" => "Zoom control", "zoom" in "pane-controls", ["zoom-pane"];
         "pane-restore" => "Restore control", "restore" in "pane-controls", ["restore-pane"];
         "pane-close" => "Close pane", "x", ["close-tab"];
