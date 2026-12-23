@@ -28,8 +28,13 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
     icon: "manage",
     sections: &[
         Group {
-            label: "Workspace",
+            label: "Workspaces",
             fields: &[
+                Field::Toggle(
+                    crate::workspace::restoration::KEY,
+                    "Restore the previous workspace on startup",
+                    true,
+                ),
                 Field::Choice(
                     "InstSortMode",
                     "Sort instances by",

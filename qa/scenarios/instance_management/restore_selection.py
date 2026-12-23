@@ -43,6 +43,8 @@ def exercise(ui, app):
         test -f ../../.guest-only
         settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
         backup="$settings.$tag"
+        session="../workspace-session-v1.json"
+        session_backup="$session.$tag"
         fixture=ZuluSelection${tag#selection-}
         first=AAASelection${tag#selection-}
     '''
@@ -58,20 +60,25 @@ def exercise(ui, app):
     previous = ui.shell(base + r'''
         if [[ -e "$fixture" || -L "$fixture" || -e "$first" || -L "$first" ]]; then echo occupied; exit; fi
         if [[ -e "$backup" || -L "$backup" || -L "$settings" ]]; then echo unsafe; exit; fi
+        if [[ -e "$session_backup" || -L "$session_backup" || -L "$session" ]]; then echo unsafe; exit; fi
         if ! grep -qx 'name=WoolTest' Seed/instance.cfg; then echo seed; exit; fi
         if [[ -e "$settings" ]]; then
             test -f "$settings"
             cp -p "$settings" "$backup"
-            echo saved
+            printf 'saved '
         else
-            echo absent
+            printf 'absent '
         fi
+        if test -f "$session"; then echo saved; else echo absent; fi
     ''')
-    if previous not in ("saved", "absent"):
+    states = previous.split()
+    if len(states) != 2 or any(state not in ("saved", "absent") for state in states):
         reason = previous if previous in ("occupied", "unsafe", "seed") else "unknown"
         raise RuntimeError(f"Could not safely snapshot the workspace settings ({reason})")
+    previous, previous_session = states
     try:
         ui.shell(base + r'''
+            if test -f "$session"; then mv -- "$session" "$session_backup"; fi
             mkdir "$fixture"
             touch "$fixture/$tag"
             mkdir "$fixture/.minecraft"
@@ -94,6 +101,14 @@ def exercise(ui, app):
         selected(ax, "Seed", "WoolTest")
         persisted(ui, base, fixture)
         print("Selection independent across panes and last explicit choice saved", flush=True)
+        ui.stop(app, menu=False)
+        ui.launch(app)
+        ax = ui.ax(app)
+        selected(ax, "Seed", "WoolTest")
+        tab_count(ui, 1)
+        ui.click("Tab", exact=True)
+        ui.click("New Tab")
+        selected(ax, fixture, "ZuluOriginal", click=True)
         ui.stop(app, menu=False)
         ui.shell(base + r'''
             test -f "$fixture/$tag" && test ! -L "$fixture/instance.cfg" || exit 67
@@ -133,5 +148,10 @@ def exercise(ui, app):
         ''' if previous == "saved" else r'''
             rm -f -- "$settings"
             test ! -e "$settings"
-        ''') + remove + 'fixture=$first\n' + remove)
+        ''') + r'''
+            test ! -L "$session" || exit 67
+            if test -f "$session_backup"; then
+                mv -f -- "$session_backup" "$session"
+            fi
+        ''' + ('rm -f -- "$session"\n' if previous_session == "absent" else '') + remove + 'fixture=$first\n' + remove)
         print("Selection fixture removed and original workspace settings restored", flush=True)
