@@ -22,7 +22,7 @@ def shell_check(ui, command):
         raise RuntimeError(f"Guest profile fixture check blocked ({exc.returncode}).") from None
 
 
-def verify(ui, base, pinned):
+def verify(ui, base, pinned, wait_for_save=False):
     verify_profiles(ui)
     condition = r'''
         grep -iqx UseAccountForInstance=true "$cfg" || exit 61
@@ -30,10 +30,13 @@ def verify(ui, base, pinned):
     ''' if pinned else r'''
         if grep -iqx UseAccountForInstance=true "$cfg" || grep -q '^InstanceAccountId=.' "$cfg"; then exit 61; fi
     '''
+    wait = ""
+    if wait_for_save:
+        wait = "for _ in {1..20}; do ( " + condition + " ) && break; sleep 0.25; done\n"
     shell_check(ui, base + game.profile_settings(True) + '''
         test "$active" = "$original" || exit 62
         test -f "WoolSource/$tag" && test ! -L "$cfg" || exit 64
-    ''' + condition)
+    ''' + wait + condition)
 
 
 def select_instance(ui, app):
@@ -49,30 +52,30 @@ def sheep_editor(ax):
     ax.get_by_id("editor-nav-Minecraft").click()
     ax.get_by_id("instance-account-selection").wait_until_visible()
     print("Sheep instance profile controls exposed", flush=True)
-    return ax.within("instance-account-selection")
+    return ax.get_by_id("instance-account-selection")
 
 
 def sheep_settings(ax, row, old=None, missing=False):
-    group = sheep_editor(ax)
+    dropdown = sheep_editor(ax)
+
     def choice(index):
-        return group.get_by_id("instance-account-default" if index is None else f"instance-account-profile/{index}")
+        return ax.get_by_id("instance-account-default" if index is None else f"instance-account-profile/{index}")
     if missing:
         ax.get_by_id("instance-account-unavailable").wait_until_visible()
-    else:
+    dropdown.click()
+    if not missing:
         choice(old).expect_checked()
-    ax.get_by_id("save-settings").expect_disabled()
+    ax.get_by_id("save-settings").expect_absent()
     desired = choice(row)
     desired.wait_until_actionable()
     traits = desired.inspect()
     if "AXRadioButton" not in traits or "AXPress" not in traits:
         raise AssertionError("The profile choice is not an actionable radio button.")
     desired.click()
+    dropdown.click()
     desired.expect_checked()
-    print("Sheep profile selection checked", flush=True)
-    ax.get_by_id("save-settings").click()
-    ax.get_by_id("settings-feedback", name="Instance settings saved.").wait_until_visible()
-    ax.get_by_id("save-settings").expect_disabled()
-    print("Sheep settings save acknowledged", flush=True)
+    dropdown.click()
+    print("Sheep profile selection autosaved", flush=True)
     if missing:
         ax.get_by_id("instance-account-unavailable").expect_absent()
 
@@ -80,6 +83,7 @@ def sheep_settings(ax, row, old=None, missing=False):
 def change(ui, app, base, row, old=None, missing=False):
     ax = select_instance(ui, app)
     sheep_settings(ax, row, old, missing)
+    verify(ui, base, row is not None, wait_for_save=True)
     ui.stop(app, menu=False)
     verify(ui, base, row is not None)
 

@@ -1,9 +1,10 @@
 use super::*;
-use crate::workspace::java_catalog::{self, Catalog, CatalogAction, InstallOperation};
+use crate::workspace::java_catalog::{self, Catalog, CatalogAction, CatalogView, InstallOperation};
 
 #[derive(Default)]
 pub(super) struct InstanceJavaDownload {
     catalog: Option<Catalog>,
+    view: Option<CatalogView>,
     request: Option<Task<()>>,
     operation: Option<InstallOperation>,
 }
@@ -12,28 +13,53 @@ impl InstanceJavaDownload {
     pub(super) fn installing(&self) -> bool {
         self.operation.is_some()
     }
-
-    pub(super) fn active(&self) -> bool {
-        self.catalog.is_some()
-    }
 }
 
 impl Editor {
-    pub(super) fn java_download_panel(&self, cx: &Context<Self>) -> Div {
-        let download = &self.settings.java_download;
+    pub(super) fn java_download_row(&self, cx: &Context<Self>) -> Div {
         let ready = !self.settings_locked() && !self.settings.java_detection.active();
-        div()
+        setting_row()
+            .child(translate("Managed Java downloads"))
             .child(java_catalog::action_button(
                 "instance-java-open-download",
                 "Download Java…",
-                ready && !download.active(),
+                ready,
                 CatalogAction::Open,
                 Self::instance_catalog_action,
                 cx,
             ))
-            .when_some(download.catalog.as_ref(), |panel, catalog| {
-                panel.child(catalog.render(ready, Self::instance_catalog_action, cx))
-            })
+    }
+
+    pub(in crate::workspace::editor) fn open_instance_java_catalog(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.java_download.catalog.is_none() {
+            self.settings.java_download.catalog = Some(Catalog::default());
+            self.settings.java_download.view = Some(CatalogView::new(cx));
+            self.load_instance_catalog(None, None, false, cx);
+        }
+    }
+
+    pub(in crate::workspace::editor) fn instance_java_download_view(
+        &self,
+        cx: &Context<Self>,
+    ) -> Div {
+        let download = &self.settings.java_download;
+        let ready = !self.settings_locked() && self.settings.enabled("OverrideJavaLocation");
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .p_4()
+            .when_some(
+                download.catalog.as_ref().zip(download.view.as_ref()),
+                |panel, (catalog, view)| {
+                    panel.child(view.render(catalog, ready, Self::instance_catalog_action, cx))
+                },
+            )
             .when_some(download.operation.as_ref(), |panel, operation| {
                 panel.child(operation.render(Self::instance_catalog_action, cx))
             })
@@ -50,20 +76,20 @@ impl Editor {
         {
             return;
         }
-        let download = &mut self.settings.java_download;
-        if matches!(action, CatalogAction::Open) && !download.active() {
-            download.catalog = Some(Catalog::default());
-            self.load_instance_catalog(None, None, false, cx);
+        if matches!(action, CatalogAction::Open) {
+            self.settings.notice = None;
+            self.select(Page::JavaDownload, cx);
             return;
         }
+        let download = &mut self.settings.java_download;
         let Some(catalog) = download.catalog.as_mut().filter(|catalog| !catalog.loading) else {
             return;
         };
         let (provider, major) = (catalog.provider(), catalog.major);
         match action {
-            CatalogAction::Open | CatalogAction::Abort | CatalogAction::Select(_) => {}
+            CatalogAction::Open | CatalogAction::Abort => {}
             CatalogAction::Provider(provider) => {
-                self.load_instance_catalog(Some(provider), None, false, cx)
+                self.load_instance_catalog(Some(provider), major, false, cx)
             }
             CatalogAction::Major(major) => {
                 self.load_instance_catalog(provider, Some(major), false, cx)
@@ -71,16 +97,23 @@ impl Editor {
             CatalogAction::Refresh => self.load_instance_catalog(provider, major, true, cx),
             CatalogAction::Recommended => {
                 catalog.toggle_recommended();
+                if catalog.major != major
+                    && let Some(view) = download.view.as_mut()
+                {
+                    view.select(None);
+                }
                 cx.notify();
+            }
+            CatalogAction::Select(id) => {
+                if let Some(view) = download.view.as_mut() {
+                    view.select(Some(id));
+                    cx.notify();
+                }
             }
             CatalogAction::Install(id) => {
                 if let (Some(provider), Some(major)) = (provider, major) {
                     self.install_instance_java(provider, major, id, cx);
                 }
-            }
-            CatalogAction::Close => {
-                download.catalog = None;
-                cx.notify();
             }
         }
     }
@@ -99,6 +132,9 @@ impl Editor {
             return;
         };
         let query = catalog.query(provider, major, refresh, false);
+        if let Some(view) = self.settings.java_download.view.as_mut() {
+            view.select(None);
+        }
         let instance = self.instance.id.clone();
         self.settings.java_download.request = Some(cx.spawn(async move |view, cx| {
             let result = java_catalog::load_catalog(&backend, query, Some(&instance)).await;
@@ -165,15 +201,20 @@ impl Editor {
                             }
                         }
                         Ok(Some(path)) => {
-                            editor.settings.java_download.catalog = None;
                             editor.settings.java_detection = JavaDetection::default();
                             if let Some(field) = editor.settings.inputs.get("JavaPath") {
                                 field.update(cx, |input, cx| input.set_value(path, cx));
                             }
-                            editor.settings.message(
-                                "Java installation completed. Save Changes to use it for this instance.",
-                                false,
-                            );
+                            if editor.page == Page::JavaDownload {
+                                if editor.back.last() == Some(&Page::JAVA) {
+                                    editor.back.pop();
+                                    editor.forward.push(Page::JavaDownload);
+                                }
+                                editor.show_page(Page::JAVA, cx);
+                            }
+                            if !editor.autosave_instance_settings(true, cx) && editor.settings.notice.is_none() {
+                                editor.settings.message("Java installation completed.", false);
+                            }
                         }
                         Err(error) => editor.settings.message(error, true),
                     }
