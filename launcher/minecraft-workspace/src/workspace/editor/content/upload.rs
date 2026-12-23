@@ -26,12 +26,20 @@ struct UploadPlan {
 }
 
 impl Editor {
+    fn showing_upload_source(&self, section: Section) -> bool {
+        if section == Logs {
+            matches!(self.page, Page::ArchivedLog(_))
+        } else {
+            self.page == Page::Files(section)
+        }
+    }
+
     fn upload_params(&self, section: Section) -> Option<Value> {
         if !self.available
             || self.backend.is_none()
             || self.content.loading
             || self.content.saving
-            || self.page != Page::Files(section)
+            || !self.showing_upload_source(section)
         {
             return None;
         }
@@ -39,7 +47,7 @@ impl Editor {
         match section {
             Logs => {
                 let log = self.content.log.as_ref()?;
-                if log.truncated || log.text.is_empty() || log.upload_revision.is_empty() {
+                if log.truncated || log.view.text_is_empty() || log.upload_revision.is_empty() {
                     return None;
                 }
                 params["id"] = json!(log.name);
@@ -82,9 +90,9 @@ impl Editor {
                     }
                 });
             let _ = editor.update(cx, |editor, cx| {
-                if editor.page != Page::Files(section) || editor.content.generation != generation {
+                if !editor.showing_upload_source(section) || editor.content.generation != generation {
                     if matches!(editor.content.upload, Upload::Preparing(source) if source == section)
-                        && (section != Screenshots || editor.content.generation == generation)
+                        && editor.content.generation == generation
                     {
                         editor.content.upload = Upload::Idle;
                         editor.content.saving = false;
@@ -135,7 +143,7 @@ impl Editor {
                 return;
             }
         }
-        if self.page != Page::Files(*section) {
+        if !self.showing_upload_source(*section) {
             return;
         }
         let Some(backend) = self.backend.clone() else {
@@ -149,9 +157,7 @@ impl Editor {
         cx.spawn(async move |editor, cx| {
             let result = backend.request("instances.content.upload", params).await;
             let _ = editor.update(cx, |editor, cx| {
-                if section == Screenshots
-                    && (editor.content.generation != generation
-                        || editor.page != Page::Files(section))
+                if editor.content.generation != generation || !editor.showing_upload_source(section)
                 {
                     return;
                 }
@@ -227,39 +233,50 @@ impl Editor {
         )
     }
 
-    pub(in crate::workspace::editor) fn screenshot_upload_dialog(
+    pub(in crate::workspace::editor) fn content_upload_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let Upload::Confirm {
-            section: Screenshots,
+            section,
             host,
             count,
             ..
         } = &self.content.upload
         else {
-            if let Some(previous) = self.content.screenshot_upload_return_focus.take()
+            if let Some(previous) = self.content.content_upload_return_focus.take()
                 && self
                     .content
-                    .screenshot_upload_focus
+                    .content_upload_focus
                     .contains_focused(window, cx)
             {
                 window.focus(&previous, cx);
             }
             return None;
         };
-        if self.page != Page::Files(Screenshots) {
+        if !self.showing_upload_source(*section) {
             return None;
         }
-        let title = if *count == 1 {
-            format!("Upload the selected screenshot to {host}?")
+        let (title, description) = if *section == Logs {
+            (
+                format!("Upload the archived log to {host}?"),
+                "The entire log is shared. Check for personal information.",
+            )
         } else {
-            format!("Upload {count} screenshots to {host}?")
+            let title = if *count == 1 {
+                format!("Upload the selected screenshot to {host}?")
+            } else {
+                format!("Upload {count} screenshots to {host}?")
+            };
+            (
+                title,
+                "Check for personal information. The service may host images even if the upload fails.",
+            )
         };
-        let focus = self.content.screenshot_upload_focus.clone();
+        let focus = self.content.content_upload_focus.clone();
         if !focus.contains_focused(window, cx) {
-            self.content.screenshot_upload_return_focus = window.focused(cx);
+            self.content.content_upload_return_focus = window.focused(cx);
             window.focus(&focus, cx);
         }
         let dialog = card()
@@ -270,40 +287,55 @@ impl Editor {
             .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .track_focus(&focus)
             .tab_group()
-            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => editor.cancel_upload_confirmation(cx),
-                    "tab" => {
-                        if event.keystroke.modifiers.shift {
-                            window.focus_prev(cx);
-                        } else {
-                            window.focus_next(cx);
+            .on_key_down(
+                cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "escape" => editor.cancel_upload_confirmation(cx),
+                        "tab" => {
+                            if event.keystroke.modifiers.shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                            if !editor
+                                .content
+                                .content_upload_focus
+                                .contains_focused(window, cx)
+                            {
+                                window.focus(&editor.content.content_upload_focus, cx);
+                            }
                         }
-                        if !editor.content.screenshot_upload_focus.contains_focused(window, cx) {
-                            window.focus(&editor.content.screenshot_upload_focus, cx);
-                        }
+                        _ => return,
                     }
-                    _ => return,
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
             .w(px(440.))
             .max_w_full()
             .bg(color("window.surface"))
             .p_4()
             .gap_3()
             .child(super::super::section_title(title))
-            .child(muted("Check for personal information. The service may host images even if the upload fails."))
+            .child(muted(description))
             .child(
-                div().flex().gap_2().justify_end()
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
                     .child(upload_button(
-                        button("cancel-upload", "Cancel", true), "instance-upload-cancel", true,
-                        Self::cancel_upload_confirmation, cx,
+                        button("cancel-upload", "Cancel", true),
+                        "instance-upload-cancel",
+                        true,
+                        Self::cancel_upload_confirmation,
+                        cx,
                     ))
                     .child(upload_button(
-                        primary("confirm-upload", "Upload", true), "instance-upload-submit", true,
-                        Self::publish_upload, cx,
+                        primary("confirm-upload", "Upload", true),
+                        "instance-upload-submit",
+                        true,
+                        Self::publish_upload,
+                        cx,
                     )),
             );
         Some(super::super::versions::version_modal(dialog))
@@ -348,11 +380,7 @@ impl Editor {
         ))
     }
 
-    pub(super) fn upload_panel(
-        &self,
-        section: Section,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    pub(super) fn upload_panel(&self, section: Section) -> Option<Stateful<Div>> {
         if section == Screenshots {
             return None;
         }
@@ -367,33 +395,6 @@ impl Editor {
                 Role::Alert,
             ),
             Upload::Failed(source, error) if *source == section => (error.as_str(), Role::Alert),
-            Upload::Confirm {
-                section: source,
-                host,
-                ..
-            } if *source == section => {
-                let title = format!("Upload the archived log to {host}?");
-                return Some(
-                    card()
-                        .id("instance-upload-confirm")
-                        .accessibility_id("instance-upload-confirm")
-                        .role(Role::AlertDialog)
-                        .aria_label(title.clone())
-                        .p_3()
-                        .gap_2()
-                        .child(title)
-                        .child(muted(
-                            "The entire log is shared, including filtered-out lines. Check for personal information.",
-                        ))
-                        .child(div().flex().gap_2().child(upload_button(
-                            button("cancel-upload", "Cancel", true), "instance-upload-cancel", true,
-                            Self::cancel_upload_confirmation, cx,
-                        )).child(upload_button(
-                            primary("confirm-upload", "Upload", true), "instance-upload-submit", true,
-                            Self::publish_upload, cx,
-                        ))),
-                );
-            }
             _ => return None,
         };
         Some(

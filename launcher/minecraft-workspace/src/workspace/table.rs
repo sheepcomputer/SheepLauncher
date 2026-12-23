@@ -182,6 +182,14 @@ pub(super) fn toolbar() -> Div {
         .gap_2()
 }
 
+pub(super) fn scroll_rows(
+    id: &'static str,
+    handle: &gpui::ScrollHandle,
+    rows: impl IntoElement,
+) -> Div {
+    super::scrollbar::with_inset_scrollbar(id, handle, rows).pr(px(super::scrollbar::TRACK_WIDTH))
+}
+
 pub(super) fn header(columns: impl IntoIterator<Item = Div>) -> Div {
     row_with_height(
         px(29.),
