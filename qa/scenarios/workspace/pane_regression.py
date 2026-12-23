@@ -10,6 +10,7 @@ from PIL import Image, ImageChops, ImageStat
 from ..instance_management import shortcut_game as game
 from ..instance_settings.window_layout_guards import fixture_paths, set_dimensions, wait_game
 from ..instance_settings.window_size import guest_check
+from ..java.instance_download import editor_close_position
 from ..launcher_settings import open_page
 from ..launcher_settings.interface import saved
 from ..launcher_settings.sorting import preferences
@@ -29,7 +30,9 @@ CONTROLS = (
 
 def configure(ui, base, style, header):
     guest_check(ui, base + r"""
-        sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|PanePaddingX|PanePaddingY|ToolbarLayout)=/d' "$localcfg"
+        # Start with the full control set even if Customize View hid a button.
+        sed -Ei '' '/^(ShowPaneSplitRight|ShowPaneSplitDown|ShowPaneMove|ShowPaneZoom|ShowPaneClose|ShowNewTab)=/d' "$localcfg"
+        sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|PanePaddingX|PanePaddingY|ToolbarLayout|ToolbarBehavior)=/d' "$localcfg"
     """ + f"""
         printf '%s\\n' 'PaneStyle={style}' 'PaneHeaderBehavior={header}' 'PaneAnimation=off' \\
             'PanePaddingX=0' 'PanePaddingY=0' 'ToolbarLayout=above' >> "$localcfg"
@@ -72,7 +75,11 @@ def drag(ui, start, end):
     ui.screen.mouseMove(*start)
     ui.screen.mouseDown(1)
     try:
-        ui.screen.mouseDrag(*end, step=5)
+        # vncdotool mouseDrag calls doPoll, unavailable on macOS SelectReactor.
+        steps = max(1, max(abs(a - b) for a, b in zip(start, end)) // 5)
+        for step in range(1, steps + 1):
+            ui.screen.mouseMove(*(a + (b - a) * step // steps for a, b in zip(start, end)))
+            time.sleep(.015)
     finally:
         ui.screen.mouseUp(1)
     time.sleep(.45)
@@ -112,8 +119,8 @@ def change_appearance(ui, app, ax, base, *, style=None, header=None):
         ax.get_by_id("PaneHeaderBehavior").click()
         ax.get_by_id(f"PaneHeaderBehavior/{header}").click()
         saved(ui, base, "PaneHeaderBehavior", header)
-    point = tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} prefs-close").split()))
-    ui.screen.mouseMove(*point)
+    ui.screen.mouseMove(*editor_close_position(ui, preferences=True))
+    time.sleep(.25)
     ui.screen.mousePress(1)
     ax.get_by_id("launcher-settings-search").expect_absent(15)
 
@@ -206,6 +213,10 @@ def near(first, second, *, tolerance=3):
 def layout_recovery(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
+        ui.shell(base + r"""
+            sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity)=/d' "$localcfg"
+            printf '\nPaneActiveEdges=true\nPaneHighlightColor=red\nPaneHighlightOpacity=100\n' >> "$localcfg"
+        """)
         ax = start(ui, app)
         button(ax, 0, *CONTROLS[0]).click()
         button(ax, 1, *CONTROLS[1]).click()
@@ -227,7 +238,7 @@ def layout_recovery(ui, app):
         library(ax, 2).wait_until_visible()
         library(ax, 0).expect_absent()
         library(ax, 1).expect_absent()
-        ui.key("meta-shift-enter")
+        button(ax, 2, "zoom_pane", "Restore Pane Layout").click()
         library(ax, 0).wait_until_visible()
         if not all(near(a, b) for a, b in zip(original, layout())):
             raise AssertionError("Zoom restore changed the pane rectangles")
@@ -253,11 +264,17 @@ def layout_recovery(ui, app):
         change_appearance(ui, app, ax, base, style="comfortable")
         if not all(near(a, b) for a, b in zip(original, layout())):
             raise AssertionError("Returning to Comfortable changed the original layout")
-        ui.key("meta-shift-enter")
+        # Check focus before invoking the pane-specific action, which can itself focus a pane.
+        from ..launcher_settings.interface import red_edge_rows
+        _, strokes = red_edge_rows(ui, min_width=125)
+        x, y, width, height = original[2]
+        if abs(strokes[min(strokes)][0] - x) > 18 or abs(max(strokes) - (y + height)) > 6:
+            raise AssertionError("The lower right pane lost focus after resize and style changes")
+        button(ax, 2, *CONTROLS[3]).click()
         library(ax, 0).expect_absent()
         library(ax, 1).expect_absent()
         library(ax, 2).wait_until_visible()
-        ui.key("meta-shift-enter")
+        button(ax, 2, "zoom_pane", "Restore Pane Layout").click()
         library(ax, 0).wait_until_visible()
         if not all(near(a, b) for a, b in zip(original, layout())):
             raise AssertionError("Focus or proportions failed to recover after the final zoom")
@@ -356,6 +373,9 @@ def overlay_games(ui, app, *, check_surface=False):
             mkdir "$follower"
             touch "$follower/pane-$tag"
             mkdir "$follower/.minecraft"
+            # Keep both software-rendered clients within the guest memory budget.
+            sed -Ei '' '/^(OverrideMemory|MinMemAlloc|MaxMemAlloc)=/d' WoolSource/instance.cfg
+            printf '\nOverrideMemory=true\nMinMemAlloc=256\nMaxMemAlloc=1024\n' >> WoolSource/instance.cfg
             cp WoolSource/mmc-pack.json "$follower/mmc-pack.json"
             cp WoolSource/.minecraft/options.txt "$follower/.minecraft/options.txt"
             sed "s/^name=.*/name=$follower/" WoolSource/instance.cfg > "$follower/instance.cfg"
@@ -370,6 +390,20 @@ def overlay_games(ui, app, *, check_surface=False):
             if check_surface:
                 verify_game_content(ui, owners, initial)
                 return
+            # Drag the inactive title without letting the game take mouse capture.
+            from .pane_drag import dragging
+            click_at(ui, initial[0])
+            time.sleep(.6)
+            if ui.shell(f"{WINDOW_BOUNDS} frontmost") != left_owner:
+                raise AssertionError("Left game did not receive focus before title drag")
+            x, y, _, _ = initial[1]
+            with dragging(ui, (x + 35, y - 17), (x + 50, y + 60)):
+                if tuple(frame_order(ui, owner) for owner in owners) != ("below", "below"):
+                    raise AssertionError("Inactive game title drag did not raise the workspace")
+            wait_frames(ui, owners, lambda frames: all(near(a, b) for a, b in zip(frames, initial))
+                        and all(frame_order(ui, owner) == "above" for owner in owners))
+            if ui.shell(f"{WINDOW_BOUNDS} frontmost") != left_owner:
+                raise AssertionError("Cancelling an inactive game drag changed game focus")
             change_appearance(ui, app, ax, base, header="hover")
             host = native_frame(ui)
             handle = divider(ax, 0)

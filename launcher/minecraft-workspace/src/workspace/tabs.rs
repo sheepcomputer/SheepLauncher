@@ -305,6 +305,28 @@ impl Pane {
         }
     }
 
+    fn already_beside(&self, source: &Tab, target: &Tab, direction: Direction) -> bool {
+        let Self::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let (target_side, source_side) = if direction.forward() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (*axis == direction.axis()
+            && matches!(source_side.as_ref(), Self::Leaf(tab) if tab == source)
+            && matches!(target_side.as_ref(), Self::Leaf(tab) if tab == target))
+            || first.already_beside(source, target, direction)
+            || second.already_beside(source, target, direction)
+    }
+
     fn edge_leaf(&self, first_edge: bool) -> &Tab {
         match self {
             Self::Leaf(tab) => tab,
@@ -516,6 +538,30 @@ impl Entry {
                 self.focused = replacement;
             }
         }
+    }
+
+    fn split_at(&mut self, target: &Tab, pane: Tab, direction: Direction, divider: u64) {
+        let leaf = self
+            .root
+            .leaf_mut(target)
+            .expect("the target pane is in its tab");
+        let target = Box::new(Pane::Leaf(target.clone()));
+        let added = Box::new(Pane::Leaf(pane.clone()));
+        let (first, second) = if direction.forward() {
+            (target, added)
+        } else {
+            (added, target)
+        };
+        *leaf = Pane::Split {
+            id: divider,
+            axis: direction.axis(),
+            ratio: 0.5,
+            first,
+            second,
+        };
+        *self.layout_cache.get_mut() = LayoutCache::default();
+        self.zoomed = false;
+        self.focus(pane);
     }
 
     fn layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
@@ -738,28 +784,43 @@ impl Tabs {
     pub(super) fn split(&mut self, direction: Direction) -> Tab {
         let tab = self.library();
         let entry = &mut self.entries[self.selected];
-        let focused = Pane::Leaf(entry.focused.clone());
-        let new = Pane::Leaf(tab.clone());
-        let (first, second) = if direction.forward() {
-            (focused, new)
-        } else {
-            (new, focused)
-        };
-        *entry
-            .root
-            .leaf_mut(&entry.focused)
-            .expect("the focused pane is in its tab") = Pane::Split {
-            id: self.next_divider,
-            axis: direction.axis(),
-            ratio: 0.5,
-            first: Box::new(first),
-            second: Box::new(second),
-        };
-        *entry.layout_cache.get_mut() = LayoutCache::default();
+        entry.split_at(
+            &entry.focused.clone(),
+            tab.clone(),
+            direction,
+            self.next_divider,
+        );
         self.next_divider += 1;
-        entry.focus(tab.clone());
         self.record_focus();
         tab
+    }
+
+    pub(super) fn relocate(&mut self, source: &Tab, target: &Tab, direction: Direction) -> bool {
+        if source == target {
+            return false;
+        }
+        let (Some(source_index), Some(target_index)) = (self.index(source), self.index(target))
+        else {
+            return false;
+        };
+        if source_index == target_index
+            && self.entries[source_index]
+                .root
+                .already_beside(source, target, direction)
+        {
+            return false;
+        }
+
+        let target_id = self.entries[target_index].id;
+        self.entries[source_index].zoomed = false;
+        self.detach(source);
+        self.selected = self
+            .entry_index(target_id)
+            .expect("the target tab still exists");
+        self.entries[self.selected].split_at(target, source.clone(), direction, self.next_divider);
+        self.next_divider += 1;
+        self.record_focus();
+        true
     }
 
     pub(super) fn set_compact(&mut self, compact: bool) {
@@ -1111,6 +1172,160 @@ mod tests {
         assert_layout_matches_tree(&tabs, id, SIZE);
         assert!(tabs.select(pane));
         assert_layout_matches_tree(&tabs, id, SIZE);
+    }
+
+    #[test]
+    fn relocate_places_a_nested_pane_on_each_target_edge() {
+        for direction in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            let mut tabs = Tabs::new();
+            let target = tabs.selected().clone();
+            let neighbor = tabs.split(Direction::Right);
+            let source = tabs.split(Direction::Down);
+            let id = tabs.tab_id(&target).unwrap();
+            tabs.set_title(id, Some("Workspace".into()));
+            let outer_divider = tabs.layout(SIZE[0], SIZE[1]).dividers[0].id;
+            assert!(tabs.resize(outer_divider, 0.62));
+            assert_layout_matches_tree(&tabs, id, SIZE);
+            assert!(tabs.toggle_zoom());
+
+            assert!(tabs.relocate(&source, &target, direction));
+            assert_eq!(tabs.selected(), &source);
+            assert_eq!(tabs.custom_title(&source), Some("Workspace"));
+            assert!(!tabs.is_zoomed());
+            assert_layout_matches_tree(&tabs, id, SIZE);
+            let layout = tabs.layout(SIZE[0], SIZE[1]);
+            assert_eq!(layout.dividers.len(), 2);
+            assert_eq!(layout.dividers[0].id, outer_divider);
+            assert_eq!(layout.dividers[0].ratio, 0.62);
+            assert_eq!(layout.dividers[1].axis, direction.axis());
+            assert_eq!(layout.dividers[1].ratio, 0.5);
+            assert!(layout.rect(&neighbor).is_some());
+            let (source_start, _) = layout.rect(&source).unwrap().span(direction.axis());
+            let (target_start, _) = layout.rect(&target).unwrap().span(direction.axis());
+            assert_eq!(source_start > target_start, direction.forward());
+        }
+    }
+
+    #[test]
+    fn relocate_keeps_game_identity_and_source_and_target_tab_state() {
+        let mut tabs = Tabs::new();
+        let source_neighbor = tabs.selected().clone();
+        let other_neighbor = tabs.split(Direction::Right);
+        let replaced = tabs.split(Direction::Down);
+        let game = Tab::Game("game".into());
+        assert_eq!(tabs.open_game(game.clone(), None), Some(replaced));
+        let source_id = tabs.tab_id(&game).unwrap();
+        tabs.set_title(source_id, Some("Source".into()));
+        assert_layout_matches_tree(&tabs, source_id, SIZE);
+        assert!(tabs.select(other_neighbor.clone()));
+        assert!(tabs.toggle_zoom());
+        let target = tabs.add_library();
+        assert!(tabs.select(target.clone()));
+        let target_neighbor = tabs.split(Direction::Up);
+        let target_id = tabs.tab_id(&target).unwrap();
+        tabs.set_title(target_id, Some("Target".into()));
+        assert_layout_matches_tree(&tabs, target_id, SIZE);
+        assert!(tabs.toggle_zoom());
+        let history = tabs.history.clone();
+
+        assert!(tabs.relocate(&game, &target, Direction::Right));
+        assert_eq!(tabs.selected(), &game);
+        assert_eq!(
+            tabs.tab_members(&source_neighbor),
+            [&source_neighbor, &other_neighbor]
+        );
+        assert_eq!(
+            tabs.tab_members(&target),
+            [&target_neighbor, &target, &game]
+        );
+        assert_eq!(tabs.tab_by_id(source_id), Some(&other_neighbor));
+        assert_eq!(tabs.tab_id(&game), Some(target_id));
+        assert_eq!(tabs.custom_title(&source_neighbor), Some("Source"));
+        assert_eq!(tabs.custom_title(&game), Some("Target"));
+        assert_layout_matches_tree(&tabs, source_id, SIZE);
+        assert_layout_matches_tree(&tabs, target_id, SIZE);
+        assert_eq!(&tabs.history[..history.len()], history);
+        assert!(tabs.navigate_history(false));
+        assert_eq!(tabs.selected(), &target_neighbor);
+        assert!(tabs.navigate_history(true));
+        assert_eq!(tabs.selected(), &game);
+    }
+
+    #[test]
+    fn relocate_removes_a_sole_source_entry_on_either_side_of_the_destination() {
+        for source_first in [true, false] {
+            let mut tabs = Tabs::new();
+            let first = tabs.selected().clone();
+            let second = tabs.add_library();
+            let (source, target) = if source_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let source_id = tabs.tab_id(&source).unwrap();
+            let target_id = tabs.tab_id(&target).unwrap();
+            tabs.set_title(source_id, Some("Source".into()));
+            tabs.set_title(target_id, Some("Target".into()));
+            assert!(tabs.select(source.clone()));
+            let history = tabs.history.clone();
+
+            assert!(tabs.relocate(&source, &target, Direction::Left));
+            assert_eq!(tabs.tab_by_id(source_id), None);
+            assert_eq!(tabs.tab_by_id(target_id), Some(&source));
+            assert_eq!(tabs.iter().count(), 1);
+            assert_eq!(tabs.selected(), &source);
+            assert_eq!(tabs.tab_members(&target), [&source, &target]);
+            assert_eq!(tabs.custom_title(&source), Some("Target"));
+            assert_eq!(tabs.history, history);
+        }
+    }
+
+    #[test]
+    fn invalid_and_redundant_relocations_leave_state_unchanged() {
+        let mut tabs = Tabs::new();
+        tabs.split(Direction::Left);
+        let target = tabs.selected().clone();
+        let source = tabs.split(Direction::Down);
+        let missing = Tab::Library(u64::MAX);
+        let id = tabs.tab_id(&target).unwrap();
+        let divider = tabs.layout(SIZE[0], SIZE[1]).dividers[1].id;
+        assert!(tabs.resize(divider, 0.64));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        let members = tabs
+            .tab_members(&target)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let history = tabs.history.clone();
+        let next_divider = tabs.next_divider;
+        assert!(tabs.toggle_zoom());
+        for (dragged, hovered) in [
+            (&source, &source),
+            (&source, &missing),
+            (&missing, &source),
+            (&source, &target),
+        ] {
+            assert!(!tabs.relocate(dragged, hovered, Direction::Down));
+            assert_eq!(tabs.selected(), &source);
+            assert_eq!(
+                tabs.tab_members(&target)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                members
+            );
+            assert_eq!(tabs.history, history);
+            assert_eq!(tabs.next_divider, next_divider);
+            assert!(tabs.is_zoomed());
+            assert!(tabs.entries[0].layout_cache.borrow().geometry.is_some());
+        }
+        assert!(tabs.toggle_zoom());
+        assert_eq!(tabs.layout(SIZE[0], SIZE[1]).dividers[1].ratio, 0.64);
     }
 }
 

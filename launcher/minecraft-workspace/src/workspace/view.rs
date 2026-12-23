@@ -139,6 +139,9 @@ impl Render for Workspace {
         }) {
             self.dismiss_toolbar_menu(window, cx);
         }
+        if self.moving_pane.is_some() && !cx.has_active_drag() {
+            self.cancel_pane_move(cx);
+        }
         if self.tab_drag.is_some() && !cx.has_active_drag() {
             self.end_tab_drag(cx);
         }
@@ -200,7 +203,8 @@ impl Render for Workspace {
             || self.tab_drag.is_some()
             || self.side_toolbar_resize.is_some()
             || self.tab_preview.is_some()
-            || (toolbar_behavior == Behavior::Hover && self.toolbar_hovered);
+            || (toolbar_behavior == Behavior::Hover
+                && (self.toolbar_hovered || self.moving_pane.is_some()));
         let position = window_controls_position(self.pane_appearance);
         if self.native_controls_position != Some(position) {
             window.set_traffic_light_position(position);
@@ -407,6 +411,12 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.moving_pane.is_some() {
+                    cx.stop_active_drag(window);
+                    this.cancel_pane_move(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.tab_drag.is_some() {
                     cx.stop_active_drag(window);
                     this.end_tab_drag(cx);
@@ -1721,6 +1731,7 @@ impl Workspace {
             .id(("workspace-tab", id))
             .accessibility_id(format!("workspace-tab/{id}"))
             .group("launcher-tab")
+            .when(!active, |tab| self.tab_pane_drop_target(tab, id, cx))
             .role(Role::Tab)
             .aria_label(label.title.clone())
             .aria_selected(active)
@@ -1802,7 +1813,7 @@ impl Workspace {
                 },
             )
             .child(label);
-        let tab = if self.tab_drag.is_some() {
+        let tab = if self.tab_drag.is_some() || self.moving_pane.is_some() {
             tab.child(div().size(PANE_BUTTON_SIZE).flex_none())
         } else {
             let enabled = !self.tabs.is_sole_library_pane();
@@ -1925,7 +1936,7 @@ impl Workspace {
         )
     }
 
-    fn tab_artwork(&self, pane: &Tab) -> ImageSource {
+    pub(super) fn tab_artwork(&self, pane: &Tab) -> ImageSource {
         if matches!(pane, Tab::Library(_)) {
             return ImageSource::Custom(Arc::new(|window, _| {
                 let side = (super::tab_icons::SIDE as f32 * window.scale_factor()).round() as u32;
@@ -3175,7 +3186,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
         )
 }
 
-fn tab_pill(active: bool, chrome_opacity: f32) -> Div {
+pub(super) fn tab_pill(active: bool, chrome_opacity: f32) -> Div {
     div()
         .h(px(tab_motion::PILL_HEIGHT))
         .flex()

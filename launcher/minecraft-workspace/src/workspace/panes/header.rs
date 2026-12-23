@@ -1,8 +1,8 @@
 mod layout;
 
 use gpui::{
-    Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    SharedString, Stateful, Window, canvas, div, prelude::*, px, relative,
+    Context, DispatchPhase, Div, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -107,7 +107,27 @@ impl Workspace {
             .gap(unit(if compact { 4. } else { 6. }))
             .text_size(unit(13.))
             .text_color(color("sidebar.text"))
-            .child(self.pane_icon(leaf, unit(layout::ICON_WIDTH)))
+            .child({
+                let icon = self.pane_icon(leaf, unit(layout::ICON_WIDTH));
+                if scale == 1. && shown {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .size(unit(layout::ICON_WIDTH))
+                        .child(icon.group_hover("pane-handle", |s| s.opacity(0.)))
+                        .child(
+                            inherited_glyph("move")
+                                .absolute()
+                                .top(px(3.))
+                                .left(px(3.))
+                                .size(px(12.))
+                                .opacity(0.)
+                                .group_hover("pane-handle", |s| s.opacity(1.)),
+                        )
+                } else {
+                    icon
+                }
+            })
             .when(title == Title::Full, |title| {
                 title.child(
                     div()
@@ -149,7 +169,6 @@ impl Workspace {
         );
         let focus = self.pane_header_focus(leaf, cx);
         let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
-        let pane = leaf.clone();
         self.pane_heading_shell(1.)
             .bg(super::pane_background(leaf).opacity(self.pane_surface_alpha(leaf)))
             .id("workspace-pane-header")
@@ -157,17 +176,22 @@ impl Workspace {
             .tab_stop(false)
             .pl(px(leading_space + padding))
             .pr(px(trailing_space + padding))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dismiss_control_tooltip();
-                    if !this.game_overlay_open() && this.tabs.selected() != &pane {
-                        this.select_tab(pane.clone(), cx);
-                    }
-                }),
-            )
             .when(layout.title != Title::Hidden, |header| {
-                header.child(self.pane_title(leaf, 1., layout.title, true))
+                let title = self
+                    .pane_title(leaf, 1., layout.title, true)
+                    .flex_initial()
+                    .ml(px(-4.))
+                    .pl(px(4.))
+                    .h(px(26.))
+                    .rounded_full();
+                header.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .child(self.pane_handle(leaf, title, cx)),
+                )
             })
             .when(layout.controls > 0, |header| {
                 header.child(self.pane_controls(leaf, layout, false, true, cx).when(
@@ -235,7 +259,6 @@ impl Workspace {
         );
         let title = if spill { Title::Hidden } else { content.title };
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
-        let pane = leaf.clone();
         let header = div()
             .absolute()
             .top(relative(frame.y))
@@ -276,17 +299,13 @@ impl Workspace {
                                     column.pr(px(layout::PILL_GAP))
                                 })
                                 .child(self.pane_header_zone(leaf, TITLE_ZONE, focused))
-                                .child(self.pane_title(leaf, 1., title, shown).on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.dismiss_control_tooltip();
-                                        if !this.game_overlay_open()
-                                            && this.tabs.selected() != &pane
-                                        {
-                                            this.select_tab(pane.clone(), cx);
-                                        }
-                                    }),
-                                )),
+                                .child(self.pane_title(leaf, 1., title, shown).map(|title| {
+                                    if shown {
+                                        self.pane_handle(leaf, title, cx).into_any_element()
+                                    } else {
+                                        title.into_any_element()
+                                    }
+                                })),
                         )
                     })
                     .when(content.controls > 0, |header| {
