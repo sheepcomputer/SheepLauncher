@@ -106,7 +106,7 @@ Sheep skips Prism widget themes and `index.theme` icon definitions. Existing fil
 | Destructive buttons | Danger surface and danger text |
 | Game logs | Terminal background, selection and log-level colors |
 
-To add a built-in theme, give it a stable ID and fill in one [palette](launcher/minecraft-workspace/src/workspace/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/minecraft-workspace/src/workspace/theme/registry.rs) or add a role and [map it once](launcher/minecraft-workspace/src/workspace/theme/palette.rs) for all themes. The catalog tests check each role and its value in a saved copy. Native window buttons, illustration artwork and game assets keep their own colors.
+To add a built-in theme, give it a stable ID and fill in one [palette](launcher/minecraft-workspace/src/workspace/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/minecraft-workspace/src/workspace/theme/registry.rs) or add a role and [map it once](launcher/minecraft-workspace/src/workspace/theme/palette.rs) for all themes. Native window buttons, illustration artwork and game assets keep their own colors.
 
 </details>
 
@@ -212,7 +212,7 @@ All hosted checks run on Linux. **CI passed** requires all three jobs to succeed
 
 | Job | Required checks |
 | --- | --- |
-| Source | CI decision tests, formatting and source diff |
+| Source | Formatting and source diff |
 | Rust | Clippy with `linux-lint` and a check that the client modules were compiled |
 | Backend | Build the backend and tests, run the backend tests, run Clang-Tidy on Sheep sources and headers and changed lines in shared C++ |
 
@@ -226,7 +226,7 @@ On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#
 bash .github/scripts/verify-macos.sh
 ```
 
-The script builds and tests the backend, runs native all-target Clippy and Rust tests (including console tests, with the existing theme exclusions), links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
+The script builds and tests the backend, runs native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
 
 Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. The person authorizing the merge must confirm the local result for the reviewed SHA.
 

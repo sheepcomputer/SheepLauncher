@@ -94,9 +94,6 @@ retains that designation. The secondary also needs the empty, private
 `--accounts` or `--record` can confirm an existing session and create the
 markers under lock. Accessibility authorization alone cannot enroll a VM.
 
-For isolated pool regression tests run `build/qa/venv/bin/python -B qa/test_vm_pool.py`.
-These use temporary directories and mocked Tart commands only.
-
 ## Run only the changed feature
 
 Select explicit IDs with repeated `--scenario` or a matching feature group.

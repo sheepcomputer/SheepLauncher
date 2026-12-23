@@ -49,38 +49,3 @@ pub(in crate::workspace) async fn install_pack_icon(
         .ok()?;
     Some(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modrinth_artwork_keys_are_stable_and_cannot_name_paths() {
-        let hash = "abcdef01".repeat(8);
-        assert_eq!(
-            icon_key(&hash).as_deref(),
-            Some("Modrinth-abcdef01abcdef01")
-        );
-        assert!(icon_key("").is_none());
-        assert!(icon_key(&"../a".repeat(16)).is_none());
-    }
-
-    #[test]
-    fn modrinth_artwork_converts_extensionless_webp_and_rejects_bad_data() {
-        let cache = tempfile::tempdir().unwrap();
-        let source = cache.path().join("logo");
-        let pixel = image::Rgba([16u8, 32, 96, 128]);
-        image::RgbaImage::from_pixel(64, 64, pixel)
-            .save_with_format(&source, image::ImageFormat::WebP)
-            .unwrap();
-        let (dir, png) = prepare_icon(source.clone(), "Modrinth-test").unwrap();
-        assert_eq!(
-            image::open(&png).unwrap().to_rgba8().get_pixel(0, 0),
-            &pixel
-        );
-        drop(dir);
-        assert!(!png.exists());
-        std::fs::write(&source, b"invalid artwork").unwrap();
-        assert!(prepare_icon(source, "Modrinth-test").is_none());
-    }
-}

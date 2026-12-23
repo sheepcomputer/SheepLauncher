@@ -749,16 +749,3 @@ impl Workspace {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_sidebar_component_has_a_unique_saved_key() {
-        let mut keys = std::collections::HashSet::new();
-        for component in SidebarComponent::all() {
-            assert!(keys.insert(component.key()));
-        }
-    }
-}

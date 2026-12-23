@@ -27,11 +27,7 @@ unset SHEEP_QR_CHECK_ONLY SHEEP_QR_LIB_DIR
   cd launcher/minecraft-workspace
   export CARGO_TARGET_DIR="$PWD/target"
   cargo clippy --locked --all-targets --no-deps -- -D warnings
-  cargo test --locked -- \
-    --skip '::schemes::tests::' \
-    --skip '::theme_v2::tests::' \
-    --skip '::custom_theme::tests::legacy_sheep_overrides_are_kept_but_qt_themes_are_excluded' \
-    --skip '::custom_theme::tests::sheep_colors_round_trip_through_the_editor_and_archive'
+  cargo test --locked
   cargo build --locked --bin minecraft-workspace
   install -m 755 target/debug/minecraft-workspace ../../build/sheep/SheepLauncher
 )
