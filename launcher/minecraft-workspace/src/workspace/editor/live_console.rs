@@ -121,11 +121,23 @@ fn reveal_offset(left: Pixels, width: Pixels, span: Range<Pixels>) -> Pixels {
 
 impl LogView {
     pub(super) fn new(directory: &Path, cx: &mut Context<Editor>) -> Self {
+        Self::new_view(directory, false, cx)
+    }
+
+    pub(super) fn new_archived(directory: &Path, cx: &mut Context<Editor>) -> Self {
+        Self::new_view(directory, true, cx)
+    }
+
+    fn new_view(directory: &Path, archived: bool, cx: &mut Context<Editor>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new("", "Find in console", cx)
                 .inline()
                 .accessible_label("Find in console")
-                .accessible_id("console-search")
+                .accessible_id(if archived {
+                    "archived-log-filter"
+                } else {
+                    "console-search"
+                })
         });
         let mut last_query = String::new();
         cx.observe(&search, move |editor, search, cx| {
@@ -134,8 +146,11 @@ impl LogView {
                 return;
             }
             query.clone_into(&mut last_query);
-            editor.log.hit = None;
-            editor.log.missed = false;
+            let log = editor.displayed_log_mut();
+            if log.search == search {
+                log.hit = None;
+                log.missed = false;
+            }
             cx.notify();
         })
         .detach();
@@ -149,8 +164,12 @@ impl LogView {
             layout: None,
             revision: None,
             launch_revision: 0,
-            saved_log: true,
-            tracking: Tracking::Following,
+            saved_log: !archived,
+            tracking: if archived {
+                Tracking::Paused
+            } else {
+                Tracking::Following
+            },
             display: console::display(directory),
             search,
             hit: None,
@@ -161,6 +180,22 @@ impl LogView {
             cursor: 0,
             selecting: false,
         }
+    }
+
+    pub(super) fn text_is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub(super) fn following(&self) -> bool {
+        self.tracking == Tracking::Following
+    }
+
+    pub(super) fn pause_archived(&mut self) {
+        self.tracking = Tracking::Paused;
+    }
+
+    pub(super) fn set_archived_text(&mut self, text: String, cx: &Context<Editor>) {
+        self.set_text(text, false, Vec::new(), cx);
     }
 
     pub(super) fn follows_saved_log(&self) -> bool {
@@ -481,22 +516,23 @@ impl Editor {
     }
 
     pub(super) fn find_log(&mut self, reverse: bool, cx: &mut Context<Self>) {
-        let query = self.log.search.read(cx).value();
-        if query.trim().is_empty() || self.log.text.is_empty() {
+        let log = self.displayed_log_mut();
+        let query = log.search.read(cx).value();
+        if query.trim().is_empty() || log.text.is_empty() {
             return;
         }
-        self.log.hit = find_match(
-            &self.log.text,
+        log.hit = find_match(
+            &log.text,
             query,
-            self.log.hit.as_ref().map(|hit| hit.index),
+            log.hit.as_ref().map(|hit| hit.index),
             reverse,
         );
-        self.log.missed = self.log.hit.is_none();
-        if !self.log.missed {
-            if self.log.tracking == Tracking::Following {
-                self.log.tracking = Tracking::Browsing;
+        log.missed = log.hit.is_none();
+        if !log.missed {
+            if log.tracking == Tracking::Following {
+                log.tracking = Tracking::Browsing;
             }
-            self.log.reveal_pending = true;
+            log.reveal_pending = true;
         }
         cx.notify();
     }
@@ -521,6 +557,18 @@ impl Editor {
     }
 
     fn toggle_log_follow(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::ArchivedLog(_)) {
+            let log = self.displayed_log_mut();
+            if log.tracking == Tracking::Paused {
+                log.tracking = Tracking::Following;
+                log.scroll_to_latest();
+                self.reload_archived_log(cx);
+            } else {
+                log.pause_archived();
+            }
+            cx.notify();
+            return;
+        }
         match self.log.tracking {
             Tracking::Following | Tracking::Browsing => console::set_paused(&self.directory, true),
             Tracking::Paused => console::set_paused(&self.directory, false),
@@ -540,7 +588,7 @@ impl Editor {
         property: fn(&mut console::Display) -> &mut bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let mut display = self.log.display;
+        let mut display = self.displayed_log().display;
         let checked = *property(&mut display);
         downloads::download_control(
             shell::launcher_toggle(id, label.into(), checked, true),
@@ -548,27 +596,32 @@ impl Editor {
             true,
             cx,
             move |editor, _, cx| {
-                let value = property(&mut editor.log.display);
+                let value = property(&mut editor.displayed_log_mut().display);
                 *value = !*value;
-                console::set_display(&editor.directory, editor.log.display);
+                if editor.page == Page::Logs {
+                    console::set_display(&editor.directory, editor.log.display);
+                }
                 cx.notify();
             },
         )
     }
 
     pub(super) fn log_panel(&mut self, window: &Window, cx: &Context<Self>) -> Div {
-        let ready = !self.log.text.is_empty();
-        let searchable = ready && !self.log.search.read(cx).value().trim().is_empty();
+        let archived = matches!(self.page, Page::ArchivedLog(_));
         let (font, points) = theme::console_font();
-        self.log.layout_rows(font.clone(), points, window, cx);
-        if std::mem::take(&mut self.log.reveal_pending) {
-            self.log.reveal_hit(window, font.clone(), points);
+        let log = self.displayed_log_mut();
+        log.layout_rows(font.clone(), points, window, cx);
+        if std::mem::take(&mut log.reveal_pending) {
+            log.reveal_hit(window, font.clone(), points);
         }
+        let log = self.displayed_log();
+        let ready = !log.text.is_empty();
+        let searchable = ready && !log.search.read(cx).value().trim().is_empty();
         let rows = uniform_list(
             "console-lines",
-            self.log.rows.len(),
+            log.rows.len(),
             cx.processor(move |editor, indices: Range<usize>, _, _| {
-                let log = &editor.log;
+                let log = editor.displayed_log();
                 indices
                     .filter_map(|index| {
                         let row = log.rows.get(index)?;
@@ -577,7 +630,11 @@ impl Editor {
                             let level = log.levels.get(row.line).copied().unwrap_or_default();
                             let start =
                                 log.text[..row.range.start].rfind('\n').map_or(0, |i| i + 1);
-                            theme::live_log_colors(&log.text[start..row.range.end], level)
+                            if archived {
+                                theme::log_colors(&log.text[start..row.range.end])
+                            } else {
+                                theme::live_log_colors(&log.text[start..row.range.end], level)
+                            }
                         } else {
                             (None, None)
                         };
@@ -625,12 +682,12 @@ impl Editor {
                     .collect::<Vec<_>>()
             }),
         )
-        .when(!self.log.display.wrap, |rows| {
+        .when(!log.display.wrap, |rows| {
             rows.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(Some(self.log.widest.0))
+                .with_width_from_item(Some(log.widest.0))
         })
         .size_full()
-        .track_scroll(&self.log.scroll)
+        .track_scroll(&log.scroll)
         .text_size(px(points))
         .line_height(px(points + 8.))
         .font_family(font);
@@ -643,8 +700,7 @@ impl Editor {
                 move |editor, window, cx| editor.find_log(reverse || window.modifiers().shift, cx),
             )
         };
-        let status = self
-            .log
+        let status = log
             .hit
             .as_ref()
             .map(|hit| {
@@ -654,12 +710,20 @@ impl Editor {
                 )
             })
             .or_else(|| {
-                self.log
-                    .missed
+                log.missed
                     .then(|| ("0 matches".into(), "No matching log lines.".into()))
             });
-        let paused = self.log.tracking == Tracking::Paused;
-        let can_pause = (ready && !self.log.saved_log) || paused;
+        let paused = log.tracking == Tracking::Paused;
+        let can_pause = if archived {
+            self.available && self.backend.is_some()
+        } else {
+            (ready && !log.saved_log) || paused
+        };
+        let reload_enabled =
+            archived && self.available && self.backend.is_some() && !self.archived_log_busy();
+        let section_label = self
+            .archived_log_file()
+            .map_or_else(|| translate("Console"), |file| file.name.clone().into());
         div()
             .px_5()
             .py_3()
@@ -668,7 +732,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_title(translate("Console")))
+            .child(section_title(section_label))
             .child(shell::preferences_card().mb_3()
                 .child(shell::card_row(false).child(shell::setting_row()
                     .child(translate("Wrap lines"))
@@ -687,23 +751,29 @@ impl Editor {
                     ))))
                 .child(shell::card_row(true).child(shell::setting_row()
                     .child(translate("Share console output"))
-                    .child(downloads::download_control(
-                        button("console-upload", "Upload Log", self.can_upload_console()),
-                        "console-upload",
-                        self.can_upload_console(),
-                        cx,
-                        |editor, _, cx| editor.prepare_console_upload(cx),
-                    )))))
-            .when(self.log.tracking == Tracking::Browsing && !self.log.saved_log, |panel| {
+                    .child(if archived {
+                        self.archived_log_upload_button(cx)
+                    } else {
+                        downloads::download_control(
+                            button("console-upload", "Upload Log", self.can_upload_console()),
+                            "console-upload", self.can_upload_console(), cx,
+                            |editor, _, cx| editor.prepare_console_upload(cx),
+                        )
+                    }))))
+            .when(archived && self.archived_log_file().is_some_and(|file| file.truncated), |panel| {
+                panel.child(super::navigation::muted(translate("Partial log")))
+            })
+            .when(log.tracking == Tracking::Browsing && !log.saved_log, |panel| {
                 panel.child(div().flex().child(downloads::download_control(
                             button("console-resume-following", "Follow", true),
                             "console-resume-following",
                             true,
                             cx,
                             |editor, _, cx| {
-                                editor.log.tracking = Tracking::Following;
-                                editor.log.reveal_pending = false;
-                                editor.log.scroll_to_latest();
+                                let log = editor.displayed_log_mut();
+                                log.tracking = Tracking::Following;
+                                log.reveal_pending = false;
+                                log.scroll_to_latest();
                                 cx.notify();
                             },
                         )))
@@ -715,7 +785,7 @@ impl Editor {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        crate::workspace::preferences::shell::search_field(self.log.search.clone())
+                        crate::workspace::preferences::shell::search_field(log.search.clone())
                             .flex_1()
                             .min_w(px(125.))
                             .when_some(status, |field, (count, status)| {
@@ -736,7 +806,7 @@ impl Editor {
                             .on_key_down(cx.listener(
                                 |editor, event: &KeyDownEvent, window, cx| {
                                     if event.keystroke.key == "enter"
-                                        && !editor.log.search.read(cx).is_composing()
+                                        && !editor.displayed_log().search.read(cx).is_composing()
                                     {
                                         editor.find_log(event.keystroke.modifiers.shift, cx);
                                         window.prevent_default();
@@ -747,7 +817,19 @@ impl Editor {
                     )
                     .child(find("console-previous", "Find Previous", true))
                     .child(find("console-next", "Find Next", false))
-                    .child(downloads::download_control(
+                    .when_else(archived, |tools| {
+                        tools.child(downloads::download_control(
+                            button("reload-log", "Reload", reload_enabled),
+                            "archived-log-reload", reload_enabled, cx,
+                            |editor, _, cx| editor.reload_archived_log(cx),
+                        ))
+                        .child(downloads::download_control(
+                            button("archived-log-bottom", "Bottom", ready),
+                            "archived-log-bottom", ready, cx,
+                            |editor, _, _| editor.displayed_log().scroll_to_latest(),
+                        ))
+                    }, |tools| {
+                        tools.child(downloads::download_control(
                         button("console-clear", "Clear", ready),
                         "console-clear",
                         ready,
@@ -757,6 +839,7 @@ impl Editor {
                             window.focus(&editor.focus, cx);
                         },
                     ))
+                    })
                     .child(downloads::download_control(
                         super::super::account_window::hint_below(
                             button("console-copy", "", ready)
@@ -771,12 +854,19 @@ impl Editor {
                         cx,
                         |editor, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(
-                                editor.log.text.clone(),
+                                editor.displayed_log().text.clone(),
                             ))
                         },
                     )),
             )
-            .children(self.console_upload_status(cx))
+            .when_else(archived, |panel| {
+                panel.children(self.archived_log_upload_controls())
+                    .when_some(self.archived_log_notice(), |panel, error| {
+                        panel.child(div().id("archived-log-error")
+                            .accessibility_id("archived-log-error").role(Role::Alert)
+                            .text_color(color("window.danger")).child(error.to_owned()))
+                    })
+            }, |panel| panel.children(self.console_upload_status(cx)))
             .child(
                 div()
                     .id("console-output")
@@ -792,41 +882,44 @@ impl Editor {
                             .role(Role::Region)
                             .aria_label("Console output")
                             .aria_description("Use Shift and arrow keys to select, Command+A to select all, and Command+C to copy.")
-                            .track_focus(&self.log.focus)
+                            .track_focus(&log.focus)
                             .tab_stop(true)
                             .cursor(CursorStyle::IBeam)
                             .on_mouse_down(MouseButton::Left, cx.listener(|editor, event: &gpui::MouseDownEvent, window, cx| {
-                                let bounds = editor.log.scroll.0.borrow().base_handle.bounds();
+                                let log = editor.displayed_log_mut();
+                                let bounds = log.scroll.0.borrow().base_handle.bounds();
                                 if bounds.contains(&event.position)
-                                    && let Some(offset) = editor.log.offset_at(event.position, window)
+                                    && let Some(offset) = log.offset_at(event.position, window)
                                 {
-                                    window.focus(&editor.log.focus, cx);
-                                    editor.log.selecting = true;
-                                    editor.log.select(offset, event.modifiers.shift);
+                                    window.focus(&log.focus, cx);
+                                    log.selecting = true;
+                                    log.select(offset, event.modifiers.shift);
                                     cx.notify();
                                 }
                             }))
                             .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, window, cx| {
-                                if editor.log.selecting
+                                let log = editor.displayed_log_mut();
+                                if log.selecting
                                     && event.pressed_button == Some(MouseButton::Left)
-                                    && let Some(offset) = editor.log.offset_at(event.position, window)
+                                    && let Some(offset) = log.offset_at(event.position, window)
                                 {
-                                    editor.log.select(offset, true);
+                                    log.select(offset, true);
                                     cx.notify();
                                 }
                             }))
-                            .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.log.selecting = false))
-                            .on_mouse_up_out(MouseButton::Left, cx.listener(|editor, _, _, _| editor.log.selecting = false))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.displayed_log_mut().selecting = false))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(|editor, _, _, _| editor.displayed_log_mut().selecting = false))
                             .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
-                                if !editor.log.focus.is_focused(window) {
+                                let log = editor.displayed_log_mut();
+                                if !log.focus.is_focused(window) {
                                     return;
                                 }
                                 if event.keystroke.modifiers.platform && event.keystroke.key == "c" {
-                                    let selection = editor.log.selection();
+                                    let selection = log.selection();
                                     if !selection.is_empty() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(editor.log.text[selection].to_owned()));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(log.text[selection].to_owned()));
                                     }
-                                } else if !editor.log.keyboard_select(event, window) {
+                                } else if !log.keyboard_select(event, window) {
                                     return;
                                 }
                                 window.prevent_default();
@@ -837,9 +930,9 @@ impl Editor {
                     .when_else(
                         ready,
                         |body| {
-                            let scroll = &self.log.scroll.0.borrow().base_handle;
+                            let scroll = &log.scroll.0.borrow().base_handle;
                             let rows = with_scrollbar("instance-log-scrollbar", scroll, rows);
-                            if self.log.display.wrap {
+                            if log.display.wrap {
                                 body.child(rows)
                             } else {
                                 body.child(
@@ -856,15 +949,19 @@ impl Editor {
                             }
                         },
                         |body| {
-                            let message = if self.log.follows_saved_log() && self.details.loading {
-                                "Loading the latest game log…"
+                            let (id, message) = if archived && self.archived_log_busy() {
+                                ("archived-log-loading", "Loading log…")
+                            } else if archived {
+                                ("archived-log-empty", "Empty log")
+                            } else if log.follows_saved_log() && self.details.loading {
+                                ("console-empty", "Loading the latest game log…")
                             } else {
-                                "No console output available."
+                                ("console-empty", "No console output available.")
                             };
                             body.child(
                                 div()
-                                    .id("console-empty")
-                                    .accessibility_id("console-empty")
+                                    .id(id)
+                                    .accessibility_id(id)
                                     .role(Role::Status)
                                     .aria_label(message)
                                     .p_3()

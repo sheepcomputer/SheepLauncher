@@ -27,18 +27,20 @@ def exercise(ui, app):
         ax.get_by_id("editor-nav-Other Logs", name="Other Logs, selected").wait_until_visible()
         print("Used the visible existing log row and viewer launch controls.", flush=True)
         reload = ax.get_by_id("archived-log-reload", name="Reload")
-        filter_field = ax.get_by_id("archived-log-filter", name="Filter log lines")
-        no_match = ax.get_by_id("archived-log-empty", name="No matching lines")
+        filter_field = ax.get_by_id("archived-log-filter", name="Find in console")
+        no_match = ax.get_by_id("console-search-status", name="No matching log lines.")
+        match = ax.get_by_id("console-search-status", name="Match 1 of 1")
+        find_next = ax.get_by_id("console-next")
         error = ax.get_by_id("archived-log-error")
         for name, writer in (("first.log", "cat"), ("second.log.gz", "gzip -c")):
             print("Archive opening", "plain" if writer == "cat" else "gzip", flush=True)
-            ui.click(name, exact=True)
-            ui.click("View Log", exact=True)
+            ax.get_by_role("AXButton", name=f"View {name}").click()
             reload.wait_until_actionable()
             print("Archive viewer active.", flush=True)
             if not {"AXButton", "id", "AXPress"}.issubset(reload.inspect()):
                 raise AssertionError("Reload should be an identified, actionable AX button.")
             filter_field.fill("synthetic revision")
+            find_next.click()
             no_match.wait_until_visible()
             guest_check(ui, base + f'''
                 printf 'Updated synthetic revision\n' | {writer} > logs/{name}
@@ -54,9 +56,10 @@ def exercise(ui, app):
                 if error_probe.reason != "missing":
                     raise
                 print("Archive finished before loading probe.", flush=True)
-            no_match.expect_absent()
-            filter_field.run("value", value="synthetic revision")
             reload.wait_until_actionable()
+            find_next.click()
+            match.wait_until_visible()
+            filter_field.run("value", value="synthetic revision")
             guest_check(ui, base + f"cmp -s saved-log logs/{name}", "Reload changed the archived log")
 
             guest_check(ui, base + f"mv logs/{name} parked-log", "Could not park the disposable log")
@@ -69,6 +72,7 @@ def exercise(ui, app):
             filter_field.run("value", value="synthetic revision")
             no_match.expect_absent()
             filter_field.fill("synthetic recovery")
+            find_next.click()
             no_match.wait_until_visible()
             guest_check(ui, base + f'''
                 printf 'Restored synthetic recovery\n' | {writer} > parked-log
@@ -78,7 +82,8 @@ def exercise(ui, app):
             reload.click()
             error.expect_absent()
             reload.wait_until_actionable()
-            no_match.expect_absent()
+            find_next.click()
+            match.wait_until_visible()
             guest_check(ui, base + f"cmp -s saved-log logs/{name}", "Retry changed the archived log")
             filter_field.run("value", value="synthetic recovery")
             if writer == "cat":
@@ -88,7 +93,7 @@ def exercise(ui, app):
                 ax.get_by_id("archived-log-empty", name="Empty log").wait_until_visible()
                 guest_check(ui, base + f"test -f logs/{name} && test ! -s logs/{name}", "Empty file changed")
                 print("Archive empty status verified.", flush=True)
-            ui.click("All Logs", exact=True)
+            ax.get_by_id("history-back", name="Back").click()
 
         print("Plain and gzip reload preserved the filter and disk contents, and retried after a missing file.",
               flush=True)

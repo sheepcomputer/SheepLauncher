@@ -23,6 +23,7 @@ impl Page {
             Self::ModExport => ("Export Mod Metadata", "export"),
             Self::Notes => ("Notes", "notes"),
             Self::Logs => ("Console", "console"),
+            Self::ArchivedLog(_) => ("Log Details", "logs"),
             Self::Files(section) => section.info(),
         }
     }
@@ -144,6 +145,7 @@ impl Editor {
         match self.page {
             Page::Files(s) if s.is_mod() => Page::MODS,
             Page::ModExport => Page::MODS,
+            Page::ArchivedLog(_) => Page::Files(Section::Logs),
             Page::Files(Section::DataPacks) if self.content.viewing_world_data_packs() => {
                 Page::Files(Section::Worlds)
             }
@@ -169,6 +171,13 @@ impl Editor {
         }
     }
 
+    fn can_navigate_history(&self, forward: bool) -> bool {
+        let history = if forward { &self.forward } else { &self.back };
+        history
+            .last()
+            .is_some_and(|page| !matches!(page, Page::ArchivedLog(_)) || !self.content.saving)
+    }
+
     pub(super) fn navigate_history(
         &mut self,
         forward: bool,
@@ -178,6 +187,7 @@ impl Editor {
         if self.applying_resource_updates()
             || self.resolving_loader_conflicts()
             || self.mod_version_popup_busy()
+            || !self.can_navigate_history(forward)
         {
             return;
         }
@@ -354,8 +364,8 @@ impl Editor {
         shell::header(
             translate(title),
             history_buttons(
-                !applying && !self.resolving_loader_conflicts() && !self.back.is_empty(),
-                !applying && !self.resolving_loader_conflicts() && !self.forward.is_empty(),
+                !applying && !self.resolving_loader_conflicts() && self.can_navigate_history(false),
+                !applying && !self.resolving_loader_conflicts() && self.can_navigate_history(true),
                 cx,
                 Self::navigate_history,
             ),

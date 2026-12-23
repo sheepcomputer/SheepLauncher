@@ -13,13 +13,13 @@ def exercise(ui, app):
             cp logs/fixture.log original-log
         ''', "Could not create the disposable archive log")
         ax = open_page(ui, app, host, "Other Logs")
-        ui.click("fixture.log", exact=True)
-        ui.click("View Log", exact=True)
+        ax.get_by_role("AXButton", name="View fixture.log").click()
         print("Opened the synthetic log with existing visible controls.", flush=True)
         upload = ax.get_by_id("archived-log-upload", name="Upload Log")
         title = f"Upload the archived log to {host}?"
         ax.get_by_id("archived-log-filter").fill("no matching synthetic line")
-        ax.get_by_id("archived-log-empty", name="No matching lines").wait_until_visible()
+        ax.get_by_id("console-next").click()
+        ax.get_by_id("console-search-status", name="No matching log lines.").wait_until_visible()
         print("Upload requesting confirmation.", flush=True)
         upload.click()
         confirm(ax, title)

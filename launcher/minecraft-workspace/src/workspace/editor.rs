@@ -318,6 +318,7 @@ pub(super) enum Page {
     ChangeVersion(u64),
     Settings(settings::Tab),
     Logs,
+    ArchivedLog(usize),
 }
 
 impl Page {
@@ -543,7 +544,7 @@ impl Workspace {
                                 .update(cx, |editor, cx| {
                                     if editor.page == Page::Logs {
                                         editor.refresh_log(cx);
-                                    } else if editor.page == Page::Files(Section::Logs) {
+                                    } else if matches!(editor.page, Page::ArchivedLog(_)) {
                                         editor.poll_archived_log(cx);
                                     }
                                 })
@@ -728,6 +729,9 @@ impl Editor {
                 self.cancel_upload_confirmation(cx);
             }
             self.log.cancel_pending_upload();
+            if matches!(previous, Page::ArchivedLog(_)) {
+                self.leave_archived_log(cx);
+            }
         }
         self.page = page;
         if changed {
@@ -746,6 +750,7 @@ impl Editor {
                 }
             }
             Page::Files(section) => self.load_content(section, changed, cx),
+            Page::ArchivedLog(index) => self.open_archived_log(index, cx),
             Page::Logs => {
                 self.refresh_log(cx);
                 if self.log.follows_saved_log() {
@@ -767,15 +772,15 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let screenshot_upload_dialog = self.screenshot_upload_dialog(window, cx);
+        let content_upload_dialog = self.content_upload_dialog(window, cx);
         theme::sync_background(window, &mut self.background);
         let loader_conflicts = self.loader_conflict_popup(window, cx);
         let mod_popup = self.mod_content_popup(window, cx);
         shell::shortcuts(
             shell::root(&self.focus).relative(),
             cx,
-            if self.page == Page::Logs {
-                self.log.search.clone()
+            if matches!(self.page, Page::Logs | Page::ArchivedLog(_)) {
+                self.displayed_log().search.clone()
             } else {
                 self.search.clone()
             },
@@ -792,7 +797,10 @@ impl Render for Editor {
                     cx.stop_propagation();
                     return;
                 }
-                if editor.page == Page::Logs && key.modifiers.platform && key.key == "g" {
+                if matches!(editor.page, Page::Logs | Page::ArchivedLog(_))
+                    && key.modifiers.platform
+                    && key.key == "g"
+                {
                     editor.find_log(key.modifiers.shift, cx);
                     window.prevent_default();
                     cx.stop_propagation();
@@ -846,7 +854,7 @@ impl Render for Editor {
                         f32::from(window.viewport_size().width) - 276.,
                         cx,
                     ),
-                    Page::Logs => self.log_panel(window, cx),
+                    Page::Logs | Page::ArchivedLog(_) => self.log_panel(window, cx),
                 };
                 if matches!(self.page, Page::Settings(_)) {
                     body
@@ -867,7 +875,7 @@ impl Render for Editor {
         .children(self.metadata_reset_notification(cx).map(gpui::deferred))
         .children(self.empty_component_popup(cx).map(gpui::deferred))
         .children(self.file_edit_popup(cx).map(gpui::deferred))
-        .children(screenshot_upload_dialog.map(gpui::deferred))
+        .children(content_upload_dialog.map(gpui::deferred))
         .children(
             self.screenshot_upload_notification(cx)
                 .map(|popup| gpui::deferred(popup).with_priority(3)),

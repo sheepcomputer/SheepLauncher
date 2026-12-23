@@ -1,103 +1,134 @@
 use super::*;
 use std::time::Instant;
 
-pub(super) struct LogFile {
-    pub(super) name: String,
-    pub(super) text: String,
-    pub(super) truncated: bool,
+pub(in crate::workspace::editor) struct LogFile {
+    pub(in crate::workspace::editor) name: String,
+    pub(super) view: LogView,
+    pub(in crate::workspace::editor) truncated: bool,
     pub(super) upload_revision: String,
-    search: Entity<TextInput>,
-    wrap: bool,
-    colorize: bool,
-    follow: bool,
     updated: Instant,
-    scroll: UniformListScrollHandle,
-}
-
-fn visible_lines(text: &str, filter: &str, columns: usize) -> Vec<Range<usize>> {
-    let mut rows = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let next = start + line.len();
-        let body = line.trim_end_matches(['\r', '\n']);
-        if filter.is_empty() || body.to_lowercase().contains(filter) {
-            let mut from = 0;
-            if columns > 0 && body.len() > columns {
-                for (offset, _) in body.char_indices().skip(columns).step_by(columns) {
-                    rows.push(start + from..start + offset);
-                    from = offset;
-                }
-            }
-            rows.push(start + from..start + body.len());
-        }
-        start = next;
-    }
-    rows
 }
 
 impl Editor {
-    pub(in crate::workspace::editor) fn poll_archived_log(&mut self, cx: &mut Context<Self>) {
-        if let Some(log) = &self.content.log
-            && log.follow
-            && log.updated.elapsed() >= Duration::from_secs(2)
-            && !self.content.loading
-            && !self.content.saving
+    pub(in crate::workspace::editor) fn archived_log_file(&self) -> Option<&LogFile> {
+        self.content
+            .log
+            .as_ref()
+            .filter(|_| matches!(self.page, Page::ArchivedLog(_)))
+    }
+
+    pub(in crate::workspace::editor) fn displayed_log(&self) -> &LogView {
+        self.archived_log_file()
+            .map_or(&self.log, |file| &file.view)
+    }
+
+    pub(in crate::workspace::editor) fn displayed_log_mut(&mut self) -> &mut LogView {
+        if matches!(self.page, Page::ArchivedLog(_))
+            && let Some(file) = &mut self.content.log
         {
-            self.read_log_file(log.name.clone(), cx);
+            &mut file.view
+        } else {
+            &mut self.log
         }
     }
 
-    pub(super) fn read_log_file(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(backend) = self.backend.clone() else {
+    pub(in crate::workspace::editor) fn leave_archived_log(&mut self, cx: &mut Context<Self>) {
+        self.content.generation += 1;
+        self.content.loading = false;
+        self.content.log = None;
+        self.content.notice = None;
+        self.cancel_upload_confirmation(cx);
+        if matches!(
+            self.content.upload,
+            Upload::Preparing(Logs) | Upload::Publishing(Logs)
+        ) {
+            self.content.saving = false;
+        }
+        self.content.upload = Upload::Idle;
+    }
+
+    pub(in crate::workspace::editor) fn open_archived_log(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.content.log_history.get(index).cloned() else {
+            return;
+        };
+        self.content.generation += 1;
+        self.content.loading = false;
+        self.content.notice = None;
+        self.content.section = Logs;
+        self.content.log = Some(LogFile {
+            name,
+            view: LogView::new_archived(&self.directory, cx),
+            truncated: false,
+            upload_revision: String::new(),
+            updated: Instant::now(),
+        });
+        self.reload_archived_log(cx);
+    }
+
+    fn view_archived_log(&mut self, name: String, cx: &mut Context<Self>) {
+        let index = self
+            .content
+            .log_history
+            .iter()
+            .position(|id| *id == name)
+            .unwrap_or_else(|| {
+                self.content.log_history.push(name);
+                self.content.log_history.len() - 1
+            });
+        self.select(Page::ArchivedLog(index), cx);
+    }
+
+    pub(in crate::workspace::editor) fn poll_archived_log(&mut self, cx: &mut Context<Self>) {
+        if let Some(log) = self.archived_log_file()
+            && log.view.following()
+            && log.updated.elapsed() >= Duration::from_secs(2)
+        {
+            self.reload_archived_log(cx);
+        }
+    }
+
+    pub(in crate::workspace::editor) fn reload_archived_log(&mut self, cx: &mut Context<Self>) {
+        if !self.available || self.content.loading || self.content.saving {
+            return;
+        }
+        let (Some(backend), Some(file)) = (self.backend.clone(), self.archived_log_file()) else {
             return;
         };
         let mut params = self.content.params(&self.instance.id);
-        params["id"] = json!(id);
+        params["id"] = json!(file.name);
+        let page = self.page;
         self.content.generation += 1;
         let generation = self.content.generation;
         self.content.loading = true;
         self.content.notice = None;
         cx.spawn(async move |view, cx| {
             let result = backend.request("instances.content", params).await;
-            let _ = view.update(cx, |e, cx| {
-                if generation != e.content.generation {
+            let _ = view.update(cx, |editor, cx| {
+                if editor.page != page || editor.content.generation != generation {
                     return;
                 }
-                e.content.loading = false;
+                let Some(file) = &mut editor.content.log else {
+                    return;
+                };
+                editor.content.loading = false;
                 match result {
                     Ok(data) => {
-                        let file = e.content.log.get_or_insert_with(|| {
-                            let search = cx.new(|cx| {
-                                TextInput::new("", "Filter log lines", cx)
-                                    .inline()
-                                    .accessible_label("Filter log lines")
-                                    .accessible_id("archived-log-filter")
-                            });
-                            cx.observe(&search, |_, _, cx| cx.notify()).detach();
-                            LogFile {
-                                name: id,
-                                text: String::new(),
-                                search,
-                                wrap: false,
-                                colorize: true,
-                                follow: false,
-                                updated: Instant::now(),
-                                truncated: false,
-                                upload_revision: String::new(),
-                                scroll: Default::default(),
-                            }
-                        });
-                        file.text = data["text"].as_str().unwrap_or_default().into();
+                        file.view.set_archived_text(
+                            data["text"].as_str().unwrap_or_default().into(),
+                            cx,
+                        );
                         file.truncated = data["truncated"] == true;
                         file.upload_revision =
                             data["uploadRevision"].as_str().unwrap_or_default().into();
                         file.updated = Instant::now();
                     }
                     Err(error) => {
-                        if let Some(log) = &mut e.content.log {
-                            log.follow = false;
-                        }
-                        e.content.notice = Some(error);
+                        file.view.pause_archived();
+                        editor.content.notice = Some(error);
                     }
                 }
                 cx.notify();
@@ -107,221 +138,191 @@ impl Editor {
         cx.notify();
     }
 
-    fn reload_archived_log(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Files(Logs)
-            && self.available
-            && self.backend.is_some()
-            && !self.content.loading
-            && !self.content.saving
-            && let Some(log) = &self.content.log
-        {
-            self.read_log_file(log.name.clone(), cx);
-        }
+    pub(in crate::workspace::editor) fn archived_log_notice(&self) -> Option<&str> {
+        self.content.notice.as_deref()
     }
 
-    pub(super) fn archived_log(&self, file: &LogFile, width: f32, cx: &Context<Self>) -> Div {
-        let ready = self.available
-            && self.backend.is_some()
-            && !self.content.loading
-            && !self.content.saving;
-        let editor = cx.weak_entity();
-        let (font, points) = theme::console_font();
-        let columns = if file.wrap {
-            (width / (points * 0.65)).max(20.) as usize
-        } else {
-            0
-        };
-        let filter = file.search.read(cx).value().trim().to_lowercase();
-        let lines = visible_lines(&file.text, &filter, columns);
-        let count = lines.len();
-        if file.follow && count > 0 {
-            file.scroll
-                .scroll_to_item(count - 1, gpui::ScrollStrategy::Bottom);
-        }
+    pub(in crate::workspace::editor) fn archived_log_busy(&self) -> bool {
+        self.content.loading || self.content.saving
+    }
+
+    pub(in crate::workspace::editor) fn archived_log_upload_controls(
+        &self,
+    ) -> Option<Stateful<Div>> {
+        self.upload_panel(Logs)
+    }
+
+    pub(in crate::workspace::editor) fn archived_log_upload_button(
+        &self,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.upload_button(Logs, cx)
+    }
+
+    pub(super) fn archived_logs_table(&self, cx: &Context<Self>) -> Div {
+        use crate::workspace::{scrollbar, table};
+        let gutter = px(scrollbar::TRACK_WIDTH * 1.5);
+        let c = &self.content;
+        let visible = c.visible(cx);
+        let editable = self.editable() && !c.loading && !c.saving;
+        let generation = c.generation;
+        let count = visible.len();
         let rows = uniform_list(
-            "archived-log-lines",
+            "archived-logs-rows",
             count,
-            cx.processor(move |e, indices: Range<usize>, _, _| {
-                let Some(log) = &e.content.log else {
-                    return Vec::<Div>::new();
-                };
-                indices
-                    .filter_map(|i| {
-                        let line = log.text.get(lines.get(i)?.clone())?;
-                        let (fg, bg) = if log.colorize {
-                            theme::log_colors(line)
-                        } else {
-                            (None, None)
-                        };
-                        Some(
-                            div()
-                                .px_2()
-                                .h(px(points + 8.))
-                                .w_full()
-                                .truncate()
-                                .when_some(fg, |r, c| r.text_color(c))
-                                .when_some(bg, |r, c| r.bg(c))
-                                .child(line.to_owned()),
-                        )
-                    })
-                    .collect()
+            cx.processor(move |editor, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|row| visible.get(row).copied())
+                    .filter(|&index| index < editor.content.listing.items.len())
+                    .map(|index| editor.archived_log_row(index, cx))
+                    .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&file.scroll)
-        .size_full()
-        .font_family(font)
-        .text_size(px(points));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
+        .track_scroll(&c.scroll)
+        .size_full();
+        let folder = c.listing.directory.clone();
+        let can_open = !folder.as_os_str().is_empty();
+        let toolbar = table::toolbar()
+            .child(shell::search_field(c.query.clone()).flex_1().min_w_0())
+            .child(self.resource_control(
+                button("archived-logs-folder", "Open Folder", can_open),
+                "archived-logs-folder".into(),
+                can_open,
+                cx,
+                move |_, _, cx| cx.open_with_system(&folder),
+            ))
+            .child(self.resource_control(
+                button(
+                    "archived-logs-delete-selected",
+                    "Delete Selected",
+                    editable && !c.selected.is_empty(),
+                ),
+                "archived-logs-delete-selected".into(),
+                editable && !c.selected.is_empty(),
+                cx,
+                move |editor, window, cx| {
+                    if editor.content.generation == generation {
+                        editor.trash_selected(window, cx);
+                    }
+                },
+            ))
+            .child(table::padding_button("archived-logs", cx));
+        table::card()
             .flex_1()
             .min_h_0()
+            .child(toolbar)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(button("log-back", "All Logs", true).on_click(cx.listener(
-                        |e, _, _, cx| {
-                            e.content.log = None;
-                            e.load_content(Logs, false, cx);
-                        },
-                    )))
-                    .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
-                    .when(file.truncated, |r| r.child(muted("Partial log")))
-                    .child(
-                        button("reload-log", "Reload", ready)
-                            .accessibility_id("archived-log-reload")
-                            .when(!ready, disabled_control)
-                            .when(ready, |b| {
-                                b.on_click(cx.listener(|e, _, _, cx| e.reload_archived_log(cx)))
-                                    .on_key_down(cx.listener(
-                                        |e, event: &gpui::KeyDownEvent, window, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "space" | "enter"
-                                            ) && !event.keystroke.modifiers.modified()
-                                            {
-                                                if !event.is_held {
-                                                    e.reload_archived_log(cx);
-                                                }
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                            }
-                                        },
-                                    ))
-                                    .on_a11y_action(
-                                        gpui::AccessibleAction::Click,
-                                        move |_, _, cx| {
-                                            let _ = editor.update(cx, Editor::reload_archived_log);
-                                        },
-                                    )
-                            }),
-                    )
-                    .child(
-                        button("bottom-log", "Bottom", count > 0).on_click(cx.listener(
-                            move |e, _, _, _| {
-                                if let Some(log) = &e.content.log {
-                                    log.scroll.scroll_to_item(
-                                        count.saturating_sub(1),
-                                        gpui::ScrollStrategy::Bottom,
-                                    );
-                                }
-                            },
-                        )),
-                    )
-                    .child(button("copy-log", "Copy Log", true).on_click(cx.listener(
-                        |e, _, _, cx| {
-                            if let Some(log) = &e.content.log {
-                                cx.write_to_clipboard(ClipboardItem::new_string(log.text.clone()));
-                            }
-                        },
-                    )))
-                    .child(self.upload_button(Logs, cx)),
+                table::header([
+                    self.resource_selection_checkbox(None, cx),
+                    div().flex_1().min_w_0().child(translate("Name")),
+                    div().w(px(98.)).flex_none().child(translate("Size")),
+                    div().w(px(100.)).flex_none().child(translate("Actions")),
+                ])
+                .border_0()
+                .mr(gutter),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        crate::workspace::preferences::shell::search_field(file.search.clone())
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .children(
-                        [
-                            ("Wrap", file.wrap),
-                            ("Color", file.colorize),
-                            ("Follow", file.follow),
-                        ]
-                        .map(|(button_name, on)| {
-                            button(button_name, button_name, true)
-                                .aria_selected(on)
-                                .when(on, |b| {
-                                    b.bg(color("window.selection"))
-                                        .border_color(color("window.accent"))
-                                })
-                                .on_click(cx.listener(move |e, _, _, cx| {
-                                    if let Some(file) = &mut e.content.log {
-                                        match button_name {
-                                            "Wrap" => file.wrap = !on,
-                                            "Color" => file.colorize = !on,
-                                            _ => file.follow = !on,
-                                        }
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    ),
-            )
-            .when(self.content.loading, |panel| {
-                panel.child(
-                    muted("Loading log…")
-                        .id("archived-log-loading")
-                        .accessibility_id("archived-log-loading")
+            .when(count == 0, |table| {
+                let message = if c.loading {
+                    "Loading logs…"
+                } else {
+                    "No logs found."
+                };
+                table.child(
+                    muted(translate(message))
+                        .id("archived-logs-status")
+                        .accessibility_id("archived-logs-status")
                         .role(Role::Status)
-                        .aria_label("Loading log…"),
+                        .aria_label(translate(message))
+                        .p_3(),
                 )
             })
+            .when(count > 0, |table| {
+                table.child(
+                    table::scroll_rows(
+                        "archived-logs-scrollbar",
+                        &c.scroll.0.borrow().base_handle,
+                        rows,
+                    )
+                    .pr(gutter),
+                )
+            })
+    }
+
+    fn archived_log_row(&self, index: usize, cx: &Context<Self>) -> Div {
+        use crate::workspace::table;
+        let c = &self.content;
+        let item = &c.listing.items[index];
+        let size = item.size.map_or_else(
+            || "—".into(),
+            |bytes| format!("{} KiB", bytes.div_ceil(1024)),
+        );
+        let generation = c.generation;
+        let selected = c.selected.contains(&index);
+        let can_view = self.available && !c.loading && !c.saving;
+        let can_delete = can_view && self.editable();
+        let id = item.id.clone();
+        let delete_id = Logs.resource_accessibility_id(&format!("delete/{index}"));
+        let view_id = Logs.resource_accessibility_id(&format!("view/{index}"));
+        let name = item.name.clone();
+        let open_id = id.clone();
+        table::row(cx, [])
+            .w_full()
+            .h(table::row_size(cx, 42., 36.))
+            .border_b_1()
+            .border_color(color("controls.divider"))
+            .gap_0()
+            .when(selected, |row| row.bg(color("window.selection")))
+            .child(self.resource_selection_checkbox(Some(index), cx))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
+                    .pl_3()
                     .flex_1()
-                    .min_h_0()
-                    .bg(color("controls.logBackground"))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .when_else(
-                        count > 0,
-                        |body| {
-                            body.child(with_scrollbar(
-                                "archived-log-scrollbar",
-                                &file.scroll.0.borrow().base_handle,
-                                rows,
-                            ))
+                    .min_w_0()
+                    .truncate()
+                    .child(name.clone()),
+            )
+            .child(div().pl_3().w(px(110.)).flex_none().child(size))
+            .child(
+                div()
+                    .pl_3()
+                    .w(px(112.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        self.resource_control(
+                            button(view_id.clone(), "View", can_view)
+                                .aria_label(format!("View {name}")),
+                            view_id,
+                            can_view,
+                            cx,
+                            move |editor, _, cx| {
+                                if editor.content.generation == generation {
+                                    editor.view_archived_log(open_id.clone(), cx);
+                                }
+                            },
+                        ),
+                    )
+                    .child(self.resource_control(
+                        super::super::super::account_window::hint_below(
+                            resource_row_icon_button(
+                                &delete_id,
+                                format!("Delete {name}"),
+                                "delete",
+                                can_delete,
+                            ),
+                            translate("Delete"),
+                        ),
+                        delete_id,
+                        can_delete,
+                        cx,
+                        move |editor, window, cx| {
+                            if editor.content.generation == generation {
+                                editor.trash_items(vec![id.clone()], window, cx);
+                            }
                         },
-                        |body| {
-                            body.child(
-                                muted(if filter.is_empty() {
-                                    "Empty log"
-                                } else {
-                                    "No matching lines"
-                                })
-                                .id("archived-log-empty")
-                                .accessibility_id("archived-log-empty")
-                                .role(Role::Status)
-                                .aria_label(if filter.is_empty() {
-                                    "Empty log"
-                                } else {
-                                    "No matching lines"
-                                })
-                                .p_3(),
-                            )
-                        },
-                    ),
+                    )),
             )
     }
 }

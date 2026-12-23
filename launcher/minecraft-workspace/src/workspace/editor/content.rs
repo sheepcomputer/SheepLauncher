@@ -318,12 +318,13 @@ pub(super) struct Content {
     world: Option<(String, String, String)>,
     draft: Option<Draft>,
     log: Option<LogFile>,
+    log_history: Vec<String>,
     servers: ServerView,
     screenshot_rows: bool,
     screenshot_layout_open: bool,
     upload: Upload,
-    screenshot_upload_focus: gpui::FocusHandle,
-    screenshot_upload_return_focus: Option<gpui::FocusHandle>,
+    content_upload_focus: gpui::FocusHandle,
+    content_upload_return_focus: Option<gpui::FocusHandle>,
     notice: Option<String>,
     no_world_tools: bool,
     metadata_removed: Option<u64>,
@@ -394,12 +395,13 @@ impl Content {
             world: None,
             draft: None,
             log: None,
+            log_history: Vec::new(),
             servers: ServerView::default(),
             screenshot_rows: false,
             screenshot_layout_open: false,
             upload: Upload::Idle,
-            screenshot_upload_focus: cx.focus_handle(),
-            screenshot_upload_return_focus: None,
+            content_upload_focus: cx.focus_handle(),
+            content_upload_return_focus: None,
             notice: None,
             no_world_tools: false,
             metadata_removed: None,
@@ -896,7 +898,8 @@ impl Editor {
     }
 
     pub(super) fn load_content(&mut self, section: Section, changed: bool, cx: &mut Context<Self>) {
-        if self.applying_resource_updates() {
+        if self.applying_resource_updates() || (section == Logs && self.content.saving && !changed)
+        {
             return;
         }
         self.cancel_upload_confirmation(cx);
@@ -910,13 +913,6 @@ impl Editor {
                 self.content.notice = None;
                 self.refresh_resources_in_place(Vec::new(), cx);
             }
-            return;
-        }
-        if section == Logs
-            && !changed
-            && let Some(log) = self.content.log.as_ref()
-        {
-            self.read_log_file(log.name.clone(), cx);
             return;
         }
         let c = &mut self.content;
@@ -1033,6 +1029,12 @@ impl Editor {
             let _ = view.update(cx, |e, cx| {
                 e.content.saving = false;
                 e.content.in_place_resource_edit = false;
+                if section == Logs
+                    && (e.page != Page::Files(Logs) || e.content.generation != generation)
+                {
+                    cx.notify();
+                    return;
+                }
                 if (section.uses_pack_table() || section == Screenshots)
                     && e.content.generation != generation
                 {
@@ -4311,16 +4313,6 @@ impl Editor {
         if ids.len() == 1
             && let Some(item) = c.selection().next()
         {
-            if section == Logs {
-                let id = item.id.clone();
-                row = row.child(
-                    primary("view-log", "View Log", self.available && !c.loading).on_click(
-                        cx.listener(move |e, _, _, cx| {
-                            e.read_log_file(id.clone(), cx);
-                        }),
-                    ),
-                );
-            }
             if !section.uses_file_table()
                 && let Some(path) = item.path.clone()
             {
@@ -4667,7 +4659,7 @@ impl Editor {
                     }),
             );
         }
-        panel = panel.children(self.upload_panel(section, cx));
+        panel = panel.children(self.upload_panel(section));
         if !section.uses_installed_download_toolbar()
             && let Some(updates) = self.updates_panel(cx)
         {
@@ -4680,10 +4672,8 @@ impl Editor {
         {
             return panel.child(self.file_form(d, cx));
         }
-        if let Some(log) = &c.log
-            && section == Logs
-        {
-            return panel.child(self.archived_log(log, width, cx));
+        if section == Logs {
+            return panel.child(self.archived_logs_table(cx));
         }
         if section.is_mod() && (c.mod_folders.coremods || c.mod_folders.nilmods) {
             panel = panel.child(
@@ -5081,23 +5071,20 @@ impl Editor {
             .track_scroll(&c.scroll)
             .size_full();
             if section.uses_file_table() || section.uses_local_table() {
-                body.child(
-                    super::super::scrollbar::with_inset_scrollbar(
-                        match section {
-                            TexturePacks => "instance-texture-packs-scrollbar",
-                            ShaderPacks => "instance-shader-packs-scrollbar",
-                            ResourcePacks => "instance-resource-packs-scrollbar",
-                            Worlds => "instance-worlds-scrollbar",
-                            Servers => "instance-servers-scrollbar",
-                            Screenshots => "instance-screenshots-scrollbar",
-                            DataPacks => "instance-data-packs-scrollbar",
-                            _ => "instance-mod-scrollbar",
-                        },
-                        &c.scroll.0.borrow().base_handle,
-                        rows,
-                    )
-                    .pr(px(super::super::scrollbar::TRACK_WIDTH)),
-                )
+                body.child(super::super::table::scroll_rows(
+                    match section {
+                        TexturePacks => "instance-texture-packs-scrollbar",
+                        ShaderPacks => "instance-shader-packs-scrollbar",
+                        ResourcePacks => "instance-resource-packs-scrollbar",
+                        Worlds => "instance-worlds-scrollbar",
+                        Servers => "instance-servers-scrollbar",
+                        Screenshots => "instance-screenshots-scrollbar",
+                        DataPacks => "instance-data-packs-scrollbar",
+                        _ => "instance-mod-scrollbar",
+                    },
+                    &c.scroll.0.borrow().base_handle,
+                    rows,
+                ))
             } else {
                 body.child(rows)
             }
