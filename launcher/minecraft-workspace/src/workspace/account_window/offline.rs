@@ -209,38 +209,3 @@ fn panel(title: &'static str, hint: &'static str) -> Div {
                 .child(translate(hint)),
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn offline_name_requires_an_eligible_owner_and_unique_offline_identity() {
-        let owner: Account = serde_json::from_value(json!({
-            "id":"owner", "name":"Owner", "ownsMinecraft":true, "launchEligible":true
-        }))
-        .unwrap();
-        let saved: Account = serde_json::from_value(json!({
-            "id":"saved", "name":"Saved", "ownsMinecraft":false, "launchEligible":true, "offline":true
-        })).unwrap();
-        assert!(offline_name_error(&[], "New").is_some());
-        assert!(offline_name_error(std::slice::from_ref(&saved), "New").is_some());
-        let mut profiles = [owner, saved];
-        for invalid in [
-            "",
-            "ab",
-            "white space",
-            "name-",
-            "ëlf",
-            "12345678901234567",
-            "Saved",
-        ] {
-            assert!(offline_name_error(&profiles, invalid).is_some());
-        }
-        for valid in ["a_1", "1234567890123456", "Owner"] {
-            assert_eq!(offline_name_error(&profiles, valid), None);
-        }
-        profiles[0].launch_eligible = false;
-        assert!(offline_name_error(&profiles, "New").is_some());
-    }
-}

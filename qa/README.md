@@ -3,7 +3,7 @@
 Use Prism only as a source reference. Never build, package, enroll, launch or
 test it for QA. Keep existing account data outside the runtime untouched.
 
-These signed-in desktop checks run locally. The macOS CI build runs the
+These signed-in desktop checks run locally. The local native verification script runs the
 [shared C++ backend tests](../README.md#github-actions) separately. A backend
 pass does not update the desktop checklist.
 
@@ -93,9 +93,6 @@ retains that designation. The secondary also needs the empty, private
 `.sheep-qa-enrolled` marker. A successful explicit `--vm` run with
 `--accounts` or `--record` can confirm an existing session and create the
 markers under lock. Accessibility authorization alone cannot enroll a VM.
-
-For isolated pool regression tests run `build/qa/venv/bin/python -B qa/test_vm_pool.py`.
-These use temporary directories and mocked Tart commands only.
 
 ## Run only the changed feature
 

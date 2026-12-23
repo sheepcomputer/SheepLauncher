@@ -106,7 +106,7 @@ Sheep skips Prism widget themes and `index.theme` icon definitions. Existing fil
 | Destructive buttons | Danger surface and danger text |
 | Game logs | Terminal background, selection and log-level colors |
 
-To add a built-in theme, give it a stable ID and fill in one [palette](launcher/minecraft-workspace/src/workspace/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/minecraft-workspace/src/workspace/theme/registry.rs) or add a role and [map it once](launcher/minecraft-workspace/src/workspace/theme/palette.rs) for all themes. The catalog tests check each role and its value in a saved copy. Native window buttons, illustration artwork and game assets keep their own colors.
+To add a built-in theme, give it a stable ID and fill in one [palette](launcher/minecraft-workspace/src/workspace/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/minecraft-workspace/src/workspace/theme/registry.rs) or add a role and [map it once](launcher/minecraft-workspace/src/workspace/theme/palette.rs) for all themes. Native window buttons, illustration artwork and game assets keep their own colors.
 
 </details>
 
@@ -196,7 +196,7 @@ From a clean checkout, run the following before pushing. Use the PR's actual tar
 python3 -B .github/scripts/quality.py lint --base origin/main
 ```
 
-The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. CI still checks the merged tree and the full Sheep backend.
+The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. The separate native check verifies the full Sheep backend.
 
 On macOS, install the tools with `rustup component add rustfmt clippy` and `brew install llvm`. For C++ changes, prepare the compilation database and generated headers using the macOS build instructions above. Set `-DBUILD_TESTING=ON` and add `-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON` when configuring CMake, then run
 
@@ -208,25 +208,29 @@ If you use a separate build directory, set `SHEEP_BUILD_DIR` to that directory w
 
 ## GitHub Actions
 
-**CI passed** is the required PR check. New revisions cancel superseded PR runs.
+**CI passed** runs as one Linux job with a three-minute timeout. Each PR and merge group checks the Git privacy scanner, formatting, the source diff and Linux Clippy with `linux-lint`. Dependency files must show that Clippy checked all seven client modules. Failure or timeout blocks the merge. Runner wait time is outside the job timeout.
 
-| Trigger | Checks |
-| --- | --- |
-| Every PR, including drafts | Source diff and formatting, CI decision tests, parallel macOS jobs for all-target Clippy and console unit tests |
-| Cargo manifest, lockfile, Rust toolchain, Cargo config, QR sources, Rust build script or CI workflow changes on `main` | Run the PR checks and warm the shared Rust dependency cache |
-| Every four hours at 17 minutes past the hour UTC | Build and verify the macOS app bundle, run backend and Rust tests (excluding theme tests), and run Clang-Tidy |
-| Manual dispatch | Force the full build and test jobs |
+Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The backend build, tests and Clang-Tidy run locally before queue entry.
 
-Clippy type-checks every Rust target without linking the QR renderer. Console tests and full builds share the compiled QR and OpenCV libraries. CI rebuilds them on a cache miss or when the QR sources, pinned dependencies, build script, compiler, Xcode, SDK, deployment target or architecture change. Local builds still use Cargo’s own build directory.
+### Native verification before queueing
 
-PRs read separate Clippy and test dependency caches. Only `main` saves these Rust caches. Scheduled builds skip commits that already passed the last successful scheduled run and retry failures. Clang-Tidy checks Sheep backend sources and headers plus changed lines in other C++ code since the previous successful scheduled run. The full build also caches C and C++ compiler outputs.
-
-Each fresh macOS bundle job runs the shared C++ backend tests before building the GPUI client. To run just those tests locally, configure the Sheep build with `-DBUILD_TESTING=ON`, then run
+On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#build-and-run-on-macos), install Homebrew LLVM and run
 
 ```sh
-cmake --build build/sheep --target LauncherTests
-ctest --test-dir build/sheep -L '^backend$' --no-tests=error --output-on-failure
+bash .github/scripts/verify-macos.sh
 ```
+
+The script builds and tests the backend, runs Clang-Tidy on Sheep sources and headers, native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
+
+Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. The person authorizing the merge must confirm the local result for the reviewed SHA.
+
+### Main merge queue
+
+After the updated CI workflow lands on `main`, enable **Allow auto-merge** in repository settings and create the branch ruleset once with
+`gh api --method POST repos/{owner}/{repo}/rulesets --input .github/main-queue.json`.
+Check for existing rules before applying it. The ruleset requires resolved conversations and **CI passed** from GitHub Actions, blocks deletion and force pushes, and processes one PR at a time using merge commits. It does not require a separate GitHub approval.
+
+For each authorized, verified PR targeting `main`, run `gh pr merge NUMBER --auto --match-head-commit SHA` with the reviewed head SHA. GitHub queues the PR when eligible and merges automatically after the queued checks pass. Opening a PR alone does not authorize merging. GitHub removes candidates whose required check does not report within three minutes. Investigate failures before requeueing. Confirm the merge on remote main and follow the merge notification instructions in AGENTS.md.
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.
 

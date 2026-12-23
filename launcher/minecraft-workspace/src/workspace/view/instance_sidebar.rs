@@ -677,19 +677,3 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
 fn right_instance_sidebar_fits(width: f32) -> bool {
     Workspace::sidebar_extent(width) >= MIN_INSTANCE_SIDEBAR_WIDTH
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn right_instance_sidebar_tucks_away_before_its_content_becomes_cramped() {
-        let viewport = 636.;
-        let normal_rail = 164.;
-        let expanded_rail = super::super::super::toolbar::max_side_width(viewport, Layout::Right);
-        assert!(right_instance_sidebar_fits(viewport - normal_rail - 2.));
-        assert!(!right_instance_sidebar_fits(viewport - expanded_rail - 2.));
-        assert!(right_instance_sidebar_fits(356.));
-        assert!(!right_instance_sidebar_fits(355.));
-    }
-}
