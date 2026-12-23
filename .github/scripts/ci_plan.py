@@ -4,6 +4,10 @@ import subprocess
 
 
 def plan(event, sha, repository, before):
+    if event == "merge_group":
+        if not before:
+            raise ValueError("Missing merge group base SHA")
+        return True, before
     if event != "schedule":
         return event == "workflow_dispatch", before or "HEAD^"
 

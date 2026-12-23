@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
     paths:
@@ -47,7 +49,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ github.event.merge_group.base_sha || github.event.before }}
         run: python3 -B .github/scripts/ci_plan.py >> "$GITHUB_OUTPUT"
       - name: Test CI decisions
         run: python3 -B -m unittest discover -s .github/scripts
@@ -60,7 +62,7 @@ jobs:
           python3 -B .github/scripts/quality.py source
 
   rust:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: contains(fromJSON('["pull_request","push","merge_group"]'), github.event_name)
     runs-on: macos-26
     strategy:
       fail-fast: false
@@ -127,11 +129,26 @@ jobs:
 
   verdict:
     name: CI passed
-    if: always() && github.event_name == 'pull_request'
-    needs: [source, rust]
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    needs: [source, rust, build, clang-tidy]
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.source.result }}" = success && test "${{ needs.rust.result }}" = success
+      - name: Require every expected job to pass
+        env:
+          SOURCE: ${{ needs.source.result }}
+          RUST: ${{ needs.rust.result }}
+          BUILD: ${{ needs.build.result }}
+          TIDY: ${{ needs.clang-tidy.result }}
+        run: |
+          test "$SOURCE" = success
+          test "$RUST" = success
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            test "$BUILD" = success
+            test "$TIDY" = success
+          else
+            test "$BUILD" = skipped
+            test "$TIDY" = skipped
+          fi
 
   build:
     needs: source

@@ -6,6 +6,13 @@ from ci_plan import plan
 
 
 class PlanTests(unittest.TestCase):
+    def test_queue_always_builds_against_group_base(self):
+        with patch("ci_plan.subprocess.check_output") as history:
+            self.assertEqual(plan("merge_group", "head", "repo", "base"), (True, "base"))
+            with self.assertRaises(ValueError):
+                plan("merge_group", "head", "repo", "")
+            history.assert_not_called()
+
     def test_non_scheduled_events(self):
         with patch("ci_plan.subprocess.check_output") as history:
             self.assertEqual(plan("pull_request", "head", "repo", ""), (False, "HEAD^"))
