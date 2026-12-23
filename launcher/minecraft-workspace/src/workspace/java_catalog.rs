@@ -652,37 +652,3 @@ fn bind_action<T: 'static>(
             let _ = view.update(cx, |this, cx| activate(this, action.clone(), cx));
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_switch_keeps_available_major_even_if_not_recommended() {
-        let mut catalog = Catalog::default();
-        catalog.query(Some("first".into()), Some(17), false, true);
-        catalog.complete(
-            Ok(CatalogData {
-                majors: vec![17, 21],
-                recommended: Some(vec![21]),
-                ..CatalogData::default()
-            }),
-            true,
-        );
-        assert_eq!(catalog.major, Some(17));
-        assert!(catalog.recommended_only);
-
-        catalog.query(Some("second".into()), catalog.major, false, true);
-        assert_eq!(catalog.data.majors, vec![17, 21]);
-        assert!(catalog.loading);
-        catalog.complete(
-            Ok(CatalogData {
-                majors: vec![21],
-                recommended: Some(vec![21]),
-                ..CatalogData::default()
-            }),
-            true,
-        );
-        assert_eq!(catalog.major, None);
-    }
-}

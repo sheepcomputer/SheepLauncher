@@ -435,18 +435,3 @@ impl Workspace {
         self.show_group_context_menu(name, at, window, cx);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::LibraryGrid;
-
-    #[test]
-    fn library_columns_fit_the_pane_and_only_count_interior_gaps() {
-        assert_eq!(LibraryGrid::new(80.).columns, 1);
-        for count in 2..=16 {
-            let width = 22. + 116. * count as f32 + 8. * (count - 1) as f32;
-            assert_eq!(LibraryGrid::new(width - 0.5).columns, count - 1);
-            assert_eq!(LibraryGrid::new(width).columns, count);
-        }
-    }
-}

@@ -2,13 +2,16 @@
 #pragma once
 
 #include <sys/stat.h>
-#include <cstdint>
 #include <memory>
 
 #include <QCache>
 #include <QHash>
 #include <QPointer>
 #include <QUrl>
+
+#ifdef Q_OS_MACOS
+#include <cstdint>
+#endif
 
 #include "PackPrompts.h"
 #include "RuntimeCatalog.h"
