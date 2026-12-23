@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Exercise the native named-group menu with synthetic group and image data."""
+"""Exercise the named-group menu with synthetic group and image data."""
 from contextlib import contextmanager
 from .copy import fixture
 from .creation_icon import creation_fixture
@@ -47,7 +47,7 @@ def verify(ui, base, expected):
 
 
 def options(ax, index=1, group="WoolGroup"):
-    return ax.get_by_id(f"pane/0/group-options/{index}", name="Edit " + group)
+    return ax.get_by_id(f"pane/0/group-options/{index}", name="Group options for " + group)
 
 
 def menu_without_icons(ax, *, named=True):
@@ -58,6 +58,9 @@ def menu_without_icons(ax, *, named=True):
     if named:
         item("Rename Group…").wait_until_actionable()
         item("Remove Group…").wait_until_actionable()
+    else:
+        item("Rename Group…").expect_absent()
+        item("Remove Group…").expect_absent()
     item("Change Group Icon…").expect_absent()
     item("Remove Group Icon").expect_absent()
 

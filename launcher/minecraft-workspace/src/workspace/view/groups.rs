@@ -1,8 +1,8 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, Point, Render, Role, Stateful,
-    Window, div, prelude::*,
+    Anchor, AnyElement, ClickEvent, Context, Div, FontWeight, ImageSource, Pixels, Point, Render,
+    Role, Stateful, WeakEntity, Window, anchored, div, point, prelude::*, px,
 };
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     client::Instance,
-    icons::glyph,
+    icons::{glyph, library_icon_source, rounded_icon},
     workspace::{
         Workspace,
         preferences::translate,
@@ -20,33 +20,69 @@ use crate::{
     },
 };
 
-#[derive(Clone)]
 struct InstanceDrag {
     id: String,
-    name: String,
 }
 
-impl Render for InstanceDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .rounded_md()
-            .border_1()
-            .border_color(color("window.accent"))
-            .bg(preset_color("workspace.tile", "window.surface"))
-            .text_color(color("window.text"))
-            .px_3()
-            .py_1()
-            .child(self.name.clone())
+struct InstancePreview {
+    name: String,
+    icon: ImageSource,
+}
+
+impl Render for InstancePreview {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        anchored()
+            .anchor(Anchor::RightCenter)
+            .position(window.mouse_position() - point(px(8.), px(0.)))
+            .snap_to_window()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(240.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(color("window.accent"))
+                    .bg(preset_color("workspace.tile", "window.surface"))
+                    .text_color(color("window.text"))
+                    .pl_1()
+                    .pr_2()
+                    .py_1()
+                    .child(
+                        rounded_icon(self.icon.clone(), px(4.))
+                            .flex_none()
+                            .size(px(24.)),
+                    )
+                    .child(div().min_w_0().truncate().child(self.name.clone())),
+            )
     }
 }
 
-pub(super) fn draggable_tile(tile: Stateful<Div>, instance: &Instance) -> Stateful<Div> {
+pub(super) fn draggable_tile(
+    tile: Stateful<Div>,
+    instance: &Instance,
+    workspace: WeakEntity<Workspace>,
+) -> Stateful<Div> {
+    let name = instance.name.clone();
+    let key = instance.icon_key.clone();
     tile.on_drag(
         InstanceDrag {
             id: instance.id.clone(),
-            name: instance.name.clone(),
         },
-        |drag, _, _, cx| cx.new(|_| drag.clone()),
+        move |_, _, _, cx| {
+            let owner = workspace.upgrade();
+            let icon = library_icon_source(
+                owner
+                    .as_ref()
+                    .and_then(|owner| owner.read(cx).launcher.as_ref()),
+                &key,
+            );
+            cx.new(|_| InstancePreview {
+                name: name.clone(),
+                icon,
+            })
+        },
     )
 }
 
@@ -191,24 +227,26 @@ impl Workspace {
             .child(title.clone());
         let menu_anchor = Rc::new(Cell::new(Point::default()));
         let anchor = menu_anchor.clone();
-        let edit = div()
+        let options = div()
             .id("group-menu")
             .flex_none()
-            .px_2()
-            .text_xs()
-            .text_color(color("window.accentText"))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(pane_units(24.))
+            .rounded_full()
             .opacity(0.)
-            .child("Edit");
-        let (disclosure, edit) = if let Some(cx) = cx {
+            .child(glyph("more", color("window.mutedText").into()).size(pane_units(16.)));
+        let (disclosure, options) = if let Some(cx) = cx {
             let toggle_name = name.to_owned();
             let disclosure = disclosure
                 .role(Role::Button)
                 .accessibility_id(format!("pane/{pane}/group/{name}"))
                 .aria_label(title.clone())
                 .aria_expanded(!collapsed);
-            let edit = edit
+            let options = options
                 .role(Role::Button)
-                .aria_label(format!("Edit {title}"))
+                .aria_label(format!("Group options for {title}"))
                 .accessibility_id(format!("pane/{pane}/group-options/{index}"));
             if ready {
                 let menu_name = name.to_owned();
@@ -221,9 +259,11 @@ impl Workspace {
                         cx,
                     ),
                     workspace_action(
-                        edit.cursor_pointer()
+                        options
+                            .cursor_pointer()
                             .group_hover("group-name", |style| style.opacity(1.))
-                            .focus_visible(|style| style.opacity(1.).underline()),
+                            .hover(|style| style.bg(color("window.hover")))
+                            .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
                         move |this, window, cx| {
                             this.group_menu(&menu_name, menu_anchor.get(), window, cx)
                         },
@@ -231,10 +271,10 @@ impl Workspace {
                     ),
                 )
             } else {
-                (disabled_control(disclosure), disabled_control(edit))
+                (disabled_control(disclosure), disabled_control(options))
             }
         } else {
-            (disclosure, edit)
+            (disclosure, options)
         };
         let toggle_name = name.to_owned();
         let header = div()
@@ -269,6 +309,7 @@ impl Workspace {
             .child(
                 div()
                     .group("group-name")
+                    .gap(pane_units(6.))
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -279,15 +320,8 @@ impl Workspace {
                             .on_children_prepainted(move |bounds, _, _| {
                                 anchor.set(bounds[0].bottom_left());
                             })
-                            .child(edit),
+                            .child(options),
                     ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(color("window.mutedText"))
-                    .child(instances.len().to_string()),
             );
         let drop_name = name.to_owned();
         let menu_name = name.to_owned();

@@ -2228,7 +2228,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let focus = self.library_card_focus(pane, &id, cx);
         let keyboard_rows = keyboard_rows.clone();
-        groups::draggable_tile(tile, instance)
+        groups::draggable_tile(tile, instance, workspace.clone())
             .track_focus(&focus)
             .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
             .cursor_pointer()
