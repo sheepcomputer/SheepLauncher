@@ -14,6 +14,11 @@ mod java_download;
 type Key = &'static str;
 type Object = Map<String, Value>;
 
+struct SaveCandidate {
+    changes: Result<Object, String>,
+    attempted: bool,
+}
+
 fn setting_input_id(key: Key) -> Option<Key> {
     match key {
         "MinMemAlloc" => Some("instance-memory-minimum"),
@@ -124,7 +129,7 @@ const GROUPS: &[Group] = &[
         key: "UseAccountForInstance",
         name: "Minecraft Account",
         hint: "",
-        fields: &[("InstanceAccountId", "Account for this instance")],
+        fields: &[("InstanceAccountId", "Set instance account")],
     },
     Group {
         tab: Minecraft,
@@ -381,12 +386,15 @@ pub(super) struct Settings {
     destination_status: Option<String>,
     loading: bool,
     pub(super) saving: bool,
+    pub(super) close_after_save: Option<gpui::WindowHandle<Editor>>,
     testing: bool,
     notice: Option<String>,
     error: bool,
     scroll: SectionScroll,
     pending_reveal: Option<(Tab, String)>,
     open_choice: Option<usize>,
+    account_choice: Option<usize>,
+    save_candidates: [Option<SaveCandidate>; 2],
 }
 
 impl Settings {
@@ -396,6 +404,8 @@ impl Settings {
 
     fn install(&mut self, data: Snapshot, cx: &mut Context<Editor>) {
         self.open_choice = None;
+        self.account_choice = None;
+        self.save_candidates = Default::default();
         self.draft = data.values.clone();
         self.world = data.capabilities["quickPlaySingleplayer"] == true
             && data.values["JoinServerOnLaunchAddress"].as_str() == Some("")
@@ -471,7 +481,8 @@ impl Settings {
             .visible_groups(tab)
             .position(|group| group.matches(query));
         if let Some(index) = section {
-            self.scroll.jump_to(index);
+            self.scroll
+                .jump_to(index + usize::from(tab == Tab::Minecraft));
         }
     }
 
@@ -547,12 +558,6 @@ impl Settings {
             .is_ok_and(|changes| changes.is_empty())
     }
 
-    pub(super) fn tab_dirty(&self, tab: Tab, cx: &Context<Editor>) -> bool {
-        !self
-            .changes(Some(tab), cx)
-            .is_ok_and(|changes| changes.is_empty())
-    }
-
     fn message(&mut self, msg: impl Into<String>, error: bool) {
         self.notice = Some(msg.into());
         self.error = error;
@@ -613,6 +618,7 @@ impl Settings {
 impl Editor {
     pub(super) fn reset_settings_scroll(&mut self) {
         self.settings.open_choice = None;
+        self.settings.account_choice = None;
         self.settings.scroll = SectionScroll::default();
         self.settings.pending_reveal = None;
     }
@@ -653,7 +659,12 @@ impl Editor {
                 e.settings.loading = false;
                 if e.backend.as_ref().is_some_and(|b| Arc::ptr_eq(b, &backend)) {
                     match result {
-                        Ok(data) => e.settings.install(data, cx),
+                        Ok(data) => {
+                            e.settings.install(data, cx);
+                            if e.page == Page::JavaDownload {
+                                e.open_instance_java_catalog(cx);
+                            }
+                        }
                         Err(error) => e.settings.message(error, true),
                     }
                 }
@@ -664,14 +675,77 @@ impl Editor {
         cx.notify();
     }
 
-    fn apply_settings(&mut self, test: bool, cx: &mut Context<Self>) {
+    pub(super) fn autosave_instance_settings(
+        &mut self,
+        flush: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings_locked() {
+            return false;
+        }
+        for (index, tab) in [Minecraft, Java].into_iter().enumerate() {
+            if (tab == Minecraft && self.settings.env_editing.is_some())
+                || GROUPS
+                    .iter()
+                    .filter(|group| group.tab == tab)
+                    .flat_map(|group| group.fields)
+                    .any(|(key, _)| {
+                        self.settings
+                            .inputs
+                            .get(key)
+                            .is_some_and(|input| input.read(cx).is_composing())
+                    })
+            {
+                continue;
+            }
+            let changes = self.settings.changes(Some(tab), cx);
+            let candidate = &mut self.settings.save_candidates[index];
+            if changes.as_ref().is_ok_and(Object::is_empty) {
+                *candidate = None;
+                continue;
+            }
+            if let Some(previous) = candidate
+                && previous.changes == changes
+            {
+                if previous.attempted {
+                    continue;
+                }
+            } else if !flush {
+                *candidate = Some(SaveCandidate {
+                    changes,
+                    attempted: false,
+                });
+                continue;
+            }
+            *candidate = Some(SaveCandidate {
+                changes: changes.clone(),
+                attempted: true,
+            });
+            self.apply_settings_changes(false, changes, cx);
+            if self.settings.saving {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn test_instance_java(&mut self, cx: &mut Context<Self>) {
+        self.apply_settings_changes(true, self.settings.changes(Some(Java), cx), cx);
+    }
+
+    fn apply_settings_changes(
+        &mut self,
+        test: bool,
+        changes: Result<Object, String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings_locked() {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let changes = match self.settings.changes(None, cx) {
+        let changes = match changes {
             Ok(changes) => changes,
             Err(error) => {
                 self.settings.message(error, true);
@@ -722,6 +796,7 @@ impl Editor {
             let _ = view.update(cx, |e, cx| {
                 e.settings.saving = false;
                 e.settings.testing = false;
+                let mut saved = false;
                 match result {
                     Ok(data) if test => {
                         let text = ["vendor", "version", "architecture", "warnings"]
@@ -738,16 +813,57 @@ impl Editor {
                             let was_enabled = e.instance.global_data_packs_enabled;
                             e.instance.global_data_packs_enabled =
                                 data.values["GlobalDataPacksEnabled"] == true;
-                            e.settings.install(data, cx);
+                            for (key, label) in GROUPS.iter().flat_map(|group| {
+                                std::iter::once((group.key, group.name))
+                                    .chain(group.fields.iter().copied())
+                            }) {
+                                let Some(expected) =
+                                    changes.get(key).or_else(|| e.settings.data.values.get(key))
+                                else {
+                                    continue;
+                                };
+                                let Some(value) = data.values.get(key) else {
+                                    continue;
+                                };
+                                if !e
+                                    .settings
+                                    .value(key, label, cx)
+                                    .is_ok_and(|current| current == *expected)
+                                {
+                                    continue;
+                                }
+                                e.settings.draft.insert(key.into(), value.clone());
+                                if let Some(input) = e.settings.inputs.get(key) {
+                                    let text = value
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| value.to_string());
+                                    if input.read(cx).value() != &text {
+                                        input.update(cx, |input, cx| input.set_value(text, cx));
+                                    }
+                                }
+                            }
+                            e.settings.data = data;
+                            saved = true;
                             if was_enabled && !e.instance.global_data_packs_enabled {
                                 e.hide_global_data_packs(cx);
                             }
-                            e.settings.message("Instance settings saved.", false);
                             e.rediscover(cx);
                         }
                         Err(error) => e.settings.message(error.to_string(), true),
                     },
                     Err(error) => e.settings.message(error, true),
+                }
+                if let Some(window) = e.settings.close_after_save.take()
+                    && saved
+                {
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |editor, window, cx| {
+                            if editor.try_close(window, cx) {
+                                window.remove_window();
+                            }
+                        });
+                    });
                 }
                 cx.notify();
             });
@@ -1051,7 +1167,7 @@ impl Editor {
         };
         let control = shell::toggle(key, translate(accessible_label), on);
         let toggle = move |editor: &mut Self, cx: &mut Context<Self>| {
-            if id.is_some() && editor.settings_locked() {
+            if editor.settings_locked() {
                 return;
             }
             let on = editor.settings.enabled(key);
@@ -1063,13 +1179,13 @@ impl Editor {
             if key == "JoinServerOnLaunch" {
                 editor.settings.close_destinations();
             }
+            if key == "OverrideEnv" && on {
+                editor.settings.env_editing = None;
+            }
             editor.settings.notice = None;
             cx.notify();
         };
-        let Some(id) = id else {
-            return control.on_click(cx.listener(move |editor, _, _, cx| toggle(editor, cx)));
-        };
-        let control = control.accessibility_id(id);
+        let control = control.accessibility_id(id.unwrap_or(key));
         if self.settings_locked() {
             return crate::workspace::view::disabled_control(control.tab_stop(false));
         }
@@ -1079,25 +1195,6 @@ impl Editor {
             .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                 let _ = editor.update(cx, toggle);
             })
-    }
-
-    fn revert_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.loading
-            || self.settings.saving
-            || self.settings.testing
-            || self.settings.java_download.installing()
-        {
-            return;
-        }
-        window.focus(&self.focus, cx);
-        if self.settings.dirty(cx) {
-            let snapshot = std::mem::take(&mut self.settings.data);
-            self.settings.install(snapshot, cx);
-            self.settings.notice = None;
-            cx.notify();
-        } else {
-            self.load_settings(cx);
-        }
     }
 
     fn setting_choice(
@@ -1375,15 +1472,22 @@ impl Editor {
                     let selected = s.draft[key]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|v| v == &id));
-                    button(("loader-filter", index), l.label.clone(), true)
-                        .aria_selected(selected)
-                        .when(selected, |b| {
-                            b.bg(color("window.selection"))
-                                .border_color(color("window.accent"))
-                        })
-                        .on_click(cx.listener(move |e, _, _, cx| {
-                            if let Some(choices) =
-                                e.settings.draft.get_mut(key).and_then(Value::as_array_mut)
+                    let enabled = !self.settings_locked();
+                    let control_id = format!("instance-loader-filter/{index}");
+                    preferences_shell::action(
+                        button(control_id.clone(), l.label.clone(), enabled)
+                            .aria_selected(selected)
+                            .when(selected, |b| {
+                                b.bg(color("window.selection"))
+                                    .border_color(color("window.accent"))
+                            }),
+                        control_id,
+                        enabled,
+                        cx,
+                        move |e, _, cx| {
+                            if !e.settings_locked()
+                                && let Some(choices) =
+                                    e.settings.draft.get_mut(key).and_then(Value::as_array_mut)
                             {
                                 if selected {
                                     choices.retain(|v| v != &id)
@@ -1392,7 +1496,8 @@ impl Editor {
                                 }
                             }
                             cx.notify();
-                        }))
+                        },
+                    )
                 }),
             ),
             "UseLatestMinecraftVersionType" => row.child(self.setting_choice(
@@ -1480,48 +1585,175 @@ impl Editor {
                     .when(runtime, |d| d.child(self.java_detection_panel(cx)))
                     .when(
                         runtime && s.data.capabilities["javaDownloader"] == true,
-                        |d| d.child(self.java_download_panel(cx)),
+                        |d| d.child(self.java_download_row(cx)),
                     )
             }
         }
     }
 
     fn account_settings(&self, cx: &Context<Self>) -> Div {
+        use crate::workspace::view::add::{
+            dropdown_menu, dropdown_trigger_content, menu_choice_content,
+        };
+
         let settings = &self.settings;
-        let enabled = self.editable() && !settings.loading && !settings.saving && !settings.testing;
+        let enabled = !self.settings_locked();
         let pinned = settings
             .enabled("UseAccountForInstance")
             .then(|| settings.draft["InstanceAccountId"].as_str().unwrap_or(""));
-        let unavailable = pinned.is_some_and(|id| {
-            !settings
+        let selected = match pinned {
+            None => Some(0),
+            Some(id) => settings
                 .data
                 .accounts
                 .iter()
-                .any(|account| account.id == id)
-        });
-        let mut choices = shell::card()
-            .id("instance-account-selection")
-            .accessibility_id("instance-account-selection")
-            .role(Role::RadioGroup)
-            .aria_label(translate("Account for this instance"))
-            .child(card_row(false).child(self.account_option(
-                "instance-account-default".into(),
-                translate("Use launcher account"),
-                None,
-                pinned.is_none(),
-                enabled,
-                cx,
-            )));
-        for (index, account) in settings.data.accounts.iter().enumerate() {
-            choices = choices.child(card_row(true).child(self.account_option(
-                format!("instance-account-profile/{index}").into(),
-                account.name.clone().into(),
-                Some(account.id.clone()),
-                pinned == Some(account.id.as_str()),
-                enabled,
-                cx,
-            )));
-        }
+                .position(|account| account.id == id)
+                .map(|index| index + 1),
+        };
+        let unavailable = selected.is_none();
+        let home = self.home.read(cx).ok();
+        let active = home.and_then(|workspace| workspace.active_account());
+        let profiles = home.map_or(&[][..], |workspace| workspace.profiles());
+        let default_label = translate("Use launcher account");
+        let default_name = active.map(crate::backend::Account::display_name);
+        let default_value: SharedString = default_name.as_ref().map_or_else(
+            || default_label.clone(),
+            |name| format!("{default_label} ({name})").into(),
+        );
+        let avatar = |account: Option<&crate::backend::Account>| {
+            account
+                .and_then(|account| account.face())
+                .map_or_else(
+                    || crate::icons::inherited_glyph("noaccount"),
+                    |face| div().child(gpui::img(face).size_full()),
+                )
+                .size(px(16.))
+                .rounded(px(3.))
+                .overflow_hidden()
+                .flex_none()
+        };
+        let account_value = |account: &SavedProfile| {
+            let profile = profiles.iter().find(|profile| profile.id == account.id);
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(avatar(profile))
+                .child(div().min_w_0().truncate().child(account.name.clone()))
+        };
+        let default_content = || {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(default_label.clone())
+                .when_some(default_name.clone(), |row, name| {
+                    row.child("(")
+                        .child(avatar(active))
+                        .child(div().min_w_0().truncate().child(format!("{name})")))
+                })
+        };
+        let (value, contents) = match selected {
+            Some(0) => (default_value.clone(), default_content()),
+            Some(index) => {
+                let account = &settings.data.accounts[index - 1];
+                (account.name.clone().into(), account_value(account))
+            }
+            None => (
+                translate("Unavailable account"),
+                div().child(translate("Unavailable account")),
+            ),
+        };
+        let count = settings.data.accounts.len() + 1;
+        let highlighted = settings
+            .account_choice
+            .filter(|_| enabled)
+            .map(|index| index.min(count - 1));
+        let open = highlighted.is_some();
+        let id = "instance-account-selection";
+        let title = translate("Set instance account");
+        let trigger = shell::dropdown_action(
+            dropdown_trigger_content(id, title.clone(), value, open, contents)
+                .w(px(330.))
+                .max_w_full()
+                .when(!enabled, |row| row.opacity(theme::DISABLED_OPACITY)),
+            id,
+            enabled,
+            open,
+            cx,
+            move |editor, _, cx| {
+                editor.settings.account_choice = if open {
+                    None
+                } else {
+                    Some(selected.unwrap_or(0))
+                };
+                cx.notify();
+            },
+        )
+        .on_key_down(
+            cx.listener(move |editor, event: &gpui::KeyDownEvent, window, cx| {
+                let Some(index) = highlighted else { return };
+                editor.settings.account_choice = match event.keystroke.key.as_str() {
+                    "escape" => None,
+                    "up" => Some((index + count - 1) % count),
+                    "down" => Some((index + 1) % count),
+                    "enter" | "return" | "space" => {
+                        let account = index
+                            .checked_sub(1)
+                            .and_then(|index| editor.settings.data.accounts.get(index))
+                            .map(|account| account.id.clone());
+                        editor.select_instance_account(account, cx);
+                        None
+                    }
+                    _ => return,
+                };
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+        let menu =
+            highlighted.map(|highlighted| {
+                let option = |index, id: String, label, contents, account: Option<String>| {
+                    let checked = selected == Some(index);
+                    let row = menu_choice_content(id.clone(), label, checked, contents)
+                        .when(!checked && highlighted == index, |row| {
+                            row.bg(color("window.hover"))
+                        });
+                    shell::dropdown_action(row, id, true, false, cx, move |editor, _, cx| {
+                        editor.select_instance_account(account.clone(), cx);
+                    })
+                };
+                div().child(
+                    div()
+                        .id("instance-account-options")
+                        .accessibility_id("instance-account-options")
+                        .role(Role::RadioGroup)
+                        .aria_label(title)
+                        .flex()
+                        .flex_col()
+                        .child(option(
+                            0,
+                            "instance-account-default".into(),
+                            default_value.clone(),
+                            default_content(),
+                            None,
+                        ))
+                        .children(settings.data.accounts.iter().enumerate().map(
+                            |(index, account)| {
+                                option(
+                                    index + 1,
+                                    format!("instance-account-profile/{index}"),
+                                    account.name.clone().into(),
+                                    account_value(account),
+                                    Some(account.id.clone()),
+                                )
+                            },
+                        )),
+                )
+            });
         let unavailable_label = translate(
             "The saved account is unavailable. Choose another account or use the launcher account.",
         );
@@ -1543,86 +1775,35 @@ impl Editor {
                         }),
                 )
             })
-            .child(choices)
+            .child(
+                shell::card().child(
+                    card_row(false).child(
+                        setting_row()
+                            .child(translate("Set instance account"))
+                            .child(dropdown_menu(trigger, menu, 330., cx, |editor, cx| {
+                                editor.settings.account_choice = None;
+                                cx.notify();
+                            })),
+                    ),
+                ),
+            )
     }
 
-    fn account_option(
-        &self,
-        id: SharedString,
-        label: SharedString,
-        account: Option<String>,
-        checked: bool,
-        enabled: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let row = div()
-            .id(id.clone())
-            .accessibility_id(id)
-            .role(Role::RadioButton)
-            .aria_label(label.clone())
-            .aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .flex()
-            .items_center()
-            .min_h(px(28.))
-            .gap_2()
-            .px_2()
-            .rounded(px(5.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_none()
-                    .size(px(14.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color(if checked {
-                        "window.accent"
-                    } else {
-                        "window.border"
-                    }))
-                    .when(checked, |dot| {
-                        dot.child(div().size(px(6.)).rounded_full().bg(color("window.accent")))
-                    }),
-            )
-            .child(div().min_w_0().truncate().child(label));
-        if !enabled {
-            return crate::workspace::view::disabled_control(
-                row.opacity(crate::workspace::theme::DISABLED_OPACITY),
-            );
+    fn select_instance_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
+        if self.settings_locked() {
+            return;
         }
-        let activate = move |editor: &mut Self, cx: &mut Context<Self>| {
-            let settings = &mut editor.settings;
-            if settings.loading || settings.saving || settings.testing {
-                return;
-            }
-            settings
-                .draft
-                .insert("UseAccountForInstance".into(), json!(account.is_some()));
-            settings.draft.insert(
-                "InstanceAccountId".into(),
-                json!(account.as_deref().unwrap_or("")),
-            );
-            settings.notice = None;
-            cx.notify();
-        };
-        let click = activate.clone();
-        let editor = cx.weak_entity();
-        row.focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .hover(|row| row.bg(color("window.hover")))
-            .focus_visible(|row| row.border_color(color("window.accent")))
-            .on_click(cx.listener(move |editor, _, _, cx| click(editor, cx)))
-            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                let _ = editor.update(cx, |editor, cx| activate(editor, cx));
-            })
+        let settings = &mut self.settings;
+        settings.account_choice = None;
+        settings
+            .draft
+            .insert("UseAccountForInstance".into(), json!(account.is_some()));
+        settings.draft.insert(
+            "InstanceAccountId".into(),
+            json!(account.as_deref().unwrap_or("")),
+        );
+        settings.notice = None;
+        cx.notify();
     }
 
     fn quick_play_kind(&self, world: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -1765,7 +1946,7 @@ impl Editor {
                     })
                 })
             })
-            .when(g.key == "OverrideCommands", |card| {
+            .when(g.key == "OverrideCommands" && s.enabled(g.key), |card| {
                 card.child(card_row(true).child(command_variables()))
             });
         div()
@@ -1794,13 +1975,31 @@ impl Editor {
 
     pub(super) fn settings_panel(&self, tab: Tab, cx: &Context<Self>) -> Div {
         let s = &self.settings;
-        let dirty = s.dirty(cx);
         let busy = s.loading || s.saving || s.testing || s.java_download.installing();
         let loaded = !s.data.values.is_empty();
         let can_apply = loaded && self.editable() && !busy;
-        let can_save = dirty && can_apply;
         let content = section_scroll("instance-settings-sections", &s.scroll)
             .text_size(px(12.))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section_title("Global Settings"))
+                    .child(
+                        shell::card().child(
+                            card_row(false).child(
+                                setting_row()
+                                    .child(translate(match tab {
+                                        Minecraft => "Launcher-wide Minecraft settings",
+                                        Java => "Launcher-wide Java settings",
+                                    }))
+                                    .child(self.global_settings_link(tab, cx)),
+                            ),
+                        ),
+                    ),
+            )
             .when(!loaded, |d| {
                 let label = if s.loading {
                     "Loading instance settings…"
@@ -1821,7 +2020,32 @@ impl Editor {
                         .map(|group| self.settings_group(group, cx)),
                 )
             })
-            .when(s.loading || s.saving || s.testing, |d| {
+            .when(tab == Java && loaded, |content| {
+                content.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(section_title("Java Test"))
+                        .child(shell::card().child(card_row(false).child(
+                            setting_row().child(translate("Test Java settings")).child(
+                                preferences_shell::action(
+                                    button(
+                                        "test-java",
+                                        if s.testing { "Testing…" } else { "Test" },
+                                        can_apply,
+                                    ),
+                                    "test-java",
+                                    can_apply,
+                                    cx,
+                                    |editor, _, cx| editor.test_instance_java(cx),
+                                ),
+                            ),
+                        ))),
+                )
+            })
+            .when(s.loading, |d| {
                 d.opacity(crate::workspace::theme::DISABLED_OPACITY)
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
             });
@@ -1836,125 +2060,34 @@ impl Editor {
                 &s.scroll.handle,
                 super::shell::with_header_fade(content, color("window.settingsBackground")),
             ))
-            .when_some(s.notice.as_ref(), |d, text| {
-                d.child(
-                    div()
-                        .id("settings-feedback")
-                        .accessibility_id("settings-feedback")
-                        .role(if s.error { Role::Alert } else { Role::Status })
-                        .aria_label(text.clone())
-                        .a11y_synthetic_children({
-                            let error = s.error;
-                            move |tree| {
-                                tree.parent_node().set_live(if error {
-                                    accesskit::Live::Assertive
-                                } else {
-                                    accesskit::Live::Polite
-                                })
-                            }
-                        })
-                        .max_h(px(72.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_2()
-                        .text_size(px(12.))
-                        .text_color(color(if s.error {
-                            "window.danger"
-                        } else {
-                            "window.success"
-                        }))
-                        .child(text.clone()),
-                )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(color("controls.divider"))
-                    .px_5()
-                    .py_3()
-                    .child(self.global_settings_link(tab, cx))
-                    .when(tab == Java, |d| {
-                        d.child(
-                            button(
-                                "test-java",
-                                if s.testing { "Testing…" } else { "Test Java" },
-                                can_apply,
-                            )
-                            .accessibility_id("test-java")
-                            .when(!can_apply, crate::workspace::view::disabled_control)
-                            .when(can_apply, |button| {
-                                let editor = cx.weak_entity();
-                                button
-                                    .on_click(cx.listener(|e, _, window, cx| {
-                                        window.focus(&e.focus, cx);
-                                        e.apply_settings(true, cx);
-                                    }))
-                                    .on_a11y_action(
-                                        AccessibleAction::Click,
-                                        move |_, window, cx| {
-                                            let _ = editor.update(cx, |e, cx| {
-                                                window.focus(&e.focus, cx);
-                                                e.apply_settings(true, cx);
-                                            });
-                                        },
-                                    )
-                            }),
-                        )
-                    })
-                    .when(dirty, |d| d.child(muted("Unsaved changes")))
-                    .child(
-                        button(
-                            "revert-settings",
-                            if dirty { "Revert" } else { "Reload" },
-                            !busy,
-                        )
-                        .accessibility_id("revert-settings")
-                        .ml_auto()
-                        .when(busy, crate::workspace::view::disabled_control)
-                        .when(!busy, |button| {
-                            let editor = cx.weak_entity();
-                            button
-                                .on_click(cx.listener(|e, _, window, cx| {
-                                    e.revert_settings(window, cx);
-                                }))
-                                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                                    let _ =
-                                        editor.update(cx, |e, cx| e.revert_settings(window, cx));
-                                })
-                        }),
-                    )
-                    .child(
-                        primary(
-                            "save-settings",
-                            if s.saving {
-                                "Saving…"
-                            } else {
-                                "Save Changes"
-                            },
-                            can_save,
-                        )
-                        .accessibility_id("save-settings")
-                        .when(!can_save, crate::workspace::view::disabled_control)
-                        .when(can_save, |button| {
-                            let editor = cx.weak_entity();
-                            button
-                                .on_click(cx.listener(|e, _, window, cx| {
-                                    window.focus(&e.focus, cx);
-                                    e.apply_settings(false, cx)
-                                }))
-                                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                                    let _ = editor.update(cx, |editor, cx| {
-                                        window.focus(&editor.focus, cx);
-                                        editor.apply_settings(false, cx);
-                                    });
-                                })
-                        }),
-                    ),
-            )
+    }
+    pub(super) fn settings_notification(&self, cx: &Context<Self>) -> Option<Div> {
+        use crate::workspace::notification::{self, Notification};
+
+        if !matches!(self.page, Page::Settings(_) | Page::JavaDownload) {
+            return None;
+        }
+        let message = self.settings.notice.as_ref()?;
+        let message = if self.settings.error {
+            Notification::new("settings-feedback", message.clone())
+        } else {
+            Notification::status("settings-feedback", message.clone())
+        };
+        Some(notification::popup(
+            "instance-settings-notification",
+            translate("Settings notification"),
+            self.notification_position(cx),
+            vec![message],
+            preferences_shell::action(
+                button("instance-settings-dismiss", "Close", true),
+                "instance-settings-dismiss",
+                true,
+                cx,
+                |editor, _, cx| {
+                    editor.settings.notice = None;
+                    cx.notify();
+                },
+            ),
+        ))
     }
 }

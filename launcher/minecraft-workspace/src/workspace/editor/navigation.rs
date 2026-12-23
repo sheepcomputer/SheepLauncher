@@ -23,6 +23,7 @@ impl Page {
             Self::ModExport => ("Export Mod Metadata", "export"),
             Self::Notes => ("Notes", "notes"),
             Self::Logs => ("Console", "console"),
+            Self::JavaDownload => ("Download Java", "java"),
             Self::Files(section) => section.info(),
         }
     }
@@ -104,6 +105,7 @@ impl Editor {
         if !self.available
             || (!self.running && !self.editable())
             || self.settings.saving
+            || (!self.running && self.settings.dirty(cx))
             || self.content.saving
             || self.applying_resource_updates()
         {
@@ -144,6 +146,7 @@ impl Editor {
         match self.page {
             Page::Files(s) if s.is_mod() => Page::MODS,
             Page::ModExport => Page::MODS,
+            Page::JavaDownload => Page::JAVA,
             Page::Files(Section::DataPacks) if self.content.viewing_world_data_packs() => {
                 Page::Files(Section::Worlds)
             }
@@ -178,6 +181,7 @@ impl Editor {
         if self.applying_resource_updates()
             || self.resolving_loader_conflicts()
             || self.mod_version_popup_busy()
+            || (self.page == Page::JavaDownload && self.installing_instance_java())
         {
             return;
         }
@@ -200,18 +204,11 @@ impl Editor {
         if pages.peek().is_none() {
             rows = rows.child(div().p_2().child(translate("No matching settings")));
         }
-        let applying = self.applying_resource_updates();
+        let applying = self.applying_resource_updates()
+            || (self.page == Page::JavaDownload && self.installing_instance_java());
         for page in pages {
             let (label, icon) = page.info();
             let selected = page == self.active_page();
-            let dirty = match page {
-                Page::Settings(tab) => self.settings.tab_dirty(tab, cx),
-                Page::Notes => self.details.dirty(cx),
-                Page::Files(section) => {
-                    self.content.draft_section() == Some(section) && self.content.dirty(cx)
-                }
-                _ => false,
-            };
             let select = move |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if editor.applying_resource_updates() || editor.resolving_loader_conflicts() {
                     return;
@@ -276,15 +273,6 @@ impl Editor {
                     },
                 )
                 .when(applying, super::super::view::disabled_control)
-                .when(dirty, |r| {
-                    r.child(
-                        div()
-                            .ml_auto()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(color("window.accent")),
-                    )
-                })
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     select(editor, window, cx);
                 })),
@@ -346,9 +334,11 @@ impl Editor {
         } else {
             page.info().0
         };
-        let applying = self.applying_resource_updates();
+        let applying = self.applying_resource_updates()
+            || (self.page == Page::JavaDownload && self.installing_instance_java());
         let launch = (self.editable() || (self.running && self.available))
             && !self.settings.saving
+            && (self.running || !self.settings.dirty(cx))
             && !self.content.show_saving()
             && !applying;
         shell::header(

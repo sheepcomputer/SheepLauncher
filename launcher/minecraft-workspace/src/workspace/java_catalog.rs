@@ -50,7 +50,6 @@ pub(super) enum CatalogAction {
     Install(String),
     Select(String),
     Abort,
-    Close,
 }
 
 pub(super) struct CatalogQuery {
@@ -148,6 +147,7 @@ impl CatalogView {
             majors.push(major);
         }
         majors.sort_unstable_by_key(|major| std::cmp::Reverse(*major));
+        let no_majors = majors.is_empty();
         let recommended = shell::toggle(
             "java-catalog-recommended",
             translate("Recommended"),
@@ -269,6 +269,17 @@ impl CatalogView {
                                         "java-catalog-error",
                                         error.clone().into(),
                                         true,
+                                    ),
+                                    None if no_majors => catalog_notice(
+                                        "java-catalog-empty-majors",
+                                        translate(if catalog.recommended_only && catalog.data.recommended.is_none() {
+                                            "Recommended Java versions could not be loaded. Turn off Recommended to see all versions."
+                                        } else if catalog.recommended_only {
+                                            "This provider has no recommended Java versions."
+                                        } else {
+                                            "No Java versions are available from this provider."
+                                        }),
+                                        false,
                                     ),
                                     None => catalog_notice(
                                         "java-catalog-empty-builds",
@@ -495,91 +506,6 @@ impl Catalog {
         } else {
             &self.data.majors
         }
-    }
-
-    pub(super) fn render<T: 'static>(
-        &self,
-        available: bool,
-        activate: fn(&mut T, CatalogAction, &mut Context<T>),
-        cx: &Context<T>,
-    ) -> Stateful<Div> {
-        let ready = available && !self.loading;
-        let usable = ready && self.data.error.is_none();
-        let majors = self.visible_majors();
-        let no_majors = usable && majors.is_empty();
-        let filter = shell::toggle(
-            "java-catalog-recommended",
-            translate("Recommended"),
-            self.recommended_only,
-        )
-        .accessibility_id("java-catalog-recommended");
-        div()
-            .id("java-download-catalog")
-            .accessibility_id("java-download-catalog")
-            .role(Role::Group)
-            .aria_label(translate("Download Java"))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().flex().flex_wrap().gap_2().children(
-                self.data.providers.iter().map(|Provider { id, name, key }| {
-                    let current = Some(id) == self.data.provider.as_ref();
-                    action_button(format!("java-catalog-provider/{key}"), name, ready && !current,
-                                  CatalogAction::Provider(id.clone()), activate, cx)
-                        .when(current, |button| button.aria_label(format!("{name}, {}", translate("selected"))))
-                        .aria_selected(current)
-                })
-            ))
-            .child(
-                shell::setting_row()
-                    .child(translate("Recommended"))
-                    .child(bind_action(filter, ready, CatalogAction::Recommended, activate, cx))
-            )
-            .when(self.loading, |d| d.child(catalog_notice(
-                "java-catalog-loading", translate("Loading Java releases…"), false
-            )))
-            .when_some(self.data.error.as_ref(), |d, error| d.child(catalog_notice(
-                "java-catalog-error", error.clone().into(), true
-            )))
-            .when(no_majors, |d| d.child(catalog_notice(
-                "java-catalog-empty-majors",
-                translate(if self.recommended_only && self.data.recommended.is_none() {
-                    "Recommended Java versions could not be loaded. Turn off Recommended to see all versions."
-                } else if self.recommended_only {
-                    "This provider has no recommended Java versions."
-                } else {
-                    "No Java versions are available from this provider."
-                }),
-                false,
-            )))
-            .child(div().flex().flex_wrap().gap_2().children(majors.iter().copied().map(|major| {
-                let current = self.major == Some(major);
-                action_button(format!("java-catalog-major/{major}"), &format!("Java {major}"),
-                              usable && !current, CatalogAction::Major(major), activate, cx)
-                    .when(current, |button| button.aria_label(format!("Java {major}, {}", translate("selected"))))
-                    .aria_selected(current)
-            })))
-            .when(self.major.is_some(), |d| {
-                d.when(usable && self.data.downloads.is_empty(), |d| d.child(catalog_notice(
-                    "java-catalog-empty-builds", translate("No builds are available for this Mac."), false
-                )))
-                .children(self.data.downloads.iter().enumerate().map(|(index, download)| {
-                    let details = format!("{} · {}", download.version, download.package_type);
-                    shell::setting_row()
-                        .child(div().min_w_0().flex_1().child(download.name.clone())
-                            .child(div().text_size(px(12.)).text_color(color("controls.secondary")).child(details.clone())))
-                        .child(action_button(
-                            format!("java-catalog-install/{index}"), "Install", usable,
-                            CatalogAction::Install(download.id.clone()), activate, cx,
-                        ).aria_label(format!("{} {} · {}", translate("Install"), download.name, details)))
-                }))
-            })
-            .when_some(self.install_notice, |d, message| {
-                d.child(catalog_notice("java-catalog-operation-result", translate(message), false))
-            })
-            .child(div().flex().gap_2()
-                .child(action_button("java-catalog-refresh", "Refresh", ready, CatalogAction::Refresh, activate, cx))
-                .child(action_button("java-catalog-close", "Cancel", ready, CatalogAction::Close, activate, cx)))
     }
 }
 

@@ -151,12 +151,22 @@ pub(in crate::workspace) fn dropdown_trigger(
     value: SharedString,
     open: bool,
 ) -> Stateful<Div> {
+    dropdown_trigger_content(id, title, value.clone(), open, value)
+}
+
+pub(in crate::workspace) fn dropdown_trigger_content(
+    id: &'static str,
+    title: SharedString,
+    value: SharedString,
+    open: bool,
+    contents: impl IntoElement,
+) -> Stateful<Div> {
     div()
         .id(id)
         .accessibility_id(id)
         .role(Role::Button)
         .aria_label(title)
-        .aria_description(value.clone())
+        .aria_description(value)
         .aria_expanded(open)
         .flex()
         .items_center()
@@ -170,7 +180,7 @@ pub(in crate::workspace) fn dropdown_trigger(
         .border_color(color("window.border"))
         .bg(color("window.control"))
         .hover(|style| style.bg(color("controls.controlHover")))
-        .child(div().min_w_0().truncate().child(value))
+        .child(div().min_w_0().truncate().child(contents))
         .child(
             glyph("chevron-down", color("window.mutedText").into())
                 .size(px(12.))
@@ -182,6 +192,15 @@ pub(in crate::workspace) fn menu_choice(
     id: String,
     label: SharedString,
     selected: bool,
+) -> Stateful<Div> {
+    menu_choice_content(id, label.clone(), selected, label)
+}
+
+pub(in crate::workspace) fn menu_choice_content(
+    id: String,
+    label: SharedString,
+    selected: bool,
+    contents: impl IntoElement,
 ) -> Stateful<Div> {
     div()
         .id(id.clone())
@@ -204,7 +223,7 @@ pub(in crate::workspace) fn menu_choice(
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!selected, |s| s.hover(|s| s.bg(color("window.hover"))))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_1().min_w_0().truncate().child(contents))
         .child(div().size(px(14.)).flex_none().when(selected, |d| {
             d.child(glyph("check", color("window.text").into()).size_full())
         }))

@@ -200,12 +200,16 @@ impl Editor {
         }
     }
 
-    pub(super) fn try_close(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.applying_resource_updates()
             || self.mod_version_popup_busy()
             || self.downloading_version_files()
             || self.installing_instance_java()
         {
+            return false;
+        }
+        if self.settings.saving || self.autosave_instance_settings(true, cx) {
+            self.settings.close_after_save = window.window_handle().downcast::<Self>();
             return false;
         }
         if !self.has_drafts(cx)

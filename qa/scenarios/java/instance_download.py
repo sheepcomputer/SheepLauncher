@@ -3,7 +3,7 @@
 """Install a compatible Java runtime and apply it to a tagged instance draft."""
 
 from .instance_detect import guest_check
-from .instance_memory_notice import open_java, save
+from .instance_memory_notice import open_java
 from ..instance_management.copy import fixture
 
 
@@ -69,10 +69,10 @@ def exercise(ui, app, cancel_only=False):
             compatible.wait_until_actionable(90)
             panel.get_by_id("java-catalog-recommended").expect_checked()
             panel.get_by_id("java-catalog-major/17").expect_absent()
-            panel.get_by_id("java-catalog-close").click()
+            ax.get_by_id("history-back", name="Back").click()
             ax.get_by_id("java-download-catalog").expect_absent()
             ax.get_by_id("instance-java-executable").run("value", value="")
-            ax.get_by_id("save-settings").expect_disabled()
+            ax.get_by_id("save-settings").expect_absent()
             guest_check(ui, base + r'''
                 list_runtimes > "$current"
                 cmp -s "$original" "$current" || exit 62
@@ -86,7 +86,8 @@ def exercise(ui, app, cancel_only=False):
             refresh.wait_until_actionable(90)
             panel.get_by_id("java-catalog-provider/adoptium").click()
             compatible.click(90)
-            install = panel.get_by_id("java-catalog-install/0")
+            panel.get_by_id("java-catalog-release/0").click(90)
+            install = panel.get_by_id("java-catalog-download")
             install.wait_until_actionable(90)
             position = editor_close_position(ui)
             install.click()
@@ -98,12 +99,9 @@ def exercise(ui, app, cancel_only=False):
             busy.wait_until_visible(2)
             refresh.expect_disabled()
             install.expect_disabled()
-            ax.get_by_id("test-java", name="Test Java").expect_disabled()
+            ax.get_by_id("test-java", name="Test").expect_absent()
             print("Java download native close blocked, controls disabled.", flush=True)
-            ax.get_by_id(
-                "settings-feedback",
-                name="Java installation completed. Save Changes to use it for this instance.",
-            ).wait_until_visible(90)
+            ax.get_by_id("instance-java-executable").wait_until_visible(90)
             ax.get_by_id("java-download-catalog").expect_absent()
             print("Java download install reported.", flush=True)
             installed = guest_check(ui, base + r'''
@@ -113,13 +111,15 @@ def exercise(ui, app, cancel_only=False):
                 test -d "$java/$name" && test ! -L "$java/$name" &&
                     test -f "$java/$name/.sheep-installed" && test -x "$java/$name/bin/java" || exit 64
                 "$java/$name/bin/java" -jar "$jar" | grep -Eq '^java.version=21([.+-]|$)' || exit 65
-                ! grep -q '^JavaPath=.' "$cfg" || exit 66
-                grep -iqx AutomaticJava=true "$cfg" || exit 67
+                for retry in {1..20}; do
+                    grep -Fxq "JavaPath=$java/$name/bin/java" "$cfg" && break
+                    sleep 0.25
+                done
+                grep -Fxq "JavaPath=$java/$name/bin/java" "$cfg" || exit 68
                 printf '%s' "$java/$name/bin/java"
             ''')
             ax.get_by_id("instance-java-executable").run("value", value=installed)
             print("Java download executable verified.", flush=True)
-            save(ax)
             ui.stop(app, menu=False)
             guest_check(ui, base + r'''
                 list_runtimes > "$current"
@@ -136,11 +136,12 @@ def exercise(ui, app, cancel_only=False):
             panel = ax.within("java-download-catalog")
             panel.get_by_id("java-catalog-provider/adoptium").click(90)
             panel.get_by_id("java-catalog-major/21").click(90)
-            panel.get_by_id("java-catalog-install/0").click(90)
+            panel.get_by_id("java-catalog-release/0").click(90)
+            panel.get_by_id("java-catalog-download").click(90)
             ax.get_by_id("settings-feedback", name="A Java installation with this name already exists.").wait_until_visible(20)
-            panel.get_by_id("java-catalog-close").click()
+            ax.get_by_id("history-back", name="Back").click()
             ax.get_by_id("instance-java-executable").run("value", value=installed)
-            ax.get_by_id("save-settings").expect_disabled()
+            ax.get_by_id("save-settings").expect_absent()
             ui.stop(app, menu=False)
             guest_check(ui, base + r"""
                 cmp -s "$cfg" WoolSource/cfg-before-duplicate || exit 75
@@ -148,7 +149,7 @@ def exercise(ui, app, cancel_only=False):
                 cmp -s "$current" WoolSource/duplicate || exit 76
             """)
             print("Java download duplicate refused and configuration unchanged.", flush=True)
-            print("Compatible instance Java catalog, actual runtime, draft assignment and restart verified.",
+            print("Compatible instance Java catalog, actual runtime, autosave and restart verified.",
                   flush=True)
         finally:
             if ui.process and ui.process.poll() is None:
