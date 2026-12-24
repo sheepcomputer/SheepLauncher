@@ -82,6 +82,79 @@ def tab_count(ui, expected):
     raise AssertionError(f"Expected {expected} library tabs, found {count}")
 
 
+def first_run_appearance(ui, app):
+    from ..launcher_settings.interface import saved
+    from ..launcher_settings.sorting import preferences
+    from ..launching.stop import preserve_workspace
+
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        ui.shell(base + r"""
+            sed -Ei '' '/^(OnboardingComplete|ColorScheme|LightTheme|DarkTheme|Theme|InterfaceStyle|ToolbarLayout|ToolbarBehavior|ShowCommandPalette)=/d' "$localcfg"
+            printf '\n%s\n' OnboardingComplete=false ColorScheme=dark DarkTheme=dark Theme=dark \
+                InterfaceStyle=classic ToolbarLayout=above ToolbarBehavior=always ShowCommandPalette=true >> "$localcfg"
+        """)
+        ui.launch(app)
+        ax = ui.ax(app)
+        welcome = ax.get_by_id("onboarding", name="Welcome to Sheep Launcher!")
+        welcome.wait_until_visible(45)
+        ax.get_by_id("onboarding-continue", name="Continue").click()
+        for key, value in (("ColorScheme", "light"), ("ColorScheme", "dark"), ("InterfaceStyle", "glass")):
+            option = ax.get_by_id(f"preferences-appearance/{key}/{value}")
+            if not {"AXRadioButton", "id", "AXPress"}.issubset(option.wait_until_actionable().inspect()):
+                raise AssertionError("Missing onboarding choice accessibility action")
+            option.click()
+            option.expect_checked()
+        toolbar = ax.get_by_id("onboarding-toolbar")
+        for layout in ("above", "left", "below", "right"):
+            option = ax.get_by_id(f"preferences-appearance/ToolbarLayout/{layout}")
+            option.click()
+            option.expect_checked()
+            x, y, width, height = toolbar.frame()
+            cx, cy, cw, ch = ax.get_by_id("preferences-appearance/ToolbarLayout").frame()
+            if not {"above": y + height <= cy, "left": x + width <= cx,
+                    "below": y >= cy + ch, "right": x >= cx + cw}[layout]:
+                raise AssertionError(f"Toolbar did not move to {layout} during onboarding")
+            if layout in ("left", "right"):
+                _, pane_top, _, _ = ax.get_by_id("onboarding-page").frame()
+                if abs(pane_top - y) > 10:
+                    raise AssertionError("Side toolbar reserved a separate title bar above the pane")
+        theme = ax.get_by_id("theme-card/builtin/catppuccin-frappe")
+        theme.click()
+        theme.expect_selected()
+        ax.get_by_id("onboarding-back", name="Back").click()
+        welcome.wait_until_visible()
+        ax.get_by_id("onboarding-continue").click()
+        ax.get_by_id("preferences-appearance/ToolbarLayout/right").expect_checked()
+        saved(ui, base, "ToolbarLayout", "above")
+        ax.get_by_id("onboarding-continue").click()
+        ax.get_by_id("onboarding").expect_absent()
+        for key, value in (("OnboardingComplete", "true"), ("InterfaceStyle", "glass"),
+                           ("ColorScheme", "dark"), ("Theme", "builtin/catppuccin-frappe"),
+                           ("ToolbarLayout", "right"), ("DarkTheme", "builtin/catppuccin-frappe")):
+            saved(ui, base, key, value)
+        ui.stop(app, menu=False)
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("toggle-right-sidebar").wait_until_visible(45)
+        ax.get_by_id("onboarding").expect_absent()
+        ax.get_by_id("open-command-palette").click()
+        ax.get_by_id("palette-command-search").fill("onboarding")
+        ax.get_by_id("palette-onboarding").click()
+        welcome.wait_until_visible()
+        ax.get_by_id("onboarding-continue").click()
+        ax.get_by_id("preferences-appearance/ToolbarLayout/left").click()
+        ax.get_by_id("preferences-appearance/ColorScheme/light").click()
+        ax.get_by_id("preferences-appearance/InterfaceStyle/classic").click()
+        ax.get_by_id("onboarding-back").click()
+        ax.get_by_id("onboarding-skip", name="Skip for now").click()
+        ax.get_by_id("onboarding").expect_absent()
+        saved(ui, base, "ToolbarLayout", "right")
+        saved(ui, base, "ColorScheme", "dark")
+        saved(ui, base, "InterfaceStyle", "glass")
+        saved(ui, base, "Theme", "builtin/catppuccin-frappe")
+        ax.get_by_id("toggle-right-sidebar").wait_until_visible()
+
+
 def new_tab(ui, app):
     tab_count(ui, 1)
     ui.click("Tab", exact=True)

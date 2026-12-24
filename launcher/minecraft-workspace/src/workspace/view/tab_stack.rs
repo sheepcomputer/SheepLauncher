@@ -17,7 +17,7 @@ const UPWARD_STEP: f32 = 3.;
 const SHRINK: f32 = 2.;
 const CORNER_RADIUS: f32 = 4.5;
 const FADE: Duration = Duration::from_millis(150);
-pub(super) const TITLE_GAP: f32 = 6.;
+pub(in crate::workspace) const TITLE_GAP: f32 = 6.;
 
 #[derive(Clone, IntoElement)]
 pub(super) struct TabLabel {

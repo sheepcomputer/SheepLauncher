@@ -59,6 +59,7 @@ struct PaletteSearch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PaletteItem {
     ChangeShortcut,
+    Onboarding,
     Command(TabCommand),
     InstanceCommand(InstanceCommand),
     Target(PickerTarget),
@@ -71,6 +72,7 @@ impl PaletteItem {
             Self::Target(target) => target.label(),
             Self::CreateOption(option) => option.label(),
             Self::ChangeShortcut => "Change Shortcut…",
+            Self::Onboarding => "Get Started with Sheep Launcher",
             Self::Command(command) => command.label(),
             Self::InstanceCommand(command) => command.label(),
         }
@@ -82,6 +84,7 @@ impl PaletteItem {
             Self::CreateOption(option) => return option.id(),
             Self::InstanceCommand(command) => command.id(),
             Self::ChangeShortcut => "palette-change-shortcut",
+            Self::Onboarding => "palette-onboarding",
             Self::Command(command) => match command {
                 TabCommand::New => "palette-new-tab",
                 TabCommand::Rename => "palette-rename-tab",
@@ -103,6 +106,7 @@ impl PaletteItem {
     fn command(&self) -> Option<TabCommand> {
         match self {
             Self::ChangeShortcut
+            | Self::Onboarding
             | Self::InstanceCommand(_)
             | Self::Target(_)
             | Self::CreateOption(_) => None,
@@ -143,6 +147,7 @@ impl PaletteItem {
                 InstanceAction::Delete => "remove trash",
                 InstanceAction::CreateShortcut => "desktop launcher application quick play",
             },
+            Self::Onboarding => "welcome onboarding setup appearance",
             Self::ChangeShortcut => {
                 "change edit configure keyboard shortcuts keybindings keybinds hotkeys remap keys"
             }
@@ -203,6 +208,7 @@ const COMMANDS: &[PaletteItem] = &[
     PaletteItem::Command(TabCommand::Previous),
     PaletteItem::Command(TabCommand::Settings),
     PaletteItem::ChangeShortcut,
+    PaletteItem::Onboarding,
 ];
 
 fn results(shortcuts: bool, query: &str) -> Vec<PaletteItem> {
@@ -359,6 +365,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.onboarding.is_some() {
+            return;
+        }
         if self.dialog.is_some() {
             if matches!(shortcut, GameShortcut::Palette) && self.has_palette_form() {
                 self.dismiss_command_palette(window, cx);
@@ -538,6 +547,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.onboarding.is_some() && !matches!(command, TabCommand::Quit) {
+            return;
+        }
         if !matches!(
             command,
             TabCommand::Rename | TabCommand::Group(_) | TabCommand::Instance(_)
@@ -577,6 +589,10 @@ impl Workspace {
             return;
         };
         match item {
+            PaletteItem::Onboarding => {
+                self.take_command_palette(window, cx);
+                self.open_onboarding(window, cx);
+            }
             PaletteItem::ChangeShortcut => {
                 palette.pages.push(PaletteSearch::new(Page::Shortcuts, cx));
                 window.focus(&palette.focus_handle(cx), cx);

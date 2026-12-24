@@ -248,7 +248,8 @@ impl Workspace {
     }
 
     pub(super) fn toolbar_menu_blocked(&self) -> bool {
-        self.palette.is_some()
+        self.onboarding.is_some()
+            || self.palette.is_some()
             || self.tab_overlay_open()
             || self.tab_close_pending
             || self.sheep.prompt_open
@@ -1277,8 +1278,18 @@ pub(super) fn pane_frame(
     leaf: &Tab,
     appearance: pane_appearance::Preferences,
 ) -> Div {
+    position(pane_surface(leaf, split, focused, appearance), rect)
+        .when(transparent, |pane| pane.bg(gpui::transparent_black()))
+}
+
+pub(super) fn pane_surface(
+    leaf: &Tab,
+    split: bool,
+    focused: bool,
+    appearance: pane_appearance::Preferences,
+) -> Div {
     let surface = appearance.surface_alpha(focused);
-    position(instance_panel(), rect)
+    instance_panel()
         .overflow_hidden()
         .when(
             appearance.style == pane_appearance::Style::Compact,
@@ -1286,7 +1297,6 @@ pub(super) fn pane_frame(
         )
         .bg(surface_color(pane_background(leaf), surface))
         .border_color(surface_color(pane_border_color(leaf, split), surface))
-        .when(transparent, |pane| pane.bg(gpui::transparent_black()))
 }
 
 pub(super) fn compact_pane_borders(pane: Div, rect: PaneRect) -> Div {

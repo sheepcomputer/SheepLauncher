@@ -1,5 +1,6 @@
 mod global;
 mod launcher;
+pub(super) use launcher::{ColorThemeCache, appearance, apply_theme, schemes};
 mod notifications;
 mod runtime;
 mod services;
@@ -211,6 +212,9 @@ impl Workspace {
     }
 
     fn open_preferences_page(&mut self, target: Option<&'static PageSpec>, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() || self.opening_preferences {
+            return;
+        }
         if let Some(handle) = self.preferences
             && handle
                 .update(cx, |prefs, window, cx| {
@@ -229,9 +233,6 @@ impl Workspace {
                 })
                 .is_ok()
         {
-            return;
-        }
-        if self.opening_preferences {
             return;
         }
         let Some(launcher) = self.workspace_store().cloned() else {
@@ -732,7 +733,7 @@ impl Preferences {
         error.or(remote_error).map_or(Ok(()), Err)
     }
 
-    fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.runtime.installing_java() {
             return false;
         }

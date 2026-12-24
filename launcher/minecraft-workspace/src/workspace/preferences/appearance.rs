@@ -20,7 +20,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::workspace::preferences) struct SelectionSlide {
+pub(in crate::workspace) struct SelectionSlide {
     from: f32,
     to: usize,
     started: Instant,
@@ -46,26 +46,8 @@ impl Preferences {
         let style = self.get("InterfaceStyle", cx);
         let tint = self.get("TintWithTheme", cx) != "false";
         shell::preferences_card()
-            .child(self.appearance_row(
-                "Theme",
-                "ColorScheme",
-                &scheme,
-                &[
-                    ("auto", "Auto", Some("theme-auto")),
-                    ("light", "Light", Some("theme-light")),
-                    ("dark", "Dark", Some("theme-dark")),
-                ],
-                window,
-                cx,
-            ))
-            .child(self.appearance_row(
-                "Interface",
-                "InterfaceStyle",
-                &style,
-                &[("classic", "Default", None), ("glass", "Glass", None)],
-                window,
-                cx,
-            ))
+            .child(self.appearance_row("Theme", "ColorScheme", &scheme, SCHEMES, window, cx))
+            .child(self.appearance_row("Interface", "InterfaceStyle", &style, STYLES, window, cx))
             .when(style == "glass", |card| {
                 let label = translate("Apply to panes and sidebar");
                 let key = glass::FULL_WORKSPACE;
@@ -477,12 +459,7 @@ impl Preferences {
             "Toolbar layout",
             toolbar::LAYOUT_KEY,
             &self.get(toolbar::LAYOUT_KEY, cx),
-            &[
-                ("above", "Above", Some("toolbar-above")),
-                ("left", "Left", Some("sidebar-left")),
-                ("right", "Right", Some("sidebar-toggle")),
-                ("below", "Below", Some("toolbar-below")),
-            ],
+            LAYOUTS,
             window,
             cx,
         )
@@ -533,13 +510,7 @@ impl Preferences {
         cx: &Context<Preferences>,
     ) -> Div {
         let segments = self.appearance_segments(title, key, current, options, window, cx);
-        let row = shell::setting_row().child(translate(title)).child(segments);
-        let interface = key == "InterfaceStyle";
-        if interface || key == "ColorScheme" {
-            shell::card_row(interface).child(row)
-        } else {
-            row
-        }
+        row(title, key, segments)
     }
 
     pub(super) fn appearance_segments(
@@ -551,139 +522,185 @@ impl Preferences {
         window: &mut Window,
         cx: &Context<Preferences>,
     ) -> gpui::Stateful<Div> {
-        let group_id = format!("preferences-appearance/{key}");
-        let label = translate(title);
-        let selected_index = options.iter().position(|&(value, _, _)| value == current);
-        let slide = self.appearance_slides.get(key).copied();
-        let moving = slide
-            .filter(|slide| Some(slide.to) == selected_index)
-            .and_then(SelectionSlide::position);
-        if moving.is_some() {
-            window.request_animation_frame();
-        }
-        let segment_width = px(match key {
-            toolbar::LAYOUT_KEY => 66.,
-            "PaneStyle" => 94.,
-            _ => 74.,
-        });
-        let segment_height = px(25.);
-        let segment_gap = px(4.);
-        let track_padding = px(4.);
-        div()
-            .id(group_id.clone())
-            .accessibility_id(group_id.clone())
-            .role(Role::RadioGroup)
-            .aria_label(label.clone())
-            .flex()
-            .flex_none()
-            .relative()
-            .rounded_full()
-            .bg(color("window.background"))
-            .gap(segment_gap)
-            .p(track_padding)
-            .children(selected_index.map(|index| {
-                div()
-                    .absolute()
-                    .top(track_padding)
-                    .left(
-                        track_padding
-                            + (segment_width + segment_gap) * moving.unwrap_or(index as f32),
-                    )
-                    .w(segment_width)
-                    .h(segment_height)
-                    .rounded_full()
-                    .bg(color("controls.button"))
-            }))
-            .children(
-                options
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &(value, name, icon))| {
-                        let id = format!("{group_id}/{value}");
-                        let label = translate(name);
-                        let selected = current == value;
-                        let select =
-                            move |prefs: &mut Preferences, cx: &mut Context<Preferences>| {
-                                if selected {
-                                    return;
-                                }
-                                if let Some(previous) = selected_index {
-                                    prefs.appearance_slides.insert(
-                                        key,
-                                        SelectionSlide {
-                                            from: slide
-                                                .filter(|slide| slide.to == previous)
-                                                .and_then(SelectionSlide::position)
-                                                .unwrap_or(previous as f32),
-                                            to: index,
-                                            started: Instant::now(),
-                                        },
-                                    );
-                                }
-                                if key == "ColorScheme" {
-                                    prefs.choose_scheme(value, cx);
-                                } else if key == "IconPreviewMode" {
-                                    prefs.icon_gallery.set_preview_light(value == "light");
-                                    cx.notify();
-                                } else {
-                                    prefs.set(key, value, cx);
-                                }
-                            };
-                        let hover = color("controls.buttonHover");
-                        let focus = color("controls.focus");
-                        shell::action(
-                            div()
-                                .id(id.clone())
-                                .role(Role::RadioButton)
-                                .aria_label(label.clone())
-                                .aria_toggled(if selected {
-                                    Toggled::True
-                                } else {
-                                    Toggled::False
-                                })
-                                .focusable()
-                                .tab_stop(true)
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .relative()
-                                .h(segment_height)
-                                .w(segment_width)
-                                .gap_1()
-                                .px_1()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(gpui::transparent_black())
-                                .focus_visible(move |button| button.border_color(focus))
-                                .when(selected, |button| button.font_weight(FontWeight::SEMIBOLD))
-                                .when(!selected, |button| {
-                                    button.hover(move |button| button.bg(hover))
-                                })
-                                .children(icon.map(|icon| {
-                                    crate::icons::glyph(icon, color("window.text").into())
-                                        .size(px(13.))
-                                }))
-                                .child(div().min_w_0().truncate().child(label))
-                                .on_key_down(cx.listener(
-                                    move |prefs, event: &gpui::KeyDownEvent, _, cx| {
-                                        if matches!(
-                                            event.keystroke.key.as_str(),
-                                            "enter" | "return" | "space"
-                                        ) {
-                                            select(prefs, cx);
-                                            cx.stop_propagation();
-                                        }
-                                    },
-                                )),
-                            id,
-                            true,
-                            cx,
-                            move |prefs, _, cx| select(prefs, cx),
-                        )
-                    }),
-            )
+        segments(
+            (title, key),
+            current,
+            options,
+            self.appearance_slides.get(key).copied(),
+            window,
+            cx,
+            move |prefs, value, slide, cx| {
+                if let Some(slide) = slide {
+                    prefs.appearance_slides.insert(key, slide);
+                }
+                if key == "ColorScheme" {
+                    prefs.choose_scheme(value, cx);
+                } else if key == "IconPreviewMode" {
+                    prefs.icon_gallery.set_preview_light(value == "light");
+                    cx.notify();
+                } else {
+                    prefs.set(key, value, cx);
+                }
+            },
+        )
     }
+}
+
+pub(in crate::workspace) fn row(
+    title: &'static str,
+    key: &'static str,
+    segments: Stateful<Div>,
+) -> Div {
+    let row = shell::setting_row().child(translate(title)).child(segments);
+    let interface = key == "InterfaceStyle";
+    if interface || key == "ColorScheme" {
+        shell::card_row(interface).child(row)
+    } else {
+        row
+    }
+}
+
+pub(in crate::workspace) type Options =
+    &'static [(&'static str, &'static str, Option<&'static str>)];
+pub(in crate::workspace) const SCHEMES: Options = &[
+    ("auto", "Auto", Some("theme-auto")),
+    ("light", "Light", Some("theme-light")),
+    ("dark", "Dark", Some("theme-dark")),
+];
+pub(in crate::workspace) const STYLES: Options =
+    &[("classic", "Default", None), ("glass", "Glass", None)];
+pub(in crate::workspace) const LAYOUTS: Options = &[
+    ("above", "Above", Some("toolbar-above")),
+    ("left", "Left", Some("sidebar-left")),
+    ("right", "Right", Some("sidebar-toggle")),
+    ("below", "Below", Some("toolbar-below")),
+];
+
+pub(in crate::workspace) fn segments<T: 'static>(
+    (title, key): (&'static str, &'static str),
+    current: &str,
+    options: &[(&'static str, &'static str, Option<&'static str>)],
+    slide: Option<SelectionSlide>,
+    window: &mut Window,
+    cx: &Context<T>,
+    activate: impl Fn(&mut T, &'static str, Option<SelectionSlide>, &mut Context<T>) + Clone + 'static,
+) -> Stateful<Div> {
+    let group_id = format!("preferences-appearance/{key}");
+    let label = translate(title);
+    let selected_index = options.iter().position(|&(value, _, _)| value == current);
+    let moving = slide
+        .filter(|_| !cx.reduce_motion())
+        .filter(|slide| Some(slide.to) == selected_index)
+        .and_then(SelectionSlide::position);
+    if moving.is_some() {
+        window.request_animation_frame();
+    }
+    let segment_width = px(match key {
+        toolbar::LAYOUT_KEY => 66.,
+        "PaneStyle" => 94.,
+        _ => 74.,
+    });
+    let segment_height = px(25.);
+    let segment_gap = px(4.);
+    let track_padding = px(4.);
+    div()
+        .id(group_id.clone())
+        .accessibility_id(group_id.clone())
+        .role(Role::RadioGroup)
+        .aria_label(label.clone())
+        .flex()
+        .flex_none()
+        .relative()
+        .rounded_full()
+        .bg(color("window.background"))
+        .gap(segment_gap)
+        .p(track_padding)
+        .children(selected_index.map(|index| {
+            div()
+                .absolute()
+                .top(track_padding)
+                .left(
+                    track_padding + (segment_width + segment_gap) * moving.unwrap_or(index as f32),
+                )
+                .w(segment_width)
+                .h(segment_height)
+                .rounded_full()
+                .bg(color("controls.button"))
+        }))
+        .children(
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, &(value, name, icon))| {
+                    let id = format!("{group_id}/{value}");
+                    let label = translate(name);
+                    let selected = current == value;
+                    let activate = activate.clone();
+                    let select = move |owner: &mut T, cx: &mut Context<T>| {
+                        if selected {
+                            return;
+                        }
+                        let next = selected_index.map(|previous| SelectionSlide {
+                            from: moving.unwrap_or(previous as f32),
+                            to: index,
+                            started: Instant::now(),
+                        });
+                        activate(owner, value, next, cx);
+                    };
+                    let keyboard = select.clone();
+                    let hover = color("controls.buttonHover");
+                    let focus = color("controls.focus");
+                    shell::action(
+                        div()
+                            .id(id.clone())
+                            .role(Role::RadioButton)
+                            .aria_label(label.clone())
+                            .aria_toggled(if selected {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .focusable()
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .relative()
+                            .h(segment_height)
+                            .w(segment_width)
+                            .gap_1()
+                            .px_1()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |button| button.border_color(focus))
+                            .when(selected, |button| button.font_weight(FontWeight::SEMIBOLD))
+                            .when(!selected, |button| {
+                                button.hover(move |button| button.bg(hover))
+                            })
+                            .children(icon.map(|icon| {
+                                crate::icons::glyph(icon, color("window.text").into()).size(px(13.))
+                            }))
+                            .child(div().min_w_0().truncate().child(label))
+                            .on_key_down(cx.listener(
+                                move |owner, event: &gpui::KeyDownEvent, _, cx| {
+                                    if matches!(
+                                        event.keystroke.key.as_str(),
+                                        "enter" | "return" | "space"
+                                    ) {
+                                        keyboard(owner, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )),
+                        id,
+                        true,
+                        cx,
+                        move |owner, _, cx| select(owner, cx),
+                    )
+                }),
+        )
 }
 
 fn dock_preview(artwork: &dock_icon::DockPreview, scale: usize) -> Div {

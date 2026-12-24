@@ -516,6 +516,8 @@ CASES = (
              pane_regression.surface_games, manages_app=True, game=True),
     Scenario("workspace.pane_overlay_games", "Reveal a shared hover header above two signed-in games and check focus, click routing and surface recovery",
              pane_regression.overlay_games, manages_app=True, game=True),
+    Scenario("workspace.first_run_appearance", "Choose appearance in onboarding, go back, finish and restart, then reopen and skip",
+             workspace.first_run_appearance, manages_app=True),
     Scenario("workspace.new_tab", "Sheep only, open and close a second library tab", workspace.new_tab),
     Scenario("instance_management.group_remove_icon", "Hide group icon removal and retain saved built-in artwork across restart", group_icon.remove, manages_app=True),
     Scenario("instance_management.group_change_icon", "Hide group icon customization and retain saved custom artwork across restart", group_icon.exercise, manages_app=True),
