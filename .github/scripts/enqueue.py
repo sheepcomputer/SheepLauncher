@@ -36,8 +36,13 @@ mutation($id: ID!, $sha: GitObjectID!) {
 """
 
 
-def api(*args):
-    return json.loads(subprocess.check_output(["gh", "api", *args]))
+def api(*args, token=None):
+    env = dict(os.environ)
+    if token:
+        env["GH_TOKEN"] = token
+    return json.loads(subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", *args], env=env, timeout=30,
+    ))
 
 
 def eligible(repo, pr):
@@ -65,7 +70,12 @@ def eligible(repo, pr):
 
 
 def main():
-    repo = os.environ["GITHUB_REPOSITORY"]
+    # Only the queue mutation needs a writer identity to trigger merge-group CI.
+    token = os.environ.pop("MERGE_QUEUE_TOKEN", "")
+    if not token:
+        print("Queue entry paused until MERGE_QUEUE_TOKEN is configured.")
+        return 0
+    repo = "sheepcomputer/SheepLauncher"
     owner, name = repo.split("/")
     pages = api("graphql", "--paginate", "--slurp", "-f", f"query={QUERY}",
                 "-f", f"owner={owner}", "-f", f"name={name}")
@@ -75,7 +85,7 @@ def main():
             try:
                 if eligible(repo, pr):
                     api("graphql", "-f", f"query={ENQUEUE}", "-f", f"id={pr['id']}",
-                        "-f", f"sha={pr['headRefOid']}")
+                        "-f", f"sha={pr['headRefOid']}", token=token)
                     print(f"Queued #{pr['number']} at {pr['headRefOid']}")
             except subprocess.CalledProcessError:
                 print(f"GitHub request failed for #{pr['number']}", file=sys.stderr)
