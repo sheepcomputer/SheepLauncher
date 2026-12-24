@@ -174,7 +174,16 @@ pub(crate) fn launcher_pane_icon(size: Pixels) -> Div {
     launcher_artwork(size, crate::macos::dock_icon::trimmed_preview)
 }
 
-fn launcher_artwork(size: Pixels, preview: fn(u32) -> std::sync::Arc<gpui::RenderImage>) -> Div {
+pub(crate) fn onboarding_logo(size: Pixels, light: bool) -> Div {
+    launcher_artwork(size, move |side| {
+        crate::macos::dock_icon::onboarding_preview(side, light)
+    })
+}
+
+fn launcher_artwork(
+    size: Pixels,
+    preview: impl Fn(u32) -> std::sync::Arc<gpui::RenderImage> + 'static,
+) -> Div {
     div().flex_none().size(size).child(
         canvas(
             |_, _, _| (),

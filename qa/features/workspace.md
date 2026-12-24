@@ -43,7 +43,7 @@
 | workspace.first_run_language | Select a launcher language during initial setup | `ui/setupwizard/LanguageWizardPage.cpp` | `gpui/workspace/preferences/language.rs` · Language selection is in Settings | Partial | Not run |
 | workspace.first_run_java | Choose or configure Java during initial setup | `ui/setupwizard/JavaWizardPage.cpp` | `gpui/workspace/preferences/runtime.rs` · Java setup is in Settings | Partial | Not run |
 | workspace.first_run_automatic_java | Choose automatic Java management during initial setup | `ui/setupwizard/AutoJavaWizardPage.cpp` | `gpui/workspace/preferences/runtime.rs` · Java management is in Settings | Partial | Not run |
-| workspace.first_run_appearance | Choose appearance during initial setup when theme settings need attention | `Application.cpp` | `gpui/workspace/preferences/appearance.rs` · Appearance is in Settings | Partial | Not run |
+| workspace.first_run_appearance | Choose appearance during initial setup when theme settings need attention | `Application.cpp`, `ui/setupwizard/ThemeWizardPage.h` | `gpui/workspace/onboarding.rs`, `gpui/workspace/preferences/appearance.rs` · Sheep offers first-run appearance, live theme previews and a command to revisit setup. | Different | Not run |
 | workspace.first_run_paste | Migrate an obsolete paste-service setting during startup setup | `ui/setupwizard/PasteWizardPage.cpp` | — | Missing | Not run |
 | workspace.first_run_account | Offer Microsoft sign-in during initial setup | `ui/setupwizard/LoginWizardPage.cpp` | `gpui/workspace/account_window.rs` · Sign-in is available through the account manager | Partial | Not run |
 | workspace.cli_help | Print command-line help and exit | `Application.cpp` | — | Missing | Not run |

@@ -147,6 +147,10 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    pub(crate) fn has_existing_settings(&self) -> bool {
+        self.root.join(SETTINGS).exists() || self.data.join(CONFIG).exists()
+    }
+
     pub(crate) fn read_preferences(&self) -> io::Result<String> {
         Ok(read_optional(self.data.join(CONFIG))?.unwrap_or_default())
     }

@@ -37,6 +37,10 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    pub(crate) fn data_directory(&self) -> &Path {
+        &self.data
+    }
+
     fn backend_executable() -> Result<PathBuf, String> {
         let executable = match env::var_os("SHEEP_BACKEND") {
             Some(path) => PathBuf::from(path),

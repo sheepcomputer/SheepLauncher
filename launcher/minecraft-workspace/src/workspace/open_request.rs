@@ -130,7 +130,8 @@ impl Workspace {
     }
 
     pub(super) fn handle_resource_open(&mut self, cx: &mut Context<Self>) {
-        if self.busy
+        if self.onboarding.is_some()
+            || self.busy
             || self.dialog.is_some()
             || self.palette.is_some()
             || self.creation_window.is_some()

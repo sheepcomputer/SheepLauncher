@@ -163,7 +163,18 @@ pub(crate) fn invalidate_system_preview() {
 }
 
 pub(crate) fn trimmed_preview(side: u32) -> Arc<RenderImage> {
-    let source = active_preview(PREVIEW_SIZE * 2);
+    trimmed_artwork(active_preview(PREVIEW_SIZE * 2), side)
+}
+
+pub(crate) fn onboarding_preview(side: u32, light: bool) -> Arc<RenderImage> {
+    let id = if light { "sky" } else { MIDNIGHT };
+    let Some(icon) = resolve(id) else {
+        return trimmed_preview(side);
+    };
+    trimmed_artwork(icon.artwork.closest(PREVIEW_SIZE * 2).image(), side)
+}
+
+fn trimmed_artwork(source: Arc<RenderImage>, side: u32) -> Arc<RenderImage> {
     let side = side.max(1);
     TRIMMED_PREVIEWS.with_borrow_mut(|previews| {
         previews

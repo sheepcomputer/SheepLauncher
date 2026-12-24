@@ -6,9 +6,9 @@ use gpui::{
 };
 
 #[path = "appearance.rs"]
-pub(super) mod appearance;
+pub(in crate::workspace) mod appearance;
 #[path = "schemes.rs"]
-mod schemes;
+pub(in crate::workspace) mod schemes;
 pub(super) use schemes::theme_preferences;
 #[path = "custom_theme.rs"]
 mod custom_theme;
@@ -23,7 +23,7 @@ mod theme_editor;
 mod theme_v2;
 #[path = "themes.rs"]
 mod themes;
-pub(super) use themes::ColorThemeCache;
+pub(in crate::workspace) use themes::ColorThemeCache;
 
 use super::{Field, Group, PageSpec, Preferences};
 use crate::{
@@ -500,33 +500,13 @@ pub(super) fn apply_appearance(launcher: &WorkspaceStore, cx: &mut App) {
     crate::launch::console::configure_display(&defaults);
     let root = launcher.data.join("themes");
     let preferences = theme_preferences(&defaults, &root);
-    let appearance = match preferences["ColorScheme"].as_str() {
-        "auto" => None,
-        "light" => Some(WindowAppearance::Light),
-        _ => Some(WindowAppearance::Dark),
-    };
     let locale = setting(&defaults, "Language").unwrap_or_default();
     language::select(&launcher.data.join("translations"), &locale);
     crate::workspace::theme::set_console_font(
         setting(&defaults, "ConsoleFont"),
         setting(&defaults, "ConsoleFontSize").and_then(|size| size.parse().ok()),
     );
-    cx.set_window_appearance(appearance);
-    let accent = match setting(&defaults, "AccentSource").as_deref() {
-        Some("system") => macos::system_accent(),
-        Some("custom") => setting(&defaults, "AccentColor")
-            .as_deref()
-            .and_then(custom_theme::hex_color),
-        _ => None,
-    };
-    crate::workspace::theme::install(
-        schemes::resolve_mode(&preferences, &root, false, accent),
-        schemes::resolve_mode(&preferences, &root, true, accent),
-        (preferences["InterfaceStyle"] == "glass")
-            .then(|| crate::workspace::theme::glass::Glass::from_preferences(&preferences)),
-        preferences["TintWithTheme"] != "false",
-    );
-    crate::workspace::theme::sync_appearance(appearance.unwrap_or_else(|| cx.window_appearance()));
+    apply_theme(&defaults, &root, &preferences, cx);
     macos::dock_icon::select(
         &setting(&defaults, "DockIcon").unwrap_or_default(),
         &preferences["ColorScheme"],
@@ -540,5 +520,35 @@ pub(super) fn apply_appearance(launcher: &WorkspaceStore, cx: &mut App) {
         })
         .unwrap_or_default();
     crate::icons::set_icon_theme(icon_id.as_deref(), icon_sources);
+    cx.refresh_windows();
+}
+
+pub(in crate::workspace) fn apply_theme(
+    defaults: &str,
+    root: &std::path::Path,
+    preferences: &super::Edits,
+    cx: &mut App,
+) {
+    let appearance = match preferences["ColorScheme"].as_str() {
+        "auto" => None,
+        "light" => Some(WindowAppearance::Light),
+        _ => Some(WindowAppearance::Dark),
+    };
+    cx.set_window_appearance(appearance);
+    let accent = match setting(defaults, "AccentSource").as_deref() {
+        Some("system") => macos::system_accent(),
+        Some("custom") => setting(defaults, "AccentColor")
+            .as_deref()
+            .and_then(custom_theme::hex_color),
+        _ => None,
+    };
+    crate::workspace::theme::install(
+        schemes::resolve_mode(preferences, root, false, accent),
+        schemes::resolve_mode(preferences, root, true, accent),
+        (preferences["InterfaceStyle"] == "glass")
+            .then(|| crate::workspace::theme::glass::Glass::from_preferences(preferences)),
+        preferences["TintWithTheme"] != "false",
+    );
+    crate::workspace::theme::sync_appearance(appearance.unwrap_or_else(|| cx.window_appearance()));
     cx.refresh_windows();
 }

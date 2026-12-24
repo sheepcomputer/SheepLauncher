@@ -17,7 +17,7 @@ use crate::{
 use custom_theme::Kind as ThemeKind;
 
 #[derive(Default)]
-pub(in crate::workspace::preferences) struct ColorThemeCache {
+pub(in crate::workspace) struct ColorThemeCache {
     loaded: bool,
     strips: [Strip; 2],
 }
@@ -229,21 +229,115 @@ fn palette_preview(colors: &theme::Resolved) -> Div {
         )
 }
 
-impl Preferences {
-    pub(in crate::workspace::preferences) fn load_theme_gallery(&mut self) {
-        let gallery = &mut self.color_themes;
-        if !gallery.loaded {
-            let installed = custom_theme::installed_colors(
-                &self.launcher.data.join(ThemeKind::Colors.directory()),
-            );
+impl ColorThemeCache {
+    pub(in crate::workspace) fn picker<T: 'static>(
+        &self,
+        light: bool,
+        cx: &Context<T>,
+        activate: impl Fn(&mut T, &str, &mut Context<T>) + Clone + 'static,
+    ) -> Div {
+        let state = &self.strips[light as usize];
+        let mode = if light { "Light Mode" } else { "Dark Mode" };
+        let cards = scrollbar::Axis::Horizontal
+            .region(("theme-strip", light as usize), &state.scroll)
+            .accessibility_id(if light {
+                "light-theme-options"
+            } else {
+                "dark-theme-options"
+            })
+            .role(Role::ListBox)
+            .aria_label(translate(mode));
+        shell::picker_panel(
+            &state.scroll,
+            if light { "light-themes" } else { "dark-themes" },
+            cards,
+            state
+                .items
+                .iter()
+                .map(|item| theme_card(item, item.id == state.selected, cx, activate.clone())),
+        )
+    }
+}
+
+fn theme_card<T: 'static>(
+    sample: &ThemeSample,
+    selected: bool,
+    cx: &Context<T>,
+    activate: impl Fn(&mut T, &str, &mut Context<T>) + Clone + 'static,
+) -> Stateful<Div> {
+    let id = sample.id.clone();
+    let name = sample.name.clone();
+    let caption = sample
+        .caption
+        .map(SharedString::from)
+        .unwrap_or_else(|| name.clone());
+    let group = sample.group;
+    let colors = &sample.colors;
+    let ring = if selected {
+        colors.color("window.accent")
+    } else {
+        gpui::transparent_black().into()
+    };
+    let divider = !group.is_empty() && group != "Default";
+    let card_id = SharedString::from(format!("theme-card/{id}"));
+    let keyboard = activate.clone();
+    let keyboard_id = id.clone();
+    let card = div()
+        .id(card_id.clone())
+        .accessibility_id(card_id.clone())
+        .role(Role::ListBoxOption)
+        .aria_label(name.clone())
+        .aria_selected(selected)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .rounded_md()
+        .when(divider, |d| d.ml_2())
+        .focus_visible(|card| card.bg(theme::color("window.selection")))
+        .on_key_down(
+            cx.listener(move |owner, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    if !event.is_held {
+                        keyboard(owner, &keyboard_id, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .child(shell::picker_heading(translate(group)))
+        .child(
+            shell::picker_preview(120., ring)
+                .when(divider, |d| d.child(shell::picker_divider()))
+                .child(palette_preview(colors)),
+        )
+        .child(shell::picker_caption(caption, selected).w(px(120.)));
+    shell::action(card, card_id, true, cx, move |p, _, cx| {
+        activate(p, &id, cx)
+    })
+}
+
+impl ColorThemeCache {
+    pub(in crate::workspace) fn load(
+        &mut self,
+        store: &crate::client::WorkspaceStore,
+        values: &super::super::Edits,
+    ) {
+        if !self.loaded {
+            let installed =
+                custom_theme::installed_colors(&store.data.join(ThemeKind::Colors.directory()));
             for light in [false, true] {
-                gallery.strips[light as usize].load(light, &installed);
+                self.strips[light as usize].load(light, &installed);
             }
-            gallery.loaded = true;
+            self.loaded = true;
         }
         for light in [false, true] {
-            let strip = &mut gallery.strips[light as usize];
-            let id = &self.values[mode_key(light)];
+            let strip = &mut self.strips[light as usize];
+            let id = &values[mode_key(light)];
             let index = strip
                 .items
                 .iter()
@@ -257,6 +351,12 @@ impl Preferences {
             }
         }
     }
+}
+
+impl Preferences {
+    pub(in crate::workspace::preferences) fn load_theme_gallery(&mut self) {
+        self.color_themes.load(&self.launcher, &self.values);
+    }
 
     pub(in crate::workspace::preferences) fn invalidate_theme_gallery(&mut self) {
         self.color_themes.loaded = false;
@@ -269,7 +369,6 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> AnyElement {
         let mode = if light { "Light Mode" } else { "Dark Mode" };
-        let state = &self.color_themes.strips[light as usize];
         let header = div()
             .flex()
             .items_center()
@@ -317,81 +416,17 @@ impl Preferences {
                 cx,
                 move |p, _, cx| p.new_theme_editor(light, cx),
             ));
-        let cards = scrollbar::Axis::Horizontal
-            .region(("theme-strip", light as usize), &state.scroll)
-            .accessibility_id(if light {
-                "light-theme-options"
-            } else {
-                "dark-theme-options"
-            })
-            .role(Role::ListBox)
-            .aria_label(translate(mode));
         div()
             .flex()
             .flex_col()
             .gap_2()
             .min_w_0()
             .child(header)
-            .child(shell::picker_panel(
-                &state.scroll,
-                if light { "light-themes" } else { "dark-themes" },
-                cards,
-                state
-                    .items
-                    .iter()
-                    .map(|item| self.theme_card(item, light, item.id == state.selected, cx)),
-            ))
-            .into_any_element()
-    }
-
-    fn theme_card(
-        &self,
-        sample: &ThemeSample,
-        light: bool,
-        selected: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let id = sample.id.clone();
-        let name = sample.name.clone();
-        let caption = sample
-            .caption
-            .map(SharedString::from)
-            .unwrap_or_else(|| name.clone());
-        let group = sample.group;
-        let colors = &sample.colors;
-        let ring = if selected {
-            colors.color("window.accent")
-        } else {
-            gpui::transparent_black().into()
-        };
-        let divider = !group.is_empty() && group != "Default";
-        let card_id = SharedString::from(format!("theme-card/{id}"));
-        let card = div()
-            .id(card_id.clone())
-            .accessibility_id(card_id.clone())
-            .role(Role::ListBoxOption)
-            .aria_label(name.clone())
-            .aria_selected(selected)
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .rounded_md()
-            .when(divider, |d| d.ml_2())
-            .focus_visible(|card| card.bg(theme::color("window.selection")))
-            .child(shell::picker_heading(translate(group)))
             .child(
-                shell::picker_preview(120., ring)
-                    .when(divider, |d| d.child(shell::picker_divider()))
-                    .child(palette_preview(colors)),
+                self.color_themes
+                    .picker(light, cx, move |p, id, cx| p.choose_theme(light, id, cx)),
             )
-            .child(shell::picker_caption(caption, selected).w(px(120.)));
-        shell::action(card, card_id, true, cx, move |p, _, cx| {
-            p.choose_theme(light, &id, cx)
-        })
+            .into_any_element()
     }
 
     pub(in crate::workspace::preferences) fn theme_tools(&self, cx: &Context<Self>) -> AnyElement {

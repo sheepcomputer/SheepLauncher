@@ -12,6 +12,7 @@ mod instance_icons;
 mod java_catalog;
 mod launch_account;
 mod notification;
+mod onboarding;
 mod open_request;
 mod pack_drop;
 mod pack_prompt;
@@ -369,6 +370,7 @@ pub struct Workspace {
     pack_drop_errors: Vec<String>,
     preferences: Option<WindowHandle<preferences::Preferences>>,
     opening_preferences: bool,
+    onboarding: Option<onboarding::Onboarding>,
     editors: std::collections::HashMap<String, Option<gpui::WindowHandle<editor::Editor>>>,
     console_panes: std::collections::HashMap<PathBuf, gpui::Entity<console_pane::ConsolePane>>,
     console_window_requests: std::collections::HashMap<String, editor::ConsoleWindowRequest>,
@@ -649,6 +651,7 @@ impl Workspace {
             pack_drop_errors: Vec::new(),
             preferences: None,
             opening_preferences: false,
+            onboarding: None,
             editors: Default::default(),
             console_window_requests: Default::default(),
             console_panes: Default::default(),

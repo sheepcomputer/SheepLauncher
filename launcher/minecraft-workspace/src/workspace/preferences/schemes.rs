@@ -49,14 +49,14 @@ pub(super) fn is_light(d: &Definition) -> bool {
     theme::appearance(&d.palette(), &d.launcher) == WindowAppearance::Light
 }
 
-pub(super) fn mode_key(light: bool) -> &'static str {
+pub(in crate::workspace) fn mode_key(light: bool) -> &'static str {
     if light { "LightTheme" } else { "DarkTheme" }
 }
 pub(super) fn default_id(light: bool) -> &'static str {
     if light { "bright" } else { "dark" }
 }
 
-pub(in crate::workspace::preferences) fn theme_preferences(config: &str, root: &Path) -> Edits {
+pub(in crate::workspace) fn theme_preferences(config: &str, root: &Path) -> Edits {
     let previous = setting(config, "Theme").unwrap_or_else(|| "dark".into());
     let light = light_theme(&previous, root);
     let scheme = match setting(config, "ColorScheme").as_deref() {

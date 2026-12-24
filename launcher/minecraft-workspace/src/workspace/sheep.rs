@@ -101,6 +101,20 @@ impl Workspace {
                 return;
             }
         };
+        let config =
+            match backend::Configuration::detect(&root, self.sheep.data_override.as_deref()) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.pending_errors.push_back(error);
+                    return;
+                }
+            };
+        if self.launcher.is_none()
+            && self.sheep.pending_launches.is_empty()
+            && self.pending_imports.is_empty()
+        {
+            self.begin_first_run(&preferences, config.data_directory(), cx);
+        }
         self.settings = preferences.settings().unwrap_or_default();
         super::preferences::apply_appearance(&preferences, cx);
         if let Ok(config) = preferences.read_preferences() {
@@ -125,14 +139,6 @@ impl Workspace {
         }
         self.ungrouped_collapsed = self.settings.collapsed_groups.contains("");
         self.launcher = Some(preferences);
-        let config =
-            match backend::Configuration::detect(&root, self.sheep.data_override.as_deref()) {
-                Ok(config) => config,
-                Err(error) => {
-                    self.pending_errors.push_back(error);
-                    return;
-                }
-            };
         if let Some(data) = self.sheep.data_override.clone() {
             self.restore_workspace_from(&data, cx);
         }
@@ -586,7 +592,12 @@ impl Workspace {
             self.select_library_instance(*pane, &id, cx);
         }
         cx.notify();
-        for request in self.sheep.pending_launches.drain(..) {
+        let launches = if self.onboarding.is_some() {
+            Default::default()
+        } else {
+            std::mem::take(&mut self.sheep.pending_launches)
+        };
+        for request in launches {
             let home = self.home;
             cx.defer(move |cx| {
                 let _ = home.update(cx, |workspace, window, cx| {

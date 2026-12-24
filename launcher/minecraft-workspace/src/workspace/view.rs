@@ -26,6 +26,7 @@ mod shortcut;
 mod tab_motion;
 mod tab_preview;
 mod tab_stack;
+pub(super) use tab_stack::TITLE_GAP;
 use tab_stack::TabLabel;
 mod tooltip;
 pub(super) use tab_preview::DraggedTabPill;
@@ -70,7 +71,7 @@ use super::{
 const TAB_SPRING: SpringConfig = SpringConfig::new(520., 44., 1.);
 const TAB_WIDTH: f32 = 184.;
 const TAB_PADDING: Pixels = px(8.);
-const SIDE_TAB_PADDING: f32 = 5.;
+pub(super) const SIDE_TAB_PADDING: f32 = 5.;
 const SIDE_TAB_OUTER_PADDING: f32 = 4.;
 pub(super) const INSTANCE_PANEL_INSET: f32 = 7.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
@@ -136,6 +137,10 @@ fn instance_panel_content() -> Div {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let position = self.sync_window_controls(window);
+        if self.onboarding.is_some() {
+            return self.render_onboarding(window, cx);
+        }
         self.dismiss_unavailable_library_menu(window, cx);
         if self.toolbar_menu.as_ref().is_some_and(|menu| {
             !menu.focused(window)
@@ -188,13 +193,6 @@ impl Render for Workspace {
         let below_layout = !game_only && self.toolbar.layout == Layout::Below;
         let compact_bottom_bar =
             below_layout && self.pane_appearance.style == super::pane_appearance::Style::Compact;
-        #[cfg(target_os = "macos")]
-        let hide_native_controls = is_fullscreen;
-        #[cfg(target_os = "macos")]
-        if hide_native_controls != self.native_titlebar_hidden {
-            window.set_native_titlebar_visibility(!hide_native_controls);
-            self.native_titlebar_hidden = hide_native_controls;
-        }
         let active_game = self
             .pane_session(self.tabs.selected())
             .and_then(|session| session.game.as_ref())
@@ -218,12 +216,6 @@ impl Render for Workspace {
                 && (self.toolbar_hovered
                     || self.moving_pane.is_some()
                     || self.floating_drag.is_some()));
-        let position = window_controls_position(self.pane_appearance);
-        if self.native_controls_position != Some(position) {
-            #[cfg(target_os = "macos")]
-            window.set_traffic_light_position(position);
-            self.native_controls_position = Some(position);
-        }
         if visible_toolbar && !self.toolbar_revealed {
             self.scroll_to_selected_tab();
         }
@@ -236,12 +228,7 @@ impl Render for Workspace {
             window.viewport_size().width.into(),
             self.toolbar.layout,
         );
-        let side_width = if right_layout {
-            self.right_toolbar_width
-        } else {
-            self.left_toolbar_width
-        }
-        .min(max_side_width);
+        let side_width = self.side_toolbar_width(self.toolbar.layout, max_side_width);
         let mut insets = toolbar_insets(
             self.toolbar.layout,
             toolbar_behavior,
@@ -854,7 +841,7 @@ impl FullscreenControl {
     }
 }
 
-fn top_bar_padding(appearance: super::pane_appearance::Preferences) -> f32 {
+pub(super) fn top_bar_padding(appearance: super::pane_appearance::Preferences) -> f32 {
     super::panes::frame_insets(appearance)[1]
 }
 
@@ -866,14 +853,16 @@ fn window_controls_inset(appearance: super::pane_appearance::Preferences) -> f32
     super::panes::frame_insets(appearance)[0]
 }
 
-fn window_controls_position(appearance: super::pane_appearance::Preferences) -> Point<Pixels> {
+pub(super) fn window_controls_position(
+    appearance: super::pane_appearance::Preferences,
+) -> Point<Pixels> {
     point(
         px(WINDOW_CONTROLS_LEFT + window_controls_inset(appearance)),
         px(controls_center_y(appearance) - 7.),
     )
 }
 
-fn fullscreen_window_controls(position: Point<Pixels>) -> Stateful<Div> {
+pub(super) fn fullscreen_window_controls(position: Point<Pixels>) -> Stateful<Div> {
     div()
         .id(WINDOW_CONTROLS_GROUP)
         .group(WINDOW_CONTROLS_GROUP)
@@ -961,7 +950,7 @@ fn window_drag_band(id: &'static str, height: Pixels) -> Stateful<Div> {
         .h(height)
 }
 
-fn window_drag_space() -> Stateful<Div> {
+pub(super) fn window_drag_space() -> Stateful<Div> {
     window_drag_area("window-chrome-drag-space")
         .flex_1()
         .min_w_0()
@@ -1042,8 +1031,8 @@ const TRAFFIC_LIGHTS_SPACE: f32 = 82.;
 const LEFT_TOOLBAR_END_PADDING: f32 = 6.;
 const LEFT_TOOLBAR_DRAG_SPACE: f32 = 12.;
 const BELOW_WINDOW_CHROME_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE;
-const BELOW_TAB_BAR_OVERLAP: f32 = INSTANCE_PANEL_INSET + 1.;
-const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * BELOW_TAB_BAR_OVERLAP;
+pub(super) const BELOW_TAB_BAR_OVERLAP: f32 = INSTANCE_PANEL_INSET + 1.;
+pub(super) const BELOW_TAB_BAR_HEIGHT: f32 = tab_motion::PILL_HEIGHT + 2. * BELOW_TAB_BAR_OVERLAP;
 const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_BUTTON_SIZE
     + LEFT_TOOLBAR_DRAG_SPACE
@@ -1215,7 +1204,33 @@ impl Workspace {
         RIGHT_TOOLBAR_COLLAPSED_WIDTH - window_controls_inset(self.pane_appearance) - 2.
     }
 
-    fn pane_chrome_top_inset(&self) -> f32 {
+    fn sync_window_controls(&mut self, window: &mut Window) -> Point<Pixels> {
+        #[cfg(target_os = "macos")]
+        let hide_native_controls = window.is_fullscreen();
+        #[cfg(target_os = "macos")]
+        if hide_native_controls != self.native_titlebar_hidden {
+            window.set_native_titlebar_visibility(!hide_native_controls);
+            self.native_titlebar_hidden = hide_native_controls;
+        }
+        let position = window_controls_position(self.pane_appearance);
+        if self.native_controls_position != Some(position) {
+            #[cfg(target_os = "macos")]
+            window.set_traffic_light_position(position);
+            self.native_controls_position = Some(position);
+        }
+        position
+    }
+
+    pub(super) fn side_toolbar_width(&self, layout: Layout, max_width: f32) -> f32 {
+        let width = if layout == Layout::Right {
+            self.right_toolbar_width
+        } else {
+            self.left_toolbar_width
+        };
+        width.min(max_width)
+    }
+
+    pub(super) fn pane_chrome_top_inset(&self) -> f32 {
         let [_, top] = super::panes::frame_insets(self.pane_appearance);
         controls_center_y(self.pane_appearance)
             - top
@@ -1236,6 +1251,37 @@ impl Workspace {
 
     fn pane_chrome_height(&self) -> f32 {
         controls_center_y(self.pane_appearance) + LEFT_TOOLBAR_BUTTON_SIZE / 2.
+    }
+
+    pub(super) fn onboarding_window_chrome(&self, controls: Option<Point<Pixels>>) -> Div {
+        inset_window_chrome(controls, self.pane_chrome_height())
+            .bg(gpui::transparent_black())
+            .w(px(
+                LEFT_TOOLBAR_COLLAPSED_WIDTH + window_controls_inset(self.pane_appearance)
+            ))
+            .pl(px(
+                TRAFFIC_LIGHTS_SPACE + window_controls_inset(self.pane_appearance)
+            ))
+            .pr(px(LEFT_TOOLBAR_END_PADDING))
+            .child(window_drag_space())
+            .absolute()
+            .top_0()
+            .left_0()
+    }
+
+    pub(super) fn onboarding_side_header(
+        &self,
+        right: bool,
+        width: f32,
+        controls: Option<Point<Pixels>>,
+    ) -> Div {
+        inset_window_chrome(
+            if right { None } else { controls },
+            self.pane_chrome_height(),
+        )
+        .w(px(width))
+        .when(right, |bar| bar.pl_0())
+        .child(window_drag_space())
     }
 
     fn side_toolbar_header(
@@ -1903,13 +1949,7 @@ impl Workspace {
                     .min_h_0()
                     .map(|row| {
                         if vertical {
-                            let [edge, _] = super::panes::frame_insets(self.pane_appearance);
-                            let inset = if edge > 0. { edge + 1. } else { 0. };
-                            row.flex_col()
-                                .self_start()
-                                .w(px(side_width + inset))
-                                .when(!left, |row| row.ml(px(-inset)))
-                                .px(px(SIDE_TAB_OUTER_PADDING))
+                            self.side_tab_strip(side_width, !left)
                         } else {
                             row.h_full()
                         }
@@ -1955,6 +1995,21 @@ impl Workspace {
                         controls.child(self.sidebar_toggle(cx))
                     }),
             )
+    }
+
+    pub(super) fn side_tab_strip(&self, width: f32, right: bool) -> Div {
+        let [edge, _] = super::panes::frame_insets(self.pane_appearance);
+        let inset = if edge > 0. { edge + 1. } else { 0. };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .self_start()
+            .w(px(width + inset))
+            .when(right, |row| row.ml(px(-inset)))
+            .px(px(SIDE_TAB_OUTER_PADDING))
     }
 
     fn side_new_tab_button(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -3722,7 +3777,7 @@ pub(in crate::workspace) fn permanent_delete_action(
         })
 }
 
-fn workspace_button_action(
+pub(super) fn workspace_button_action(
     element: Stateful<Div>,
     cx: &Context<Workspace>,
     activate: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
