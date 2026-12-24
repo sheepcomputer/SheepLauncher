@@ -43,7 +43,7 @@ pub(super) struct Connection {
     agent: Option<tempfile::TempDir>,
     next_launch: u64,
     discovery: u64,
-    discovery_pending: bool,
+    pub(super) discovery_pending: bool,
     renaming_instance: bool,
     pub(super) library_loaded: bool,
     pub(super) can_undo_trash: bool,
@@ -227,7 +227,11 @@ impl Workspace {
         let Some(backend) = state.backend.clone() else {
             return;
         };
-        if state.creating.is_some() && state.select_instance.is_none() {
+        if state
+            .creating
+            .as_ref()
+            .is_some_and(|pending| pending.created_id.is_none())
+        {
             state.discovery_pending = true;
             return;
         }
@@ -253,9 +257,7 @@ impl Workspace {
                     Ok(instances) => workspace.set_sheep_instances(instances, cx),
                     Err(error) => {
                         state.select_instance = None;
-                        if state.creating.take().is_some() {
-                            workspace.busy = false;
-                        }
+                        state.creating = None;
                         workspace.report_error(error, cx);
                     }
                 }
@@ -269,7 +271,9 @@ impl Workspace {
             return false;
         };
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.busy = false;
+        if self.sheep.creating.is_none() {
+            self.busy = false;
+        }
         true
     }
 
@@ -323,12 +327,11 @@ impl Workspace {
             }
             return;
         };
-        if self.busy {
+        if self.busy || (created && self.sheep.creating.is_some()) {
             return;
         }
         let renaming = method == "instances.rename";
         self.sheep.renaming_instance |= renaming;
-        self.busy = true;
         if method == archive::IMPORT {
             self.sheep.archive_cancelled = false;
         }
@@ -354,9 +357,10 @@ impl Workspace {
         let preview = creating_in_window
             .then(|| self.begin_creation_feedback(&params, cx))
             .flatten();
+        let creating_in_window = preview.is_some();
+        self.busy = !creating_in_window;
         if let Some(preview) = preview {
             self.sheep.discovery += 1;
-            self.sheep.select_instance = None;
             if let Ok(reply) = backend.queue_request("instances.creationPosition", preview) {
                 let revision = self.sheep.discovery;
                 cx.spawn(async move |workspace, cx| {
@@ -391,7 +395,7 @@ impl Workspace {
                     workspace: workspace.clone(),
                     prompt_window,
                 }.run(params, transfer, cx).await
-            } else if interactive {
+            } else if interactive && params["provider"].is_string() {
                 let result = super::pack_prompt::run(&backend, method, params, workspace.clone(), Some(prompt_window), cx).await;
                 if let (Some(key), Ok(created)) = (logo, &result)
                     && created["updated"] != true
@@ -407,7 +411,9 @@ impl Workspace {
                 return;
             }
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.busy = false;
+                if !creating_in_window {
+                    workspace.busy = false;
+                }
                 match result {
                     Ok(result) if (interactive || method == archive::IMPORT) && result["cancelled"] == true => {
                         if creating_in_window {
@@ -450,15 +456,16 @@ impl Workspace {
                                 workspace.report_error("Some items couldn’t be restored. Check the Trash for the instance or its shortcuts.".into(), cx);
                             }
                         }
-                        if created {
-                            workspace.sheep.select_instance =
-                                result["id"].as_str().map(str::to_owned);
-                        }
-                        if workspace.sheep.creating.is_some() {
-                            workspace.busy = workspace.sheep.select_instance.is_some();
-                            if !workspace.busy {
+                        if creating_in_window {
+                            if let Some(id) = result["id"].as_str()
+                                && let Some(pending) = &mut workspace.sheep.creating
+                            {
+                                pending.created_id = Some(id.to_owned());
+                            } else {
                                 workspace.sheep.creating = None;
                             }
+                        } else if created {
+                            workspace.sheep.select_instance = result["id"].as_str().map(str::to_owned);
                         }
                         workspace.discover_sheep(cx);
                     }
@@ -620,8 +627,8 @@ impl Workspace {
         {
             self.selected_instances.insert(*pane, id.clone());
         }
+        self.finish_creation_feedback(cx);
         if let Some(id) = selected
-            && !self.finish_creation_feedback(&id, cx)
             && let super::Tab::Library(pane) = self.tabs.selected()
         {
             self.select_library_instance(*pane, &id, cx);
@@ -809,6 +816,7 @@ impl Workspace {
                 state.account_error = None;
                 state.discovery += 1;
                 state.discovery_pending = false;
+                state.creating = None;
                 self.instances.clear();
                 self.groups.clear();
                 self.global_play_time = None;

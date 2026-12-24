@@ -16,6 +16,8 @@ pub(in crate::workspace) struct PendingCreation {
     pub shine: Rc<IconShine>,
     pub pane: u64,
     pub position: usize,
+    pub created_id: Option<String>,
+    pub auto_select: bool,
     pub archive: bool,
     pub reveal: Rc<Cell<bool>>,
     draft: Dialog,
@@ -84,6 +86,8 @@ impl Workspace {
             artwork,
             pane,
             position,
+            created_id: None,
+            auto_select: true,
             archive,
             reveal: Rc::new(Cell::new(true)),
             draft: draft.dialog,
@@ -92,8 +96,9 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = home.update(cx, |workspace, window, cx| {
                 if workspace.sheep.creating.is_some() {
-                    cx.activate(true);
-                    window.activate_window();
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
                     window.focus(&workspace.focus, cx);
                 }
             });
@@ -109,7 +114,9 @@ impl Workspace {
         let Some(pending) = self.sheep.creating.take() else {
             return;
         };
-        self.busy = false;
+        if self.sheep.discovery_pending {
+            self.discover_sheep(cx);
+        }
         self.present_creation_window(pending.draft, cx);
         if let Some(error) = error {
             self.creation_error(error, cx);
@@ -119,27 +126,28 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn finish_creation_feedback(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(in crate::workspace) fn finish_creation_feedback(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.sheep.creating.take() else {
-            return false;
+            return;
         };
-        self.busy = false;
+        let Some(id) = pending.created_id.as_deref() else {
+            self.sheep.creating = Some(pending);
+            return;
+        };
         let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
-            return true;
+            return;
         };
         let group = instance.group.clone().unwrap_or_default();
         if self.settings.collapsed_groups.contains(&group) {
             self.toggle_group(&group, cx);
+        }
+        if !pending.auto_select {
+            return;
         }
         if self.tabs.selected() == &Tab::Library(pending.pane) {
             self.select_library_instance(pending.pane, id, cx);
         } else if self.tabs.tab_id(&Tab::Library(pending.pane)).is_some() {
             self.selected_instances.insert(pending.pane, id.to_owned());
         }
-        true
     }
 }

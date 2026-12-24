@@ -996,7 +996,9 @@ impl Workspace {
 
     pub(super) fn open_modrinth_project(&mut self, project: &str, cx: &mut Context<Self>) {
         self.open_add(cx);
-        self.set_creation_source("modrinth", None, Some(project), cx);
+        if self.creation_window.is_some() {
+            self.set_creation_source("modrinth", None, Some(project), cx);
+        }
     }
 
     pub(super) fn set_source(&mut self, source: &'static str, cx: &mut Context<Self>) {

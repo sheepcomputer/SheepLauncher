@@ -495,8 +495,12 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                let can_cancel_import = this.dialog.is_none()
+                    && this.library_menu.is_none()
+                    && this.sheep.packwiz_prompt.is_none()
+                    && this.creating_in_pane(this.tabs.selected());
                 if key.key == "escape"
-                    && this.sheep.creating.is_some()
+                    && can_cancel_import
                     && this.cancel_archive_download()
                 {
                     this.restore_creation(None, cx);
@@ -506,6 +510,7 @@ impl Render for Workspace {
                 }
                 if key.key == "escape"
                     && this.dialog.is_none()
+                    && (this.sheep.creating.is_none() || can_cancel_import)
                     && this.archive_can_cancel_extraction()
                 {
                     this.cancel_archive_extraction(cx);
@@ -2628,9 +2633,7 @@ impl Workspace {
                 tile.tooltip(instance_tooltip(name.clone(), details, id.clone(), cx))
             });
         if !ready {
-            return disabled_control(tile.when(self.sheep.creating.is_none(), |tile| {
-                tile.opacity(crate::workspace::theme::DISABLED_OPACITY)
-            }));
+            return disabled_control(tile.opacity(crate::workspace::theme::DISABLED_OPACITY));
         }
         let menu_id = id.clone();
         let keyboard_id = id.clone();

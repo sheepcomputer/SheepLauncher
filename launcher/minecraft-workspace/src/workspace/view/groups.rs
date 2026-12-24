@@ -180,7 +180,7 @@ impl Workspace {
             .when(cx.is_some() && ready, |grid| {
                 let ids: Vec<_> = instances
                     .iter()
-                    .filter_map(|card| match card {
+                    .map(|card| match card {
                         Card::Instance(instance) => Some(instance.id.clone()),
                         Card::Creating(_) => None,
                     })
@@ -192,7 +192,7 @@ impl Workspace {
                         .iter()
                         .cloned()
                         .zip(bounds)
-                        .map(|(id, bounds)| CardGeometry { id, bounds })
+                        .filter_map(|(id, bounds)| id.map(|id| CardGeometry { id, bounds }))
                         .collect();
                     rows.extend(
                         cards
@@ -270,31 +270,34 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(format!("Group options for {title}"))
                 .accessibility_id(format!("pane/{pane}/group-options/{index}"));
-            if ready {
-                let menu_name = name.to_owned();
-                (
-                    workspace_action(
-                        disclosure
-                            .cursor_pointer()
-                            .focus_visible(|row| row.underline()),
-                        move |this, _, cx| this.toggle_group(&toggle_name, cx),
-                        cx,
-                    ),
-                    workspace_action(
-                        options
-                            .cursor_pointer()
-                            .group_hover("group-name", |style| style.opacity(1.))
-                            .hover(|style| style.bg(color("window.hover")))
-                            .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
-                        move |this, window, cx| {
-                            this.group_menu(&menu_name, menu_anchor.get(), window, cx)
-                        },
-                        cx,
-                    ),
+            let disclosure = if ready && !has_pending {
+                workspace_action(
+                    disclosure
+                        .cursor_pointer()
+                        .focus_visible(|row| row.underline()),
+                    move |this, _, cx| this.toggle_group(&toggle_name, cx),
+                    cx,
                 )
             } else {
-                (disabled_control(disclosure), disabled_control(options))
-            }
+                disabled_control(disclosure)
+            };
+            let options = if ready && self.sheep.creating.is_none() {
+                let menu_name = name.to_owned();
+                workspace_action(
+                    options
+                        .cursor_pointer()
+                        .group_hover("group-name", |style| style.opacity(1.))
+                        .hover(|style| style.bg(color("window.hover")))
+                        .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
+                    move |this, window, cx| {
+                        this.group_menu(&menu_name, menu_anchor.get(), window, cx)
+                    },
+                    cx,
+                )
+            } else {
+                disabled_control(options)
+            };
+            (disclosure, options)
         } else {
             (disclosure, options)
         };
@@ -316,7 +319,7 @@ impl Workspace {
                             .role(Role::Button)
                             .aria_label(format!("Toggle {title}"))
                             .aria_expanded(!collapsed);
-                        if ready {
+                        if ready && !has_pending {
                             workspace_action(
                                 button.cursor_pointer(),
                                 move |this, _, cx| this.toggle_group(&toggle_name, cx),
@@ -373,16 +376,19 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when_some(cx, |row, cx| {
-                        row.on_aux_click(cx.listener(
-                            move |this, click: &ClickEvent, window, cx| {
-                                if click.is_right_click() {
-                                    cx.stop_propagation();
-                                    this.group_menu(&menu_name, click.position(), window, cx);
-                                }
-                            },
-                        ))
-                    })
+                    .when_some(
+                        cx.filter(|_| ready && self.sheep.creating.is_none()),
+                        |row, cx| {
+                            row.on_aux_click(cx.listener(
+                                move |this, click: &ClickEvent, window, cx| {
+                                    if click.is_right_click() {
+                                        cx.stop_propagation();
+                                        this.group_menu(&menu_name, click.position(), window, cx);
+                                    }
+                                },
+                            ))
+                        },
+                    )
                     .child(header),
             )
             .when(!collapsed && !instances.is_empty(), |section| {

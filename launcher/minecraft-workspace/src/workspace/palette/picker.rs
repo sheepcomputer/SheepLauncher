@@ -241,6 +241,7 @@ impl Workspace {
             return;
         }
         match action {
+            InstanceAction::New if self.sheep.creating.is_some() => (),
             InstanceAction::New if self.activate_creation_window(cx) => {
                 self.dismiss_command_palette(window, cx)
             }
@@ -264,7 +265,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || self.launcher.is_none() || self.dialog.is_some() {
+        if self.busy
+            || self.launcher.is_none()
+            || self.dialog.is_some()
+            || (self.sheep.creating.is_some()
+                && matches!(
+                    action,
+                    GroupAction::Create | GroupAction::Rename | GroupAction::Delete
+                ))
+        {
             return;
         }
         let step = match action {

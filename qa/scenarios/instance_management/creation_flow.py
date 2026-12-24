@@ -317,9 +317,14 @@ def create_vanilla(ui, app, *, from_loader=False, invalid=False):
             if "AXPress" in pending.inspect():
                 raise AssertionError("Pending instance can be activated")
             ax.get_by_id("instance/" + prefix).expect_absent()
+            ax.get_by_id("instance/Seed").click(5)
+            ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible(5)
+            ax.get_by_id("open-launcher-settings").wait_until_actionable(5)
+            ax.get_by_id("new-tab").wait_until_actionable(5)
             no_instance(ui, base, prefix)
         ax.get_by_id("instance/" + prefix, name=prefix).wait_until_visible(45)
         pending.expect_absent()
+        ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible(5)
         reopen_and_verify(ui, app, base, prefix, ALTERNATE)
         print("Chosen name and Minecraft version persisted with exactly one enabled component.", flush=True)
 
