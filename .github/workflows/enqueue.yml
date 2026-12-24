@@ -1,0 +1,42 @@
+name: Enqueue eligible PRs
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    types: [ready_for_review]
+  # Catch resolved conversations and changes in mergeability after CI.
+  schedule:
+    - cron: '9,24,39,54 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  enqueue:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
+    concurrency: enqueue-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      checks: read
+      statuses: read
+      contents: read
+      pull-requests: read
+    steps:
+      # Never run PR code or consume PR artifacts with this token.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Queue verified heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_QUEUE_TOKEN: ${{ secrets.MERGE_QUEUE_TOKEN }}
+        run: python3 -I -B .github/scripts/enqueue.py
