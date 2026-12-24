@@ -37,6 +37,10 @@ pub(super) enum Layout {
 }
 
 impl Layout {
+    pub(super) fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
     pub fn parse(value: &str) -> Self {
         match value {
             "left" => Self::Left,

@@ -5,14 +5,15 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Div, ImageId, ImageSource, IntoElement, RenderImage,
-    SharedString, StyledImage, Window, div, img, prelude::*, px,
+    App, Div, ImageId, ImageSource, IntoElement, RenderImage, SharedString, StyledImage, Window,
+    div, img, prelude::*, px,
 };
 
 use super::Tab;
 use crate::{icons::rounded_icon, workspace::tab_icons::SIDE};
 
 const STEP: f32 = 7.;
+const UPWARD_STEP: f32 = 3.;
 const SHRINK: f32 = 2.;
 const CORNER_RADIUS: f32 = 4.5;
 const FADE: Duration = Duration::from_millis(150);
@@ -26,6 +27,7 @@ pub(super) struct TabLabel {
     pub(super) front_grayscale: bool,
     pub(super) rear_grayscale: bool,
     pub(super) behind: Vec<ImageSource>,
+    pub(super) stack_upward: bool,
     pub(super) animate_appearance: bool,
     pub(super) ghost: bool,
 }
@@ -44,13 +46,13 @@ fn render_card(source: ImageSource, scale: f32, grayscale: bool) -> Div {
     )
 }
 
-fn rear_layer(source: ImageSource, depth: usize, grayscale: bool) -> Div {
+fn rear_layer(source: ImageSource, depth: usize, top: f32, grayscale: bool) -> Div {
     let d = depth as f32;
     let side = SIDE as f32 - SHRINK * d;
     let scale = side / SIDE as f32;
     div()
         .absolute()
-        .top(px(2. + SHRINK * d / 2.))
+        .top(px(top))
         .size(px(side))
         .child(render_card(source, scale, grayscale))
 }
@@ -59,29 +61,15 @@ fn entrance_easing(t: f32) -> f32 {
     t * (2. - t)
 }
 
-fn place_icon(layer: Div, depth: usize, animate: bool) -> AnyElement {
-    let left = STEP * depth as f32;
-    if !animate {
-        return layer.left(px(left)).into_any_element();
-    }
-    layer
-        .with_animation(
-            ("tab-icon-appearance", depth),
-            Animation::new(FADE).with_easing(entrance_easing),
-            move |layer, progress| {
-                layer
-                    .opacity(progress)
-                    .left(px(left - 3. * (1. - progress)))
-            },
-        )
-        .into_any_element()
-}
-
-fn tilted(source: &RenderImage, scale: u32) -> Arc<RenderImage> {
+fn stack_front(source: &RenderImage, scale: u32, stack_upward: bool) -> Arc<RenderImage> {
     let size = source.size(0);
     let (width, height) = (usize::from(size.width), usize::from(size.height));
     let bytes = source.as_bytes(0).expect("decoded tab artwork");
-    let (sin, cos) = 7_f32.to_radians().sin_cos();
+    let (sin, cos) = if stack_upward {
+        (0., 1.)
+    } else {
+        7_f32.to_radians().sin_cos()
+    };
     let half = SIDE as f32 / 2.;
     let corner_center = half - CORNER_RADIUS;
     let side = SIDE * scale;
@@ -179,7 +167,7 @@ fn dim_artwork(
 
 struct Front {
     pane: Tab,
-    key: (ImageId, u32),
+    key: (ImageId, u32, bool),
     image: Arc<RenderImage>,
     outgoing: Option<(Arc<RenderImage>, Instant)>,
 }
@@ -188,7 +176,7 @@ impl Front {
     fn update(
         &mut self,
         pane: &Tab,
-        key: (ImageId, u32),
+        key: (ImageId, u32, bool),
         render: impl FnOnce() -> Arc<RenderImage>,
         now: Instant,
         animate: bool,
@@ -218,8 +206,22 @@ impl Front {
 }
 
 impl TabLabel {
-    fn front_layer(&self, source: &ImageSource, window: &mut Window, cx: &mut App) -> Div {
-        let layer = div().absolute().top(px(2.)).size(px(SIDE as f32));
+    fn front_top(&self) -> f32 {
+        if self.stack_upward && !self.behind.is_empty() {
+            UPWARD_STEP * self.behind.len() as f32
+        } else {
+            2.
+        }
+    }
+
+    fn front_layer(
+        &self,
+        source: &ImageSource,
+        top: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let layer = div().absolute().top(px(top)).size(px(SIDE as f32));
         if self.behind.is_empty() {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         }
@@ -229,9 +231,9 @@ impl TabLabel {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         };
         let scale = window.scale_factor().ceil().clamp(1., 3.) as u32;
-        let key = (source.id, scale);
-        let render = || tilted(&source, scale);
-        let animate = !self.ghost && !cx.reduce_motion();
+        let key = (source.id, scale, self.stack_upward);
+        let render = || stack_front(&source, scale, self.stack_upward);
+        let animate = self.animate_appearance && !self.ghost && !cx.reduce_motion();
         window.with_global_id("stack-front".into(), |id, window| {
             window.with_element_state(id, |state: Option<Front>, window| {
                 let mut front = state.unwrap_or_else(|| Front {
@@ -262,47 +264,94 @@ impl TabLabel {
     }
 }
 
-struct TitleOffset {
-    from: f32,
-    to: f32,
-    started: Instant,
+#[derive(Clone, Copy, PartialEq)]
+struct StackLayout {
+    width: f32,
+    front_top: f32,
 }
 
-impl TitleOffset {
-    fn width(&self, now: Instant) -> f32 {
-        let elapsed = now.duration_since(self.started);
-        if elapsed >= FADE {
+struct StackMotion {
+    from: StackLayout,
+    to: StackLayout,
+    started: Instant,
+    arrivals: Vec<Option<Instant>>,
+}
+
+fn entrance_progress(started: Instant, now: Instant) -> f32 {
+    entrance_easing((now.duration_since(started).as_secs_f32() / FADE.as_secs_f32()).min(1.))
+}
+
+impl StackMotion {
+    fn layout(&self, now: Instant) -> StackLayout {
+        let t = entrance_progress(self.started, now);
+        if t >= 1. {
             return self.to;
         }
-        let progress = elapsed.as_secs_f32() / FADE.as_secs_f32();
-        self.from + (self.to - self.from) * entrance_easing(progress)
+        StackLayout {
+            width: self.from.width + (self.to.width - self.from.width) * t,
+            front_top: self.from.front_top + (self.to.front_top - self.from.front_top) * t,
+        }
+    }
+
+    fn new(target: StackLayout, count: usize, now: Instant) -> Self {
+        Self {
+            from: target,
+            to: target,
+            started: now,
+            arrivals: vec![None; count],
+        }
+    }
+
+    fn update(
+        &mut self,
+        target: StackLayout,
+        count: usize,
+        animate: bool,
+        now: Instant,
+    ) -> (StackLayout, Vec<f32>) {
+        if !animate {
+            self.from = target;
+            self.to = target;
+            self.arrivals.clear();
+            self.arrivals.resize(count, None);
+        } else {
+            if self.to != target {
+                self.from = self.layout(now);
+                self.to = target;
+                self.started = now;
+            }
+            self.arrivals.resize(count, Some(now));
+        }
+        let progress = self
+            .arrivals
+            .iter_mut()
+            .map(|arrival| {
+                let progress = arrival.map_or(1., |started| entrance_progress(started, now));
+                if progress >= 1. {
+                    *arrival = None;
+                }
+                progress
+            })
+            .collect();
+        (self.layout(now), progress)
     }
 }
 
-fn artwork_slot_width(target: f32, animate: bool, window: &mut Window) -> f32 {
+fn artwork_motion(
+    target: StackLayout,
+    count: usize,
+    animate: bool,
+    window: &mut Window,
+) -> (StackLayout, Vec<f32>) {
     let now = Instant::now();
     window.with_global_id("tab-title-offset".into(), |id, window| {
-        window.with_element_state(id, |state: Option<TitleOffset>, window| {
-            let mut offset = state.unwrap_or(TitleOffset {
-                from: 0.,
-                to: target,
-                started: now,
-            });
-            if !animate {
-                offset.from = target;
-                offset.to = target;
-            } else if offset.to != target {
-                offset = TitleOffset {
-                    from: offset.width(now),
-                    to: target,
-                    started: now,
-                };
-            }
-            let width = offset.width(now);
-            if width != target {
+        window.with_element_state(id, |state: Option<StackMotion>, window| {
+            let mut motion = state.unwrap_or_else(|| StackMotion::new(target, count, now));
+            let (layout, progress) = motion.update(target, count, animate, now);
+            if layout != target || progress.iter().any(|&value| value < 1.) {
                 window.request_animation_frame();
             }
-            (width, offset)
+            ((layout, progress), motion)
         })
     })
 }
@@ -318,20 +367,44 @@ impl RenderOnce for TabLabel {
             }
         }
         let animate = self.animate_appearance && !self.ghost && !cx.reduce_motion();
+        let stack_upward = self.stack_upward;
+        let front_top = self.front_top();
         let target = if self.front.is_some() {
-            SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32 + TITLE_GAP
+            let spread = if stack_upward {
+                0.
+            } else {
+                (STEP - SHRINK) * self.behind.len() as f32
+            };
+            SIDE as f32 + spread + TITLE_GAP
         } else {
             0.
         };
-        let width = artwork_slot_width(target, animate, window);
+        let count = if self.front.is_some() {
+            1 + self.behind.len()
+        } else {
+            0
+        };
+        let (StackLayout { width, front_top }, progress) = artwork_motion(
+            StackLayout {
+                width: target,
+                front_top,
+            },
+            count,
+            animate,
+            window,
+        );
+        let height = SIDE as f32 + if stack_upward { front_top.max(4.) } else { 4. };
         let mut stack = div()
             .relative()
             .w(px(width))
-            .h(px(SIDE as f32 + 4.))
+            .h(px(height))
             .flex_none()
             .overflow_hidden();
         if let Some(source) = self.front.as_ref() {
-            let front = place_icon(self.front_layer(source, window, cx), 0, animate);
+            let front = self
+                .front_layer(source, front_top, window, cx)
+                .left_0()
+                .opacity(progress[0]);
             stack = stack
                 .children(
                     self.behind
@@ -340,7 +413,16 @@ impl RenderOnce for TabLabel {
                         .rev()
                         .map(|(index, icon)| {
                             let depth = index + 1;
-                            place_icon(rear_layer(icon, depth, self.rear_grayscale), depth, animate)
+                            let offset = SHRINK * depth as f32 / 2.;
+                            let (left, top) = if stack_upward {
+                                (offset, front_top - UPWARD_STEP * depth as f32)
+                            } else {
+                                (STEP * depth as f32, front_top + offset)
+                            };
+                            let arrival = progress[depth];
+                            rear_layer(icon, depth, top, self.rear_grayscale)
+                                .left(px(left - 3. * (1. - arrival)))
+                                .opacity(arrival)
                         }),
                 )
                 .child(front);
@@ -352,5 +434,65 @@ impl RenderOnce for TabLabel {
             .items_center()
             .child(stack)
             .child(div().flex_1().min_w_0().truncate().child(self.title))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_icons_preserves_existing_opacity_and_moves_title_smoothly() {
+        let now = Instant::now();
+        let original = StackLayout {
+            width: 24.,
+            front_top: 2.,
+        };
+        let expanded = StackLayout {
+            width: 29.,
+            front_top: 2.,
+        };
+        let mut motion = StackMotion::new(original, 1, now);
+        assert!(motion.update(original, 1, true, now) == (original, vec![1.]));
+        assert!(motion.update(expanded, 2, true, now) == (original, vec![1., 0.]));
+        let (halfway, opacity) = motion.update(expanded, 2, true, now + FADE / 2);
+        assert!(halfway.width > original.width && halfway.width < expanded.width);
+        assert_eq!(opacity, vec![1., 0.75]);
+        assert!(motion.update(expanded, 2, true, now + FADE) == (expanded, vec![1., 1.]));
+    }
+
+    #[test]
+    fn adding_a_side_icon_animates_even_when_title_width_stays_constant() {
+        let now = Instant::now();
+        let original = StackLayout {
+            width: 24.,
+            front_top: 3.,
+        };
+        let expanded = StackLayout {
+            width: 24.,
+            front_top: 6.,
+        };
+        let mut motion = StackMotion::new(original, 2, now);
+        let (layout, opacity) = motion.update(expanded, 3, true, now);
+        assert!(layout == original);
+        assert_eq!(opacity, vec![1., 1., 0.]);
+        let (layout, opacity) = motion.update(expanded, 3, true, now + FADE / 2);
+        assert_eq!(layout.width, original.width);
+        assert!(layout.front_top > original.front_top && layout.front_top < expanded.front_top);
+        assert_eq!(opacity, vec![1., 1., 0.75]);
+    }
+
+    #[test]
+    fn drag_handoff_does_not_restart_existing_icon_animations() {
+        let now = Instant::now();
+        let layout = StackLayout {
+            width: 29.,
+            front_top: 2.,
+        };
+        let mut motion = StackMotion::new(layout, 2, now);
+        assert!(motion.update(layout, 2, false, now) == (layout, vec![1., 1.]));
+        assert!(motion.update(layout, 2, true, now + FADE / 2) == (layout, vec![1., 1.]));
+        let mut remounted = StackMotion::new(layout, 2, now + FADE);
+        assert!(remounted.update(layout, 2, true, now + FADE) == (layout, vec![1., 1.]));
     }
 }

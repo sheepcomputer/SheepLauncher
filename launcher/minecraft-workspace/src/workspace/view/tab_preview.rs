@@ -12,7 +12,8 @@ use gpui::{
 };
 
 use super::{
-    TAB_PADDING, Tab, TabLabel, Workspace, color, number, pane_units,
+    PANE_BUTTON_SIZE, TAB_BUTTON_SIZE, TAB_PADDING, Tab, TabLabel, Workspace, color, number,
+    pane_units,
     reveal::Reveal,
     tab_motion::{PILL_HEIGHT, tab_pull},
     tab_pill, theme,
@@ -38,6 +39,13 @@ struct ReturnToSlot {
     from: Point<Pixels>,
     to: Point<Pixels>,
     expansion: f32,
+    ghost_fade: Option<LandingGhostFade>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LandingGhostFade {
+    pub duration: Duration,
+    pub opacity: f32,
 }
 
 pub(in crate::workspace) struct DraggedTabPill {
@@ -100,10 +108,22 @@ impl Render for DraggedTabPill {
             self.grab.gpui_origin(pointer)
         };
         let grabbed_origin = window.pixel_snap_point(self.grab.origin(pointer));
+        let title_row_width =
+            (self.width - TAB_PADDING - (TAB_BUTTON_SIZE - PANE_BUTTON_SIZE) / 2. - px(2.))
+                .max(px(0.));
         let pill = tab_pill(true, 1.)
             .when_some(theme::font_family(), |pill, font| pill.font_family(font))
             .flex_none()
-            .child(self.label.clone());
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w(title_row_width)
+                    .max_w_full()
+                    .child(self.label.clone())
+                    .child(div().size(PANE_BUTTON_SIZE).flex_none()),
+            );
 
         let detached = self
             .preview
@@ -219,11 +239,21 @@ impl Render for DraggedTabPill {
 }
 
 impl DraggedTabPill {
-    pub(super) fn retract(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn landing_ghost_fade(&self) -> Option<LandingGhostFade> {
+        self.returning.as_ref()?.ghost_fade
+    }
+
+    pub(super) fn retract(
+        &mut self,
+        to: Point<Pixels>,
+        ghost_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if cx.reduce_motion() || self.reveal.is_closed() {
             return false;
         }
-        let expansion = self.reveal.step(false, Instant::now(), false);
+        let started = Instant::now();
+        let expansion = self.reveal.step(false, started, false);
         if expansion == 0. {
             return false;
         }
@@ -231,6 +261,10 @@ impl DraggedTabPill {
             from: self.last_origin,
             to,
             expansion,
+            ghost_fade: (ghost_opacity > 0.).then(|| LandingGhostFade {
+                duration: self.reveal.remaining_retraction(),
+                opacity: ghost_opacity,
+            }),
         });
         cx.notify();
         true

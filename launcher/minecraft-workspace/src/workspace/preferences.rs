@@ -1008,7 +1008,8 @@ impl Preferences {
                     &self.get(tab_icons::COUNT.key, cx),
                     &self.get(tab_icons::COLOR_KEY, cx),
                 );
-                return super::view::tab_icon_preview(prefs).into_any_element();
+                let layout = toolbar::Layout::parse(&self.get(toolbar::LAYOUT_KEY, cx));
+                return super::view::tab_icon_preview(prefs, layout).into_any_element();
             }
             Field::Custom("console-preview") => return self.console_preview(cx),
             Field::Custom("sheep-java") => return self.sheep_java_control(cx).into_any_element(),

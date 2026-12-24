@@ -6,8 +6,8 @@ import time
 
 from PIL import ImageChops, ImageStat
 
-from . import window_controls
-from .pane_regression import CONTROLS, button, configure, divider, library, start
+from . import pointer_scale, window_controls
+from .pane_regression import CONTROLS, button, center, configure, divider, library, start
 from ..launcher_settings.interface import frame, red_edge_rows
 from ..launcher_settings.sorting import preferences
 from ..launching.stop import preserve_workspace
@@ -27,6 +27,97 @@ def dragging(ui, origin, point):
     finally:
         ui.screen.mouseUp(1)
         time.sleep(.6)
+
+
+@contextmanager
+def tab_strip(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        ui.shell(base + r"""
+            sed -Ei '' '/^(RestoreWorkspace|TabIconCount|ToolbarBehavior)=/d' "$localcfg"
+            printf '%s\n' 'RestoreWorkspace=false' 'TabIconCount=3' 'ToolbarBehavior=always' >> "$localcfg"
+        """)
+        yield base
+
+
+def launch_tab_pair(ui, app, base, layout):
+    ui.shell(base + f"""sed -i '' 's/^ToolbarLayout=.*/ToolbarLayout={layout}/' "$localcfg" """)
+    ax = start(ui, app)
+    ax.get_by_id("new-tab", name="New Tab").click()
+    ax.get_by_id("workspace-tab/1").wait_until_visible()
+    return ax
+
+
+def tab_preview(ui, app):
+    with tab_strip(ui, app) as base:
+        for layout, axis, direction in (
+            ("above", 1, 1), ("below", 1, -1), ("left", 0, 1), ("right", 0, -1),
+        ):
+            ax = launch_tab_pair(ui, app, base, layout)
+            source = ax.get_by_id("workspace-tab/1")
+            preview = ax.get_by_id("workspace-tab-preview/1")
+            button(ax, 0, *CONTROLS[0]).click()
+            split = divider(ax, 0).wait_until_visible()
+            split_before = split.frame()
+            slot = source.frame()
+            strip = ax.get_by_id("workspace-tabs").frame()
+            scale = pointer_scale(ui)
+            press = center(slot)
+            edge = strip[axis] + (strip[axis + 2] if direction > 0 else 0)
+            icon_box = tuple(value * scale for value in (
+                slot[0] + 8, slot[1] + 3, slot[0] + 26, slot[1] + slot[3] - 3,
+            ))
+
+            def point_at(offset):
+                at = list(press)
+                at[axis] = edge + offset * direction
+                return tuple(value * scale for value in at)
+
+            source.expect_checked()
+            before = frame(ui).convert("RGB").crop(icon_box)
+            with dragging(ui, tuple(value * scale for value in press), point_at(-6)):
+                preview.expect_absent(timeout=0)
+                source.expect_absent(timeout=0)
+                ui.screen.mouseMove(*point_at(6))
+                preview.wait_until_visible()
+                source.wait_until_visible()
+                far = point_at(max(slot[axis + 2], preview.frame()[axis + 2]) + 70)
+                ui.screen.mouseMove(*far)
+                time.sleep(.2)
+                ghost = frame(ui).convert("RGB").crop(icon_box)
+                if not 1 < max(ImageStat.Stat(ghost).stddev) < max(ImageStat.Stat(before).stddev):
+                    raise AssertionError(f"{layout}: ghost artwork is missing or fully opaque")
+                ui.screen.mouseMove(*(value * scale for value in press))
+                preview.expect_absent()
+            source.expect_checked()
+            with dragging(ui, tuple(value * scale for value in press), far):
+                preview.wait_until_visible()
+                source.wait_until_visible()
+            preview.expect_absent()
+            source.expect_checked()
+            restored = frame(ui).convert("RGB").crop(icon_box)
+            if max(ImageStat.Stat(restored).stddev) < max(ImageStat.Stat(before).stddev) * .8:
+                raise AssertionError(f"{layout}: the landed tab did not regain its original icon contrast")
+            if split.frame() != split_before or source.frame() != slot:
+                raise AssertionError(f"{layout}: returning or placing the preview changed the pane or tab layout")
+            ui.stop(app, menu=False)
+
+
+def reorder_tabs(ui, app):
+    with tab_strip(ui, app) as base:
+        for layout, axis in (("above", 0), ("left", 1), ("right", 1), ("below", 0)):
+            ax = launch_tab_pair(ui, app, base, layout)
+            first = ax.get_by_id("workspace-tab/0")
+            second = ax.get_by_id("workspace-tab/1")
+            scale = pointer_scale(ui)
+            origin = tuple(value * scale for value in center(second.frame()))
+            destination = tuple(value * scale for value in center(first.frame()))
+            with dragging(ui, origin, destination):
+                ax.get_by_id("workspace-tab-preview/1").expect_absent(timeout=0)
+            second.expect_checked()
+            if center(second.frame())[axis] >= center(first.frame())[axis]:
+                raise AssertionError(f"{layout}: dragging the second tab to the first slot did not reorder them")
+            ui.stop(app, menu=False)
 
 
 def active_bounds(ui):
