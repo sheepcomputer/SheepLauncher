@@ -402,6 +402,8 @@ pub struct Workspace {
     hovered_tab: Option<u64>,
     tooltip: Option<view::Tooltip>,
     tab_press: Option<(u64, gpui::Point<Pixels>)>,
+    floating_drag: Option<panes::FloatDrag>,
+    rebound: Option<panes::Rebound>,
     moving_pane: Option<Tab>,
     pane_tab_timer: Option<(u64, Task<()>)>,
     tab_drag: Option<TabStripDrag>,
@@ -680,6 +682,8 @@ impl Workspace {
             hovered_tab: None,
             tooltip: None,
             tab_press: None,
+            floating_drag: None,
+            rebound: None,
             moving_pane: None,
             pane_tab_timer: None,
             tab_drag: None,
@@ -1092,10 +1096,7 @@ impl Workspace {
                 &self.presented_backdrops,
             )
         {
-            let panes = self.visible_games();
-            if let Ok(selection) = &mut self.selection {
-                let _ = selection.update_placement(&panes);
-            }
+            self.update_game_placement();
             return true;
         }
         false
@@ -1114,11 +1115,13 @@ impl Workspace {
             self.tooltip = None;
         }
         let panes = self.visible_games();
+        let cutouts = self.game_occlusions(&panes);
         let result = self
             .selection
             .as_mut()
             .map_err(|error| error.to_string())
             .and_then(|selection| {
+                selection.set_pane_occlusions(&cutouts);
                 selection
                     .select_layout(pid, &panes, overlay, activate_game)
                     .map_err(|error| error.to_string())
@@ -1136,6 +1139,17 @@ impl Workspace {
         }
     }
 
+    fn update_game_placement(&mut self) {
+        let panes = self.visible_games();
+        let cutouts = self.game_occlusions(&panes);
+        if let Ok(selection) = &mut self.selection
+            && (selection.has_visible_games() || !panes.is_empty())
+        {
+            selection.set_pane_occlusions(&cutouts);
+            let _ = selection.update_placement(&panes);
+        }
+    }
+
     fn set_toolbar_preferences(&mut self, prefs: toolbar::Preferences, cx: &mut Context<Self>) {
         if self.toolbar == prefs {
             return;
@@ -1148,12 +1162,7 @@ impl Workspace {
             != (prefs.layout == toolbar::Layout::Right);
         self.toolbar = prefs;
         if sidebar_side_changed {
-            let panes = self.visible_games();
-            if let Ok(selection) = &mut self.selection
-                && (selection.has_visible_games() || !panes.is_empty())
-            {
-                let _ = selection.update_placement(&panes);
-            }
+            self.update_game_placement();
         }
         self.side_toolbar_open = None;
         self.side_toolbar_resize = None;
@@ -1171,12 +1180,7 @@ impl Workspace {
         self.hovered_pane_header = None;
         self.pane_appearance = prefs;
         self.pane_highlight = Default::default();
-        let panes = self.visible_games();
-        if let Ok(selection) = &mut self.selection
-            && (selection.has_visible_games() || !panes.is_empty())
-        {
-            let _ = selection.update_placement(&panes);
-        }
+        self.update_game_placement();
         cx.notify();
     }
 

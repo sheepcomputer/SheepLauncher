@@ -162,6 +162,7 @@ impl PaletteItem {
                 }
                 PaneAction::Back | PaneAction::Forward => "pane navigation history",
                 PaneAction::Move(_) | PaneAction::MoveToNewTab => "rearrange swap",
+                PaneAction::ToggleFloat => "floating dock restore",
                 PaneAction::Resize(_) => "divider shrink grow",
                 PaneAction::Zoom => "maximize restore",
                 PaneAction::Close | PaneAction::CloseOthers => "remove",

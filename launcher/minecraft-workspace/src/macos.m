@@ -49,6 +49,7 @@ bool mw_reduce_motion(void) {
 static __weak NSWindow *boundOverview;
 static __weak NSView *boundOverviewView;
 static NSDictionary<NSNumber *, NSValue *> *selectedPanes;
+static NSDictionary<NSNumber *, NSArray<NSValue *> *> *paneCutouts;
 static BOOL overviewWasBound;
 static BOOL workspaceIsFrontmost;
 static pid_t backendPID;
@@ -517,6 +518,7 @@ void mw_adjust_glass(float blur, float saturation, float brightness) {
 
 void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float radius, bool roundTop) {
     static CAShapeLayer *mask;
+    static NSMutableArray<CAShapeLayer *> *openingMasks;
     NSView *content = boundOverview.contentView;
     for (NSView *view in content.subviews) {
         if (![view isKindOfClass:NSVisualEffectView.class]) continue;
@@ -529,10 +531,27 @@ void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float r
         if (!mask) {
             mask = [CAShapeLayer layer];
             mask.fillRule = kCAFillRuleEvenOdd;
+            openingMasks = [NSMutableArray arrayWithObject:mask];
         }
-        CGMutablePathRef path = CGPathCreateMutable();
-        CGPathAddRect(path, NULL, layer.bounds);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        while (openingMasks.count < count) {
+            CAShapeLayer *openingMask = [CAShapeLayer layer];
+            openingMask.fillRule = kCAFillRuleEvenOdd;
+            [openingMasks addObject:openingMask];
+        }
+        openingMasks[count - 1].mask = nil;
+        if (openingMasks.count > count) {
+            [openingMasks removeObjectsInRange:NSMakeRange(count, openingMasks.count - count)];
+        }
         for (size_t i = 0; i < count; ++i) {
+            CAShapeLayer *openingMask = openingMasks[i];
+            openingMask.frame = layer.bounds;
+            if (i + 1 < count && openingMask.mask != openingMasks[i + 1]) {
+                openingMask.mask = openingMasks[i + 1];
+            }
+            CGMutablePathRef path = CGPathCreateMutable();
+            CGPathAddRect(path, NULL, layer.bounds);
             const float *r = rects[i];
             NSRect rect = NSMakeRect(r[0], content.isFlipped ? top + r[1] : NSHeight(content.bounds) - top - r[3],
                                      r[2] - r[0], r[3] - r[1]);
@@ -540,31 +559,26 @@ void mw_mask_game_blur(const float (*rects)[4], size_t count, float top, float r
             CGFloat corner = MIN(radius, MIN(CGRectGetWidth(opening), CGRectGetHeight(opening)) / 2);
             if (corner <= 0) {
                 CGPathAddRect(path, NULL, opening);
-                continue;
-            }
-            if (roundTop) {
+            } else if (roundTop) {
                 CGPathAddRoundedRect(path, NULL, opening, corner, corner);
-                continue;
+            } else {
+                NSPoint bottomPoint = NSMakePoint(NSMidX(rect), content.isFlipped ? NSMaxY(rect) : NSMinY(rect));
+                CGPoint layerBottom = [view convertPointToLayer:[view convertPoint:bottomPoint fromView:content]];
+                BOOL bottomIsMaxY = layerBottom.y > CGRectGetMidY(opening);
+                CGFloat bottom = bottomIsMaxY ? CGRectGetMaxY(opening) : CGRectGetMinY(opening);
+                CGFloat header = bottomIsMaxY ? CGRectGetMinY(opening) : CGRectGetMaxY(opening);
+                CGFloat left = CGRectGetMinX(opening), right = CGRectGetMaxX(opening);
+                CGPathMoveToPoint(path, NULL, left, header);
+                CGPathAddLineToPoint(path, NULL, right, header);
+                CGPathAddArcToPoint(path, NULL, right, bottom, left, bottom, corner);
+                CGPathAddArcToPoint(path, NULL, left, bottom, left, header, corner);
+                CGPathCloseSubpath(path);
             }
-            NSPoint bottomPoint = NSMakePoint(NSMidX(rect), content.isFlipped ? NSMaxY(rect) : NSMinY(rect));
-            CGPoint layerBottom = [view convertPointToLayer:[view convertPoint:bottomPoint fromView:content]];
-            BOOL bottomIsMaxY = layerBottom.y > CGRectGetMidY(opening);
-            CGFloat bottom = bottomIsMaxY ? CGRectGetMaxY(opening) : CGRectGetMinY(opening);
-            CGFloat header = bottomIsMaxY ? CGRectGetMinY(opening) : CGRectGetMaxY(opening);
-            CGFloat left = CGRectGetMinX(opening), right = CGRectGetMaxX(opening);
-            CGPathMoveToPoint(path, NULL, left, header);
-            CGPathAddLineToPoint(path, NULL, right, header);
-            CGPathAddArcToPoint(path, NULL, right, bottom, left, bottom, corner);
-            CGPathAddArcToPoint(path, NULL, left, bottom, left, header, corner);
-            CGPathCloseSubpath(path);
+            openingMask.path = path;
+            CGPathRelease(path);
         }
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        mask.frame = layer.bounds;
-        mask.path = path;
         if (layer.mask != mask) layer.mask = mask;
         [CATransaction commit];
-        CGPathRelease(path);
         return;
     }
 }
@@ -1003,10 +1017,15 @@ static void clearLivePanes(void) {
 
 static void readTabSelection(void) {
     NSMutableDictionary<NSNumber *, NSValue *> *panes = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *> *cutouts = [NSMutableDictionary dictionary];
     tabSelection = mw_read_tab_selection(selectionFile.fileSystemRepresentation, ^(pid_t pid, CGRect bounds, bool __unused underlay) {
         panes[@(pid)] = [NSValue valueWithRect:bounds];
+    }, ^(pid_t pid, CGRect bounds) {
+        if (!cutouts[@(pid)]) cutouts[@(pid)] = [NSMutableArray array];
+        [cutouts[@(pid)] addObject:[NSValue valueWithRect:bounds]];
     }, NULL);
     selectedPanes = panes;
+    paneCutouts = cutouts;
     updateSettingsWindowLevels();
 }
 
@@ -1086,6 +1105,16 @@ static NSRect livePaneBounds(NSView *content, NSRect rect) {
         MAX(0, NSWidth(bounds) - 2 - paneLeftInset - paneRightInset),
         MAX(0, NSHeight(bounds) - topInset - 1 - paneBottomInset));
     return mw_pane_rect(area, rect, content.isFlipped);
+}
+
+static void maskLivePane(NSView *content, MWLivePresentation *pane) {
+    NSArray<NSValue *> *values = paneCutouts[@(pane.pid)];
+    NSMutableArray<NSValue *> *cutouts = [NSMutableArray arrayWithCapacity:values.count];
+    for (NSValue *value in values) {
+        NSRect rect = [pane.view convertRect:livePaneBounds(content, value.rectValue) fromView:content];
+        [cutouts addObject:[NSValue valueWithRect:rect]];
+    }
+    mw_mask_pane_cutouts(pane.view, cutouts, nil);
 }
 
 typedef enum : uint8_t {
@@ -1186,9 +1215,15 @@ pid_t mw_game_pane_pointer(double *x, double *y) {
         *y = content.isFlipped ? mouse.y - NSMinY(bounds) : NSMaxY(bounds) - mouse.y;
     }
     for (NSNumber *pid in selectedPanes) {
-        if (NSMouseInRect(mouse, livePaneBounds(content, selectedPanes[pid].rectValue), content.isFlipped)) {
-            return pid.intValue;
+        if (!NSMouseInRect(mouse, livePaneBounds(content, selectedPanes[pid].rectValue), content.isFlipped)) continue;
+        BOOL covered = NO;
+        for (NSValue *cutout in paneCutouts[pid]) {
+            if (NSMouseInRect(mouse, livePaneBounds(content, cutout.rectValue), content.isFlipped)) {
+                covered = YES;
+                break;
+            }
         }
+        if (!covered) return pid.intValue;
     }
     return 0;
 }
@@ -1206,9 +1241,10 @@ static BOOL showLivePane(NSWindow *window, MWLivePresentation *pane) {
     view.layer.contents = (__bridge id)pane->preparedImage;
     view.layer.opacity = paneContentOpacity(pane.pid);
     [content addSubview:view positioned:NSWindowAbove relativeTo:nil];
+    pane.view = view;
+    maskLivePane(content, pane);
     [CATransaction commit];
     [CATransaction flush];
-    pane.view = view;
     CGImageRelease(pane->preparedImage);
     pane->preparedImage = NULL;
     if (!liveFrameTimer) {
@@ -1299,7 +1335,10 @@ static void writeOverviewGeometry(void) {
         [geometry appendString:@" 0 0 0 0"];
     } else {
         for (MWLivePresentation *pane in livePanes.objectEnumerator) {
-            if (pane.view) pane.view.frame = livePaneBounds(window.contentView, pane.bounds);
+            if (pane.view) {
+                pane.view.frame = livePaneBounds(window.contentView, pane.bounds);
+                maskLivePane(window.contentView, pane);
+            }
             [geometry appendFormat:@" %u %llu %d %llu", (unsigned)pane.phase,
                 pane.token, pane.pid, tabSelection.revision];
         }
@@ -1486,6 +1525,7 @@ static void stopTrackingOverview(void) {
     }
     livePanes = nil;
     selectedPanes = nil;
+    paneCutouts = nil;
     tabSelection = (MWTabSelection){0};
     geometryWindow = nil;
     geometryFile = nil;

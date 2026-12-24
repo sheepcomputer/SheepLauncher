@@ -93,6 +93,7 @@ impl Snapshot {
                 root,
                 focused,
                 zoomed,
+                floating: Vec::new(),
                 layout_cache: RefCell::default(),
             });
             tabs.next_entry += 1;

@@ -1,3 +1,5 @@
+mod floating;
+pub(super) use floating::{FloatDrag, Rebound};
 mod header;
 mod movement;
 
@@ -226,10 +228,7 @@ impl Workspace {
             self.pane_size = size;
             if self.sessions.iter().any(|session| session.game.is_some()) {
                 self.scroll_to_selected_tab();
-                let panes = self.visible_games();
-                if let Ok(selection) = &mut self.selection {
-                    let _ = selection.update_placement(&panes);
-                }
+                self.update_game_placement();
             }
         }
     }
@@ -241,6 +240,7 @@ impl Workspace {
 
     pub(super) fn game_overlay_open(&self) -> bool {
         self.moving_pane.is_some()
+            || self.floating_drag.is_some()
             || self.toolbar_menu.is_some()
             || self.sidebar_menu.is_some()
             || self.customizing_sidebar
@@ -277,11 +277,73 @@ impl Workspace {
         layout
             .panes()
             .filter_map(|(pane, _, geometry)| {
+                if self.float_preview(pane) >= 1. {
+                    return None;
+                }
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
                 let placement = geometry.native_rect(self.pane_size, left_sidebar);
                 (placement[2] > 0. && placement[3] > 0.).then_some((pid, placement))
             })
             .collect()
+    }
+
+    pub(super) fn game_occlusions(&self, games: &[(u32, [f32; 4])]) -> Vec<(u32, [f32; 4])> {
+        if games.is_empty() || self.game_only.is_some() || self.tabs.is_zoomed() {
+            return Vec::new();
+        }
+        let [w, h] = self.content_size();
+        let [edge, top_edge] = frame_insets(self.pane_appearance);
+        let sidebar = if self.instance_sidebar_on_left() {
+            self.sidebar_width()
+        } else {
+            0.
+        };
+        let layout = self.tabs.layout(w, h);
+        let mut cutouts = Vec::new();
+        let mut higher_panes: Vec<[f32; 4]> = Vec::new();
+        for &(pane, rect) in layout.panes.iter().rev() {
+            if self.float_preview(pane) >= 1. {
+                continue;
+            }
+            if let Some(pid) = self
+                .pane_session(pane)
+                .and_then(|session| session.game.as_ref())
+                .map(RunningGame::id)
+                && let Some(&(_, game)) = games.iter().find(|entry| entry.0 == pid)
+            {
+                let [left, top, width, height] = game;
+                for &[x, y, w, h] in &higher_panes {
+                    let x0 = left.max(x);
+                    let y0 = top.max(y);
+                    let x1 = (left + width).min(x + w);
+                    let y1 = (top + height).min(y + h);
+                    if x1 > x0 && y1 > y0 {
+                        cutouts.push((pid, [x0, y0, x1 - x0, y1 - y0]));
+                    }
+                }
+            }
+            if self.tabs.floating_rect(pane).is_some() {
+                let [width, height] = self.pane_size;
+                if width <= 0. || height <= 0. {
+                    continue;
+                }
+                let x0 = (sidebar + edge + rect.x * w).round().clamp(0., width);
+                let y0 = (top_edge + rect.y * h).round().clamp(0., height);
+                let x1 = (sidebar + edge + (rect.x + rect.width) * w)
+                    .round()
+                    .clamp(x0, width);
+                let y1 = (top_edge + (rect.y + rect.height) * h)
+                    .round()
+                    .clamp(y0, height);
+                higher_panes.push([
+                    x0 / width,
+                    y0 / height,
+                    (x1 - x0) / width,
+                    (y1 - y0) / height,
+                ]);
+            }
+        }
+        cutouts
     }
 
     pub(super) fn reflect_game_focus(&mut self, pid: u32, cx: &mut Context<Self>) {
@@ -350,6 +412,7 @@ impl Workspace {
                     | PaneAction::Resize(_)
                     | PaneAction::Zoom
                     | PaneAction::Balance
+                    | PaneAction::ToggleFloat
                     | PaneAction::MoveToNewTab
             );
         let tab_id = self.tabs.tab_id(&selected);
@@ -381,6 +444,7 @@ impl Workspace {
             }
             PaneAction::Back => self.tabs.navigate_history(false),
             PaneAction::Forward => self.tabs.navigate_history(true),
+            PaneAction::ToggleFloat => self.toggle_float(&selected, [w, h]),
             PaneAction::MoveToNewTab => self.tabs.move_to_new_tab(),
             PaneAction::Focus(d) => self.tabs.focus_direction(d.into(), w, h),
             PaneAction::FocusNext => self.tabs.cycle_pane(true),
@@ -473,17 +537,32 @@ impl Workspace {
         let hover_headers =
             self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover;
         let mut headers = Vec::new();
+        let mut floats = Vec::new();
+        let mut outlines = Vec::new();
         let game_radius = px(self.game_corner_radius());
         let extension = self.compact_frame_extension();
-        let mut area = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .when(extension == 0., |area| area.overflow_hidden());
+        let mut area = div().relative().flex_1().min_w_0().min_h_0().when(
+            extension == 0. && self.floating_drag.is_none() && self.rebound.is_none(),
+            |area| area.overflow_hidden(),
+        );
         let mut active_frame = None;
         for (leaf, rect, geometry) in layout.panes() {
-            let frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
+            let floating = self.tabs.floating_rect(leaf).is_some() && !self.tabs.is_zoomed();
+            let preview = self.float_preview(leaf);
+            if preview >= 1. {
+                continue;
+            }
+            let mut frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
+            if preview > 0. {
+                let scale = 1. - 0.72 * preview;
+                frame.width *= scale;
+                frame.height *= scale;
+                match self.toolbar.layout {
+                    super::toolbar::Layout::Right => frame.x += rect.width - frame.width,
+                    super::toolbar::Layout::Below => frame.y += rect.height - frame.height,
+                    _ => {}
+                }
+            }
             let key = leaf.clone();
             let focused = leaf == self.tabs.selected();
             if focused
@@ -611,6 +690,7 @@ impl Workspace {
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
             let header_space = header_space(rect, [top_left_header_space, top_right_header_space]);
+            let mut float_header = None;
             if hover_headers {
                 let (priority, header) = self.hover_pane_header(
                     leaf,
@@ -624,7 +704,11 @@ impl Workspace {
                     window,
                     cx,
                 );
-                headers.push((priority, header.opacity(opacity)));
+                if floating {
+                    float_header = Some(header.opacity(opacity));
+                } else {
+                    headers.push((priority, header.opacity(opacity)));
+                }
             }
             let header = || {
                 self.pane_header(
@@ -640,34 +724,56 @@ impl Workspace {
                     |header| header.bg(gpui::transparent_black()),
                 )
             };
-            area = area.child(
-                pane_frame(
-                    frame,
-                    transparent || pid.is_some(),
-                    split,
-                    focused,
-                    leaf,
-                    self.pane_appearance,
-                )
-                .when(
-                    self.pane_appearance.style == pane_appearance::Style::Compact,
-                    |pane| compact_pane_borders(pane, rect),
-                )
-                .when(extension > 0. && frame.y == 0., |pane| {
-                    pane.top(px(-extension))
-                        .h(px(frame.height * h + extension))
-                        .pt(px(extension))
-                })
-                .id(id)
-                .group("workspace-pane")
-                .when(header_height > 0., |pane| {
-                    pane.child(header().opacity(opacity))
-                })
-                .child(body),
-            );
+            let card = pane_frame(
+                frame,
+                transparent || pid.is_some(),
+                split,
+                focused,
+                leaf,
+                self.pane_appearance,
+            )
+            .when(
+                !floating && self.pane_appearance.style == pane_appearance::Style::Compact,
+                |pane| compact_pane_borders(pane, rect),
+            )
+            .when(floating, |pane| {
+                pane.occlude()
+                    .rounded(px(super::theme::number("sidebar.borderRadius")))
+                    .shadow_lg()
+                    .when(!transparent, |pane| {
+                        pane.bg(pane_background(leaf).alpha(1.))
+                    })
+            })
+            .when(!floating && extension > 0. && frame.y == 0., |pane| {
+                pane.top(px(-extension))
+                    .h(px(frame.height * h + extension))
+                    .pt(px(extension))
+            })
+            .id(id)
+            .group("workspace-pane")
+            .when(header_height > 0., |pane| {
+                pane.child(header().opacity(opacity))
+            })
+            .child(body);
+            if floating {
+                floats.push(card.opacity(1. - preview).into_any_element());
+                if let Some(header) = float_header {
+                    floats.push(header.opacity(opacity * (1. - preview)).into_any_element());
+                }
+            } else {
+                area = area.child(card);
+            }
         }
+        let active_float =
+            self.tabs.floating_rect(self.tabs.selected()).is_some() && !self.tabs.is_zoomed();
         if let Some(frame) = active_frame {
-            let mode = if reduced_motion || resizing || progress.is_some() {
+            let extension = if active_float { 0. } else { extension };
+            let mode = if reduced_motion
+                || resizing
+                || progress.is_some()
+                || self.floating_drag.is_some()
+                || self.rebound.is_some()
+            {
                 HighlightAnimation::Off
             } else {
                 self.pane_appearance.highlight_animation
@@ -679,14 +785,14 @@ impl Workspace {
                 window.request_animation_frame();
             }
             if let Some(previous) = fading {
-                area = area.child(pane_highlight::outline(
+                outlines.push(pane_highlight::outline(
                     previous,
                     self.pane_appearance,
                     extension,
                     dim_highlight,
                 ));
             }
-            area = area.child(pane_highlight::outline(
+            outlines.push(pane_highlight::outline(
                 active,
                 self.pane_appearance,
                 extension,
@@ -755,9 +861,18 @@ impl Workspace {
                 .children(headers.into_iter().map(|(_, header)| header))
                 .child(self.hover_pane_header_events(cx));
         }
+        area = if active_float {
+            let alpha = 1. - self.float_preview(self.tabs.selected());
+            area.children(floats)
+                .children(outlines.into_iter().map(|outline| outline.opacity(alpha)))
+        } else {
+            area.children(outlines).children(floats)
+        };
         if let Some(source) = &self.moving_pane {
             for (index, (leaf, rect, _)) in layout.panes().enumerate() {
-                if leaf != source {
+                if self.tabs.floating_rect(leaf).is_some() {
+                    area = area.child(position(div(), rect).occlude());
+                } else if leaf != source {
                     area = area.child(self.pane_drop_target(index, leaf, rect, cx));
                 }
             }
