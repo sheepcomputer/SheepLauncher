@@ -348,6 +348,7 @@ impl Dialog {
 #[derive(Clone, Copy)]
 struct TabStripDrag {
     outside: bool,
+    ghost_since: Option<Instant>,
     over_pane: bool,
     source: u64,
     target: u64,

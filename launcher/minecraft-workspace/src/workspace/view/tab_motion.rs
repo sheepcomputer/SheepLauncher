@@ -5,6 +5,16 @@ use crate::workspace::TabStripDrag;
 
 pub(super) const PILL_HEIGHT: f32 = 32.;
 
+pub(super) const GHOST_FADE_DURATION: std::time::Duration = super::reveal::REVEAL_DURATION;
+
+pub(super) fn ease_ghost_fade(progress: f32) -> f32 {
+    progress * progress * (3. - 2. * progress)
+}
+
+fn ghost_fade_progress(started: std::time::Instant) -> f32 {
+    ease_ghost_fade((started.elapsed().as_secs_f32() / GHOST_FADE_DURATION.as_secs_f32()).min(1.))
+}
+
 pub(super) struct TabPull {
     pub origin: Point<Pixels>,
     pub outside: bool,
@@ -21,8 +31,9 @@ pub(super) fn tab_pull(
     window: &Window,
 ) -> TabPull {
     let bounds = strip.bounds();
-    let (origin, outside) = if vertical {
-        let origin = pointer - grab;
+    let grabbed = pointer - grab;
+    let (origin, fully_outside) = if vertical {
+        let origin = grabbed;
         let clearance = (bounds.left() - origin.x - width)
             .max(origin.x - bounds.right())
             .max(bounds.top() - origin.y - px(PILL_HEIGHT))
@@ -45,11 +56,19 @@ pub(super) fn tab_pull(
             },
         )
     };
+    let margin = if detached { px(4.) } else { px(0.) };
+    let halfway_outside = if vertical {
+        let center = grabbed.x + width * 0.5;
+        center <= bounds.left() + margin || center >= bounds.right() - margin
+    } else {
+        let center = grabbed.y + px(PILL_HEIGHT * 0.5);
+        center <= bounds.top() + margin || center >= bounds.bottom() - margin
+    };
+    let outside = fully_outside || halfway_outside;
     TabPull {
         origin: window.pixel_snap_point(origin),
         outside,
         over_pane: outside || {
-            let grabbed = pointer - grab;
             if vertical {
                 grabbed.x < bounds.left() || grabbed.x + width > bounds.right()
             } else {
@@ -114,6 +133,7 @@ impl Workspace {
         );
         self.tab_drag = Some(TabStripDrag {
             outside: pull.outside,
+            ghost_since: pull.outside.then(std::time::Instant::now),
             over_pane: self.games_behind_overlay(),
             width,
             source: id,
@@ -140,7 +160,13 @@ impl Workspace {
                 .map(|slot| slot.origin + self.tab_scroll_handle.offset());
             if let Some((_, preview)) = &self.tab_preview
                 && let Some(destination) = destination
-                && preview.update(cx, |pill, cx| pill.retract(destination, cx))
+                && preview.update(cx, |pill, cx| {
+                    pill.retract(
+                        destination,
+                        drag.ghost_since.map_or(0., ghost_fade_progress),
+                        cx,
+                    )
+                })
             {
                 self.tab_landing = None;
             } else {
@@ -327,6 +353,9 @@ impl Workspace {
             self.tab_drag = Some(TabStripDrag {
                 target,
                 outside: pull.outside,
+                ghost_since: pull
+                    .outside
+                    .then(|| drag.ghost_since.unwrap_or_else(std::time::Instant::now)),
                 over_pane,
                 ..drag
             });

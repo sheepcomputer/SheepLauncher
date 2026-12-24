@@ -40,8 +40,8 @@ use std::{
 
 use crate::workspace::theme::{self, color, number};
 use gpui::{
-    AccessibleAction, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId,
-    FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
+    AccessibleAction, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div,
+    ElementId, FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
     PathBuilder, Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation,
     SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, img,
     point, prelude::*, px, rgba,
@@ -2014,13 +2014,25 @@ impl Workspace {
             .tab_preview
             .as_ref()
             .is_some_and(|(source, _)| *source == id);
+        let landing_ghost = if self.tab_drag.is_none() {
+            self.tab_preview
+                .as_ref()
+                .filter(|(source, _)| *source == id)
+                .and_then(|(_, preview)| preview.read(cx).landing_ghost_fade())
+        } else {
+            None
+        };
         if self
             .tab_drag
-            .is_some_and(|drag| drag.source == id && !drag.outside)
-            || (owns_preview && self.tab_drag.is_none())
+            .is_some_and(|drag| drag.source == id && drag.ghost_since.is_none())
+            || (owns_preview && self.tab_drag.is_none() && landing_ghost.is_none())
         {
             return slot;
         }
+        let entering_ghost = self
+            .tab_drag
+            .is_some_and(|drag| owns_preview && drag.source == id && drag.ghost_since.is_some())
+            && !cx.reduce_motion();
         let chrome_opacity = if owns_preview {
             chrome_opacity * tab_stack::GHOST_OPACITY
         } else {
@@ -2107,6 +2119,9 @@ impl Workspace {
             )
             .child({
                 label.ghost = owns_preview;
+                label.animate_appearance = self.tab_drag.is_none()
+                    && self.tab_preview.is_none()
+                    && self.tab_landing.is_none();
                 label
             });
         let tab = if self.tab_drag.is_some() || self.moving_pane.is_some() {
@@ -2202,7 +2217,22 @@ impl Workspace {
         } else {
             tab.into_any_element()
         };
-        slot.child(tab)
+        let layer = div().size_full().child(tab);
+        if let Some(fade) = landing_ghost {
+            slot.child(layer.with_animation(
+                ("tab-ghost-exit", id),
+                Animation::new(fade.duration),
+                move |layer, progress| layer.opacity(fade.opacity * (1. - progress)),
+            ))
+        } else if entering_ghost {
+            slot.child(layer.with_animation(
+                ("tab-ghost-entrance", id),
+                Animation::new(tab_motion::GHOST_FADE_DURATION),
+                |layer, progress| layer.opacity(tab_motion::ease_ghost_fade(progress)),
+            ))
+        } else {
+            slot.child(layer)
+        }
     }
 
     fn instance_artwork(&self, instance: &Instance) -> Div {
