@@ -114,7 +114,6 @@ impl Workspace {
             return;
         }
         if let Some(handle) = self.preferences.take() {
-            // Settings autosave updates the workspace, so finish it outside this update.
             let home = self.home;
             cx.defer(move |cx| {
                 let closed = handle.update(cx, |prefs, window, cx| {
