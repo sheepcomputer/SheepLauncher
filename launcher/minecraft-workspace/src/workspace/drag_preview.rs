@@ -93,6 +93,21 @@ pub(super) trait DragWithGrab: StatefulInteractiveElement {
 
 impl<T: StatefulInteractiveElement> DragWithGrab for T {}
 
+pub(super) fn insertion_line(
+    style: gpui::StyleRefinement,
+    source: usize,
+    target: usize,
+) -> gpui::StyleRefinement {
+    let style = style
+        .border_0()
+        .border_color(super::theme::color("window.accent"));
+    if source < target {
+        style.border_b_2()
+    } else {
+        style.border_t_2()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

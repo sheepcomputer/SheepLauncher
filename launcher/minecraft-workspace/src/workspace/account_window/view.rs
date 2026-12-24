@@ -13,7 +13,7 @@ use crate::{
     icons::{glyph, icon},
     macos,
     workspace::{
-        drag_preview::{DragWithGrab, Grab},
+        drag_preview::{DragWithGrab, Grab, insertion_line},
         editor::{button, history_buttons},
         preferences::translate,
         scrollbar::with_scrollbar,
@@ -89,14 +89,7 @@ impl AccountsWindow {
                 if drag.index == index {
                     return style;
                 }
-                let style = style
-                    .bg(color("window.hover"))
-                    .border_color(color("window.accent"));
-                if drag.index < index {
-                    style.border_b_2()
-                } else {
-                    style.border_t_2()
-                }
+                insertion_line(style, drag.index, index)
             })
             .on_drop(cx.listener(move |this, drag: &AccountDrag, _, cx| {
                 this.move_account(&drag.id, &target, cx);
