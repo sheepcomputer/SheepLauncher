@@ -62,6 +62,7 @@ kubai_icons! {
     "sidebar-left" => "sidebar",
     "sidebar-toggle" => "panel-right",
     "search" => "search",
+    "square-code" => "square-code" ("code"),
     "chevron-left" => "chevron-left" (line),
     "chevron-right" => "chevron-right" (line),
     "chevron-down" => "chevron-down" (line),

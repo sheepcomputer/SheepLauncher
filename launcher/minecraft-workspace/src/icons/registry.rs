@@ -120,6 +120,7 @@ registry! {
         "sidebar-toggle" => "Right sidebar", "sidebar-right" in "pane-controls";
     }
     "Navigation" {
+        "square-code" => "Navigation", "square-code";
         "search" => "Search", "search";
         "chevron-left" => "Back", "chevron-left";
         "chevron-right" => "Forward", "chevron-right";

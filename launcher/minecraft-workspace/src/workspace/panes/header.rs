@@ -1,8 +1,10 @@
 mod layout;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    Context, DispatchPhase, Div, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString,
-    Stateful, Window, canvas, div, prelude::*, px, relative,
+    AccessibleAction, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -378,12 +380,45 @@ impl Workspace {
             ),
         ];
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
+        let anchor = Rc::new(Cell::new(Point::default()));
+        let position = anchor.clone();
+        let owner = cx.weak_entity();
         div()
-            .id("pane-controls")
+            .id(("pane-controls", pane_index))
             .w(px(layout.controls_width))
             .flex_none()
             .flex()
             .items_center()
+            .when(shown, |row| {
+                row.relative()
+                    .accessibility_id(format!("pane-controls/{pane_index}"))
+                    .role(Role::Group)
+                    .aria_label(crate::workspace::preferences::translate("Pane Controls"))
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Right
+                                || (event.button == MouseButton::Left && event.modifiers.control)
+                            {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.show_pane_controls_menu(event.position, window, cx);
+                            }
+                        },
+                    ))
+                    .on_a11y_action(AccessibleAction::ShowContextMenu, move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.show_pane_controls_menu(position.get(), window, cx)
+                        });
+                    })
+                    .child(
+                        canvas(
+                            move |bounds, _, _| anchor.set(bounds.bottom_left()),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            })
             .when(hover, |row| {
                 row.when(shown, |row| row.occlude())
                     .rounded_full()
@@ -508,20 +543,24 @@ fn pane_control(
         IconLocation::Pane,
         cx,
     );
-    let button = button.when(action == PaneAction::ToggleFloat, |button| {
-        let floating = label == "Dock Pane";
-        button
-            .aria_toggled(if floating {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .when(floating, |button| {
-                button
-                    .text_color(color("window.accent"))
-                    .bg(color("window.accent").opacity(0.14))
-            })
-    });
+    let floating = action == PaneAction::ToggleFloat && label == "Dock Pane";
+    let zoomed = action == PaneAction::Zoom && icon == "pane-restore";
+    let button = button
+        .when(
+            action == PaneAction::ToggleFloat || action == PaneAction::Zoom,
+            |button| {
+                button.aria_toggled(if floating || zoomed {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            },
+        )
+        .when(floating || zoomed, |button| {
+            button
+                .text_color(color("window.accent"))
+                .bg(color("window.accent").opacity(0.14))
+        });
     if !enabled {
         return disabled_control(button)
             .cursor_default()

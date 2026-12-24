@@ -111,11 +111,11 @@ impl Menu {
         }
     }
 
-    fn buttons(&mut self, parent: usize, items: &[Button], buttons: &toolbar::Buttons) {
+    fn buttons(&mut self, parent: Option<usize>, items: &[Button], buttons: &toolbar::Buttons) {
         for &button in items {
             let (_, label, icon) = button.spec();
             self.add(
-                Some(parent),
+                parent,
                 label,
                 icon,
                 Some(Command::Toggle(button)),
@@ -238,13 +238,43 @@ impl Workspace {
         );
         menu.divider(Some(view));
         let tabs = menu.submenu(view, "Tab Buttons");
-        menu.buttons(tabs, &Button::TAB, &self.toolbar_buttons);
+        menu.buttons(Some(tabs), &Button::TAB, &self.toolbar_buttons);
         let buttons = menu.submenu(view, "Pane Buttons");
-        menu.buttons(buttons, &Button::PANE, &self.toolbar_buttons);
+        menu.buttons(Some(buttons), &Button::PANE, &self.toolbar_buttons);
+        self.present_toolbar_menu(at, menu, window, cx);
+    }
+
+    pub(in crate::workspace) fn show_pane_controls_menu(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some()
+            || self.tab_drag.is_some()
+            || self.moving_pane.is_some()
+            || self.floating_drag.is_some()
+            || self.palette.is_some()
+            || self.workspace_store().is_none()
+        {
+            return;
+        }
+        let mut menu = Menu::default();
+        menu.buttons(None, &Button::PANE, &self.toolbar_buttons);
+        self.present_toolbar_menu(at, menu, window, cx);
+    }
+
+    fn present_toolbar_menu(
+        &mut self,
+        at: Point<Pixels>,
+        menu: Menu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_toolbar_menu(window, cx);
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let focus: Vec<_> = menu.rows.iter().map(|_| cx.focus_handle()).collect();
-        window.focus(&focus[new], cx);
+        window.focus(&focus[0], cx);
         self.toolbar_menu = Some(ToolbarMenu {
             position: at,
             previous,

@@ -146,7 +146,7 @@ impl Button {
 
     pub fn spec(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Navigation => ("ShowTabNavigation", "Navigation", "chevron-left"),
+            Self::Navigation => ("ShowTabNavigation", "Navigation", "square-code"),
             Self::Palette => ("ShowCommandPalette", "Command Palette", "command-palette"),
             Self::NewTab => ("ShowNewTab", "New Tab", "new-tab"),
             Self::SplitRight => ("ShowPaneSplitRight", "Split Right", "pane-split-right"),

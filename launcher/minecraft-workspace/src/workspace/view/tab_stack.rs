@@ -27,6 +27,7 @@ pub(super) struct TabLabel {
     pub(super) rear_grayscale: bool,
     pub(super) behind: Vec<ImageSource>,
     pub(super) animate_appearance: bool,
+    pub(super) ghost: bool,
 }
 
 pub(super) fn card(source: ImageSource, scale: f32) -> Div {
@@ -130,6 +131,52 @@ fn artwork(source: &ImageSource, window: &mut Window, cx: &mut App) -> Option<Ar
     }
 }
 
+pub(super) const GHOST_OPACITY: f32 = 0.16;
+
+fn dim_artwork(
+    source: &ImageSource,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> ImageSource {
+    let Some(image) = artwork(source, window, cx) else {
+        return source.clone();
+    };
+    let size = image.size(0);
+    let (width, height) = (usize::from(size.width), usize::from(size.height));
+    let Some(bytes) = image.as_bytes(0).filter(|_| width > 0 && height > 0) else {
+        return source.clone();
+    };
+    let bg = crate::workspace::theme::launcher_color();
+    let side = SIDE * window.scale_factor().ceil().clamp(1., 3.) as u32;
+    let key = (image.id, u32::from(bg), side);
+    window.with_global_id(("ghost-artwork", index).into(), |id, window| {
+        window.with_element_state(
+            id,
+            |cached: Option<((ImageId, u32, u32), Arc<RenderImage>)>, _| {
+                let (_, result) = cached
+                    .filter(|(previous, _)| *previous == key)
+                    .unwrap_or_else(|| {
+                        let target = [bg.b, bg.g, bg.r];
+                        let pixels = RgbaImage::from_fn(side, side, |x, y| {
+                            let source_x = x as usize * width / side as usize;
+                            let source_y = y as usize * height / side as usize;
+                            let offset = (source_y * width + source_x) * 4;
+                            let channel = |i: usize| {
+                                (f32::from(bytes[offset + i]) * GHOST_OPACITY
+                                    + target[i] * 255. * (1. - GHOST_OPACITY))
+                                    .round() as u8
+                            };
+                            Rgba([channel(0), channel(1), channel(2), bytes[offset + 3]])
+                        });
+                        (key, Arc::new(RenderImage::new([Frame::new(pixels)])))
+                    });
+                (ImageSource::Render(result.clone()), (key, result))
+            },
+        )
+    })
+}
+
 struct Front {
     pane: Tab,
     key: (ImageId, u32),
@@ -184,7 +231,7 @@ impl TabLabel {
         let scale = window.scale_factor().ceil().clamp(1., 3.) as u32;
         let key = (source.id, scale);
         let render = || tilted(&source, scale);
-        let animate = !cx.reduce_motion();
+        let animate = !self.ghost && !cx.reduce_motion();
         window.with_global_id("stack-front".into(), |id, window| {
             window.with_element_state(id, |state: Option<Front>, window| {
                 let mut front = state.unwrap_or_else(|| Front {
@@ -261,8 +308,16 @@ fn artwork_slot_width(target: f32, animate: bool, window: &mut Window) -> f32 {
 }
 
 impl RenderOnce for TabLabel {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let animate = self.animate_appearance && !cx.reduce_motion();
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.ghost {
+            if let Some(front) = &mut self.front {
+                *front = dim_artwork(front, 0, window, cx);
+            }
+            for (index, rear) in self.behind.iter_mut().enumerate() {
+                *rear = dim_artwork(rear, index + 1, window, cx);
+            }
+        }
+        let animate = self.animate_appearance && !self.ghost && !cx.reduce_motion();
         let target = if self.front.is_some() {
             SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32 + TITLE_GAP
         } else {

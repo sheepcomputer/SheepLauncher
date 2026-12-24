@@ -23,6 +23,7 @@ use crate::{
 };
 
 const PREVIEW_BORDER: Pixels = px(4.);
+const PREVIEW_TITLE_GAP: Pixels = px(8.);
 const PREVIEW_SCALE: f32 = 0.25;
 const GAME_REFRESH: Duration = Duration::from_millis(200);
 
@@ -168,7 +169,8 @@ impl Render for DraggedTabPill {
             (body_size.width + (PREVIEW_BORDER + expanded_inset) * 2.).max(self.width);
         let width = self.width + (preview_width - self.width) * expansion;
         let body_height = (body_size.height + expanded_inset) * expansion;
-        let card_height = px(PILL_HEIGHT) + body_height;
+        let title_gap = PREVIEW_TITLE_GAP * expansion;
+        let card_height = px(PILL_HEIGHT) + title_gap + body_height;
         let at = if let Some(landing) = &self.returning {
             landing.to + (landing.from - landing.to) * (expansion / landing.expansion)
         } else {
@@ -193,7 +195,8 @@ impl Render for DraggedTabPill {
                 .child(
                     pill.w_full()
                         .pl(TAB_PADDING + px(1.) - PREVIEW_BORDER)
-                        .h(px(PILL_HEIGHT) - PREVIEW_BORDER * 2.)
+                        .h(px(PILL_HEIGHT) - PREVIEW_BORDER * 2. + title_gap)
+                        .pb(title_gap)
                         .rounded_t(inner_radius)
                         .rounded_b((inner_radius - body_height).max(px(0.)))
                         .border_0(),
