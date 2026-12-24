@@ -65,7 +65,9 @@ struct InstanceExportOptions {
     bool gameOptions = false;
 
     QString format = "instance";
+    QString name;
     QString version = "1.0.0";
+    QString summary;
     QString author;
     bool references = false;
     std::optional<QSet<QString>> selected;

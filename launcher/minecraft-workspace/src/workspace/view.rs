@@ -516,6 +516,12 @@ impl Render for Workspace {
                     return;
                 }
                 match event.keystroke.key.as_str() {
+                    "escape"
+                        if matches!(&this.dialog, Some(Dialog::Export(export)) if export.format_open) =>
+                    {
+                        this.change_export(cx, |export| export.format_open = false);
+                        window.prevent_default();
+                    }
                     "escape" => this.close_dialog(cx),
                     "enter"
                         if matches!(
@@ -3133,6 +3139,13 @@ impl Workspace {
             )),
             _ => None,
         };
+        let footer_button_width = if export_dialog {
+            Some(px(144.))
+        } else if resource_target_dialog {
+            Some(px(96.))
+        } else {
+            None
+        };
         let body = div()
             .id("dialog-body")
             .flex_1()
@@ -3153,7 +3166,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p_4()
-            .when(!flat_launch_dialog, |layer| {
+            .when(!flat_launch_dialog && !export_dialog, |layer| {
                 layer.bg(color("window.modalBackdrop"))
             })
             .occlude()
@@ -3190,6 +3203,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(match dialog {
                         Dialog::ResourceTarget(_) => 600.,
+                        Dialog::Export(_) => 640.,
                         _ if flat_launch_dialog => 360.,
                         _ => 480.,
                     }))
@@ -3248,7 +3262,7 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .when(!flat_launch_dialog, |footer| {
+                            .when(!flat_launch_dialog && !export_dialog, |footer| {
                                 footer.border_t_1().border_color(color("window.border"))
                             })
                             .when(!ready, |footer| {
@@ -3296,8 +3310,10 @@ impl Workspace {
                             .child({
                                 let label = if confirm.is_some() { "Cancel" } else { "Done" };
                                 let mut close = control(close_id, label, ready);
-                                if resource_target_dialog && confirm.is_some() {
-                                    close.element = close.element.w(px(96.));
+                                if let Some(width) = footer_button_width
+                                    && confirm.is_some()
+                                {
+                                    close.element = close.element.w(width);
                                 }
                                 if use_accessible_actions {
                                     close.on_workspace_action(cx, |this, _, cx| {
@@ -3320,8 +3336,8 @@ impl Workspace {
                                         Style::Primary
                                     },
                                 );
-                                if resource_target_dialog {
-                                    submit.element = submit.element.w(px(96.));
+                                if let Some(width) = footer_button_width {
+                                    submit.element = submit.element.w(width);
                                 }
                                 footer.child(if flat_launch_dialog && !enabled {
                                     disabled_control(submit.element)

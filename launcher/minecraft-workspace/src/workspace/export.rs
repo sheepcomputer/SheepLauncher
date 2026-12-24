@@ -1,4 +1,5 @@
 use gpui::{AppContext, Context, FocusHandle};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{Dialog, TextInput, Workspace};
@@ -7,75 +8,28 @@ use std::{
     ops::Range,
 };
 
-pub(super) struct ExportCategory {
-    pub(super) id: &'static str,
-    pub(super) label: &'static str,
-    pub(super) paths: &'static str,
-    key: &'static str,
-    included_by_default: bool,
+fn default_file(path: &str) -> bool {
+    path != "options.txt" && !path.starts_with("saves/")
 }
 
-pub(super) const CATEGORIES: [ExportCategory; 7] = [
-    ExportCategory {
-        id: "export-instance-mods",
-        label: "Mods",
-        paths: "mods, coremods, nilmods, bin/modpack.jar, bin/version.json",
-        key: "mods",
-        included_by_default: true,
-    },
-    ExportCategory {
-        id: "export-instance-config",
-        label: "Mod configuration and scripts",
-        paths: "config, defaultconfigs, scripts, kubejs",
-        key: "config",
-        included_by_default: true,
-    },
-    ExportCategory {
-        id: "export-instance-resource-packs",
-        label: "Resource packs",
-        paths: "resourcepacks, texturepacks",
-        key: "resourcePacks",
-        included_by_default: true,
-    },
-    ExportCategory {
-        id: "export-instance-shader-packs",
-        label: "Shader packs",
-        paths: "shaderpacks",
-        key: "shaderPacks",
-        included_by_default: true,
-    },
-    ExportCategory {
-        id: "export-instance-pack-data",
-        label: "Modpack data",
-        paths: "datapacks, fancymenu_data, resources, asm",
-        key: "packData",
-        included_by_default: true,
-    },
-    ExportCategory {
-        id: "export-instance-saves",
-        label: "World saves",
-        paths: "saves",
-        key: "saves",
-        included_by_default: false,
-    },
-    ExportCategory {
-        id: "export-instance-game-options",
-        label: "Game options",
-        paths: "options.txt",
-        key: "gameOptions",
-        included_by_default: false,
-    },
-];
+#[derive(Deserialize)]
+struct ArchivePreview {
+    files: Vec<String>,
+    #[serde(default)]
+    sizes: Vec<u64>,
+}
 
 pub(super) struct Selection {
     pub(super) files: Vec<String>,
     pub(super) nodes: Vec<(String, Range<usize>)>,
     pub(super) selected: BTreeSet<String>,
     expanded: BTreeSet<String>,
+    pub(super) sizes: BTreeMap<String, u64>,
 }
 
 impl Selection {
-    fn new(mut files: Vec<String>) -> Self {
+    fn new(ArchivePreview { mut files, sizes }: ArchivePreview) -> Self {
+        let sizes = files.iter().cloned().zip(sizes).collect();
         files.sort_unstable();
         files.dedup();
         let mut nodes = BTreeMap::<String, Range<usize>>::new();
@@ -92,11 +46,31 @@ impl Selection {
             }
         }
         Self {
-            selected: files.iter().cloned().collect(),
+            selected: files
+                .iter()
+                .filter(|path| default_file(path))
+                .cloned()
+                .collect(),
             files,
             nodes: nodes.into_iter().collect(),
             expanded: BTreeSet::new(),
+            sizes,
         }
+    }
+
+    pub(super) fn changed(&self) -> bool {
+        self.files
+            .iter()
+            .any(|path| self.selected.contains(path) != default_file(path))
+    }
+
+    fn reset(&mut self) {
+        self.selected = self
+            .files
+            .iter()
+            .filter(|path| default_file(path))
+            .cloned()
+            .collect();
     }
 
     pub(super) fn visible(&self, path: &str) -> bool {
@@ -132,7 +106,11 @@ impl Selection {
 
 pub(super) struct ExportDialog {
     pub(super) format: &'static str,
+    pub(super) format_open: bool,
+    pub(super) pack_name: gpui::Entity<TextInput>,
     pub(super) version: gpui::Entity<TextInput>,
+    pub(super) summary: gpui::Entity<TextInput>,
+    pub(super) search: gpui::Entity<TextInput>,
     pub(super) author: gpui::Entity<TextInput>,
     pub(super) references: bool,
     pub(super) selection: Option<Selection>,
@@ -140,19 +118,10 @@ pub(super) struct ExportDialog {
     id: String,
     pub(super) name: String,
     pub(super) focus: FocusHandle,
-    pub(super) contents: [bool; CATEGORIES.len()],
     writing: bool,
 }
 
 impl ExportDialog {
-    fn categories(&self) -> serde_json::Map<String, serde_json::Value> {
-        CATEGORIES
-            .iter()
-            .zip(self.contents)
-            .map(|(category, included)| (category.key.to_owned(), json!(included)))
-            .collect()
-    }
-
     pub(super) fn status(&self) -> &'static str {
         if self.loading {
             "Reading selected folders…"
@@ -185,6 +154,23 @@ impl Workspace {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        let pack_name = cx.new(|cx| {
+            TextInput::new(&name, "Pack name", cx)
+                .accessible_id("export-pack-name")
+                .accessible_label(super::preferences::translate("Pack name"))
+        });
+        let summary = cx.new(|cx| {
+            TextInput::new("", "Optional summary", cx)
+                .visible_rows(2.)
+                .accessible_id("export-summary")
+                .accessible_label(super::preferences::translate("Pack summary"))
+        });
+        let search = cx.new(|cx| {
+            TextInput::new("", "Search files…", cx)
+                .accessible_id("export-file-search")
+                .accessible_label(super::preferences::translate("Search files"))
+        });
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let version = cx.new(|cx| {
             TextInput::new("1.0.0", "Pack version", cx)
                 .accessible_id("export-version")
@@ -196,21 +182,25 @@ impl Workspace {
                 .accessible_label(super::preferences::translate("Pack author"))
         });
         self.show_dialog(
-            Dialog::Export(ExportDialog {
+            Dialog::Export(Box::new(ExportDialog {
                 id,
                 name,
+                pack_name,
                 version,
+                summary,
+                search,
                 author,
                 format: "instance",
+                format_open: false,
                 references: false,
                 selection: None,
                 loading: false,
                 focus: cx.focus_handle(),
-                contents: CATEGORIES.map(|category| category.included_by_default),
                 writing: false,
-            }),
+            })),
             cx,
         );
+        self.preview_export(cx);
     }
 
     pub(super) fn preview_export(&mut self, cx: &mut Context<Self>) {
@@ -224,12 +214,16 @@ impl Workspace {
         let Some(Dialog::Export(export)) = &mut self.dialog else {
             return;
         };
-        if export.selection.take().is_some() {
+        if let Some(selection) = &mut export.selection {
+            selection.reset();
+            export
+                .search
+                .update(cx, |search, cx| search.set_value(String::new(), cx));
             self.dialog_error = None;
             cx.notify();
             return;
         }
-        let params = json!({"instanceId":export.id,"options":export.categories(),"preview":true});
+        let params = json!({"instanceId":export.id,"options":{"saves":true,"gameOptions":true},"preview":true});
         self.busy = true;
         self.dialog_error = None;
         export.loading = true;
@@ -239,7 +233,7 @@ impl Workspace {
                 .request("instances.export", params)
                 .await
                 .and_then(|response| {
-                    serde_json::from_value::<Vec<String>>(response["files"].clone())
+                    serde_json::from_value::<ArchivePreview>(response)
                         .map_err(|_| "Could not read the export file list.".to_string())
                 });
             let _ = workspace.update(cx, |workspace, cx| {
@@ -247,7 +241,7 @@ impl Workspace {
                 if let Some(Dialog::Export(export)) = &mut workspace.dialog {
                     export.loading = false;
                     match result {
-                        Ok(files) => export.selection = Some(Selection::new(files)),
+                        Ok(preview) => export.selection = Some(Selection::new(preview)),
                         Err(error) => workspace.dialog_error = Some(error),
                     }
                 }
@@ -270,11 +264,27 @@ impl Workspace {
             self.report_error("Couldn’t find your home folder.".into(), cx);
             return;
         };
-        let name = export
-            .name
-            .replace(['/', ':'], "-")
-            .trim_matches(|character: char| character == '.' || character.is_whitespace())
-            .to_owned();
+        let pack_name = export.pack_name.read(cx).value().trim();
+        let summary = export.summary.read(cx).value();
+        if export.format != "instance" && pack_name.encode_utf16().count() > 256 {
+            self.dialog_error = Some("The pack name is too long.".into());
+            cx.notify();
+            return;
+        }
+        if export.format == "modrinth" && summary.encode_utf16().count() > 4096 {
+            self.dialog_error = Some("The pack summary is too long.".into());
+            cx.notify();
+            return;
+        }
+        let mut name = if export.format == "instance" || pack_name.is_empty() {
+            export.name.as_str()
+        } else {
+            pack_name
+        }
+        .replace(['/', ':'], "-")
+        .trim_matches(|character: char| character == '.' || character.is_whitespace())
+        .to_owned();
+        name.truncate(name.floor_char_boundary(240));
         let extension = if export.format == "modrinth" {
             "mrpack"
         } else {
@@ -286,16 +296,37 @@ impl Workspace {
         );
         let prompt = cx.prompt_for_new_path(&directory, Some(&filename));
         let id = export.id.clone();
-        let mut options = export.categories();
+        let mut options = serde_json::Map::new();
         options.insert("format".into(), json!(export.format));
         if export.format != "instance" {
+            if !pack_name.is_empty() {
+                options.insert("name".into(), json!(pack_name));
+            }
             options.insert("version".into(), json!(export.version.read(cx).value()));
+        }
+        if export.format == "modrinth" {
+            options.insert("summary".into(), json!(summary));
         }
         if export.format == "curseforge" {
             options.insert("author".into(), json!(export.author.read(cx).value()));
             options.insert("references".into(), json!(export.references));
         }
-        if let Some(selection) = &export.selection {
+        if let Some(selection) = &export.selection
+            && selection.changed()
+        {
+            options.insert(
+                "saves".into(),
+                json!(
+                    selection
+                        .selected
+                        .iter()
+                        .any(|path| path.starts_with("saves/"))
+                ),
+            );
+            options.insert(
+                "gameOptions".into(),
+                json!(selection.selected.contains("options.txt")),
+            );
             options.insert("selected".into(), json!(selection.selected));
         }
         self.busy = true;
