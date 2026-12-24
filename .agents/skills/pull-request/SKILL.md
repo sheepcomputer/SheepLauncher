@@ -7,7 +7,9 @@ description: Prepare, open, update or review SheepLauncher PRs against main. Use
 
 Read [AGENTS.md](../../../AGENTS.md) in the checkout under review. Publication
 requires authorization. A ready PR from a repository writer can merge
-automatically. Open a draft when the change must stay out of main.
+automatically. Create pull requests ready for review by default. Use a draft
+only when the user explicitly requests one or asks to keep a change out of the
+automatic merge queue.
 
 ## Sync with main
 
@@ -123,13 +125,15 @@ CI result or merge is needed for a preview. Never update or publish integration.
 - When authorized, verify the branch and remote first. Push only the owned
   topic with an explicit refspec such as `git push -u origin HEAD:refs/heads/<topic>`.
   Check for an existing PR before `gh pr create --base main --head <topic>`.
+  For a standard PR request, omit `--draft`. If a matching draft already
+  exists and the user asks for a ready PR, mark it ready with `gh pr ready`.
   Use a short title describing the change and a body covering user impact,
   relevant issue links, tests, results and open risks. Keep private evidence
   out of public text. Update the same PR for follow-ups.
 - Drafts and ready PRs run the same Linux checks. Monitor `gh pr checks <number>`,
   address failures on the topic branch and confirm **CI passed** on the
   latest revision before reporting green. Report the PR link and remaining
-  issues. Keep work in draft until it can ship.
+  issues. Report verification gaps in the PR body and to the user.
 - Ready main PRs from repository writers on same-repository branches are
   automatically queued at the checked head SHA when GitHub reports a clean
   merge and successful checks. After removal, investigate and rerun CI or
