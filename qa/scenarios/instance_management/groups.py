@@ -211,7 +211,7 @@ def edit_menu(ui, ax):
     ax.get_by_role("AXMenuItem", "Add Instance…").expect_absent()
 
 
-def drag_with_preview(ui, start, target, scale):
+def drag_with_preview(ui, start, source_origin, target, scale):
     from io import BytesIO
     from pathlib import Path
     from PIL import Image, ImageChops, ImageStat
@@ -222,7 +222,10 @@ def drag_with_preview(ui, start, target, scale):
         return Image.open(BytesIO(ui.frame)).convert("RGB")
 
     x, y = target
-    box = (x - 165 * scale, y - 30 * scale, x + 15 * scale, y + 30 * scale)
+    expected_left = x - (start[0] - source_origin[0])
+    expected_top = y - (start[1] - source_origin[1])
+    box = (expected_left - 4 * scale, expected_top - 4 * scale,
+           min(expected_left + 245 * scale, x + 130 * scale), max(expected_top + 185 * scale, y + 12 * scale))
     ui.screen.mouseMove(*start)
     ui.screen.mouseDown(1)
     try:
@@ -240,28 +243,28 @@ def drag_with_preview(ui, start, target, scale):
         if not bounds:
             raise AssertionError("No visible drag preview")
         left, top, right, bottom = bounds
-        gap = x - box[0] - right
-        center = box[1] + (top + bottom) / 2 - y
-        if abs(gap - 8 * scale) > 2 * scale or abs(center) > 2 * scale:
-            raise AssertionError(f"Preview pointer gap {gap}, vertical offset {center}, scale {scale}")
+        origin = box[0] + left, box[1] + top
+        if any(abs(actual - expected) > 2 * scale
+               for actual, expected in zip(origin, (expected_left, expected_top))):
+            raise AssertionError(f"Preview origin {origin} differs from grab point expectation")
         preview = after.crop(box).crop(bounds)
         # Compare the central turf and stone pixels with the actual fixture artwork.
-        size = 24 * scale
+        size = 120 * scale
         asset = Path(__file__).resolve().parents[3] / "launcher/minecraft-workspace/resources/grass.png"
         with Image.open(asset) as original:
             icon = original.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
         inset = 4 * scale
         errors = []
-        for offset in range(4 * scale, 6 * scale + 1):
-            part = preview.crop((offset, (preview.height - size) // 2, offset + size, (preview.height + size) // 2))
+        for offset in range(7 * scale, 11 * scale + 1):
+            part = preview.crop((offset, offset, offset + size, offset + size))
             error = ImageChops.difference(icon, part).crop((inset, inset, size - inset, size - inset))
             errors.append(max(ImageStat.Stat(error).mean))
         if min(errors) > 24:
             raise AssertionError("Drag preview did not show the source icon")
-        region = (box[0] + left + 30 * scale, box[1] + top, box[0] + right, box[1] + bottom)
+        region = (box[0] + left, box[1] + top + 130 * scale, box[0] + right, box[1] + bottom)
         if not any("meadow" in word.casefold() for word, _, _ in ui.enlarged_words(region)):
-            raise AssertionError("Expected the instance name beside its preview icon")
-        print(f"Drag preview icon and name verified, gap {gap}, center offset {center}, scale {scale}", flush=True)
+            raise AssertionError("Expected the instance name below its preview icon")
+        print("Drag preview kept the card’s original grab point, icon, and name", flush=True)
     finally:
         ui.screen.mouseUp(1)
 
@@ -345,7 +348,9 @@ def exercise(ui, app, action):
             if not (start[0] < 850 * scale and target[0] < 850 * scale and target[1] > start[1]):
                 raise RuntimeError("Could not isolate the card and lower group heading")
             # Aim into the open section next to its first card, away from buttons.
-            drag_with_preview(ui, start, (target[0] + 335 * scale, target[1] + 65 * scale), scale)
+            source_origin = tuple(axis * scale for axis in source.frame()[:2])
+            drag_with_preview(ui, start, source_origin,
+                              (target[0] + 335 * scale, target[1] + 65 * scale), scale)
             ui.screen.mouseMove(80, 70)
             deadline = time.monotonic() + 8
             while True:

@@ -51,7 +51,7 @@
 | instance_management.group_create | Create a named group for instances | `ui/MainWindow.cpp` | `gpui/workspace/view.rs`, `gpui/workspace.rs`, `sheep/Library.cpp` | Present | Passed 2026-12-22 |
 | instance_management.group_assign | Assign an existing instance to a group using a picker | `ui/MainWindow.cpp` | `gpui/workspace/view.rs`, `gpui/workspace/palette/picker.rs`, `sheep/Library.cpp` | Present | Passed 2026-12-22 |
 | instance_management.group_unassign | Move an instance out of its current group | `ui/MainWindow.cpp` | `gpui/workspace/view.rs`, `gpui/workspace/palette/picker.rs`, `sheep/Library.cpp` | Present | Passed 2026-12-22 |
-| instance_management.group_drag | Show the dragged icon and name to the left of the pointer and move the card to another group | `ui/instanceview/InstanceView.cpp` | `gpui/workspace/view/groups.rs` | Present | Passed 2026-12-22 |
+| instance_management.group_drag | Show the dragged icon and name at the original cursor grab point and move the card to another group | `ui/instanceview/InstanceView.cpp` | `gpui/workspace/view/groups.rs` | Present | Not run |
 | instance_management.group_collapse | Collapse or expand a group and remember the choice | `ui/instanceview/InstanceView.cpp` | `gpui/workspace/view/groups.rs` | Present | Passed 2026-12-22 |
 | instance_management.group_rename | Rename a group while retaining its instances | `ui/MainWindow.cpp` | `gpui/workspace/view/groups.rs`, `sheep/Library.cpp` · Sheep checks for duplicate names case-sensitively. | Present | Passed 2026-12-22 |
 | instance_management.group_remove | Delete a group while retaining its instances | `ui/MainWindow.cpp` | `sheep/Library.cpp` | Present | Passed 2026-12-22 |

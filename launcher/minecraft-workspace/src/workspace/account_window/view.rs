@@ -13,6 +13,7 @@ use crate::{
     icons::{glyph, icon},
     macos,
     workspace::{
+        drag_preview::{DragWithGrab, Grab, insertion_line},
         editor::{button, history_buttons},
         preferences::translate,
         scrollbar::with_scrollbar,
@@ -21,24 +22,37 @@ use crate::{
     },
 };
 
+const ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT: f32 = 45.;
+
 #[derive(Clone)]
 struct AccountDrag {
     id: String,
     index: usize,
     name: SharedString,
+    face: Option<std::sync::Arc<gpui::RenderImage>>,
+    grab: Grab,
 }
 
 impl gpui::Render for AccountDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(color("window.accent"))
-            .bg(color("window.surface"))
-            .text_color(color("window.text"))
-            .px_3()
-            .py_2()
-            .child(self.name.clone())
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let top = self.grab.origin(window.mouse_position()).y;
+        let clearance = (px(ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT) - top).max(px(0.));
+        self.grab.preview_translated(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color("window.accent"))
+                .bg(color("window.surface"))
+                .text_color(color("window.text"))
+                .px_3()
+                .py_2()
+                .child(account_avatar(self.face.clone()).size(px(24.)))
+                .child(self.name.clone()),
+            gpui::point(px(0.), clearance),
+        )
     }
 }
 
@@ -56,26 +70,26 @@ impl AccountsWindow {
         let target = profile.id.clone();
         let source = profile.id.clone();
         row.aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
-            .on_drag(
+            .on_grab_drag(
                 AccountDrag {
                     id: profile.id.clone(),
                     index,
                     name: profile.name.clone().into(),
+                    face: profile.face(),
+                    grab: Grab::default(),
                 },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                |drag, grab, _, cx| {
+                    cx.new(|_| AccountDrag {
+                        grab,
+                        ..drag.clone()
+                    })
+                },
             )
             .drag_over::<AccountDrag>(move |style, drag, _, _| {
                 if drag.index == index {
                     return style;
                 }
-                let style = style
-                    .bg(color("window.hover"))
-                    .border_color(color("window.accent"));
-                if drag.index < index {
-                    style.border_b_2()
-                } else {
-                    style.border_t_2()
-                }
+                insertion_line(style, drag.index, index)
             })
             .on_drop(cx.listener(move |this, drag: &AccountDrag, _, cx| {
                 this.move_account(&drag.id, &target, cx);
@@ -131,7 +145,7 @@ impl AccountsWindow {
         theme::settings_sidebar()
             .child(
                 div()
-                    .h(px(45.))
+                    .h(px(ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT))
                     .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
@@ -621,15 +635,17 @@ impl AccountsWindow {
 }
 
 fn avatar(profile: &Account) -> Div {
-    profile
-        .face()
-        .map_or_else(
-            || icon("noaccount"),
-            |face| div().overflow_hidden().child(img(face).size_full()),
-        )
-        .size(px(36.))
-        .flex_none()
-        .rounded(px(4.))
+    account_avatar(profile.face())
+}
+
+fn account_avatar(face: Option<std::sync::Arc<gpui::RenderImage>>) -> Div {
+    face.map_or_else(
+        || icon("noaccount"),
+        |face| div().overflow_hidden().child(img(face).size_full()),
+    )
+    .size(px(36.))
+    .flex_none()
+    .rounded(px(4.))
 }
 
 fn profile_status(profile: &Account) -> &str {

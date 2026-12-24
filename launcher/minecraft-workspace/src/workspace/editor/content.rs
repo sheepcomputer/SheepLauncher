@@ -2,6 +2,7 @@ use super::super::QuickPlay;
 use super::super::view::disabled_control;
 use super::navigation::{card, muted};
 use super::*;
+use crate::workspace::drag_preview::{DragWithGrab, insertion_line};
 use gpui::AccessibleAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -571,15 +572,8 @@ struct FileRowDrag {
     editor: gpui::EntityId,
     generation: u64,
     index: usize,
+    position: usize,
     name: String,
-}
-
-impl FileRowDrag {
-    fn can_drop_on(&self, other: &Self) -> bool {
-        self.editor == other.editor
-            && self.generation == other.generation
-            && self.index != other.index
-    }
 }
 
 fn mod_order_key(id: &str) -> &str {
@@ -2679,12 +2673,13 @@ impl Editor {
             && c.section.is_mod()
             && !c.loading
             && !c.saving
+            && !c.resource_view_saving
             && (2..=8192).contains(&c.listing.items.len())
             && c.query.read(cx).value().trim().is_empty()
     }
 
     fn move_mod_row(&mut self, source: usize, target: usize, cx: &mut Context<Self>) {
-        if !self.can_reorder_mods(cx) || self.content.resource_view_saving {
+        if !self.can_reorder_mods(cx) {
             return;
         }
         let mut order = self.content.visible(cx);
@@ -2745,28 +2740,57 @@ impl Editor {
         }
     }
 
-    fn draggable_file(&self, name: Div, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn file_row_insertion(
+        &self,
+        row: Stateful<Div>,
+        index: usize,
+        position: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let editor = cx.entity_id();
+        let generation = self.content.generation;
+        row.drag_over::<FileRowDrag>(move |style, drag, _, _| {
+            if drag.editor == editor && drag.generation == generation && drag.index != index {
+                insertion_line(style, drag.position, position)
+            } else {
+                style
+            }
+        })
+    }
+
+    fn draggable_file(
+        &self,
+        name: Div,
+        index: usize,
+        position: usize,
+        section: Section,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let file = &self.content.listing.items[index];
+        let icon = if section == Section::Servers {
+            self.content.servers.icon(file)
+        } else {
+            file.resource_icon.clone()
+        }
+        .map_or(
+            super::versions::RowDragIcon::Glyph(section.info().1),
+            super::versions::RowDragIcon::Image,
+        );
         let item = FileRowDrag {
             editor: cx.entity_id(),
             generation: self.content.generation,
             index,
-            name: self.content.listing.items[index].name.clone(),
+            position,
+            name: file.name.clone(),
         };
-        let hovered = item.clone();
         name.id(("file-drag", index))
             .cursor(gpui::CursorStyle::OpenHand)
-            .on_drag(item, |drag, cursor_offset, _, cx| {
+            .on_grab_drag(item, move |drag, grab, _, cx| {
                 cx.new(|_| super::versions::RowDragPreview {
                     name: drag.name.clone(),
-                    offset: cursor_offset + gpui::point(px(-4.), px(10.)),
+                    grab,
+                    icon: Some(icon.clone()),
                 })
-            })
-            .drag_over::<FileRowDrag>(move |style, drag, _, _| {
-                if drag.can_drop_on(&hovered) {
-                    style.bg(color("window.hover"))
-                } else {
-                    style
-                }
             })
     }
 
@@ -3578,7 +3602,7 @@ impl Editor {
         )
     }
 
-    fn file_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn file_row(&self, index: usize, position: usize, cx: &Context<Self>) -> Stateful<Div> {
         let c = &self.content;
         let item = &c.listing.items[index];
         let selected = c.selected.contains(&index);
@@ -3783,38 +3807,41 @@ impl Editor {
         if c.section.is_resource() && !c.listing.column_preferences.resource_columns.is_empty() {
             let reorder = self.can_reorder_mods(cx);
             let row = row.when(reorder, |row| {
-                row.on_drop(cx.listener(move |editor, drag: &FileRowDrag, _, cx| {
-                    if drag.editor == cx.entity_id()
-                        && drag.generation == editor.content.generation
-                        && drag.index != index
-                    {
-                        cx.stop_propagation();
-                        editor.move_mod_row(drag.index, index, cx);
-                    }
-                }))
-                .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
-                .on_key_down(cx.listener(
-                    move |editor, event: &gpui::KeyDownEvent, window, cx| {
-                        let mods = event.keystroke.modifiers;
-                        if !mods.alt || mods.platform || mods.control || mods.shift {
-                            return;
-                        }
-                        let visible = editor.content.visible(cx);
-                        let Some(position) = visible.iter().position(|&item| item == index) else {
-                            return;
-                        };
-                        let target = match event.keystroke.key.as_str() {
-                            "up" => position.checked_sub(1),
-                            "down" => Some(position + 1),
-                            _ => None,
-                        };
-                        if let Some(target) = target.and_then(|position| visible.get(position)) {
-                            editor.move_mod_row(index, *target, cx);
-                            window.prevent_default();
+                self.file_row_insertion(row, index, position, cx)
+                    .on_drop(cx.listener(move |editor, drag: &FileRowDrag, _, cx| {
+                        if drag.editor == cx.entity_id()
+                            && drag.generation == editor.content.generation
+                            && drag.index != index
+                        {
                             cx.stop_propagation();
+                            editor.move_mod_row(drag.index, index, cx);
                         }
-                    },
-                ))
+                    }))
+                    .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
+                    .on_key_down(cx.listener(
+                        move |editor, event: &gpui::KeyDownEvent, window, cx| {
+                            let mods = event.keystroke.modifiers;
+                            if !mods.alt || mods.platform || mods.control || mods.shift {
+                                return;
+                            }
+                            let visible = editor.content.visible(cx);
+                            let Some(position) = visible.iter().position(|&item| item == index)
+                            else {
+                                return;
+                            };
+                            let target = match event.keystroke.key.as_str() {
+                                "up" => position.checked_sub(1),
+                                "down" => Some(position + 1),
+                                _ => None,
+                            };
+                            if let Some(target) = target.and_then(|position| visible.get(position))
+                            {
+                                editor.move_mod_row(index, *target, cx);
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
             });
             return row
                 .gap_0()
@@ -3888,7 +3915,7 @@ impl Editor {
                             div()
                                 .flex_1()
                                 .min_w(column.width())
-                                .child(self.draggable_file(name, index, cx))
+                                .child(self.draggable_file(name, index, position, c.section, cx))
                         } else {
                             name
                         };
@@ -4087,13 +4114,15 @@ impl Editor {
             let reorder = section == Servers && self.can_reorder_servers();
             return row
                 .when(reorder, |row| {
-                    row.on_drop(cx.listener(move |editor, drag: &FileRowDrag, _, cx| {
-                        cx.stop_propagation();
-                        editor.move_server_row(drag, index, cx);
-                    }))
+                    self.file_row_insertion(row, index, position, cx)
+                        .on_drop(cx.listener(move |editor, drag: &FileRowDrag, _, cx| {
+                            cx.stop_propagation();
+                            editor.move_server_row(drag, index, cx);
+                        }))
                 })
                 .child(if reorder {
-                    self.draggable_file(name, index, cx).into_any_element()
+                    self.draggable_file(name, index, position, section, cx)
+                        .into_any_element()
                 } else {
                     name.into_any_element()
                 })
@@ -5043,7 +5072,9 @@ impl Editor {
                                             .filter(|&&index| {
                                                 index < editor.content.listing.items.len()
                                             })
-                                            .map(|&index| editor.file_row(index, cx));
+                                            .map(|&index| {
+                                                editor.file_row(index, row * columns + column, cx)
+                                            });
                                         div()
                                             .id(("screenshot-grid-cell", column))
                                             .flex_1()
@@ -5061,9 +5092,11 @@ impl Editor {
                     visible_count,
                     cx.processor(move |editor, range: Range<usize>, _, cx| {
                         range
-                            .filter_map(|i| visible.get(i))
-                            .filter(|&&i| i < editor.content.listing.items.len())
-                            .map(|&i| editor.file_row(i, cx))
+                            .filter_map(|position| {
+                                let &index = visible.get(position)?;
+                                (index < editor.content.listing.items.len())
+                                    .then(|| editor.file_row(index, position, cx))
+                            })
                             .collect::<Vec<_>>()
                     }),
                 )

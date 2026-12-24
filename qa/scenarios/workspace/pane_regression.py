@@ -387,18 +387,24 @@ def toolbar_drop(ui, app, base, layout):
     preview = ax.get_by_id("float-tab-preview")
     first = ax.get_by_id("workspace-tab/0")
     start_slot = center(first.frame())
-    with dragging(ui, center(title.frame()), target):
+    title_frame = title.frame()
+    press = center(title_frame)
+    grab = tuple(p - origin for p, origin in zip(press, title_frame[:2]))
+
+    def check_preview(pointer):
+        expected = tuple(p - offset for p, offset in zip(pointer, grab))
+        if not near(preview.frame()[:2], expected, tolerance=3):
+            raise AssertionError("The tab preview moved away from its original grab point")
+
+    with dragging(ui, press, target):
         preview.wait_until_visible()
-        along = 1 if vertical else 0
-        if abs(center(preview.frame())[along] - target[along]) > 3:
-            raise AssertionError("The tab preview did not appear at the pointer")
+        check_preview(target)
         library(ax, 1).expect_absent()
         if not vertical:
-            new_tab = ax.get_by_id("new-tab")
-            ui.screen.mouseMove(*center(new_tab.frame()))
+            new_tab = center(ax.get_by_id("new-tab").frame())
+            ui.screen.mouseMove(*new_tab)
             time.sleep(.3)
-            if right(preview.frame()) > new_tab.frame()[0]:
-                raise AssertionError("The preview overlaps the New Tab button")
+            check_preview(new_tab)
         ui.screen.mouseMove(*center(original))
         time.sleep(.4)
         preview.expect_absent()
@@ -407,13 +413,12 @@ def toolbar_drop(ui, app, base, layout):
     tab_count(ui, 1)
     if not near(initial, library(ax, 1).frame()):
         raise AssertionError("Cancelling the toolbar preview moved the floating pane")
-    with dragging(ui, center(title.frame()), target):
+    with dragging(ui, press, target):
         preview.wait_until_visible()
         ui.screen.mouseMove(*start_slot)
         time.sleep(.45)
+        check_preview(start_slot)
         along = 1 if vertical else 0
-        if center(preview.frame())[along] >= center(first.frame())[along]:
-            raise AssertionError("The preview failed to move before the first tab")
         if not vertical and right(first.frame()) > ax.get_by_id("new-tab").frame()[0]:
             raise AssertionError("A shifted tab overlaps the New Tab button")
     tab_count(ui, 2)

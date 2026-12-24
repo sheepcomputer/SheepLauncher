@@ -193,7 +193,7 @@ impl AccountsWindow {
         self.request_accounts(
             "accounts.move",
             json!({ "accountId": source, "targetId": target }),
-            Some("Account order saved."),
+            None,
             cx,
         );
     }
