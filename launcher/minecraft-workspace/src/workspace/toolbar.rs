@@ -153,7 +153,7 @@ impl Button {
             Self::SplitDown => ("ShowPaneSplitDown", "Split Down", "pane-split-down"),
             Self::Move => (
                 "ShowPaneMove",
-                "Move Pane to New Tab",
+                "Float Pane",
                 "pane-move-to-new-tab",
             ),
             Self::Zoom => ("ShowPaneZoom", "Zoom Pane", "pane-zoom"),

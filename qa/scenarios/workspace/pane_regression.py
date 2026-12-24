@@ -7,6 +7,8 @@ import uuid
 
 from PIL import Image, ImageChops, ImageStat
 
+from ax import AXError
+
 from ..instance_management import shortcut_game as game
 from ..instance_settings.window_layout_guards import fixture_paths, set_dimensions, wait_game
 from ..instance_settings.window_size import guest_check
@@ -22,7 +24,7 @@ WINDOW_BOUNDS = '"$HOME/SheepQA/runtime/window-bounds"'
 CONTROLS = (
     ("split_pane_right", "Split Right"),
     ("split_pane_down", "Split Down"),
-    ("move_pane_to_new_tab", "Move Pane to New Tab"),
+    ("toggle_float_pane", "Float Pane"),
     ("zoom_pane", "Zoom Pane"),
     ("close_pane", "Close Pane"),
 )
@@ -133,7 +135,8 @@ def button_frames(ax, index, expected, bounds):
         if position >= expected:
             control.expect_absent(timeout=0)
             continue
-        if not {"AXButton", "id", "AXPress"}.issubset(control.inspect()):
+        role = "AXCheckBox" if key == "toggle_float_pane" else "AXButton"
+        if not {role, "id", "AXPress"}.issubset(control.inspect()):
             raise AssertionError(f"{label} does not expose an identified AX button action")
         frame = control.frame()
         if (frame[2:] != (24, 24) or frame[0] < bounds[0] or right(frame) > right(bounds)
@@ -208,6 +211,225 @@ def header_width(ui, app):
 
 def near(first, second, *, tolerance=3):
     return len(first) == len(second) and all(abs(a - b) <= tolerance for a, b in zip(first, second))
+
+
+def toggle_float(ax, index, *, dock=False):
+    key, label = CONTROLS[2]
+    control = button(ax, index, key, "Dock Pane" if dock else label)
+    # AccessKit maps buttons with aria_toggled to AXCheckBox on macOS.
+    if not {"AXCheckBox", "id", "AXPress"}.issubset(control.wait_until_actionable().inspect()):
+        raise AssertionError("Float/Dock must be an identified, actionable toggle")
+    control.click()
+    updated = button(ax, index, key, label if dock else "Dock Pane").wait_until_actionable()
+    if dock:
+        try:
+            updated.expect_checked(0)
+        except AXError as error:
+            if error.reason != "unchecked":
+                raise
+        else:
+            raise AssertionError("The Float control remained checked after docking")
+    else:
+        updated.expect_checked()
+    time.sleep(.5)
+
+
+def red_bounds(ui):
+    # Capture in memory without an OCR pass so the release motion can be sampled.
+    buffer = BytesIO()
+    buffer.name = "frame.bmp"
+    ui.screen.captureScreen(buffer)
+    r, g, b = Image.open(buffer).convert("RGB").split()
+    mask = ImageChops.subtract(r, ImageChops.lighter(g, b)).point(lambda channel: 255 if channel > 105 else 0)
+    # Ignore isolated red artwork. Each horizontal stroke spans most of a pane.
+    raw = mask.tobytes()
+    rows = [y for y in range(mask.height) if raw.count(b"\xff", y * mask.width, (y + 1) * mask.width) > 100]
+    if not rows:
+        raise AssertionError("Missing focused pane outline")
+    return min(rows), max(rows)
+
+
+def float_drag(ui, ax, baseline):
+    title = ax.get_by_id("pane-drag-handle/0")
+    body = library(ax, 0)
+    initial = body.frame()
+    if initial[2] >= baseline[2] or initial[3] >= baseline[3]:
+        raise AssertionError("Floating a split pane did not make room to move it")
+    from .pane_drag import dragging
+    host = native_frame(ui)
+    x, y = center(title.frame())
+    with dragging(ui, (x, y), (x + 70, y + 55)):
+        if near(body.frame(), initial):
+            raise AssertionError("The floating pane did not follow a held drag")
+        ui.key("esc")
+    if not near(body.frame(), initial):
+        raise AssertionError("Cancelling a floating drag changed its position")
+
+    ui.screen.mouseMove(x, y)
+    ui.screen.mouseDown(1)
+    try:
+        for step in range(1, 13):
+            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
+                                y + (bottom(host) - y - 2) * step // 12)
+            time.sleep(.03)
+        time.sleep(.3)
+        held = body.frame()
+        # The library body is inset by its border. The held pane may cross
+        # the Comfortable padding, but never the sidebar or window edge.
+        dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
+        if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
+            raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
+        edge = red_bounds(ui)[1]
+    finally:
+        ui.screen.mouseUp(1)
+    deadline = time.monotonic() + .6
+    samples = []
+    while time.monotonic() < deadline:
+        samples.append(edge - red_bounds(ui)[1])
+        if abs(samples[-1] - dy) <= 1 and any(0 < d < dy - 1 for d in samples):
+            # The VNC server may hold the next request on a stationary screen.
+            break
+    if not samples or min(samples) < -1 or max(samples) > dy + 2:
+        raise AssertionError("Floating pane escaped the workspace or jumped on release")
+    time.sleep(.3)
+    settled = body.frame()
+    if not near((right(settled), bottom(settled)), (right(baseline), bottom(baseline)), tolerance=1):
+        raise AssertionError("Floating pane did not settle back at the padded inset")
+    if not any(0 < d < dy - 1 for d in samples):
+        raise AssertionError("No intermediate frame sampled during the return to padding")
+    print("Held padding traversal and release samples (px)", dx, dy, samples, flush=True)
+
+    # Stay just below the Above toolbar to avoid creating a new tab.
+    drag(ui, center(title.frame()), (host[0] + 2, baseline[1] - 32))
+    moved = body.frame()
+    if not near(moved[:2], baseline[:2]) or near(moved, held):
+        raise AssertionError("Title drag failed to reach the opposite padded corner")
+
+
+def floating(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        ui.shell(base + r"""
+            sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|PaneAnimation)=/d' "$localcfg"
+            printf '\nPaneActiveEdges=true\nPaneHighlightColor=red\nPaneHighlightOpacity=100\nPaneAnimation=natural\n' >> "$localcfg"
+        """)
+        ax = start(ui, app)
+        original = library(ax, 0).frame()
+        ax.get_by_id("move_pane_to_new_tab").expect_absent()
+        button(ax, 0, *CONTROLS[2]).expect_disabled()
+        button(ax, 0, *CONTROLS[0]).click()
+        divider(ax, 0).wait_until_visible()
+        time.sleep(.5)
+        initial_pair = [library(ax, i).frame() for i in (0, 1)]
+        ui.screen.mouseMove(*center(button(ax, 0, *CONTROLS[2]).frame()))
+        ui.wait("Float Pane", timeout=5)
+        toggle_float(ax, 0)
+        ui.screen.mouseMove(*center(button(ax, 0, "toggle_float_pane", "Dock Pane").frame()))
+        ui.wait("Dock Pane", timeout=5)
+        float_drag(ui, ax, original)
+        host = native_frame(ui)
+        drag(ui, (right(host) - 2, center(host)[1]), (host[0] + 470, center(host)[1]))
+        small = native_frame(ui)
+        if small[2] >= host[2] - 100 or right(library(ax, 0).frame()) > right(small) - 4:
+            raise AssertionError("Floating pane was not contained after launcher shrink")
+        drag(ui, (right(small) - 2, center(small)[1]), (right(host) - 2, center(small)[1]))
+        toggle_float(ax, 0, dock=True)
+        if not near(native_frame(ui), host) or not all(
+                near(library(ax, i).frame(), frame) for i, frame in enumerate(initial_pair)):
+            raise AssertionError("Docking did not restore the original pair")
+        split = divider(ax, 0)
+        split.wait_until_visible()
+        time.sleep(.5)
+        resize(ui, split, x=center(split.frame())[0] + 65)
+        pair = [library(ax, i).frame() for i in (0, 1)]
+        toggle_float(ax, 1)
+        split.expect_absent()
+        if not near(library(ax, 0).frame(), original):
+            raise AssertionError("Docked sibling did not fill the workspace")
+        drag(ui, center(ax.get_by_id("pane-drag-handle/1").frame()), (host[0] + 5, original[1] - 32))
+        if not near(library(ax, 1).frame()[:2], original[:2]):
+            raise AssertionError("The floating split leaf did not follow its title")
+        toggle_float(ax, 1, dock=True)
+        split.wait_until_visible()
+        if not all(near(library(ax, i).frame(), rect) for i, rect in enumerate(pair)):
+            raise AssertionError("Docking lost the original split order or ratio")
+
+
+        ui.stop(app, menu=False)
+        for layout in ("above", "below", "left", "right"):
+            toolbar_drop(ui, app, base, layout)
+
+
+def toolbar_drop(ui, app, base, layout):
+    from . import tab_count
+    from .pane_drag import dragging
+
+    ui.shell(base + f"""sed -i '' 's/^ToolbarLayout=.*/ToolbarLayout={layout}/' "$localcfg" """)
+    ax = start(ui, app)
+    toolbar = ax.get_by_id("workspace-toolbar")
+    tab_count(ui, 1)
+    original = library(ax, 0).frame()
+    host = native_frame(ui)
+    x, y, w, h = toolbar.frame()
+    target = center((x, y, w, h))
+    vertical = layout in ("left", "right")
+    axis = 0 if vertical else 1
+    if vertical != (h > w) or (target[axis] < center(host)[axis]) != (layout in ("left", "above")):
+        raise AssertionError(f"Toolbar did not occupy the {layout} edge")
+
+    button(ax, 0, *CONTROLS[2]).expect_disabled()
+    button(ax, 0, *CONTROLS[0]).click()
+    library(ax, 1).wait_until_visible()
+    time.sleep(.5)
+    toggle_float(ax, 1)
+    title = ax.get_by_id("pane-drag-handle/1")
+    initial = library(ax, 1).frame()
+    preview = ax.get_by_id("float-tab-preview")
+    first = ax.get_by_id("workspace-tab/0")
+    start_slot = center(first.frame())
+    with dragging(ui, center(title.frame()), target):
+        preview.wait_until_visible()
+        along = 1 if vertical else 0
+        if abs(center(preview.frame())[along] - target[along]) > 3:
+            raise AssertionError("The tab preview did not appear at the pointer")
+        library(ax, 1).expect_absent()
+        if not vertical:
+            new_tab = ax.get_by_id("new-tab")
+            ui.screen.mouseMove(*center(new_tab.frame()))
+            time.sleep(.3)
+            if right(preview.frame()) > new_tab.frame()[0]:
+                raise AssertionError("The preview overlaps the New Tab button")
+        ui.screen.mouseMove(*center(original))
+        time.sleep(.4)
+        preview.expect_absent()
+        library(ax, 1).wait_until_visible()
+        ui.key("esc")
+    tab_count(ui, 1)
+    if not near(initial, library(ax, 1).frame()):
+        raise AssertionError("Cancelling the toolbar preview moved the floating pane")
+    with dragging(ui, center(title.frame()), target):
+        preview.wait_until_visible()
+        ui.screen.mouseMove(*start_slot)
+        time.sleep(.45)
+        along = 1 if vertical else 0
+        if center(preview.frame())[along] >= center(first.frame())[along]:
+            raise AssertionError("The preview failed to move before the first tab")
+        if not vertical and right(first.frame()) > ax.get_by_id("new-tab").frame()[0]:
+            raise AssertionError("A shifted tab overlaps the New Tab button")
+    tab_count(ui, 2)
+    if center(ax.get_by_id("workspace-tab/1").frame())[along] >= center(first.frame())[along]:
+        raise AssertionError("Toolbar drop did not retain the preview order")
+    preview.expect_absent()
+    button(ax, 0, *CONTROLS[2]).expect_disabled()
+    if not near(library(ax, 1).frame(), original):
+        raise AssertionError(f"{layout}: new tab did not dock the dragged pane")
+    library(ax, 0).expect_absent()
+    ax.get_by_id("workspace-tab/0").click()
+    library(ax, 1).expect_absent()
+    if not near(library(ax, 0).frame(), original):
+        raise AssertionError(f"{layout}: original tab lost its remaining Library")
+    print(f"{layout}: reversed toolbar preview, cancelled and docked split pane", flush=True)
+    ui.stop(app, menu=False)
 
 
 def layout_recovery(ui, app):
@@ -318,6 +540,39 @@ def launch_game(ui, ax, base, tile, *, second=False):
     return live_owner(ui, base)
 
 
+def verify_game_float(ui, ax, owners, initial):
+    toggle_float(ax, 1)
+
+    def overlap(frames):
+        back, front = frames
+        return (back[2] > initial[0][2] + 100 and front[2] > 100 and front[3] > 100
+                and back[0] <= front[0] + 3 and back[1] <= front[1] + 3
+                and right(front) <= right(back) + 3 and bottom(front) <= bottom(back) + 3)
+
+    back, front = wait_frames(ui, owners, overlap)
+    # Drag the front game down and left, then check the overlapping native
+    # regions receive clicks in the correct process, even after focus changes.
+    title = ax.get_by_id("pane-drag-handle/1").frame()
+    drag(ui, center(title), (back[0], bottom(back)))
+    back, moved = wait_frames(ui, owners, lambda frames: overlap(frames)
+                              and abs(frames[1][0] - frames[0][0]) < 5
+                              and abs(bottom(frames[1]) - bottom(frames[0])) < 5)
+    if near(front, moved) or right(back) - right(moved) < 30:
+        raise AssertionError("Floating game did not move or left no accessible background")
+    for owner, rect in ((owners[0], back), (owners[1], moved)):
+        if not all(near(a, b) for a, b in zip(live_frames(ui, owners), (back, moved))):
+            raise AssertionError("A game surface disappeared or changed before the overlap click")
+        click_at(ui, (right(rect) - 30, bottom(rect) - 45, 2, 2))
+        time.sleep(.5)
+        if ui.shell(f"{WINDOW_BOUNDS} frontmost") != owner:
+            if not all(near(a, b) for a, b in zip(live_frames(ui, owners), (back, moved))):
+                raise AssertionError("A game surface disappeared or changed during the overlap click")
+            raise AssertionError("Native click targeted the wrong overlapping game")
+    toggle_float(ax, 1, dock=True)
+    wait_frames(ui, owners, lambda frames: all(near(a, b) for a, b in zip(frames, initial)))
+    print("Both native games received clicks and recovered their docked frames", flush=True)
+
+
 def surface_games(ui, app):
     overlay_games(ui, app, check_surface=True)
 
@@ -390,6 +645,7 @@ def overlay_games(ui, app, *, check_surface=False):
             if check_surface:
                 verify_game_content(ui, owners, initial)
                 return
+            verify_game_float(ui, ax, owners, initial)
             # Drag the inactive title without letting the game take mouse capture.
             from .pane_drag import dragging
             click_at(ui, initial[0])

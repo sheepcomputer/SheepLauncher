@@ -65,6 +65,10 @@ impl Motion {
         }
     }
 
+    pub(super) fn duration(&self) -> Option<Duration> {
+        self.style.duration()
+    }
+
     pub(super) fn enabled(&self, reduce_motion: bool) -> bool {
         !reduce_motion && self.style.duration().is_some()
     }

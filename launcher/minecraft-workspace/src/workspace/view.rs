@@ -140,6 +140,11 @@ impl Render for Workspace {
         }) {
             self.dismiss_toolbar_menu(window, cx);
         }
+        if self.floating_drag.is_some() && !cx.has_active_drag() {
+            self.finish_float_drag(false, cx);
+        }
+        self.animate_float_preview(window);
+        self.animate_rebound(window);
         if self.moving_pane.is_some() && !cx.has_active_drag() {
             self.cancel_pane_move(cx);
         }
@@ -205,7 +210,9 @@ impl Render for Workspace {
             || self.side_toolbar_resize.is_some()
             || self.tab_preview.is_some()
             || (toolbar_behavior == Behavior::Hover
-                && (self.toolbar_hovered || self.moving_pane.is_some()));
+                && (self.toolbar_hovered
+                    || self.moving_pane.is_some()
+                    || self.floating_drag.is_some()));
         let position = window_controls_position(self.pane_appearance);
         if self.native_controls_position != Some(position) {
             window.set_traffic_light_position(position);
@@ -415,6 +422,12 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.floating_drag.is_some() {
+                    cx.stop_active_drag(window);
+                    this.finish_float_drag(true, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.moving_pane.is_some() {
                     cx.stop_active_drag(window);
                     this.cancel_pane_move(cx);
@@ -497,6 +510,11 @@ impl Render for Workspace {
                 }
                 cx.stop_propagation();
             }))
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<Tab>, _, cx| {
+                    this.drag_float(event.event.position, cx);
+                }),
+            )
             .on_drop(
                 cx.listener(|this, drag: &SidebarComponentDrag, window, cx| {
                     this.drop_sidebar_component(drag, window, cx);
@@ -1351,6 +1369,49 @@ impl Workspace {
                     slot
                 }
             })
+            .when(visible && self.floating_drag.is_some(), |slot| {
+                slot.relative().child(
+                    div()
+                        .id("float-new-tab-drop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_drag_move(cx.listener(Self::hover_float_toolbar))
+                        .on_drop(cx.listener(Self::drop_float_on_toolbar))
+                        .when_some(
+                            self.float_toolbar_pointer().filter(|_| vertical),
+                            |overlay, pointer| {
+                                let first = self.tab_scroll_handle.bounds_for_item(0);
+                                let width = first.map_or(px(TAB_WIDTH), |slot| slot.size.width);
+                                let x = first.map_or(pointer.x - width * 0.5, |slot| slot.origin.x);
+                                let origin =
+                                    gpui::point(x, pointer.y - px(tab_motion::PILL_HEIGHT * 0.5));
+                                overlay.child(
+                                    gpui::anchored()
+                                        .position(origin)
+                                        .snap_to_window()
+                                        .child(self.float_tab_pill().w(width)),
+                                )
+                            },
+                        ),
+                )
+            })
+    }
+
+    fn float_tab_pill(&self) -> Stateful<Div> {
+        let pane = self.tabs.selected();
+        let mut label = self.tab_label(pane);
+        label.title = self.tab_title(pane).to_owned().into();
+        label.behind.clear();
+        label.animate_appearance = false;
+        tab_pill(true, 1.)
+            .id("float-tab-preview")
+            .accessibility_id("float-tab-preview")
+            .role(Role::Status)
+            .aria_label(format!("New tab: {}", label.title))
+            .overflow_hidden()
+            .opacity(self.float_preview(pane))
+            .child(label)
     }
 
     fn game_only_bar(&self, show_window_controls: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -1489,51 +1550,69 @@ impl Workspace {
                     }
                 })
         };
-        let tabs = axis
-            .region("workspace-tabs", &self.tab_scroll_handle)
-            .accessibility_id("workspace-tabs")
-            .role(Role::TabList)
-            .aria_orientation(if vertical {
-                accesskit::Orientation::Vertical
-            } else {
-                accesskit::Orientation::Horizontal
-            })
-            .track_focus(&self.tab_bar_focus)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() || this.tab_drag.is_some() {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "left" | "up" if vertical || event.keystroke.key == "left" => {
-                        this.previous_tab(cx)
+        let insertion = self
+            .float_toolbar_pointer()
+            .map(|pointer| self.float_tab_position(pointer));
+        let tabs =
+            axis.region("workspace-tabs", &self.tab_scroll_handle)
+                .accessibility_id("workspace-tabs")
+                .role(Role::TabList)
+                .aria_orientation(if vertical {
+                    accesskit::Orientation::Vertical
+                } else {
+                    accesskit::Orientation::Horizontal
+                })
+                .track_focus(&self.tab_bar_focus)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.modifiers.modified() || this.tab_drag.is_some() {
+                        return;
                     }
-                    "right" | "down" if vertical || event.keystroke.key == "right" => {
-                        this.next_tab(cx)
+                    match event.keystroke.key.as_str() {
+                        "left" | "up" if vertical || event.keystroke.key == "left" => {
+                            this.previous_tab(cx)
+                        }
+                        "right" | "down" if vertical || event.keystroke.key == "right" => {
+                            this.next_tab(cx)
+                        }
+                        _ => return,
                     }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .flex()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .items_center()
-            .gap_1()
-            .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
-            .on_drag_move(
-                cx.listener(|this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
-                    this.track_tab_drag(event.event.position, window, cx);
-                }),
-            )
-            .children(
-                self.tabs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| self.tab_item(index, entry, controls_opacity, cx)),
-            );
+                    cx.stop_propagation();
+                }))
+                .flex()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .items_center()
+                .gap_1()
+                .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
+                .on_drag_move(cx.listener(
+                    |this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
+                        this.track_tab_drag(event.event.position, window, cx);
+                    },
+                ))
+                .children(self.tabs.iter().enumerate().map(|(index, entry)| {
+                    self.tab_item(index, entry, controls_opacity, insertion, cx)
+                }))
+                .when(insertion.is_some(), |tabs| {
+                    let progress = self.float_preview(self.tabs.selected());
+                    tabs.child(
+                        div()
+                            .when(vertical, |slot| {
+                                slot.flex_none()
+                                    .w_full()
+                                    .h(px(tab_motion::PILL_HEIGHT * progress))
+                            })
+                            .when(!vertical, |slot| {
+                                slot.flex_initial()
+                                    .ml(px(-4. * (1. - progress)))
+                                    .w(px(TAB_WIDTH * progress))
+                                    .min_w(px(96. * progress))
+                                    .h(px(tab_motion::PILL_HEIGHT))
+                            }),
+                    )
+                });
         let tabs = if vertical {
             let scroll = self.tab_scroll_handle.clone();
             scrollbar::with_side_scrollbar(
@@ -1551,6 +1630,29 @@ impl Workspace {
         } else {
             scrollbar::horizontal_viewport(&self.tab_scroll_handle, tabs)
                 .h_full()
+                .overflow_hidden()
+                .when_some(self.float_toolbar_pointer(), |viewport, pointer| {
+                    let strip = &self.tab_scroll_handle;
+                    let width = strip
+                        .bounds_for_item(0)
+                        .map_or(px(TAB_WIDTH), |slot| slot.size.width);
+                    let left = (pointer.x - strip.bounds().left() - width * 0.5).max(px(0.));
+                    let reserved =
+                        if insertion.is_some_and(|index| index < self.tabs.iter().count()) {
+                            px(0.)
+                        } else {
+                            left + width
+                        };
+                    viewport.child(div().h_0().w(reserved)).child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .child(div().w(left).min_w_0().flex_initial())
+                            .child(self.float_tab_pill().w(width).max_w_full().flex_none()),
+                    )
+                })
                 .child(
                     div().absolute().left_1().right_1().bottom_0().child(
                         scrollbar::horizontal_track(
@@ -1709,6 +1811,7 @@ impl Workspace {
         index: usize,
         entry: &Tab,
         chrome_opacity: f32,
+        insertion: Option<usize>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = self.tabs.tab_id(entry).expect("tab in strip");
@@ -1872,12 +1975,28 @@ impl Workspace {
             move |this, _, cx| this.select_tab(entry.clone(), cx),
             cx,
         );
-        let target = self.tab_visual_index(index);
+        let target =
+            self.tab_visual_index(index) + usize::from(insertion.is_some_and(|slot| index >= slot));
         let pitch = self.tab_pitch();
+        let horizontal_preview = !vertical && insertion.is_some();
+        let progress = self.float_preview(self.tabs.selected());
+        let slide = SpringAnimation::new(TAB_SPRING).to(target as f32);
+        let slide = if !vertical && insertion.is_none() && self.tab_drag.is_none() {
+            slide.playback(SpringPlayback::Completed)
+        } else {
+            slide
+        };
         let tab = div().size_full().child(tab).with_spring(
-            ("tab-slide", index as u64),
-            SpringAnimation::new(TAB_SPRING).to(target as f32),
+            ("tab-slide", id),
+            slide,
             move |tab, position| {
+                if horizontal_preview {
+                    let shift = (position - index as f32).clamp(0., 1.) * progress;
+                    return tab
+                        .relative()
+                        .left(gpui::relative(shift))
+                        .ml(px(4. * shift));
+                }
                 let offset = pitch * (position - index as f32);
                 if vertical {
                     tab.relative().top(offset)

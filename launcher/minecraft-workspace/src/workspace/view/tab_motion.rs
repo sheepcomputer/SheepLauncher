@@ -247,13 +247,11 @@ impl Workspace {
         self.tabs.tab_id(entry)
     }
 
-    pub(super) fn track_tab_drag(
-        &mut self,
+    pub(in crate::workspace) fn scroll_dragged_tab(
+        &self,
         position: Point<Pixels>,
         window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
-        let Some(drag) = self.tab_drag else { return };
         let strip = &self.tab_scroll_handle;
         let bounds = strip.bounds();
         if bounds.contains(&position) {
@@ -278,6 +276,38 @@ impl Workspace {
                 window.refresh();
             }
         }
+    }
+
+    pub(in crate::workspace) fn float_tab_position(&self, position: Point<Pixels>) -> usize {
+        let strip = &self.tab_scroll_handle;
+        let count = self.tabs.iter().count();
+        let Some(first) = strip.bounds_for_item(0) else {
+            return count;
+        };
+        let length = if self.vertical_tab_bar() {
+            first.size.height
+        } else {
+            first.size.width
+        };
+        let pitch = strip
+            .bounds_for_item(1)
+            .map(|next| self.tab_axis(next.origin - first.origin))
+            .unwrap_or(length + px(4.))
+            .max(px(1.));
+        let begin = self.tab_axis(first.origin + strip.offset());
+        let pointer = self.tab_axis(position) - begin - length * 0.5;
+        ((pointer / pitch).round() as usize).min(count)
+    }
+
+    pub(super) fn track_tab_drag(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.tab_drag else { return };
+        self.scroll_dragged_tab(position, window);
+        let strip = &self.tab_scroll_handle;
         let pull = tab_pull(
             strip,
             position,

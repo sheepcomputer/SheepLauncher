@@ -517,6 +517,7 @@ pub struct TabSelection {
     mode: PaneSelectionMode,
     round_game_top: bool,
     game_corner_radius: f32,
+    pane_occlusions: Vec<(u32, [f32; 4])>,
     header_hover_pids: Vec<u32>,
     header_underlay_pids: Vec<u32>,
     header_restoring: HashMap<u32, Instant>,
@@ -670,6 +671,7 @@ impl TabSelection {
             mode: PaneSelectionMode::FocusTabBar,
             round_game_top: false,
             game_corner_radius: 0.,
+            pane_occlusions: Vec::new(),
             header_hover_pids: Vec::new(),
             header_underlay_pids: Vec::new(),
             header_restoring: HashMap::new(),
@@ -782,6 +784,13 @@ impl TabSelection {
 
     pub(crate) fn needs_header_backdrop(&self, pid: u32) -> bool {
         self.header_hover_pids.contains(&pid) || self.header_restoring.contains_key(&pid)
+    }
+
+    pub(crate) fn set_pane_occlusions(&mut self, occlusions: &[(u32, [f32; 4])]) {
+        if self.pane_occlusions != occlusions {
+            self.pane_occlusions.clear();
+            self.pane_occlusions.extend_from_slice(occlusions);
+        }
     }
 
     pub(crate) fn set_header_chrome(
@@ -907,6 +916,11 @@ impl TabSelection {
             for &(pane_pid, [x, y, width, height]) in panes {
                 let underlay = u8::from(self.header_underlay_pids.contains(&pane_pid));
                 let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height} {underlay}");
+            }
+            for &(pane_pid, [x, y, width, height]) in &self.pane_occlusions {
+                if panes.iter().any(|(pid, _)| *pid == pane_pid) {
+                    let _ = write!(data, "\ncutout {pane_pid} {x} {y} {width} {height}");
+                }
             }
         }
         data.push('\n');

@@ -91,7 +91,7 @@ impl Workspace {
             .role(Role::Button)
             .aria_label(format!("Focus {}", self.tab_title(leaf)))
             .aria_selected(self.tabs.selected() == leaf);
-        crate::workspace::view::workspace_action(
+        let handle = crate::workspace::view::workspace_action(
             handle,
             move |this, _, cx| {
                 this.dismiss_control_tooltip();
@@ -101,8 +101,11 @@ impl Workspace {
             },
             cx,
         )
-        .tab_stop(false)
-        .on_drag(MovingPane(leaf.clone()), move |drag, _, _, cx| {
+        .tab_stop(false);
+        if !self.tabs.is_zoomed() && self.tabs.floating_rect(leaf).is_some() {
+            return self.float_handle(leaf, handle, cx);
+        }
+        handle.on_drag(MovingPane(leaf.clone()), move |drag, _, _, cx| {
             let preview = owner
                 .update(cx, |this, cx| {
                     this.dismiss_control_tooltip();
@@ -179,6 +182,13 @@ impl Workspace {
             .moving_pane
             .as_ref()
             .and_then(|pane| self.tabs.tab_id(pane));
+        let destination = self.tabs.tab_by_id(id).and_then(|pane| {
+            std::iter::once(pane)
+                .chain(self.tabs.tab_members(pane))
+                .find(|candidate| self.tabs.floating_rect(candidate).is_none())
+                .cloned()
+        });
+        let can_drop = destination.is_some();
         tab.on_drag_move(cx.listener(
             move |this, event: &gpui::DragMoveEvent<MovingPane>, window, cx| {
                 let pending = this
@@ -234,7 +244,7 @@ impl Workspace {
             },
         ))
         .drag_over::<MovingPane>(move |style, _, _, _| {
-            if source_tab == Some(id) {
+            if !can_drop || source_tab == Some(id) {
                 return style;
             }
             style
@@ -243,9 +253,9 @@ impl Workspace {
         })
         .on_drop(cx.listener(move |this, drag: &MovingPane, window, cx| {
             if this.tabs.tab_id(&drag.0) != Some(id)
-                && let Some(target) = this.tabs.tab_by_id(id).cloned()
+                && let Some(target) = &destination
             {
-                this.finish_pane_move(&drag.0, &target, Direction::Right, window, cx);
+                this.finish_pane_move(&drag.0, target, Direction::Right, window, cx);
             }
         }))
     }

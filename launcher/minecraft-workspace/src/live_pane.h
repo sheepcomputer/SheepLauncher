@@ -36,7 +36,7 @@ typedef struct {
 } MWTabSelection;
 
 static inline MWTabSelection mw_read_tab_selection(const char *path,
-        void (^readPane)(pid_t, CGRect, bool), bool *split) {
+        void (^readPane)(pid_t, CGRect, bool), void (^readCutout)(pid_t, CGRect), bool *split) {
     MWTabSelection selection = {0};
     if (split) *split = false;
     FILE *file = path ? fopen(path, "r") : NULL;
@@ -63,6 +63,17 @@ static inline MWTabSelection mw_read_tab_selection(const char *path,
                 x + width <= 1.000001 && y + height <= 1.000001) {
                 readPane(pid, CGRectMake(x, y, fmin(width, 1 - x), fmin(height, 1 - y)),
                     underlay != 0 || pid == selection.headerHoverPID);
+            }
+        }
+    }
+    if (readCutout) {
+        while (fgets(line, sizeof(line), file)) {
+            pid_t pid;
+            double x, y, width, height;
+            if (sscanf(line, "cutout %d %lf %lf %lf %lf", &pid, &x, &y, &width, &height) == 5 &&
+                pid > 0 && x >= 0 && y >= 0 && width > 0 && height > 0 &&
+                x + width <= 1.000001 && y + height <= 1.000001) {
+                readCutout(pid, CGRectMake(x, y, fmin(width, 1 - x), fmin(height, 1 - y)));
             }
         }
     }

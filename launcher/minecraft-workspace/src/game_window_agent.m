@@ -118,6 +118,7 @@ static char parkingPaneKey;
 static char managedPaneStyleKey;
 static char paneOpacityKey;
 static char paletteMouseEventsKey;
+static char paneMouseEventsKey;
 static void (^prepareStartupSpace)(NSWindow *);
 static BOOL suppressStartupWindow = YES;
 
@@ -247,18 +248,30 @@ static void setPaneContentOpacity(NSWindow *window, double opacity) {
 }
 
 static void setPaneUnderPalette(NSWindow *window, BOOL underPalette) {
-    NSNumber *savedMouseEvents = objc_getAssociatedObject(window, &paletteMouseEventsKey);
-    if (underPalette) {
-        if (!savedMouseEvents) {
-            objc_setAssociatedObject(window, &paletteMouseEventsKey, @(window.ignoresMouseEvents),
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, &paletteMouseEventsKey, underPalette ? @YES : nil,
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void setPaneMousePassthrough(NSWindow *window, NSArray<NSValue *> *cutouts) {
+    BOOL ignore = objc_getAssociatedObject(window, &paletteMouseEventsKey) != nil;
+    NSNumber *original = objc_getAssociatedObject(window, &paneMouseEventsKey);
+    if (!ignore && cutouts.count) {
+        if (NSEvent.pressedMouseButtons) return;
+        NSPoint mouse = NSEvent.mouseLocation;
+        for (NSValue *cutout in cutouts) {
+            if (NSPointInRect(mouse, cutout.rectValue)) {
+                ignore = YES;
+                break;
+            }
         }
-        if (!window.ignoresMouseEvents) {
-            window.ignoresMouseEvents = YES;
-        }
-    } else if (savedMouseEvents) {
-        window.ignoresMouseEvents = savedMouseEvents.boolValue;
-        objc_setAssociatedObject(window, &paletteMouseEventsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (ignore && !original) {
+        objc_setAssociatedObject(window, &paneMouseEventsKey, @(window.ignoresMouseEvents),
+            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!window.ignoresMouseEvents) window.ignoresMouseEvents = YES;
+    } else if (!ignore && original) {
+        window.ignoresMouseEvents = original.boolValue;
+        objc_setAssociatedObject(window, &paneMouseEventsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -276,7 +289,7 @@ static NSWindow *findGameWindow(BOOL includeHidden) {
     return game;
 }
 
-static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen) {
+static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen, NSArray<NSValue *> *screenCutouts) {
     static char overviewMaskKey;
     CALayer *layer = view.layer;
     if (!layer) return;
@@ -288,30 +301,31 @@ static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen) {
         (NSMinX(game) >= NSMinX(interior) && NSMaxX(game) <= NSMaxX(interior)) ||
         (NSMinY(game) >= NSMinY(interior) && NSMaxY(game) <= NSMaxY(interior));
     if (radius <= 0 || fitsStraightEdges) {
-        if (mask && layer.mask == mask) layer.mask = nil;
-        return;
+        mask = nil;
+    } else {
+        NSRect local = [view convertRect:[view.window convertRectFromScreen:overview] fromView:nil];
+        CGRect outline = [view convertRectToLayer:local];
+        if (!mask) {
+            mask = [CAShapeLayer layer];
+            objc_setAssociatedObject(view, &overviewMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!mask.path || !CGRectEqualToRect(mask.frame, layer.bounds) ||
+            !CGRectEqualToRect(CGPathGetPathBoundingBox(mask.path), outline)) {
+            CGPathRef path = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            mask.frame = layer.bounds;
+            mask.path = path;
+            [CATransaction commit];
+            CGPathRelease(path);
+        }
     }
-    if (layer.mask && layer.mask != mask) return;
-
-    NSRect local = [view convertRect:[view.window convertRectFromScreen:overview] fromView:nil];
-    CGRect outline = [view convertRectToLayer:local];
-    if (mask && layer.mask == mask && mask.path &&
-        CGRectEqualToRect(mask.frame, layer.bounds) &&
-        CGRectEqualToRect(CGPathGetPathBoundingBox(mask.path), outline)) {
-        return;
+    NSMutableArray<NSValue *> *cutouts = [NSMutableArray arrayWithCapacity:screenCutouts.count];
+    for (NSValue *cutout in screenCutouts) {
+        NSRect local = [view convertRect:[view.window convertRectFromScreen:cutout.rectValue] fromView:nil];
+        [cutouts addObject:[NSValue valueWithRect:local]];
     }
-    if (!mask) {
-        mask = [CAShapeLayer layer];
-        objc_setAssociatedObject(view, &overviewMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGPathRef path = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    mask.frame = layer.bounds;
-    mask.path = path;
-    layer.mask = mask;
-    [CATransaction commit];
-    CGPathRelease(path);
+    mw_mask_pane_cutouts(view, cutouts, mask);
 }
 
 static BOOL isChildOf(pid_t pid, pid_t parentPID) {
@@ -448,7 +462,7 @@ typedef struct {
     CGRect ownPane;
 } TabSelection;
 
-static TabSelection tabSelection(const char *path) {
+static TabSelection tabSelection(const char *path, NSMutableArray<NSValue *> *cutouts) {
     __block TabSelection selection = {0};
     bool split;
     NSMutableSet<NSNumber *> *panesUnderHeaders = [NSMutableSet set];
@@ -459,6 +473,8 @@ static TabSelection tabSelection(const char *path) {
             selection.ownPaneUnderHeader = underlay;
             selection.ownPane = pane;
         }
+    }, ^(pid_t pid, CGRect rect) {
+        if (pid == getpid()) [cutouts addObject:[NSValue valueWithRect:rect]];
     }, &split);
     selection.pid = header.pid;
     selection.previousPID = header.previousPID;
@@ -1157,7 +1173,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         if (current != behavior) {
             window.collectionBehavior = behavior;
         }
-        TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
+        TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil);
         NSInteger paneLevel = selection.ownPaneVisible &&
             (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader) ? level - MW_GAME_PANE_LEVEL_OFFSET : level + MW_GAME_PANE_LEVEL_OFFSET;
         if (window.level != paneLevel) {
@@ -1218,6 +1234,31 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         __block double thumbnailRefreshAt = 0;
         __block NSArray<MWShortcut *> *shortcutBindings = nil;
         __block id shortcutMonitor = nil;
+        __block id localPointerMonitor = nil;
+        __block id globalPointerMonitor = nil;
+        __block NSArray<NSValue *> *screenCutouts = nil;
+
+        void (^updatePanePointer)(void) = ^{
+            if (managedWindow) setPaneMousePassthrough(managedWindow, screenCutouts);
+        };
+        void (^updatePointerMonitors)(BOOL) = ^(BOOL enabled) {
+            if (enabled && !localPointerMonitor) {
+                NSEventMask events = NSEventMaskMouseMoved | NSEventMaskLeftMouseUp |
+                    NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp;
+                localPointerMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:events
+                    handler:^NSEvent *(NSEvent *event) {
+                        updatePanePointer();
+                        return event;
+                    }];
+                globalPointerMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:events
+                    handler:^(__unused NSEvent *event) { updatePanePointer(); }];
+            } else if (!enabled && localPointerMonitor) {
+                [NSEvent removeMonitor:localPointerMonitor];
+                if (globalPointerMonitor) [NSEvent removeMonitor:globalPointerMonitor];
+                localPointerMonitor = nil;
+                globalPointerMonitor = nil;
+            }
+        };
 
         NSMutableIndexSet *shortcutKeys = [NSMutableIndexSet indexSet];
         NSEvent *(^handleShortcut)(NSEvent *) = ^NSEvent *(NSEvent *event) {
@@ -1247,7 +1288,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!shortcut) {
                 return event;
             }
-            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
+            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil);
             if (!selection.ownPaneVisible || selection.mode == MWPaneBehindPalette) {
                 return event;
             }
@@ -1301,6 +1342,11 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 if (shortcutMonitor) {
                     [NSEvent removeMonitor:shortcutMonitor];
                     shortcutMonitor = nil;
+                }
+                updatePointerMonitors(NO);
+                if (game) {
+                    setPaneUnderPalette(game, NO);
+                    setPaneMousePassthrough(game, nil);
                 }
                 dispatch_source_cancel(timer);
                 return;
@@ -1357,7 +1403,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 presentedRevision = 0;
             }
 
-            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation);
+            NSMutableArray<NSValue *> *cutouts = [NSMutableArray array];
+            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, cutouts);
             BOOL underPalette = selection.ownPaneVisible &&
                 (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader);
             BOOL wasUnderPalette = objc_getAssociatedObject(game, &paletteMouseEventsKey) != nil;
@@ -1381,10 +1428,16 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                                             &frame, &level, &fullScreen, &preview, &contentOpacity, &hostFrame);
             BOOL show = selection.ownPaneVisible && overviewVisible;
             if (show) {
+                for (NSUInteger i = 0; i < cutouts.count; i++) {
+                    cutouts[i] = [NSValue valueWithRect:mw_pane_rect(frame, cutouts[i].rectValue, NO)];
+                }
                 frame = mw_pane_rect(frame, selection.ownPane, NO);
                 mw_clip_pane_corners(game.contentView.superview, selection.gameCornerRadius,
                     selection.roundGameTop);
             }
+            screenCutouts = show ? cutouts : nil;
+            updatePanePointer();
+            updatePointerMonitors(screenCutouts.count > 0);
             if (@available(macOS 14, *)) {
                 BOOL changingFocus = overviewVisible && selection.pid > 0 && selection.pid != getpid() &&
                     selection.mode == MWPaneFocusGame && (!show || selection.previousPID == getpid());
@@ -1495,7 +1548,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!wasShown && !matchesFrame) {
                 return;
             }
-            clipGameToOverview(game.contentView.superview, hostFrame, fullScreen);
+            clipGameToOverview(game.contentView.superview, hostFrame, fullScreen, screenCutouts);
             suppressStartupWindow = NO;
             if (visibility == MWPaneHidden) {
                 concealWindow(game);
