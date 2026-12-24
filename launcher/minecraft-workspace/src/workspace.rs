@@ -22,6 +22,7 @@ mod preferences;
 mod profiler;
 mod remote_pack;
 mod resource_target;
+mod restoration;
 mod scrollbar;
 mod sheep;
 mod shortcut;
@@ -384,6 +385,8 @@ pub struct Workspace {
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
     tabs: Tabs,
+    restore_workspace: bool,
+    workspace_restored: bool,
     hovered_tab: Option<u64>,
     tooltip: Option<view::Tooltip>,
     tab_press: Option<(u64, gpui::Point<Pixels>)>,
@@ -437,6 +440,7 @@ pub struct Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         self.cancel_pane_resize();
+        self.save_workspace();
         if let Some(backend) = self.sheep_backend() {
             backend.disconnect();
         }
@@ -457,6 +461,11 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         macos::accept_library_url_drops(window, cx);
         cx.observe_self(Self::advance_pack_drop).detach();
+        cx.on_app_quit(|workspace, _| {
+            workspace.save_workspace();
+            std::future::ready(())
+        })
+        .detach();
         let refresh = cx.spawn(async move |workspace, cx| {
             let mut last_session_check = Instant::now();
             let mut last_pane_tint_refresh = Instant::now();
@@ -654,6 +663,8 @@ impl Workspace {
             selection: TabSelection::new(),
             sessions: Vec::new(),
             tabs: Tabs::new(),
+            restore_workspace: true,
+            workspace_restored: false,
             hovered_tab: None,
             tooltip: None,
             tab_press: None,

@@ -1,3 +1,5 @@
+pub(super) mod restoration;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -13,7 +15,8 @@ pub(super) enum Tab {
     Game(PathBuf),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Axis {
     Horizontal,
     Vertical,
@@ -623,8 +626,8 @@ pub(super) struct Tabs {
 }
 
 impl Tabs {
-    pub(super) fn new() -> Self {
-        let mut tabs = Self {
+    fn empty() -> Self {
+        Self {
             entries: Vec::new(),
             selected: 0,
             next_library: 0,
@@ -633,7 +636,11 @@ impl Tabs {
             gutter_width: GUTTER_WIDTH,
             history: Vec::new(),
             history_index: 0,
-        };
+        }
+    }
+
+    pub(super) fn new() -> Self {
+        let mut tabs = Self::empty();
         tabs.add_library();
         tabs.record_focus();
         tabs

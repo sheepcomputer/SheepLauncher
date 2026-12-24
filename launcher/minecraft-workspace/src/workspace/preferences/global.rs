@@ -26,7 +26,8 @@ struct Snapshot {
 }
 
 pub(super) fn local_only(key: &str) -> bool {
-    key == crate::workspace::pane_animation::KEY
+    key == crate::workspace::restoration::KEY
+        || key == crate::workspace::pane_animation::KEY
         || crate::workspace::pane_appearance::is_key(key)
         || crate::workspace::toolbar::is_key(key)
         || crate::workspace::tab_icons::is_key(key)
