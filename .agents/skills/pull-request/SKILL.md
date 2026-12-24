@@ -6,7 +6,8 @@ description: Prepare, open, update or review SheepLauncher PRs against main. Use
 # SheepLauncher pull requests
 
 Read [AGENTS.md](../../../AGENTS.md) in the checkout under review. Publication
-and merging require authorization. Keep a local test build independent of both.
+requires authorization. A ready PR from a repository writer can merge
+automatically. Open a draft when the change must stay out of main.
 
 ## Sync with main
 
@@ -128,10 +129,11 @@ CI result or merge is needed for a preview. Never update or publish integration.
 - Drafts and ready PRs run the same Linux checks. Monitor `gh pr checks <number>`,
   address failures on the topic branch and confirm **CI passed** on the
   latest revision before reporting green. Report the PR link and remaining
-  issues. Leave merging to the authorized PR agent.
-- Before authorizing queue entry, require a successful local
-  `bash .github/scripts/verify-macos.sh` on a trusted, clean checkout of
-  the reviewed head SHA. Repeat after any head change. Keep required VM
-  checks separate. For authorized merges into queue-protected main, use
-  `gh pr merge NUMBER --auto --match-head-commit SHA` with that verified SHA.
-  Confirm the actual merge before sending notifications.
+  issues. Keep work in draft until it can ship.
+- Ready main PRs from repository writers on same-repository branches are
+  automatically queued at the checked head SHA when GitHub reports a clean
+  merge and successful checks. After removal, investigate and rerun CI or
+  push a fix. Confirm the actual merge before sending notifications.
+- Run `bash .github/scripts/verify-macos.sh` on a trusted, clean checkout
+  for native verification. Repeat after head changes. Report native and
+  signed-in VM results separately. GitHub does not wait for local checks.
