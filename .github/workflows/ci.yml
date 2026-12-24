@@ -39,6 +39,10 @@ jobs:
           rustup component add rustfmt
           clang-format --version
           python3 -B .github/scripts/quality.py source
+      - name: Test Minecraft resource policy and frame timing
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror qa/resource-policy.c -o "$RUNNER_TEMP/resource-policy"
+          "$RUNNER_TEMP/resource-policy"
       - name: Prepare Linux client lint
         run: |
           sudo apt-get update
