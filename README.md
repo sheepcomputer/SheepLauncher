@@ -232,6 +232,8 @@ Linux Clippy checks the client through its lint configuration. An ordinary Linux
 
 The [queue workflow](.github/workflows/enqueue.yml) checks after successful PR CI and when a draft becomes ready. A scheduled scan every 15 minutes catches changes such as resolved review threads. The workflow submits the exact checked SHA. If a PR is removed from the queue, investigate the reason and rerun CI or push a fix before automatic re-entry.
 
+Store a fine-grained personal access token for SheepLauncher as the Actions secret `MERGE_QUEUE_TOKEN` with read and write access to Contents and Pull requests. The workflow reads eligibility with the built-in read-only token and uses the secret only to enqueue. Without the secret, automatic entry pauses. After adding or rotating it, run **Enqueue eligible PRs** manually or wait for the next scan.
+
 The [main ruleset](.github/main-queue.json) requires resolved conversations and processes one PR at a time. GitHub tests the proposed merge against current main and merges only after **CI passed** succeeds within the three-minute queue deadline. No separate GitHub approval is required. Confirm the merge on remote main before sending the notifications in AGENTS.md.
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.

@@ -14,23 +14,20 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: enqueue-main
-  cancel-in-progress: false
-
 jobs:
   enqueue:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
+    concurrency: enqueue-main
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       checks: read
       statuses: read
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
     steps:
       # Never run PR code or consume PR artifacts with this token.
       - uses: actions/checkout@v7.0.1
@@ -41,4 +38,5 @@ jobs:
       - name: Queue verified heads
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGE_QUEUE_TOKEN: ${{ secrets.MERGE_QUEUE_TOKEN }}
         run: python3 -I -B .github/scripts/enqueue.py
