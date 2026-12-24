@@ -220,7 +220,7 @@ class Server final : public QObject {
         if (!m_resourceDirectory.isValid()) {
             return {};
         }
-        const auto path = m_resourceDirectory.filePath("policy");
+        auto path = m_resourceDirectory.filePath("policy");
         auto* settings = APPLICATION->settings();
         const auto policy = QStringLiteral("%1 %2 %3 %4 %5\n")
                                 .arg(settings->get("ResourceManagement").toBool())
