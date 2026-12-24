@@ -179,6 +179,8 @@ CASES = (
              partial(launch_identity.recovery, action="signIn"), manages_app=True, game=True),
     Scenario("launching.account_reauth", "Cancel and accept synthetic account reauthentication, then cancel Microsoft login",
              partial(launch_identity.recovery, action="reauthenticate"), manages_app=True, game=True),
+    Scenario("launching.demo", "Cancel, validate and launch a one-time demo with a temporary player name",
+             partial(launch_identity.offline, demo=True), manages_app=True, game=True),
     Scenario("launching.offline", "Verify a temporary name in a real non-demo game and no saved profile",
              launch_identity.offline, manages_app=True, game=True),
     Scenario("launching.launch_control", "Selected instance shows launch and edit controls", launching.launch_control, manages_app=True),

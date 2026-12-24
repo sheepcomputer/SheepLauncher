@@ -525,7 +525,7 @@ impl Workspace {
                 if self.settings.instance_sidebar_components.is_some()
                     || self.customizing_sidebar
                     || matches!(components.get(index + 1), Some(SidebarComponent::Action(action, _))
-                        if self.instance_action_enabled(instance, *action))
+                        if self.instance_action_available(instance, *action))
                 {
                     body = body.child(self.sidebar_divider(index, cx));
                 }
@@ -543,11 +543,11 @@ impl Workspace {
             if action == ChangeIcon {
                 continue;
             }
-            if !self.instance_action_enabled(instance, action)
+            if !self.instance_action_available(instance, action)
                 && !(matches!(action, Stop | Restart)
                     && self.session_for(id).is_some_and(|session| {
                         session.launch_stop_pending()
-                            && (action == Stop || !session.temporary_offline)
+                            && (action == Stop || !session.temporary_player_name)
                     }))
             {
                 continue;
@@ -602,7 +602,7 @@ impl Workspace {
             .accessibility_id(key)
             .role(Role::Button)
             .aria_label(translate(self.instance_action_label(id, action)));
-        if self.customizing_sidebar {
+        if self.customizing_sidebar || self.dialog.is_some() {
             return disabled_control(button);
         }
         if !enabled {
@@ -639,6 +639,13 @@ impl Workspace {
 
 fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
     let key = match action {
+        LaunchOffline | LaunchDemo | Profiler => {
+            return Some(
+                inherited_glyph("play")
+                    .size(pane_units(14.))
+                    .into_any_element(),
+            );
+        }
         Edit => "edit-instance",
         Memory => "memory",
         Notes => "notes",

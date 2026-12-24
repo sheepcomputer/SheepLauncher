@@ -122,13 +122,13 @@ impl AccountsWindow {
 
     pub(super) fn skin_prompt(
         &self,
-        profile: Option<&Account>,
+        profile: &Account,
         prompt: &Prompt,
         cx: &Context<Self>,
     ) -> Div {
         let skin = self.wardrobe.selected_skin();
         let model = self.wardrobe.model_override.unwrap_or(skin.model);
-        let name = profile.map_or("", |account| account.name.as_str());
+        let name = &profile.name;
         let (title, message, accept) = match prompt.action {
             Action::Url => (
                 "Import from URL",

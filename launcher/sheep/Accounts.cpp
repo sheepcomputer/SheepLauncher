@@ -222,16 +222,11 @@ Accounts::Accounts(QString accountPath)
     constexpr auto invalid =
         "SheepLauncher's accounts.json is invalid. Restore a valid copy or move it aside and relaunch to sign in again.";
     qsizetype expected = 0;
-    bool savedDemo = false;
-    if (!m_list->loadList([&expected, &savedDemo](const QJsonObject& root) {
+    // Legacy sheepDemoSelected fields have no effect and are dropped on the next account save.
+    if (!m_list->loadList([&expected](const QJsonObject& root) {
             if (root.value("formatVersion") != 3 || !root.value("accounts").isArray()) {
                 return false;
             }
-            const auto marker = root.value("sheepDemoSelected");
-            if (!marker.isUndefined() && !marker.isBool()) {
-                return false;
-            }
-            savedDemo = marker.toBool();
             const auto rows = root.value("accounts").toArray();
             expected = rows.size();
             int defaults = 0;
@@ -264,7 +259,6 @@ Accounts::Accounts(QString accountPath)
         m_storageError = invalid;
         return;
     }
-    m_demo = savedDemo && !m_list->defaultAccount();
     for (int i = 0; i < m_list->count(); ++i) {
         watch(m_list->at(i));
     }
@@ -294,11 +288,6 @@ const Cape* Accounts::findCape(const QString& accountId, const QString& capeId) 
     const auto& capes = m_list->at(index)->accountData()->minecraftProfile.capes;
     const auto cape = capes.constFind(capeId);
     return cape == capes.cend() ? nullptr : &cape.value();
-}
-
-bool Accounts::demoSelected() const
-{
-    return m_demo && !m_list->defaultAccount();
 }
 
 bool Accounts::canChooseForLaunch(const MinecraftAccountPtr& account) const
@@ -433,7 +422,6 @@ QJsonObject Accounts::snapshot() const
         { "configured", m_configured },
         { "accounts", accounts },
         { "activeId", accountId(m_list->defaultAccount()) },
-        { "demoSelected", demoSelected() },
         { "login", state.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(state) },
     };
 #ifdef SHEEP_MSA_APP_NAME
@@ -600,7 +588,6 @@ void Accounts::saveLogin()
     }
 
     const auto previousDefault = m_list->defaultAccount();
-    const bool previousDemo = m_demo;
     // AccountList replaces an existing account by exact profile ID. Canonicalize after matching our stable ID.
     if (previous) {
         m_candidate->accountData()->minecraftProfile.id = previous->profileId();
@@ -608,7 +595,6 @@ void Accounts::saveLogin()
     m_list->addAccount(m_candidate);
     if (!m_reauthAccount) {
         m_list->setDefaultAccount(m_candidate);
-        m_demo = false;
     }
     if (!save()) {
         if (previous) {
@@ -617,7 +603,6 @@ void Accounts::saveLogin()
             m_list->removeAccount(m_list->index(m_list->count() - 1));
         }
         m_list->setDefaultAccount(previousDefault);
-        m_demo = previousDemo;
         finishLogin(false, g_saveError);
         return;
     }
@@ -629,7 +614,7 @@ void Accounts::saveLogin()
                                                    : "Microsoft account signed in. Minecraft Java Edition ownership was not found.");
 }
 
-QString Accounts::select(const QString& id, bool selectDemo)
+QString Accounts::select(const QString& id)
 {
     MinecraftAccountPtr account;
     if (!id.isEmpty()) {
@@ -643,16 +628,12 @@ QString Accounts::select(const QString& id, bool selectDemo)
         }
     }
     const auto previous = m_list->defaultAccount();
-    const bool previousDemo = m_demo;
-    const bool nextDemo = !account && selectDemo;
-    if (account == previous && nextDemo == previousDemo) {
+    if (account == previous) {
         return {};
     }
     m_list->setDefaultAccount(account);
-    m_demo = nextDemo;
     if (!save()) {
         m_list->setDefaultAccount(previous);
-        m_demo = previousDemo;
         return g_saveError;
     }
     return {};
@@ -921,11 +902,7 @@ void Accounts::cape(const QString& accountId, const QString& capeId, Reply reply
 
 bool Accounts::save()
 {
-    QJsonObject fields;
-    if (demoSelected()) {
-        fields.insert("sheepDemoSelected", true);
-    }
-    if (storeState(m_path) == StoreState::Unsafe || !m_list->saveList(false, std::move(fields))) {
+    if (storeState(m_path) == StoreState::Unsafe || !m_list->saveList(false)) {
         return false;
     }
     m_unsavedRefreshes.clear();

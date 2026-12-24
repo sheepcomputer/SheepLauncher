@@ -90,23 +90,15 @@ def expect(ui, tag, order, ax=None):
         for index in (0, 1):
             status = "Signed In, Default Account" if index == active else "Signed In"
             read_state(ax.get_by_id(f"account-profile/{index}", name=status).wait_until_actionable)
-        read_state(ax.get_by_id("demo-account").wait_until_visible)
+        read_state(ax.get_by_id("account-default-mode-ask").wait_until_visible)
 
 
-def centers(ui):
-    # Only fixed UI labels are used. The two 58pt rows and 5pt gaps precede
-    # Demo Mode. Require the status of both rows before dispatching input.
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        x, y = ui.wait("Demo Mode", exact=True, leftmost=True, timeout=10)
-        rows = [(int(x), int(y + 9 - 63 * (2-i))) for i in range(3)]
-        words = ui.labels + ui.enlarged_words()
-        if all(any("signed in" in word.casefold().replace("signed ln", "signed in")
-                   and abs(xx-x) < 40 and abs(yy-cy-11) < 9 for word, xx, yy in words)
-               for _, cy in rows[:2]):
-            return rows
-        time.sleep(.3)
-    raise RuntimeError("Could not verify the two signed-in row positions.")
+def centers(ax):
+    rows = []
+    for identifier in ("account-profile/0", "account-profile/1", "account-default-mode-ask"):
+        x, y, width, height = read_state(ax.get_by_id(identifier).frame)
+        rows.append((x + width // 2, y + height // 2))
+    return rows
 
 
 def point(ui, xy):
@@ -131,20 +123,21 @@ def option_move(ui, key):
 
 def drag(ui, rows, source, destination, *, cancel=False):
     x, y = rows[source]
-    end = rows[destination][1]
+    end_x, end_y = rows[destination]
     point(ui, (x, y))
     ui.screen.mouseDown(1)
     try:
         time.sleep(.2)
         for step in range(1, 17):
-            ui.screen.mouseMove(x, round(y + (end - y) * step / 16))
+            ui.screen.mouseMove(round(x + (end_x - x) * step / 16),
+                                round(y + (end_y - y) * step / 16))
             time.sleep(.045)
         if cancel:
             ui.key("esc")
         time.sleep(.2)
     finally:
         ui.screen.mouseUp(1)
-    point(ui, (x, rows[2][1]+90))
+    point(ui, (rows[2][0] + 160, rows[2][1]))
     time.sleep(.6)
 
 
@@ -173,7 +166,7 @@ def restore(ui, tag, destination):
     if snapshot(ui, tag)[0] == "swapped":
         try:
             ax = account_window(ui)
-            rows = centers(ui)
+            rows = centers(ax)
             if snapshot(ui, tag)[0] != "swapped":
                 raise RuntimeError("The saved order changed unexpectedly during recovery")
             drag(ui, rows, destination, 1-destination)
@@ -197,8 +190,8 @@ def exercise(ui, app, *, direction):
         ax = account_window(ui)
         expect(ui, tag, "original", ax)
         print("Sheep baseline signed-in rows verified", flush=True)
-        rows = centers(ui)
-        point(ui, (rows[2][0], rows[2][1]+90))
+        rows = centers(ax)
+        point(ui, (rows[2][0] + 160, rows[2][1]))
         colors = {}
         for index in (destination, source):
             ax.get_by_id(f"account-profile/{index}").click()
@@ -211,10 +204,10 @@ def exercise(ui, app, *, direction):
         expect(ui, tag, "original", ax)
         drag(ui, rows, source, destination, cancel=True)
         expect(ui, tag, "original", ax)
-        print("Sheep ignored demo target and canceled drag", flush=True)
+        print("Sheep ignored the Ask Each Time drop target and canceled drag", flush=True)
         point(ui, rows[source])
         ui.screen.mousePress(1)
-        point(ui, (rows[2][0], rows[2][1]+90))
+        point(ui, (rows[2][0] + 160, rows[2][1]))
         check_highlight(ui, rows, source, colors)
         drag(ui, rows, source, destination)
         read_state(ax.get_by_id("accounts-status", name="Account order saved.").wait_until_visible)
@@ -226,10 +219,10 @@ def exercise(ui, app, *, direction):
         ax = account_window(ui)
         expect(ui, tag, "swapped", ax)
         print("Sheep moved order verified after restart", flush=True)
-        rows = centers(ui)
+        rows = centers(ax)
         point(ui, rows[destination])
         ui.screen.mousePress(1)
-        point(ui, (rows[2][0], rows[2][1]+90))
+        point(ui, (rows[2][0] + 160, rows[2][1]))
         check_highlight(ui, rows, destination, colors)
         ax.get_by_id(f"account-profile/{destination}").focus()
         print("Sheep focused destination with AX", flush=True)
@@ -243,7 +236,7 @@ def exercise(ui, app, *, direction):
         print("Sheep keyboard boundary and reverse move verified", flush=True)
         point(ui, rows[source])
         ui.screen.mousePress(1)
-        point(ui, (rows[2][0], rows[2][1]+90))
+        point(ui, (rows[2][0] + 160, rows[2][1]))
         ax.get_by_id(f"account-profile/{source}").focus()
         option_move(ui, direction)
         expect(ui, tag, "swapped", ax)

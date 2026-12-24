@@ -156,10 +156,6 @@ impl AccountsWindow {
     }
 
     pub(super) fn select_account(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id.is_empty() {
-            self.select_no_default(true, cx);
-            return;
-        }
         if self.session.sign_in.as_ref().is_some_and(SignIn::pending) {
             return;
         }
@@ -171,18 +167,17 @@ impl AccountsWindow {
         self.request_accounts("accounts.select", json!({ "accountId": id }), None, cx);
     }
 
-    pub(super) fn select_no_default(&mut self, demo: bool, cx: &mut Context<Self>) {
-        if self.session.sign_in.is_some() {
+    pub(super) fn select_no_default(&mut self, cx: &mut Context<Self>) {
+        if self.session.busy
+            || self.session.sign_in.is_some()
+            || self.session.active_id().is_empty()
+        {
             return;
         }
         self.request_accounts(
             "accounts.select",
-            json!({ "accountId": "", "demo": demo }),
-            Some(if demo {
-                "Demo Mode selected."
-            } else {
-                "The launcher will ask for an account at launch."
-            }),
+            json!({ "accountId": "" }),
+            Some("The launcher will ask for an account at launch."),
             cx,
         );
     }
@@ -605,7 +600,7 @@ impl AccountsWindow {
                 .profiles()
                 .iter()
                 .any(|profile| profile.id == *id),
-            Page::Demo | Page::SignIn | Page::Offline => true,
+            Page::SignIn | Page::Offline => true,
         };
         let change_page = !available(&self.page)
             || (first_load && self.page == Page::SignIn && self.session.sign_in.is_none());

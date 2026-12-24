@@ -100,7 +100,6 @@ pub(super) struct AccountsWindow {
 enum Page {
     SignIn,
     Offline,
-    Demo,
     Profile(String),
 }
 

@@ -126,15 +126,15 @@ bool LaunchController::headlessAccountMatches() const
 
 void LaunchController::loginHeadless()
 {
-    if (!headlessAccountMatches()) {
-        emitFailed(tr("The active Minecraft account has changed. Choose the account again and retry."));
-        return;
-    }
     if (m_wantedLaunchMode == LaunchMode::Demo) {
         m_actualLaunchMode = LaunchMode::Demo;
         m_session = std::make_shared<AuthSession>();
         m_session->MakeDemo(m_offlineName, MinecraftAccount::uuidFromUsername(m_offlineName).toString(QUuid::Id128));
         launchInstance();
+        return;
+    }
+    if (!headlessAccountMatches()) {
+        emitFailed(tr("The active Minecraft account has changed. Choose the account again and retry."));
         return;
     }
 

@@ -53,7 +53,6 @@ impl Workspace {
             .collect::<Vec<_>>();
         let ids = profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let ask = translate("Ask Each Time");
-        let demo = translate("Minecraft Demo");
         let manage = translate("Manage Accounts");
         let backend = self.sheep_backend().cloned();
         let can_select = backend.is_some() && self.sheep.account_error.is_none();
@@ -73,8 +72,6 @@ impl Workspace {
             .collect::<Vec<_>>();
         let ask_index = items.len();
         items.push((ask.as_ref(), can_select));
-        let demo_index = items.len();
-        items.push((demo.as_ref(), can_select));
         items.push(("", false));
         let manage_index = items.len();
         items.push((manage.as_ref(), true));
@@ -82,8 +79,6 @@ impl Workspace {
             None
         } else if let Some(account) = self.active_account() {
             ids.iter().position(|id| id == &account.id)
-        } else if self.sheep.demo_selected {
-            Some(demo_index)
         } else {
             Some(ask_index)
         };
@@ -101,18 +96,15 @@ impl Workspace {
             let Some(backend) = backend.filter(|_| can_select) else {
                 return;
             };
-            let (id, demo) = if index == ask_index || index == demo_index {
-                ("", index == demo_index)
+            let id = if index == ask_index {
+                ""
             } else if let Some(id) = ids.get(index) {
-                (id.as_str(), false)
+                id.as_str()
             } else {
                 return;
             };
             let result = backend
-                .accounts(
-                    "accounts.select",
-                    serde_json::json!({"accountId": id, "demo": demo}),
-                )
+                .accounts("accounts.select", serde_json::json!({"accountId": id}))
                 .await;
             let _ = workspace.update(cx, |this, cx| {
                 if !this
