@@ -250,6 +250,23 @@ impl Editor {
                     }
                     return;
                 }
+                if page == Page::Logs
+                    && editor
+                        .home
+                        .read(cx)
+                        .ok()
+                        .is_some_and(Workspace::console_as_pane)
+                {
+                    let home = editor.home;
+                    let id = editor.instance.id.clone();
+                    cx.defer(move |cx| {
+                        let _ = home.update(cx, |workspace, window, cx| {
+                            window.activate_window();
+                            workspace.open_instance_console(&id, cx);
+                        });
+                    });
+                    return;
+                }
                 if editor.page == page {
                     return;
                 }

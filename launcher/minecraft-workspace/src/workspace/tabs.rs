@@ -13,6 +13,7 @@ const SNAP_EXIT_DISTANCE: f32 = 14.0;
 pub(super) enum Tab {
     Library(u64),
     Game(PathBuf),
+    Console(PathBuf),
 }
 
 struct FloatingPane {
@@ -312,7 +313,7 @@ impl Pane {
     fn first_library(&self) -> Option<&Tab> {
         match self {
             Self::Leaf(tab @ Tab::Library(_)) => Some(tab),
-            Self::Leaf(Tab::Game(_)) => None,
+            Self::Leaf(_) => None,
             Self::Split { first, second, .. } => {
                 first.first_library().or_else(|| second.first_library())
             }
@@ -1122,6 +1123,29 @@ impl Tabs {
             *entry.layout_cache.get_mut() = LayoutCache::default();
         }
         changed
+    }
+
+    pub(super) fn open_console(&mut self, console: Tab, game: &Tab) {
+        let current = self.selected().clone();
+        let target = self
+            .index(game)
+            .filter(|&index| self.entries[index].root.find(game))
+            .map(|index| (index, game.clone()))
+            .or_else(|| {
+                self.entries[self.selected]
+                    .root
+                    .find(&current)
+                    .then_some((self.selected, current))
+            });
+        if let Some((index, target)) = target {
+            self.selected = index;
+            self.entries[index].split_at(&target, console, Direction::Down, self.next_divider);
+            self.next_divider += 1;
+        } else {
+            self.add_entry(console);
+            self.selected = self.entries.len() - 1;
+        }
+        self.record_focus();
     }
 
     pub(super) fn open_game(&mut self, game: Tab, source_pane: Option<u64>) -> Option<Tab> {

@@ -312,12 +312,19 @@ impl TabPreview {
                     let id = match leaf {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
                         Tab::Game(path) => ElementId::Path(path.as_path().into()),
+                        Tab::Console(path) => ElementId::from((
+                            ElementId::Path(path.as_path().into()),
+                            "preview-console-pane",
+                        )),
                     };
                     let [x, y] = geometry.padding;
                     let body = match leaf {
                         Tab::Library(id) => workspace
                             .library_preview(*id, geometry.bounds[2].max(1.), PREVIEW_SCALE)
                             .into_any_element(),
+                        Tab::Console(_) => {
+                            div().size_full().p_2().child("Console").into_any_element()
+                        }
                         Tab::Game(_) => {
                             let frame = workspace
                                 .pane_session(leaf)

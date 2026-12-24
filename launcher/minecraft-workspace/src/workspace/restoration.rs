@@ -36,6 +36,7 @@ impl Workspace {
         let snapshot = Snapshot::capture(&self.tabs, |pane| match pane {
             Tab::Library(pane) => self.selected_instances.get(pane).cloned(),
             Tab::Game(_) => self.pane_session(pane).map(|session| session.id.clone()),
+            Tab::Console(_) => None,
         });
         if let Err(error) = snapshot.write(backend.data_directory()) {
             eprintln!("Couldn’t save the workspace: {error}");

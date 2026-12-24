@@ -263,7 +263,9 @@ impl Workspace {
             Memory => self.open_edit(instance.clone(), cx),
             Worlds => self.open_instance_folder(id, Some("saves"), cx),
             Screenshots => self.open_instance_folder(id, Some("screenshots"), cx),
-            Logs if self.session_for(id).is_some() => self.open_instance_console(id, cx),
+            Logs if self.console_as_pane() || self.session_for(id).is_some() => {
+                self.open_instance_console(id, cx);
+            }
             Logs => self.open_editor(id, Some(Page::Logs), cx),
             ChangeIcon => self.open_instance_icons(instance.clone(), cx),
             ChangeGroup => self.open_group_picker(id, cx),

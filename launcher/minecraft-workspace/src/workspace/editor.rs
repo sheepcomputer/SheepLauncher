@@ -1,7 +1,7 @@
 mod content;
 mod details;
 mod downloads;
-mod live_console;
+pub(super) mod live_console;
 use live_console::LogView;
 mod navigation;
 pub(super) mod settings;
@@ -377,6 +377,11 @@ impl Workspace {
     }
 
     pub(super) fn open_instance_console(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.console_as_pane() {
+            self.open_console_pane(id, true, cx);
+            return;
+        }
+
         if matches!(self.editors.get(id), Some(None)) {
             self.console_window_requests
                 .insert(id.to_owned(), ConsoleWindowRequest::Show);
@@ -385,7 +390,23 @@ impl Workspace {
         self.open_editor(id, Some(Page::Logs), cx);
     }
 
+    pub(super) fn show_launch_console(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.console_as_pane() {
+            self.open_console_pane(id, false, cx);
+        } else {
+            self.open_instance_console(id, cx);
+        }
+    }
+
     pub(super) fn close_instance_console(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(instance) = self.instances.iter().find(|instance| instance.id == id) {
+            let path = instance.path.clone();
+            if self.tabs.remove(&super::tabs::Tab::Console(path.clone())) {
+                self.console_panes.remove(&path);
+                self.tab_selected(cx);
+            }
+        }
+
         match self.editors.get(id) {
             Some(Some(handle)) => {
                 _ = handle.update(cx, |editor, window, cx| {
@@ -535,7 +556,7 @@ impl Workspace {
                             .accessible_id("instance-notes-field")
                     });
                     cx.observe(&notes, |_, _, cx| cx.notify()).detach();
-                    let log = LogView::new(&directory, cx);
+                    let log = LogView::new(cx);
                     let refresh = cx.spawn(async move |editor, cx| {
                         loop {
                             cx.background_executor()

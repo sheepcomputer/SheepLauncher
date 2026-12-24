@@ -666,6 +666,12 @@ impl Preferences {
             }) {
                 launcher::apply_appearance(&self.launcher, cx);
             }
+            if changes.contains_key("ConsoleWrapLines") || changes.contains_key("ConsoleColors") {
+                if let Ok(config) = self.launcher.read_preferences() {
+                    crate::launch::console::configure_display(&config);
+                }
+                cx.refresh_windows();
+            }
             if changes.keys().any(|key| theme::glass::is_key(key)) {
                 theme::set_glass(
                     (self.initial["InterfaceStyle"] == "glass")

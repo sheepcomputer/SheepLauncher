@@ -63,7 +63,6 @@ impl Default for Display {
 #[derive(Default)]
 struct Log {
     lines: VecDeque<(String, LogLevel)>,
-    display: Display,
     bytes: usize,
     revision: u64,
     launch_revision: u64,
@@ -98,7 +97,6 @@ pub(crate) fn begin(instance: &Path, editor_open: bool) {
     let mut log = buffer.lock().unwrap();
     let revision = REVISION.fetch_add(1, Ordering::Relaxed);
     *log = Log {
-        display: log.display,
         paused: editor_open && log.paused,
         revision,
         launch_revision: revision,
@@ -110,14 +108,18 @@ pub(crate) fn set_limits(instance: &Path, config: &str) {
     open(instance).lock().unwrap().limits = Limits::from_config(config);
 }
 
-pub(crate) fn display(instance: &Path) -> Display {
-    buffer(instance)
-        .map(|log| log.lock().unwrap().display)
-        .unwrap_or_default()
+static DISPLAY: LazyLock<Mutex<Display>> = LazyLock::new(|| Mutex::new(Display::default()));
+
+pub(crate) fn display() -> Display {
+    *DISPLAY.lock().unwrap()
 }
 
-pub(crate) fn set_display(instance: &Path, display: Display) {
-    open(instance).lock().unwrap().display = display;
+pub(crate) fn configure_display(config: &str) {
+    let enabled = |key| crate::client::setting(config, key).is_none_or(|value| value != "false");
+    *DISPLAY.lock().unwrap() = Display {
+        wrap: enabled("ConsoleWrapLines"),
+        colors: enabled("ConsoleColors"),
+    };
 }
 
 pub(crate) fn set_paused(instance: &Path, paused: bool) {
@@ -185,7 +187,6 @@ pub(crate) struct Snapshot {
     pub launch_revision: u64,
     pub text: String,
     pub levels: Vec<LogLevel>,
-    pub display: Display,
     pub show_saved_log: bool,
     pub paused: bool,
 }
@@ -207,7 +208,6 @@ pub(crate) fn snapshot_changed(instance: &Path, previous: Option<u64>) -> Option
         launch_revision: log.launch_revision,
         text,
         levels,
-        display: log.display,
         show_saved_log: log.launch_revision == 0 && !log.cleared && log.lines.is_empty(),
         paused: log.paused,
     })

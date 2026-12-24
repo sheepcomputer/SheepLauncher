@@ -5,17 +5,16 @@ use gpui::{
     CursorStyle, HighlightStyle, IndentAdjustment, KeyDownEvent, LineFragment,
     ListHorizontalSizingBehavior, MouseButton, Point, StyledText,
 };
-use std::path::Path;
 
 struct Row {
     line: usize,
     range: Range<usize>,
 }
 
-struct Hit {
-    range: Range<usize>,
-    index: usize,
-    total: usize,
+pub(in crate::workspace) struct Hit {
+    pub(in crate::workspace) range: Range<usize>,
+    pub(in crate::workspace) index: usize,
+    pub(in crate::workspace) total: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -66,7 +65,12 @@ fn source_range(line: &str, folded: Range<usize>) -> Range<usize> {
     start..line.len()
 }
 
-fn find_match(text: &str, query: &str, previous: Option<usize>, reverse: bool) -> Option<Hit> {
+pub(in crate::workspace) fn find_match(
+    text: &str,
+    query: &str,
+    previous: Option<usize>,
+    reverse: bool,
+) -> Option<Hit> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return None;
@@ -93,7 +97,7 @@ fn find_match(text: &str, query: &str, previous: Option<usize>, reverse: bool) -
     })
 }
 
-fn measure_line(
+pub(in crate::workspace) fn measure_line(
     system: &gpui::WindowTextSystem,
     text: &str,
     font: &gpui::Font,
@@ -120,15 +124,15 @@ fn reveal_offset(left: Pixels, width: Pixels, span: Range<Pixels>) -> Pixels {
 }
 
 impl LogView {
-    pub(super) fn new(directory: &Path, cx: &mut Context<Editor>) -> Self {
-        Self::new_view(directory, false, cx)
+    pub(super) fn new(cx: &mut Context<Editor>) -> Self {
+        Self::new_view(false, cx)
     }
 
-    pub(super) fn new_archived(directory: &Path, cx: &mut Context<Editor>) -> Self {
-        Self::new_view(directory, true, cx)
+    pub(super) fn new_archived(cx: &mut Context<Editor>) -> Self {
+        Self::new_view(true, cx)
     }
 
-    fn new_view(directory: &Path, archived: bool, cx: &mut Context<Editor>) -> Self {
+    fn new_view(archived: bool, cx: &mut Context<Editor>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new("", "Find in console", cx)
                 .inline()
@@ -170,7 +174,7 @@ impl LogView {
             } else {
                 Tracking::Following
             },
-            display: console::display(directory),
+            display: console::display(),
             search,
             hit: None,
             missed: false,
@@ -488,7 +492,6 @@ impl Editor {
         }
         self.log.launch_revision = snapshot.launch_revision;
         self.log.revision = Some(snapshot.revision);
-        self.log.display = snapshot.display;
         if snapshot.show_saved_log {
             self.log.saved_log = true;
             self.show_latest_log(cx);
@@ -581,35 +584,11 @@ impl Editor {
         cx.notify();
     }
 
-    fn console_toggle(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        property: fn(&mut console::Display) -> &mut bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let mut display = self.displayed_log().display;
-        let checked = *property(&mut display);
-        downloads::download_control(
-            shell::launcher_toggle(id, label.into(), checked, true),
-            id,
-            true,
-            cx,
-            move |editor, _, cx| {
-                let value = property(&mut editor.displayed_log_mut().display);
-                *value = !*value;
-                if editor.page == Page::Logs {
-                    console::set_display(&editor.directory, editor.log.display);
-                }
-                cx.notify();
-            },
-        )
-    }
-
     pub(super) fn log_panel(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let archived = matches!(self.page, Page::ArchivedLog(_));
         let (font, points) = theme::console_font();
         let log = self.displayed_log_mut();
+        log.display = console::display();
         log.layout_rows(font.clone(), points, window, cx);
         if std::mem::take(&mut log.reveal_pending) {
             log.reveal_hit(window, font.clone(), points);
@@ -735,12 +714,6 @@ impl Editor {
             .child(section_title(section_label))
             .child(shell::preferences_card().mb_3()
                 .child(shell::card_row(false).child(shell::setting_row()
-                    .child(translate("Wrap lines"))
-                    .child(self.console_toggle("console-wrap", "Wrap lines", |display| &mut display.wrap, cx))))
-                .child(shell::card_row(true).child(shell::setting_row()
-                    .child(translate("Colors"))
-                    .child(self.console_toggle("console-colors", "Colors", |display| &mut display.colors, cx))))
-                .child(shell::card_row(true).child(shell::setting_row()
                     .child(translate("Pause"))
                     .child(downloads::download_control(
                         shell::launcher_toggle("console-follow", translate("Pause"), paused, can_pause),

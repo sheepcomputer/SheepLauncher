@@ -2047,6 +2047,11 @@ impl Workspace {
     }
 
     pub(super) fn pane_icon(&self, pane: &Tab, size: Pixels) -> Div {
+        if matches!(pane, Tab::Console(_)) {
+            return crate::icons::inherited_glyph("console")
+                .size(size)
+                .flex_none();
+        }
         if matches!(pane, Tab::Library(_)) {
             return crate::icons::launcher_pane_icon(size);
         }
