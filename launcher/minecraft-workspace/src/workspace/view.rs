@@ -1204,18 +1204,18 @@ impl Workspace {
         RIGHT_TOOLBAR_COLLAPSED_WIDTH - window_controls_inset(self.pane_appearance) - 2.
     }
 
-    fn sync_window_controls(&mut self, window: &mut Window) -> Point<Pixels> {
+    fn sync_window_controls(&mut self, _window: &mut Window) -> Point<Pixels> {
         #[cfg(target_os = "macos")]
-        let hide_native_controls = window.is_fullscreen();
+        let hide_native_controls = _window.is_fullscreen();
         #[cfg(target_os = "macos")]
         if hide_native_controls != self.native_titlebar_hidden {
-            window.set_native_titlebar_visibility(!hide_native_controls);
+            _window.set_native_titlebar_visibility(!hide_native_controls);
             self.native_titlebar_hidden = hide_native_controls;
         }
         let position = window_controls_position(self.pane_appearance);
         if self.native_controls_position != Some(position) {
             #[cfg(target_os = "macos")]
-            window.set_traffic_light_position(position);
+            _window.set_traffic_light_position(position);
             self.native_controls_position = Some(position);
         }
         position
