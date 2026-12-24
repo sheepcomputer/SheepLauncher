@@ -343,7 +343,8 @@ impl Workspace {
         shown: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let split = self.tabs.has_split();
+        let floating = self.tabs.floating_rect(leaf).is_some();
+        let split = self.tabs.has_split() || floating;
         let (zoom_icon, zoom_label) = if self.tabs.is_zoomed() {
             ("pane-restore", "Restore Pane Layout")
         } else {
@@ -364,8 +365,8 @@ impl Workspace {
             ),
             (
                 "pane-move-to-new-tab",
-                "Move Pane to New Tab",
-                PaneAction::MoveToNewTab,
+                if floating { "Dock Pane" } else { "Float Pane" },
+                PaneAction::ToggleFloat,
                 split,
             ),
             (zoom_icon, zoom_label, PaneAction::Zoom, split),
@@ -507,6 +508,20 @@ fn pane_control(
         IconLocation::Pane,
         cx,
     );
+    let button = button.when(action == PaneAction::ToggleFloat, |button| {
+        let floating = label == "Dock Pane";
+        button
+            .aria_toggled(if floating {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(floating, |button| {
+                button
+                    .text_color(color("window.accent"))
+                    .bg(color("window.accent").opacity(0.14))
+            })
+    });
     if !enabled {
         return disabled_control(button)
             .cursor_default()

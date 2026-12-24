@@ -151,11 +151,7 @@ impl Button {
             Self::NewTab => ("ShowNewTab", "New Tab", "new-tab"),
             Self::SplitRight => ("ShowPaneSplitRight", "Split Right", "pane-split-right"),
             Self::SplitDown => ("ShowPaneSplitDown", "Split Down", "pane-split-down"),
-            Self::Move => (
-                "ShowPaneMove",
-                "Move Pane to New Tab",
-                "pane-move-to-new-tab",
-            ),
+            Self::Move => ("ShowPaneMove", "Float Pane", "pane-move-to-new-tab"),
             Self::Zoom => ("ShowPaneZoom", "Zoom Pane", "pane-zoom"),
             Self::Close => ("ShowPaneClose", "Close Pane", "pane-close"),
         }

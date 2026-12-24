@@ -457,7 +457,7 @@ def main():
             library_bounds = {
                 *pack_drops,
                 "launcher_settings.toolbar_menu", "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
-                "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
+                "workspace.pane_float", "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
                 "workspace.quit", "launching.console_auto_close", "launching.console_in_game_crash",
                 "instance_management.restore_selection", "instance_management.total_playtime",
                 "launcher_settings.minecraft_use_system_glfw",

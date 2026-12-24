@@ -15,6 +15,15 @@ pub(super) enum Tab {
     Game(PathBuf),
 }
 
+struct FloatingPane {
+    tab: Tab,
+    rect: PaneRect,
+}
+
+fn floating_index(floating: &[FloatingPane], tab: &Tab) -> Option<usize> {
+    floating.iter().position(|pane| &pane.tab == tab)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Axis {
@@ -208,10 +217,17 @@ impl<'a> PaneLayout<'a> {
             .find_map(|(tab, rect)| (*tab == selected).then_some(*rect))
     }
 
-    fn neighbor(&self, selected: &Tab, direction: Direction, wrap: bool) -> Option<&'a Tab> {
+    fn neighbor(
+        &self,
+        selected: &Tab,
+        direction: Direction,
+        wrap: bool,
+        floating: &[FloatingPane],
+    ) -> Option<&'a Tab> {
         let current = self.rect(selected)?;
         let axis = direction.axis();
         let (start, extent) = current.span(axis);
+        let selected_floats = floating_index(floating, selected).is_some();
         let (crossing_start, crossing_extent) = current.crossing_span(axis);
         let crossing_center = crossing_start + crossing_extent / 2.0;
         self.panes
@@ -220,6 +236,7 @@ impl<'a> PaneLayout<'a> {
                 if *tab == selected {
                     return None;
                 }
+                let candidate_floats = floating_index(floating, tab).is_some();
                 let (other_start, other_extent) = candidate.span(axis);
                 let after = other_start - (start + extent);
                 let before = start - (other_start + other_extent);
@@ -230,6 +247,17 @@ impl<'a> PaneLayout<'a> {
                 };
                 let (wrapped, distance) = if distance >= -f32::EPSILON {
                     (false, distance)
+                } else if (selected_floats || candidate_floats) && opposite_distance < -f32::EPSILON
+                {
+                    let delta = other_start + other_extent / 2.0 - (start + extent / 2.0);
+                    let delta = if direction.forward() { delta } else { -delta };
+                    if delta > f32::EPSILON {
+                        (false, delta)
+                    } else if wrap && delta < -f32::EPSILON {
+                        (true, edge_distance)
+                    } else {
+                        return None;
+                    }
                 } else if wrap && opposite_distance >= -f32::EPSILON {
                     (true, edge_distance)
                 } else {
@@ -361,10 +389,15 @@ impl Pane {
         width: f32,
         height: f32,
         gutter_width: f32,
+        floating: &[FloatingPane],
         layout: &mut PaneLayout<'a>,
     ) {
         match self {
-            Self::Leaf(tab) => layout.panes.push((tab, rect)),
+            Self::Leaf(tab) => {
+                if floating_index(floating, tab).is_none() {
+                    layout.panes.push((tab, rect));
+                }
+            }
             Self::Split {
                 id,
                 axis,
@@ -372,6 +405,18 @@ impl Pane {
                 first,
                 second,
             } => {
+                let first_min = first.min_extent(*axis, gutter_width, floating);
+                let second_min = second.min_extent(*axis, gutter_width, floating);
+                if first_min == 0.0 {
+                    if second_min > 0.0 {
+                        second.layout(rect, width, height, gutter_width, floating, layout);
+                    }
+                    return;
+                }
+                if second_min == 0.0 {
+                    first.layout(rect, width, height, gutter_width, floating, layout);
+                    return;
+                }
                 let (start, extent) = rect.span(*axis);
                 let viewport_extent = match axis {
                     Axis::Horizontal => width,
@@ -379,8 +424,8 @@ impl Pane {
                 };
                 let gutter = (gutter_width / viewport_extent).min(extent / 4.0);
                 let usable_extent = extent - gutter;
-                let first_min = first.min_extent(*axis, gutter_width) / viewport_extent;
-                let second_min = second.min_extent(*axis, gutter_width) / viewport_extent;
+                let first_min = first_min / viewport_extent;
+                let second_min = second_min / viewport_extent;
                 let resize_bounds = if usable_extent >= first_min + second_min {
                     let max_ratio = 1.0 - second_min / usable_extent;
                     Some(((first_min / usable_extent).min(max_ratio), max_ratio))
@@ -411,6 +456,7 @@ impl Pane {
                     width,
                     height,
                     gutter_width,
+                    floating,
                     layout,
                 );
                 second.layout(
@@ -418,24 +464,31 @@ impl Pane {
                     width,
                     height,
                     gutter_width,
+                    floating,
                     layout,
                 );
             }
         }
     }
 
-    fn min_extent(&self, axis: Axis, gutter_width: f32) -> f32 {
+    fn min_extent(&self, axis: Axis, gutter_width: f32, floating: &[FloatingPane]) -> f32 {
         match self {
-            Self::Leaf(_) => MIN_PANE_EXTENT,
+            Self::Leaf(tab) => {
+                if floating_index(floating, tab).is_some() {
+                    0.0
+                } else {
+                    MIN_PANE_EXTENT
+                }
+            }
             Self::Split {
                 axis: split_axis,
                 first,
                 second,
                 ..
             } => {
-                let first = first.min_extent(axis, gutter_width);
-                let second = second.min_extent(axis, gutter_width);
-                if axis == *split_axis {
+                let first = first.min_extent(axis, gutter_width, floating);
+                let second = second.min_extent(axis, gutter_width, floating);
+                if axis == *split_axis && first > 0.0 && second > 0.0 {
                     first + gutter_width + second
                 } else {
                     first.max(second)
@@ -444,15 +497,28 @@ impl Pane {
         }
     }
 
-    fn resize(&mut self, divider: u64, new_ratio: f32) -> bool {
+    fn resize(&mut self, divider: u64, new_ratio: f32, floating: &[FloatingPane]) -> bool {
         match self {
-            Self::Split { id, ratio, .. } if *id == divider => {
+            Self::Split {
+                id,
+                axis,
+                ratio,
+                first,
+                second,
+            } if *id == divider => {
+                if !floating.is_empty()
+                    && (first.min_extent(*axis, 0.0, floating) == 0.0
+                        || second.min_extent(*axis, 0.0, floating) == 0.0)
+                {
+                    return false;
+                }
                 let changed = *ratio != new_ratio;
                 *ratio = new_ratio;
                 changed
             }
             Self::Split { first, second, .. } => {
-                first.resize(divider, new_ratio) || second.resize(divider, new_ratio)
+                first.resize(divider, new_ratio, floating)
+                    || second.resize(divider, new_ratio, floating)
             }
             Self::Leaf(_) => false,
         }
@@ -470,7 +536,7 @@ impl Pane {
         }
     }
 
-    fn balance(&mut self) -> bool {
+    fn balance(&mut self, floating: &[FloatingPane]) -> bool {
         let Self::Split {
             axis,
             ratio,
@@ -481,23 +547,45 @@ impl Pane {
         else {
             return false;
         };
-        let first_weight = first.balance_weight(*axis);
-        let second_weight = second.balance_weight(*axis);
-        let balanced = first_weight / (first_weight + second_weight);
-        let changed = *ratio != balanced;
-        *ratio = balanced;
-        changed | first.balance() | second.balance()
+        let first_weight = first.balance_weight(*axis, floating);
+        let second_weight = second.balance_weight(*axis, floating);
+        let changed = if first_weight > 0.0 && second_weight > 0.0 {
+            let balanced = first_weight / (first_weight + second_weight);
+            let changed = *ratio != balanced;
+            *ratio = balanced;
+            changed
+        } else {
+            false
+        };
+        changed | first.balance(floating) | second.balance(floating)
     }
 
-    fn balance_weight(&self, axis: Axis) -> f32 {
+    fn balance_weight(&self, axis: Axis, floating: &[FloatingPane]) -> f32 {
         match self {
             Self::Split {
                 axis: split_axis,
                 first,
                 second,
                 ..
-            } if *split_axis == axis => first.balance_weight(axis) + second.balance_weight(axis),
-            _ => 1.0,
+            } => {
+                if floating.is_empty() && *split_axis != axis {
+                    return 1.0;
+                }
+                let first = first.balance_weight(axis, floating);
+                let second = second.balance_weight(axis, floating);
+                if *split_axis == axis || first == 0.0 || second == 0.0 {
+                    first + second
+                } else {
+                    1.0
+                }
+            }
+            Self::Leaf(tab) => {
+                if floating_index(floating, tab).is_some() {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
         }
     }
 }
@@ -517,6 +605,7 @@ struct Entry {
     id: u64,
     title: Option<String>,
     root: Pane,
+    floating: Vec<FloatingPane>,
     focused: Tab,
     zoomed: bool,
     layout_cache: RefCell<LayoutCache>,
@@ -526,6 +615,11 @@ impl Entry {
     fn focus(&mut self, tab: Tab) {
         if self.focused != tab {
             self.zoomed = false;
+        }
+        if let Some(index) = floating_index(&self.floating, &tab)
+            && index + 1 != self.floating.len()
+        {
+            self.floating[index..].rotate_left(1);
         }
         self.focused = tab;
     }
@@ -537,6 +631,9 @@ impl Entry {
     fn replace(&mut self, tab: &Tab, replacement: Tab) {
         if let Some(leaf) = self.root.leaf_mut(tab) {
             *leaf = Pane::Leaf(replacement.clone());
+            if let Some(index) = floating_index(&self.floating, tab) {
+                self.floating[index].tab = replacement.clone();
+            }
             if &self.focused == tab {
                 self.focused = replacement;
             }
@@ -568,7 +665,18 @@ impl Entry {
     }
 
     fn layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
+        let mut layout = self.tiled_layout(width, height, gutter_width);
+        layout
+            .panes
+            .extend(self.floating.iter().map(|pane| (&pane.tab, pane.rect)));
+        layout
+    }
+
+    fn tiled_layout(&self, width: f32, height: f32, gutter_width: f32) -> PaneLayout<'_> {
         if let Pane::Leaf(tab) = &self.root {
+            if !self.floating.is_empty() {
+                return PaneLayout::default();
+            }
             return PaneLayout {
                 panes: vec![(tab, PaneRect::FULL)],
                 dividers: Vec::new(),
@@ -582,7 +690,12 @@ impl Entry {
             let mut panes = Vec::with_capacity(cached.rects.len());
             let mut rects = cached.rects.iter().copied();
             self.root.visit_leaves(&mut |tab| {
-                panes.push((tab, rects.next().expect("one cached rectangle per leaf")));
+                if floating_index(&self.floating, tab).is_none() {
+                    panes.push((
+                        tab,
+                        rects.next().expect("one cached rectangle per tiled pane"),
+                    ));
+                }
             });
             return PaneLayout {
                 panes,
@@ -592,8 +705,14 @@ impl Entry {
 
         let [width, height, gutter_width] = dimensions;
         let mut layout = PaneLayout::default();
-        self.root
-            .layout(PaneRect::FULL, width, height, gutter_width, &mut layout);
+        self.root.layout(
+            PaneRect::FULL,
+            width,
+            height,
+            gutter_width,
+            &self.floating,
+            &mut layout,
+        );
         cache.geometry = repeated.then(|| CachedGeometry {
             rects: layout.panes.iter().map(|(_, rect)| *rect).collect(),
             dividers: layout.dividers.clone(),
@@ -783,6 +902,7 @@ impl Tabs {
             id: self.next_entry,
             title: None,
             root: Pane::Leaf(tab.clone()),
+            floating: Vec::new(),
             focused: tab,
             zoomed: false,
             layout_cache: RefCell::default(),
@@ -819,6 +939,7 @@ impl Tabs {
             return false;
         };
         if source_index == target_index
+            && floating_index(&self.entries[source_index].floating, source).is_none()
             && self.entries[source_index]
                 .root
                 .already_beside(source, target, direction)
@@ -854,6 +975,37 @@ impl Tabs {
         self.entries[self.selected].visible_layout(width, height, self.gutter_width)
     }
 
+    pub(super) fn floating_rect(&self, tab: &Tab) -> Option<PaneRect> {
+        let floating = &self.entries[self.index(tab)?].floating;
+        floating_index(floating, tab).map(|index| floating[index].rect)
+    }
+
+    pub(super) fn set_floating_rect(&mut self, tab: &Tab, rect: Option<PaneRect>) -> bool {
+        let Some(index) = self.index(tab) else {
+            return false;
+        };
+        let entry = &mut self.entries[index];
+        match (floating_index(&entry.floating, tab), rect) {
+            (Some(index), Some(rect)) => {
+                let pane = &mut entry.floating[index];
+                let changed = pane.rect != rect;
+                pane.rect = rect;
+                return changed;
+            }
+            (Some(index), None) => {
+                entry.floating.remove(index);
+            }
+            (None, Some(rect)) => entry.floating.push(FloatingPane {
+                tab: tab.clone(),
+                rect,
+            }),
+            (None, None) => return false,
+        }
+        entry.zoomed = false;
+        *entry.layout_cache.get_mut() = LayoutCache::default();
+        true
+    }
+
     pub(super) fn layout_for_tab(
         &self,
         id: u64,
@@ -876,7 +1028,7 @@ impl Tabs {
         let entry = &mut self.entries[self.selected];
         let neighbor = entry
             .layout(width, height, self.gutter_width)
-            .neighbor(&entry.focused, direction, true)
+            .neighbor(&entry.focused, direction, true, &entry.floating)
             .cloned();
         neighbor.is_some_and(|tab| self.select(tab))
     }
@@ -899,7 +1051,7 @@ impl Tabs {
 
     pub(super) fn toggle_zoom(&mut self) -> bool {
         let entry = &mut self.entries[self.selected];
-        if !entry.has_split() {
+        if !entry.has_split() && entry.floating.is_empty() {
             return false;
         }
         entry.zoomed = !entry.zoomed;
@@ -912,8 +1064,11 @@ impl Tabs {
 
     pub(super) fn resize(&mut self, id: u64, ratio: f32) -> bool {
         let entry = &mut self.entries[self.selected];
-        let changed =
-            ratio.is_finite() && !entry.zoomed && entry.root.resize(id, ratio.clamp(0.0, 1.0));
+        let changed = ratio.is_finite()
+            && !entry.zoomed
+            && entry
+                .root
+                .resize(id, ratio.clamp(0.0, 1.0), &entry.floating);
         if changed {
             *entry.layout_cache.get_mut() = LayoutCache::default();
         }
@@ -921,6 +1076,9 @@ impl Tabs {
     }
 
     pub(super) fn resize_focused(&mut self, direction: Direction, width: f32, height: f32) -> bool {
+        if self.floating_rect(self.selected()).is_some() {
+            return false;
+        }
         let layout = self.layout(width, height);
         let Some(rect) = layout.rect(self.selected()) else {
             return false;
@@ -945,8 +1103,8 @@ impl Tabs {
     pub(super) fn swap_focused(&mut self, direction: Direction, width: f32, height: f32) -> bool {
         let entry = &mut self.entries[self.selected];
         let neighbor = entry
-            .layout(width, height, self.gutter_width)
-            .neighbor(&entry.focused, direction, false)
+            .tiled_layout(width, height, self.gutter_width)
+            .neighbor(&entry.focused, direction, false, &[])
             .cloned();
         if let Some(neighbor) = neighbor {
             entry.root.swap(&entry.focused, &neighbor);
@@ -959,7 +1117,7 @@ impl Tabs {
 
     pub(super) fn balance(&mut self) -> bool {
         let entry = &mut self.entries[self.selected];
-        let changed = entry.root.balance();
+        let changed = entry.root.balance(&entry.floating);
         if changed {
             *entry.layout_cache.get_mut() = LayoutCache::default();
         }
@@ -1019,6 +1177,9 @@ impl Tabs {
         }
         let entry = &mut self.entries[index];
         let neighbor = entry.root.remove(tab);
+        if let Some(index) = floating_index(&entry.floating, tab) {
+            entry.floating.remove(index);
+        }
         *entry.layout_cache.get_mut() = LayoutCache::default();
         if !entry.has_split() {
             entry.zoomed = false;
@@ -1040,14 +1201,35 @@ impl Tabs {
         changed
     }
 
+    pub(super) fn dock_in_new_tab(&mut self, pane: &Tab) -> bool {
+        if self.selected() != pane || self.floating_rect(pane).is_none() {
+            return false;
+        }
+        self.set_floating_rect(pane, None);
+        if self.has_split() {
+            self.detach(pane);
+        } else {
+            let library = self.library();
+            let entry = &mut self.entries[self.selected];
+            entry.root = Pane::Leaf(library.clone());
+            entry.focused = library;
+        }
+        self.add_entry(pane.clone());
+        self.selected = self.entries.len() - 1;
+        self.record_focus();
+        true
+    }
+
     pub(super) fn move_to_new_tab(&mut self) -> bool {
         if !self.has_split() {
             return false;
         }
         let pane = self.selected().clone();
+        let rect = self.floating_rect(&pane);
         self.detach(&pane);
-        self.add_entry(pane);
+        self.add_entry(pane.clone());
         self.selected = self.entries.len() - 1;
+        self.set_floating_rect(&pane, rect);
         true
     }
 
@@ -1072,5 +1254,186 @@ fn cyclic_index(index: usize, count: usize, forward: bool) -> usize {
         (index + 1) % count
     } else {
         (index + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod floating_tests {
+    use super::*;
+
+    const SIZE: [f32; 2] = [800., 600.];
+
+    fn assert_layout_matches_tree(tabs: &Tabs, id: u64, [width, height]: [f32; 2]) {
+        let entry = &tabs.entries[tabs.entry_index(id).unwrap()];
+        let mut expected = PaneLayout::default();
+        entry.root.layout(
+            PaneRect::FULL,
+            width.max(1.0),
+            height.max(1.0),
+            tabs.gutter_width,
+            &entry.floating,
+            &mut expected,
+        );
+        expected
+            .panes
+            .extend(entry.floating.iter().map(|pane| (&pane.tab, pane.rect)));
+        for _ in 0..3 {
+            let (focused, layout) = tabs.layout_for_tab(id, width, height).unwrap();
+            assert_eq!(focused, &entry.focused);
+            assert_eq!(layout.panes, expected.panes);
+            assert_eq!(layout.dividers, expected.dividers);
+        }
+        if entry.has_split() {
+            assert!(entry.layout_cache.borrow().geometry.is_some());
+        }
+    }
+
+    const FLOAT: PaneRect = PaneRect {
+        x: 0.15,
+        y: 0.2,
+        width: 0.5,
+        height: 0.4,
+    };
+
+    #[test]
+    fn toolbar_drop_preserves_source_tab_and_docks_the_moved_pane() {
+        for split in [false, true] {
+            let mut tabs = Tabs::new();
+            let base = tabs.selected().clone();
+            let id = tabs.tab_id(&base).unwrap();
+            let pane = if split {
+                tabs.split(Direction::Right)
+            } else {
+                base.clone()
+            };
+            assert!(!tabs.dock_in_new_tab(&pane));
+            tabs.set_floating_rect(&pane, Some(PaneRect::FULL));
+            assert!(tabs.dock_in_new_tab(&pane));
+            assert_eq!(tabs.iter().count(), 2);
+            assert_eq!(tabs.selected(), &pane);
+            assert!(tabs.floating_rect(&pane).is_none());
+            assert!(!tabs.has_split());
+            let remaining = tabs.tab_by_id(id).unwrap();
+            assert_ne!(remaining, &pane);
+            if split {
+                assert_eq!(remaining, &base);
+            }
+        }
+    }
+
+    #[test]
+    fn floating_collapses_nested_tiles_and_docking_restores_their_geometry() {
+        let mut tabs = Tabs::new();
+        let base = tabs.selected().clone();
+        let top = tabs.split(Direction::Right);
+        let bottom = tabs.split(Direction::Down);
+        let id = tabs.tab_id(&bottom).unwrap();
+        let snapshot = |tabs: &Tabs| {
+            let layout = tabs.layout(SIZE[0], SIZE[1]);
+            (
+                layout
+                    .panes
+                    .into_iter()
+                    .map(|(tab, rect)| (tab.clone(), rect))
+                    .collect::<Vec<_>>(),
+                layout.dividers,
+            )
+        };
+        let dividers = snapshot(&tabs).1;
+        assert!(tabs.resize(dividers[1].id, 0.62));
+        let original = snapshot(&tabs);
+        assert_layout_matches_tree(&tabs, id, SIZE);
+
+        assert!(tabs.set_floating_rect(&top, Some(FLOAT)));
+        assert!(!tabs.resize(dividers[1].id, 0.7));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        let layout = tabs.layout(SIZE[0], SIZE[1]);
+        assert_eq!(layout.dividers, original.1[..1]);
+        assert_eq!(layout.rect(&bottom).unwrap().height, 1.0);
+        assert_eq!(layout.panes.last(), Some(&(&top, FLOAT)));
+
+        assert!(tabs.set_floating_rect(&bottom, Some(FLOAT)));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).rect(&base),
+            Some(PaneRect::FULL)
+        );
+        assert!(tabs.layout(SIZE[0], SIZE[1]).dividers.is_empty());
+        assert!(!tabs.balance());
+
+        assert!(tabs.set_floating_rect(&top, None));
+        assert!(tabs.set_floating_rect(&bottom, None));
+        assert_eq!(snapshot(&tabs), original);
+        assert_layout_matches_tree(&tabs, id, SIZE);
+    }
+
+    #[test]
+    fn floats_keep_bounds_across_focus_history_zoom_and_tab_switching() {
+        let mut tabs = Tabs::new();
+        let first = tabs.selected().clone();
+        let id = tabs.tab_id(&first).unwrap();
+        let moved = PaneRect { x: 0.4, ..FLOAT };
+        assert!(tabs.set_floating_rect(&first, Some(FLOAT)));
+        assert!(tabs.toggle_zoom());
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).rect(&first),
+            Some(PaneRect::FULL)
+        );
+        assert!(tabs.toggle_zoom());
+        assert_eq!(tabs.layout(SIZE[0], SIZE[1]).rect(&first), Some(FLOAT));
+
+        let second = tabs.split(Direction::Right);
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).rect(&second),
+            Some(PaneRect::FULL)
+        );
+        assert!(tabs.set_floating_rect(&second, Some(moved)));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert!(tabs.focus_direction(Direction::Left, SIZE[0], SIZE[1]));
+        assert_eq!(tabs.selected(), &first);
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).panes,
+            [(&second, moved), (&first, FLOAT)]
+        );
+        assert!(tabs.navigate_history(false));
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).panes,
+            [(&first, FLOAT), (&second, moved)]
+        );
+        assert!(tabs.navigate_history(true));
+        let other = tabs.add_library();
+        assert!(tabs.select(other));
+        assert_layout_matches_tree(&tabs, id, SIZE);
+        assert_eq!(tabs.floating_rect(&first), Some(FLOAT));
+        assert_eq!(tabs.floating_rect(&second), Some(moved));
+    }
+
+    #[test]
+    fn floating_game_replaces_its_library_and_docks_after_cross_tab_moves() {
+        let mut tabs = Tabs::new();
+        let base = tabs.selected().clone();
+        let library = tabs.split(Direction::Right);
+        assert!(tabs.set_floating_rect(&library, Some(FLOAT)));
+        let game = Tab::Game("synthetic".into());
+        let replaced = tabs.open_game(game.clone(), None);
+        assert_eq!(replaced.as_ref(), Some(&library));
+        assert_eq!(tabs.floating_rect(&game), Some(FLOAT));
+        assert_eq!(tabs.floating_rect(&library), None);
+        tabs.launch_failed(&game, replaced);
+        assert_eq!(tabs.floating_rect(&library), Some(FLOAT));
+        assert!(tabs.move_to_new_tab());
+        assert_eq!(tabs.floating_rect(&library), Some(FLOAT));
+        assert_eq!(tabs.layout(SIZE[0], SIZE[1]).panes, [(&library, FLOAT)]);
+
+        assert!(tabs.relocate(&library, &base, Direction::Right));
+        assert_eq!(tabs.floating_rect(&library), None);
+        assert_eq!(tabs.layout(SIZE[0], SIZE[1]).dividers.len(), 1);
+        assert!(tabs.set_floating_rect(&library, Some(FLOAT)));
+        assert!(tabs.remove(&library));
+        assert_eq!(tabs.floating_rect(&library), None);
+        assert_eq!(
+            tabs.layout(SIZE[0], SIZE[1]).panes,
+            [(&base, PaneRect::FULL)]
+        );
     }
 }

@@ -496,6 +496,8 @@ CASES = (
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
+    Scenario("workspace.pane_float", "Float, drag, constrain and dock a Library pane, alone and in a split",
+             pane_regression.floating, manages_app=True),
     Scenario("workspace.pane_title_drag", "Drag titles to four pane edges and a nested tab, and cancel a drag",
              pane_drag.title_drag, manages_app=True),
     Scenario("workspace.pane_header_width", "Check whole header controls, title thresholds and across-divider targeting in both pane styles",

@@ -59,7 +59,7 @@ def toolbar_menu(ui, app):
 
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         ui.shell(base + r"""
-            sed -Ei '' '/^(ToolbarLayout|ToolbarBehavior|PaneStyle|PaneHeaderBehavior|ShowNewTab|ShowPaneSplitRight|ColorScheme|InterfaceStyle)=/d' "$localcfg"
+            sed -Ei '' '/^(ToolbarLayout|ToolbarBehavior|PaneStyle|PaneHeaderBehavior|ShowNewTab|ShowPaneSplitRight|ShowPaneMove|ColorScheme|InterfaceStyle)=/d' "$localcfg"
             printf '\nToolbarLayout=above\nToolbarBehavior=always\nPaneStyle=comfortable\nPaneHeaderBehavior=always\n' >> "$localcfg"
         """)
         ax = start(ui, app)
@@ -117,6 +117,15 @@ def toolbar_menu(ui, app):
         row("ShowNewTab").click()
         saved(ui, base, "ShowNewTab", "false")
         ax.get_by_id("new-tab").expect_absent()
+        submenu("pane-buttons")
+        row("ShowPaneMove", "Float Pane").expect_checked()
+        row("ShowPaneMove").click()
+        saved(ui, base, "ShowPaneMove", "false")
+        ax.get_by_id("toggle_float_pane").expect_absent()
+        submenu("pane-buttons")
+        row("ShowPaneMove").click()
+        saved(ui, base, "ShowPaneMove", "true")
+        ax.get_by_id("toggle_float_pane", name="Float Pane").expect_disabled()
         submenu("pane-buttons")
         row("ShowPaneSplitRight", "Split Right").expect_checked()
         row("ShowPaneSplitRight").click()
@@ -388,19 +397,21 @@ def compact_split(ui, app):
         """)
         ax = start(ui, app)
         controls = {
-            "zoom_pane": "Zoom Pane", "move_pane_to_new_tab": "Move Pane to New Tab",
+            "zoom_pane": "Zoom Pane", "toggle_float_pane": "Float Pane",
             "split_pane_right": "Split Right", "split_pane_down": "Split Down", "close_pane": "Close Pane",
         }
-        for key in ("zoom_pane", "move_pane_to_new_tab"):
-            ax.get_by_id(key, name=controls[key]).expect_disabled()
+        ax.get_by_id("zoom_pane", name="Zoom Pane").expect_disabled()
+        ax.get_by_id("toggle_float_pane", name="Float Pane").expect_disabled()
+        ax.get_by_id("move_pane_to_new_tab").expect_absent()
         ax.get_by_id("split_pane_right", name="Split Right").click()
         for index in (0, 1):
             ax.get_by_id(f"pane/{index}/instance/WoolSource").wait_until_visible()
             for key, label in controls.items():
                 control = ax.get_by_id(key if index == 0 else key + "/1", name=label)
-                if not {"AXButton", "id", "AXPress"}.issubset(control.wait_until_actionable().inspect()):
+                role = "AXCheckBox" if key == "toggle_float_pane" else "AXButton"
+                if not {role, "id", "AXPress"}.issubset(control.wait_until_actionable().inspect()):
                     raise AssertionError("Expected an identified pane button with AXPress")
-        print("Verified disabled single-pane actions and ten unique split actions", flush=True)
+        print("Verified single-pane Float and disabled Zoom and ten unique split actions", flush=True)
         divider = ax.get_by_id("pane-divider/0", name="Resize columns")
         divider.run("visible", role="AXSlider")
         divider.focus()
