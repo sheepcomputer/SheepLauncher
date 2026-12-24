@@ -43,6 +43,8 @@ const CONSOLE_SETTINGS: Group = Group {
         ),
         Field::Choice("ConsoleFont", "Font style", "Menlo", &[]),
         Field::Number("ConsoleFontSize", "Font size", "12"),
+        Field::Toggle("ConsoleWrapLines", "Wrap lines", true),
+        Field::Toggle("ConsoleColors", "Colors", true),
         Field::Custom("console-preview"),
     ],
 };
@@ -332,7 +334,11 @@ impl Preferences {
             .text_size(px(size))
             .line_height(px(size + 8.))
             .children(lines.map(|(id, level, text)| {
-                let (foreground, background) = super::theme::live_log_colors(text, level);
+                let (foreground, background) = if self.get("ConsoleColors", cx) == "true" {
+                    super::theme::live_log_colors(text, level)
+                } else {
+                    (None, None)
+                };
                 let id = format!("console-preview/{id}");
                 div()
                     .id(id.clone())
@@ -491,6 +497,7 @@ pub(in crate::workspace) fn translate(source: &str) -> SharedString {
 
 pub(super) fn apply_appearance(launcher: &WorkspaceStore, cx: &mut App) {
     let defaults = launcher.read_preferences().unwrap_or_default();
+    crate::launch::console::configure_display(&defaults);
     let root = launcher.data.join("themes");
     let preferences = theme_preferences(&defaults, &root);
     let appearance = match preferences["ColorScheme"].as_str() {

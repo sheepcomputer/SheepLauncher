@@ -1,7 +1,7 @@
 mod content;
 mod details;
 mod downloads;
-mod live_console;
+pub(super) mod live_console;
 use live_console::LogView;
 mod navigation;
 pub(super) mod settings;
@@ -556,7 +556,7 @@ impl Workspace {
                             .accessible_id("instance-notes-field")
                     });
                     cx.observe(&notes, |_, _, cx| cx.notify()).detach();
-                    let log = LogView::new(&directory, cx);
+                    let log = LogView::new(cx);
                     let refresh = cx.spawn(async move |editor, cx| {
                         loop {
                             cx.background_executor()

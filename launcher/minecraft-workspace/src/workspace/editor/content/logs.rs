@@ -61,7 +61,7 @@ impl Editor {
         self.content.section = Logs;
         self.content.log = Some(LogFile {
             name,
-            view: LogView::new_archived(&self.directory, cx),
+            view: LogView::new_archived(cx),
             truncated: false,
             upload_revision: String::new(),
             updated: Instant::now(),

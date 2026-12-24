@@ -649,10 +649,10 @@ impl Workspace {
                         cx,
                     )),
                 ),
-                Tab::Console(path) => body
-                    .px(px(x))
-                    .py(px(y))
-                    .child(self.console_pane_view(path).opacity(opacity)),
+                Tab::Console(path) => body.px(px(x)).py(px(y)).child(
+                    self.console_pane_view(path, geometry.bounds[2], cx)
+                        .opacity(opacity),
+                ),
                 Tab::Game(_) => {
                     let body = if pid.is_some() {
                         let padding_fill = self
