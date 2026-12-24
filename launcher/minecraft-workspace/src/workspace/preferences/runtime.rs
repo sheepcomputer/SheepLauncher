@@ -62,6 +62,11 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
             label: "Console Window",
             fields: &[
                 Field::Toggle(
+                    crate::workspace::console_pane::KEY,
+                    "Show the console in a launcher pane",
+                    false,
+                ),
+                Field::Toggle(
                     "ShowConsole",
                     "Show the console when the game launches",
                     false,

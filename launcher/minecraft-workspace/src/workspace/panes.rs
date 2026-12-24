@@ -511,6 +511,8 @@ impl Workspace {
         self.library_scrolls
             .borrow_mut()
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
+        self.console_panes
+            .retain(|path, _| self.tabs.tab_id(&Tab::Console(path.clone())).is_some());
         let [w, h] = self.content_size();
         let layout = WorkspaceLayout::new(self.tabs.layout(w, h), [w, h], self.pane_appearance);
         let split = layout.split.panes.len() > 1;
@@ -579,6 +581,9 @@ impl Workspace {
             let id = match leaf {
                 Tab::Library(id) => ElementId::from(("library-pane", *id)),
                 Tab::Game(path) => ElementId::Path(path.as_path().into()),
+                Tab::Console(path) => {
+                    ElementId::from((ElementId::Path(path.as_path().into()), "console-pane"))
+                }
             };
             let body = div()
                 .flex_1()
@@ -644,6 +649,10 @@ impl Workspace {
                         cx,
                     )),
                 ),
+                Tab::Console(path) => body
+                    .px(px(x))
+                    .py(px(y))
+                    .child(self.console_pane_view(path).opacity(opacity)),
                 Tab::Game(_) => {
                     let body = if pid.is_some() {
                         let padding_fill = self
@@ -1198,6 +1207,7 @@ fn pane_background(leaf: &Tab) -> Rgba {
     let fill = match leaf {
         Tab::Library(_) => preset_color("workspace.library", "sidebar.background").alpha(1.),
         Tab::Game(_) => game_pane_background(),
+        Tab::Console(_) => color("controls.logBackground"),
     };
     super::theme::workspace_panel_color(fill)
 }

@@ -49,25 +49,31 @@ impl Snapshot {
         tabs: &Tabs,
         instance: impl Fn(&Tab) -> Option<String>,
     ) -> Self {
+        let mut saved = Vec::new();
+        let mut selected = 0;
+        for (index, entry) in tabs.entries.iter().enumerate() {
+            if index == tabs.selected {
+                selected = saved.len();
+            }
+            let Some(root) = SavedPane::capture(&entry.root, &instance) else {
+                continue;
+            };
+            let mut leaves = Vec::new();
+            entry.root.leaves(&mut leaves);
+            let focused = leaves
+                .into_iter()
+                .filter(|tab| !matches!(tab, Tab::Console(_)))
+                .position(|tab| *tab == entry.focused);
+            saved.push(SavedTab {
+                title: entry.title.clone(),
+                root,
+                focused: focused.unwrap_or_default(),
+                zoomed: entry.zoomed && focused.is_some(),
+            });
+        }
         Self {
-            tabs: tabs
-                .entries
-                .iter()
-                .map(|entry| {
-                    let mut leaves = Vec::new();
-                    entry.root.leaves(&mut leaves);
-                    SavedTab {
-                        title: entry.title.clone(),
-                        root: SavedPane::capture(&entry.root, &instance),
-                        focused: leaves
-                            .iter()
-                            .position(|tab| **tab == entry.focused)
-                            .unwrap_or_default(),
-                        zoomed: entry.zoomed,
-                    }
-                })
-                .collect(),
-            selected: tabs.selected,
+            tabs: saved,
+            selected,
         }
     }
 
@@ -105,23 +111,32 @@ impl Snapshot {
 }
 
 impl SavedPane {
-    fn capture(pane: &Pane, instance: &impl Fn(&Tab) -> Option<String>) -> Self {
+    fn capture(pane: &Pane, instance: &impl Fn(&Tab) -> Option<String>) -> Option<Self> {
         match pane {
-            Pane::Leaf(tab) => Self::Library {
+            Pane::Leaf(Tab::Console(_)) => None,
+            Pane::Leaf(tab) => Some(Self::Library {
                 instance: instance(tab),
-            },
+            }),
             Pane::Split {
                 axis,
                 ratio,
                 first,
                 second,
                 ..
-            } => Self::Split {
-                axis: *axis,
-                ratio: *ratio,
-                first: Box::new(Self::capture(first, instance)),
-                second: Box::new(Self::capture(second, instance)),
-            },
+            } => {
+                match (
+                    Self::capture(first, instance),
+                    Self::capture(second, instance),
+                ) {
+                    (Some(first), Some(second)) => Some(Self::Split {
+                        axis: *axis,
+                        ratio: *ratio,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    }),
+                    (first, second) => first.or(second),
+                }
+            }
         }
     }
 

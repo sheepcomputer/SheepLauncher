@@ -1,4 +1,5 @@
 mod account_window;
+mod console_pane;
 mod copy;
 mod creation;
 mod creation_window;
@@ -367,6 +368,7 @@ pub struct Workspace {
     preferences: Option<WindowHandle<preferences::Preferences>>,
     opening_preferences: bool,
     editors: std::collections::HashMap<String, Option<gpui::WindowHandle<editor::Editor>>>,
+    console_panes: std::collections::HashMap<PathBuf, gpui::Entity<console_pane::ConsolePane>>,
     console_window_requests: std::collections::HashMap<String, editor::ConsoleWindowRequest>,
     home: WindowHandle<Self>,
     focus: FocusHandle,
@@ -648,6 +650,7 @@ impl Workspace {
             opening_preferences: false,
             editors: Default::default(),
             console_window_requests: Default::default(),
+            console_panes: Default::default(),
             home: host.downcast::<Self>().expect("library window"),
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
@@ -1034,6 +1037,7 @@ impl Workspace {
     fn tab_title(&self, tab: &Tab) -> &str {
         match tab {
             Tab::Library(_) => LAUNCHER_TITLE,
+            Tab::Console(_) => "Console",
             Tab::Game(key) => self
                 .sessions
                 .iter()
@@ -1584,7 +1588,7 @@ impl Workspace {
             cx.spawn(async move |workspace, cx| {
                 _ = workspace.update(cx, |workspace, cx| {
                     if workspace.session_for(&id).is_some() {
-                        workspace.open_instance_console(&id, cx);
+                        workspace.show_launch_console(&id, cx);
                     }
                 });
             })

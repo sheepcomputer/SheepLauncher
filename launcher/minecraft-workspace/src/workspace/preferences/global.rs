@@ -45,6 +45,7 @@ pub(super) fn local_only(key: &str) -> bool {
                 | "IconTheme"
                 | "DockIcon"
                 | "Language"
+                | crate::workspace::console_pane::KEY
                 | "ConsoleFont"
                 | "ConsoleFontSize"
                 | super::notifications::POSITION_KEY
