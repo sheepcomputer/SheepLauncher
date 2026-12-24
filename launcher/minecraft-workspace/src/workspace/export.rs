@@ -182,7 +182,7 @@ impl Workspace {
                 .accessible_label(super::preferences::translate("Pack author"))
         });
         self.show_dialog(
-            Dialog::Export(ExportDialog {
+            Dialog::Export(Box::new(ExportDialog {
                 id,
                 name,
                 pack_name,
@@ -197,7 +197,7 @@ impl Workspace {
                 loading: false,
                 focus: cx.focus_handle(),
                 writing: false,
-            }),
+            })),
             cx,
         );
         self.preview_export(cx);
