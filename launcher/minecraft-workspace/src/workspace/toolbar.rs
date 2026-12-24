@@ -178,10 +178,17 @@ impl Buttons {
         !self.hidden.contains(&button)
     }
 
-    pub fn pane_count(&self) -> usize {
+    pub fn pane_visible(&self, button: Button, zoomed: bool) -> bool {
+        if zoomed {
+            return button == Button::Zoom || (button == Button::Close && self.visible(button));
+        }
+        self.visible(button)
+    }
+
+    pub fn pane_count(&self, zoomed: bool) -> usize {
         Button::PANE
             .into_iter()
-            .filter(|button| self.visible(*button))
+            .filter(|button| self.pane_visible(*button, zoomed))
             .count()
     }
 }

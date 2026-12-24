@@ -32,7 +32,11 @@ pub(super) use tab_preview::DraggedTabPill;
 pub(super) use tooltip::Tooltip;
 use tooltip::{control_tooltip, instance_tooltip};
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::workspace::theme::{self, color, number};
 use gpui::{
@@ -288,7 +292,7 @@ impl Render for Workspace {
                     0.
                 },
                 if right_layout && !side_rail_open {
-                    RIGHT_TOOLBAR_COLLAPSED_WIDTH - insets[2]
+                    self.right_toolbar_header_space() - insets[2]
                 } else {
                     0.
                 },
@@ -688,6 +692,7 @@ impl Render for Workspace {
                         )
                     })
                     .when(right_layout, |row| {
+                        let drag = ToolbarDrag::default();
                         row.child(
                             inset_window_chrome(
                                 show_window_controls.then_some(position),
@@ -697,12 +702,14 @@ impl Render for Workspace {
                             .w(px(left_chrome_width))
                             .pl(px(TRAFFIC_LIGHTS_SPACE + inset))
                             .pr(px(LEFT_TOOLBAR_END_PADDING))
+                            .child(drag.background("right-layout-window-chrome-drag", Some(position)))
                             .child(
                                 self.sidebar_toggle(cx)
                                     .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
+                                    .relative()
+                                    .child(drag.exclude())
                                     .when(dim_chrome, |button| button.opacity(0.64)),
                             )
-                            .child(window_drag_space())
                             .absolute()
                             .top_0()
                             .left_0(),
@@ -719,12 +726,7 @@ impl Render for Workspace {
             })
             .when(!is_fullscreen, |root| {
                 root.child(
-                    window_drag_area("window-top-drag")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(5.)),
+                    window_drag_band("window-top-drag", px(5.)),
                 )
             })
             .when(self.tab_drag.is_none(), |root| {
@@ -947,7 +949,16 @@ fn window_chrome(controls: Option<Point<Pixels>>) -> Div {
 fn inset_window_chrome(controls: Option<Point<Pixels>>, height: f32) -> Div {
     window_chrome(controls)
         .h(px(height))
-        .pt(px(height - LEFT_TOOLBAR_BUTTON_SIZE))
+        .pt(px((height - LEFT_TOOLBAR_BUTTON_SIZE).max(0.)))
+}
+
+fn window_drag_band(id: &'static str, height: Pixels) -> Stateful<Div> {
+    window_drag_area(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(height)
 }
 
 fn window_drag_space() -> Stateful<Div> {
@@ -961,12 +972,68 @@ pub(super) fn window_drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            if !window.is_fullscreen() {
-                cx.stop_propagation();
-                macos::prepare_window_drag();
-                window.start_window_move();
-            }
+            move_launcher_window(window, cx);
         })
+}
+
+fn move_launcher_window(window: &mut Window, cx: &mut App) {
+    if !window.is_fullscreen() {
+        cx.stop_propagation();
+        macos::prepare_window_drag();
+        window.start_window_move();
+    }
+}
+
+type ToolbarControlBounds = Rc<Cell<gpui::Bounds<Pixels>>>;
+
+#[derive(Clone, Default)]
+struct ToolbarDrag {
+    controls: Rc<RefCell<Vec<ToolbarControlBounds>>>,
+}
+
+impl ToolbarDrag {
+    fn is_clear(&self, position: Point<Pixels>) -> bool {
+        self.controls
+            .borrow()
+            .iter()
+            .all(|bounds| !bounds.get().contains(&position))
+    }
+
+    fn exclude(&self) -> impl IntoElement + use<> {
+        let exclusion = Rc::new(Cell::new(gpui::Bounds::default()));
+        self.controls.borrow_mut().push(exclusion.clone());
+        canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, _, _| exclusion.set(bounds),
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn background(&self, id: &'static str, traffic_lights: Option<Point<Pixels>>) -> Stateful<Div> {
+        let exclusions = self.clone();
+        div().id(id).absolute().inset_0().on_mouse_down(
+            MouseButton::Left,
+            move |event, window, cx| {
+                let p = event.position;
+                if exclusions.is_clear(p) && !on_traffic_light(p, traffic_lights) {
+                    move_launcher_window(window, cx);
+                }
+            },
+        )
+    }
+}
+
+fn on_traffic_light(position: Point<Pixels>, origin: Option<Point<Pixels>>) -> bool {
+    origin.is_some_and(|origin| {
+        [0., 23., 46.].into_iter().any(|offset| {
+            gpui::Bounds::new(
+                origin + point(px(offset), px(0.)),
+                gpui::size(px(14.), px(14.)),
+            )
+            .contains(&position)
+        })
+    })
 }
 
 const LEFT_TOOLBAR_BUTTON_SIZE: f32 = 22.;
@@ -1030,8 +1097,10 @@ const LEFT_TOOLBAR_ACTIONS: [ToolbarAction; 4] = [
     PREVIOUS_ACTION,
     NEXT_ACTION,
 ];
+const RIGHT_TOOLBAR_EDGE_PADDING: f32 = INSTANCE_PANEL_INSET + 1.;
+const RIGHT_TOOLBAR_COLLAPSED_INSET: f32 = 6.;
 const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
-    LEFT_TOOLBAR_BUTTON_SIZE + LEFT_TOOLBAR_DRAG_SPACE + INSTANCE_PANEL_INSET + 1.;
+    LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_TOOLBAR_EDGE_PADDING + RIGHT_TOOLBAR_COLLAPSED_INSET;
 const RIGHT_TOOLBAR_ACTIONS: [ToolbarAction; 3] = [PALETTE_ACTION, NEXT_ACTION, PREVIOUS_ACTION];
 
 fn side_toolbar_inline_count(available: f32, actions: &[ToolbarAction]) -> usize {
@@ -1080,7 +1149,7 @@ impl Workspace {
             0.
         };
         let trailing = if right {
-            RIGHT_TOOLBAR_COLLAPSED_WIDTH
+            self.right_toolbar_header_space()
         } else {
             0.
         };
@@ -1089,8 +1158,9 @@ impl Workspace {
 
     fn pane_headers_fit(&self, pane_size: [f32; 2], [leading, trailing]: [f32; 2]) -> bool {
         let [width, height] = self.content_size_for(pane_size);
-        let heading_width =
-            f32::from(PANE_BUTTON_SIZE) * self.toolbar_buttons.pane_count() as f32 + 48.;
+        let heading_width = f32::from(PANE_BUTTON_SIZE)
+            * self.toolbar_buttons.pane_count(self.tabs.is_zoomed()) as f32
+            + 48.;
         self.workspace_layout([width, height])
             .split
             .panes
@@ -1141,6 +1211,11 @@ impl Workspace {
         )
     }
 
+    fn right_toolbar_header_space(&self) -> f32 {
+        // Comfortable panes already inset their controls from the window edge.
+        RIGHT_TOOLBAR_COLLAPSED_WIDTH - window_controls_inset(self.pane_appearance) - 2.
+    }
+
     fn pane_chrome_top_inset(&self) -> f32 {
         let [_, top] = super::panes::frame_insets(self.pane_appearance);
         controls_center_y(self.pane_appearance)
@@ -1174,7 +1249,10 @@ impl Workspace {
     ) -> Div {
         let right = self.toolbar.layout == Layout::Right;
         let (actions, collapsed_width): (&[_], _) = if right {
-            (&RIGHT_TOOLBAR_ACTIONS, RIGHT_TOOLBAR_COLLAPSED_WIDTH)
+            (
+                &RIGHT_TOOLBAR_ACTIONS,
+                LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_TOOLBAR_EDGE_PADDING + LEFT_TOOLBAR_DRAG_SPACE,
+            )
         } else {
             (
                 &LEFT_TOOLBAR_ACTIONS,
@@ -1210,10 +1288,13 @@ impl Workspace {
                 ToolbarAction::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab)
             )
         }));
+        let drag = ToolbarDrag::default();
         let button = |action: &ToolbarAction| {
             self.toolbar_action(*action, cx)
                 .w(px(action.width()))
                 .h(size)
+                .relative()
+                .child(drag.exclude())
                 .when(dim, |button| button.opacity(0.64))
         };
         inset_window_chrome(
@@ -1226,7 +1307,12 @@ impl Workspace {
             header
                 .flex_row_reverse()
                 .pl_0()
-                .pr(px(INSTANCE_PANEL_INSET + 1.))
+                .pr(px(RIGHT_TOOLBAR_EDGE_PADDING))
+                .when(!expanded, |header| {
+                    header.pr(px(
+                        RIGHT_TOOLBAR_EDGE_PADDING + RIGHT_TOOLBAR_COLLAPSED_INSET
+                    ))
+                })
         })
         .when(!right, |header| {
             header
@@ -1235,11 +1321,24 @@ impl Workspace {
                 ))
                 .pr(px(LEFT_TOOLBAR_END_PADDING))
         })
-        .child(self.side_toolbar_button(expanded, dim, cx).size(size))
+        .child(drag.background(
+            "side-toolbar-header-window-drag",
+            (!right).then(|| window_controls_position(self.pane_appearance)),
+        ))
+        .child(
+            self.side_toolbar_button(expanded, dim, cx)
+                .size(size)
+                .relative()
+                .child(drag.exclude()),
+        )
         .children(shortcuts.iter().map(button))
-        .child(window_drag_space())
+        .child(div().flex_1().min_w_0().h_full())
         .when(expanded && !overflow.is_empty(), |header| {
-            header.child(self.side_toolbar_overflow(right, overflow, dim, cx))
+            header.child(
+                self.side_toolbar_overflow(right, overflow, dim, cx)
+                    .relative()
+                    .child(drag.exclude()),
+            )
         })
         .children(navigation.iter().map(button))
     }
@@ -1568,6 +1667,8 @@ impl Workspace {
         } else {
             scrollbar::Axis::Horizontal
         };
+        let drag = ToolbarDrag::default();
+        let is_top_bar = above && !vertical;
         let show_new = self.toolbar_buttons.visible(ToolbarButton::NewTab);
         let new_tab_slot = || {
             div()
@@ -1578,7 +1679,9 @@ impl Workspace {
                     if vertical {
                         slot.w_full()
                     } else {
-                        slot.w(TAB_BUTTON_SIZE).ml_1()
+                        slot.w(TAB_BUTTON_SIZE)
+                            .ml_1()
+                            .when(is_top_bar, |slot| slot.relative().child(drag.exclude()))
                     }
                 })
                 .when(self.tab_drag.is_none(), |slot| {
@@ -1663,7 +1766,17 @@ impl Workspace {
             scrollbar::with_side_scrollbar(
                 "workspace-tab-scrollbar",
                 &self.tab_scroll_handle,
-                tabs.when(show_new, |tabs| tabs.child(new_tab_slot())),
+                tabs.when(show_new, |tabs| tabs.child(new_tab_slot())).when(
+                    self.tab_drag.is_none(),
+                    |tabs| {
+                        tabs.child(
+                            window_drag_area("side-toolbar-window-drag")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full(),
+                        )
+                    },
+                ),
                 !left,
                 controls_opacity,
             )
@@ -1724,6 +1837,30 @@ impl Workspace {
                 }
             })
             .when(above || vertical, |bar| bar.bg(theme::launcher_color()))
+            .when(is_top_bar, |bar| {
+                let slots = self.tab_scroll_handle.clone();
+                let tab_count = self.tabs.iter().count();
+                let traffic_lights = Some(window_controls_position(self.pane_appearance));
+                let exclusions = drag.clone();
+                let surface = div()
+                    .id("top-toolbar-window-drag")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        let p = event.position;
+                        let on_tab = slots.bounds().contains(&p)
+                            && (0..tab_count).any(|index| {
+                                slots
+                                    .bounds_for_item(index)
+                                    .is_some_and(|tab| tab.contains(&(p - slots.offset())))
+                            });
+                        if !on_tab && !on_traffic_light(p, traffic_lights) && exclusions.is_clear(p)
+                        {
+                            move_launcher_window(window, cx);
+                        }
+                    });
+                bar.child(surface)
+            })
             .when(!above && !vertical, |bar| {
                 bar.child(
                     div()
@@ -1753,7 +1890,11 @@ impl Workspace {
             })
             .when(
                 !vertical && self.toolbar_buttons.visible(ToolbarButton::Navigation),
-                |bar| bar.child(self.tab_navigation(dim, cx)),
+                |bar| {
+                    bar.child(self.tab_navigation(dim, cx).when(is_top_bar, |navigation| {
+                        navigation.relative().child(drag.exclude())
+                    }))
+                },
             )
             .child(
                 div()
@@ -1778,7 +1919,11 @@ impl Workspace {
                     .child(tabs)
                     .when(!vertical && show_new, |row| row.child(new_tab_slot()))
                     .when(!vertical, |row| {
-                        row.child(window_drag_space().min_w(px(16.)))
+                        row.child(if is_top_bar {
+                            div().flex_1().min_w(px(16.)).h_full().into_any_element()
+                        } else {
+                            window_drag_space().min_w(px(16.)).into_any_element()
+                        })
                     }),
             )
             .child(
@@ -1787,6 +1932,9 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .opacity(controls_opacity)
+                    .when(is_top_bar, |controls| {
+                        controls.relative().child(drag.exclude())
+                    })
                     .when(vertical, |controls| {
                         controls
                             .w_full()

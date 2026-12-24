@@ -99,8 +99,6 @@ def native_frame(ui, owner="sheep"):
 def window_drag(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
-        ax = start(ui, app)
-
         def verify_move(point):
             original = native_frame(ui)
             offset = -36 if original[1] > 70 else 36
@@ -111,8 +109,27 @@ def window_drag(ui, app):
                 raise AssertionError("Drag did not move the window without resizing it")
             drag(ui, (point[0] + dx, point[1] + dy), point)
 
+        ax = start(ui, app)
         x, y, width, _ = native_frame(ui)
-        verify_move((x + width // 2, y + 2))
+        # AppKit owns the outer resize edge. Start inside the toolbar.
+        verify_move((x + 3 * width // 4, y + 8))
+        new_tab = ax.get_by_id("new-tab", name="New Tab")
+        click_at(ui, new_tab.frame())
+        first = ax.get_by_id("workspace-tab/0")
+        second = ax.get_by_id("workspace-tab/1").wait_until_visible()
+        left, right_tab = first.frame(), second.frame()
+        verify_move(((right(left) + right_tab[0]) // 2, center(left)[1]))
+        click_at(ui, first.frame())
+        first.expect_checked()
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r"""
+            sed -i '' '/^ToolbarLayout=/d' "$localcfg"
+            printf '%s\n' 'ToolbarLayout=left' >> "$localcfg"
+        """, "Could not set the sidebar toolbar layout")
+        ax = start(ui, app)
+        new_tab = ax.get_by_id("new-tab", name="New Tab")
+        new_tab_frame = new_tab.frame()
+        verify_move((center(new_tab_frame)[0], bottom(new_tab_frame) + 40))
         button(ax, 0, *CONTROLS[1]).click()
         library(ax, 1).wait_until_visible()
         button(ax, 0, *CONTROLS[0]).click()
@@ -174,7 +191,7 @@ def button_frames(ax, index, expected, bounds):
         if position >= expected:
             control.expect_absent(timeout=0)
             continue
-        role = "AXCheckBox" if key == "toggle_float_pane" else "AXButton"
+        role = "AXCheckBox" if key in ("toggle_float_pane", "zoom_pane") else "AXButton"
         if not {role, "id", "AXPress"}.issubset(control.inspect()):
             raise AssertionError(f"{label} does not expose an identified AX button action")
         frame = control.frame()

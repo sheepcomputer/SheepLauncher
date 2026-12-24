@@ -177,7 +177,7 @@ impl Workspace {
             width - 2. * padding - leading_space - trailing_space,
             false,
             compact,
-            self.toolbar_buttons.pane_count(),
+            self.toolbar_buttons.pane_count(self.tabs.is_zoomed()),
         );
         let focus = self.pane_header_focus(leaf, cx);
         let focused = focus.contains_focused(window, cx) && !focus.is_focused(window);
@@ -282,7 +282,7 @@ impl Workspace {
             workspace,
             shown,
             compact,
-            self.toolbar_buttons.pane_count(),
+            self.toolbar_buttons.pane_count(self.tabs.is_zoomed()),
         );
         let title = if spill { Title::Hidden } else { content.title };
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();
@@ -455,7 +455,10 @@ impl Workspace {
                 super::super::toolbar::Button::PANE
                     .into_iter()
                     .zip(controls)
-                    .filter(|(button, _)| self.toolbar_buttons.visible(*button))
+                    .filter(|(button, _)| {
+                        self.toolbar_buttons
+                            .pane_visible(*button, self.tabs.is_zoomed())
+                    })
                     .map(|(_, control)| control)
                     .take(layout.controls)
                     .map(|(icon, label, action, enabled)| {
