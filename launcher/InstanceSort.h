@@ -30,7 +30,8 @@ class InstanceSort {
 
     bool lessThan(const BaseInstance& left, const BaseInstance& right, const QString& mode) const
     {
-        return lessThan(left.name(), left.lastLaunch(), left.totalTimePlayed(), right.name(), right.lastLaunch(), right.totalTimePlayed(), mode);
+        return lessThan(left.name(), left.lastLaunch(), left.totalTimePlayed(), right.name(), right.lastLaunch(), right.totalTimePlayed(),
+                        mode);
     }
 
     bool beforeNew(const BaseInstance& existing, const QString& name, const QString& mode) const
@@ -39,8 +40,13 @@ class InstanceSort {
     }
 
    private:
-    bool lessThan(const QString& leftName, qint64 leftLaunch, int64_t leftPlaytime,
-                  const QString& rightName, qint64 rightLaunch, int64_t rightPlaytime, const QString& mode) const
+    bool lessThan(const QString& leftName,
+                  qint64 leftLaunch,
+                  int64_t leftPlaytime,
+                  const QString& rightName,
+                  qint64 rightLaunch,
+                  int64_t rightPlaytime,
+                  const QString& mode) const
     {
         if (mode == "LastLaunch") {
             return leftLaunch > rightLaunch;
