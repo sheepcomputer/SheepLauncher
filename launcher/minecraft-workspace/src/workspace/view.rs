@@ -1212,7 +1212,6 @@ impl Workspace {
     }
 
     fn right_toolbar_header_space(&self) -> f32 {
-        // Comfortable panes already inset their controls from the window edge.
         RIGHT_TOOLBAR_COLLAPSED_WIDTH - window_controls_inset(self.pane_appearance) - 2.
     }
 
