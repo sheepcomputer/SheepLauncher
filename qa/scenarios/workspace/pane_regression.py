@@ -96,6 +96,45 @@ def native_frame(ui, owner="sheep"):
     return tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} {owner} frame").split()))
 
 
+def window_drag(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        ax = start(ui, app)
+
+        def verify_move(point):
+            original = native_frame(ui)
+            offset = -36 if original[1] > 70 else 36
+            drag(ui, point, (point[0], point[1] + offset))
+            moved = native_frame(ui)
+            dx, dy = moved[0] - original[0], moved[1] - original[1]
+            if abs(dy - offset) > 5 or abs(dx) > 5 or moved[2:] != original[2:]:
+                raise AssertionError("Drag did not move the window without resizing it")
+            drag(ui, (point[0] + dx, point[1] + dy), point)
+
+        x, y, width, _ = native_frame(ui)
+        verify_move((x + width // 2, y + 2))
+        button(ax, 0, *CONTROLS[1]).click()
+        library(ax, 1).wait_until_visible()
+        button(ax, 0, *CONTROLS[0]).click()
+        library(ax, 2).wait_until_visible()
+
+        def blank_header(index):
+            title = ax.get_by_id(f"pane-drag-handle/{index}").frame()
+            controls = button(ax, index, *CONTROLS[0]).frame()
+            if controls[0] - right(title) < 10:
+                raise AssertionError("Pane header has no usable blank space")
+            return (right(title) + controls[0]) // 2, center(title)[1]
+
+        ordered = sorted(range(3), key=lambda index: blank_header(index)[1])
+        for index in ordered[:2]:
+            verify_move(blank_header(index))
+        lower = blank_header(ordered[-1])
+        before = native_frame(ui)
+        drag(ui, lower, (lower[0], lower[1] + 36))
+        if native_frame(ui) != before:
+            raise AssertionError("A lower pane header moved the launcher")
+
+
 def click_at(ui, rect):
     ui.screen.mouseMove(*center(rect))
     time.sleep(.25)

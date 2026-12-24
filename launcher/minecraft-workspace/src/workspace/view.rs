@@ -711,6 +711,16 @@ impl Render for Workspace {
                         }),
                 )
             })
+            .when(!is_fullscreen, |root| {
+                root.child(
+                    window_drag_area("window-top-drag")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(5.)),
+                )
+            })
             .when(self.tab_drag.is_none(), |root| {
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
                     root.child(div().absolute().inset_0().child(preview.clone()))
@@ -935,14 +945,21 @@ fn inset_window_chrome(controls: Option<Point<Pixels>>, height: f32) -> Div {
 }
 
 fn window_drag_space() -> Stateful<Div> {
-    div()
-        .id("window-chrome-drag-space")
+    window_drag_area("window-chrome-drag-space")
         .flex_1()
         .min_w_0()
         .h_full()
-        .on_mouse_down(MouseButton::Left, |_, window, _| {
-            macos::prepare_window_drag();
-            window.start_window_move();
+}
+
+pub(super) fn window_drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            if !window.is_fullscreen() {
+                cx.stop_propagation();
+                macos::prepare_window_drag();
+                window.start_window_move();
+            }
         })
 }
 

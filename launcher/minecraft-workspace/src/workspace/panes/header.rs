@@ -19,7 +19,7 @@ use super::super::{
     theme::{color, number},
     view::{
         CHROME_OVERLAY_INSET, IconLocation, PANE_BUTTON_SIZE, disabled_control, icon_button,
-        workspace_action,
+        window_drag_area, workspace_action,
     },
 };
 
@@ -28,6 +28,12 @@ use layout::{CONTROLS_PILL_PADDING, HoverLayout, Layout, TITLE_PILL_PADDING, Tit
 const HOVER_EDGE_PADDING: f32 = 8. + CHROME_OVERLAY_INSET;
 const TITLE_ZONE: &str = "pane-title-hover-zone";
 const CONTROLS_ZONE: &str = "pane-controls-hover-zone";
+
+pub(super) struct PaneHeaderGeometry {
+    pub width: f32,
+    pub toolbar_space: [f32; 2],
+    pub drag_window: bool,
+}
 
 pub(super) struct HoverHeaderGeometry {
     pub frame: PaneRect,
@@ -156,11 +162,15 @@ impl Workspace {
         &self,
         leaf: &Tab,
         show_controls: bool,
-        width: f32,
-        [leading_space, trailing_space]: [f32; 2],
+        geometry: PaneHeaderGeometry,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let PaneHeaderGeometry {
+            width,
+            toolbar_space: [leading_space, trailing_space],
+            drag_window,
+        } = geometry;
         let compact = self.pane_appearance.style == Style::Compact;
         let padding = if compact { 5. } else { 8. };
         let layout = Layout::new(
@@ -190,9 +200,24 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .h_full()
                         .flex()
                         .items_center()
-                        .child(self.pane_handle(leaf, title, cx)),
+                        .child(self.pane_handle(leaf, title, cx))
+                        .when(drag_window, |row| {
+                            row.child(
+                                window_drag_area("pane-header-window-drag")
+                                    .flex_1()
+                                    .h_full(),
+                            )
+                        }),
+                )
+            })
+            .when(drag_window && layout.title == Title::Hidden, |header| {
+                header.child(
+                    window_drag_area("pane-header-window-drag")
+                        .flex_1()
+                        .h_full(),
                 )
             })
             .when(layout.controls > 0, |header| {

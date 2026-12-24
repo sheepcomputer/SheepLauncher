@@ -699,6 +699,7 @@ impl Workspace {
             let show_controls =
                 focused || (!resizing && pid.is_some_and(|pid| self.hovered_game == Some(pid)));
             let header_space = header_space(rect, [top_left_header_space, top_right_header_space]);
+            let drag_window = !floating && rect.y == 0. && !window.is_fullscreen();
             let mut float_header = None;
             if hover_headers {
                 let (priority, header) = self.hover_pane_header(
@@ -723,8 +724,11 @@ impl Workspace {
                 self.pane_header(
                     leaf,
                     show_controls,
-                    (frame.width * w - 2. * BORDER).max(0.),
-                    header_space,
+                    header::PaneHeaderGeometry {
+                        width: (frame.width * w - 2. * BORDER).max(0.),
+                        toolbar_space: header_space,
+                        drag_window,
+                    },
                     window,
                     cx,
                 )
