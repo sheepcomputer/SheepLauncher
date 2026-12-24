@@ -1,4 +1,5 @@
 pub(super) mod archive_import;
+pub(super) mod feedback;
 pub(super) mod ftb_app;
 mod pack_icon;
 pub(super) use pack_icon::install_pack_icon;

@@ -2,15 +2,8 @@ use super::*;
 use crate::workspace::{preferences::translate, sheep::archive::Consent};
 
 impl Workspace {
-    pub(in crate::workspace) fn packwiz_warning(
-        &self,
-        creating_in_window: bool,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    pub(in crate::workspace) fn packwiz_warning(&self, cx: &Context<Self>) -> Option<Div> {
         let prompt = self.sheep.packwiz_prompt.as_ref()?;
-        if prompt.creating_in_window != creating_in_window {
-            return None;
-        }
         let title = translate("Trust Packwiz setup?");
         let message = translate(
             "This archive includes a third-party Packwiz bootstrap JAR and a pre-launch command. If trusted, the JAR can run and download pack files when you launch this instance. Import without setup to leave out the command and its bootstrap.",
@@ -168,10 +161,7 @@ impl Workspace {
 
     pub(super) fn standalone_local_import(&self, cx: &Context<Self>) -> Option<Div> {
         if self.dialog.is_some()
-            || self
-                .creation_window
-                .as_ref()
-                .is_some_and(|draft| draft.submitting)
+            || self.sheep.creating.is_some()
             || self.sheep.archive_extraction.is_none()
         {
             return None;

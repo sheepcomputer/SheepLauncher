@@ -1282,7 +1282,7 @@ impl Workspace {
     }
 
     fn request_close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_close_pending || self.tabs.is_sole_library_pane() {
+        if self.tab_close_pending || !self.can_close_tab(id) {
             return;
         }
         let Some(tab) = self.tabs.tab_by_id(id) else {

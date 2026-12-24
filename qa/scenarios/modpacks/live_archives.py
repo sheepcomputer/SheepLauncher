@@ -182,13 +182,8 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
 
 
 def install(ui, ax, key, provider, query, title):
-    _, confirm = submit_install(ax, key, provider, query, title)
-    if present(confirm) and not present(ax.get_by_id("creation-error")):
-        try:
-            confirm.expect_disabled()
-        except AXError as error:
-            if error.reason != "missing" or not present(ax.get_by_id("pack-prompt")):
-                raise
+    submit_install(ax, key, provider, query, title)
+    ax.get_by_id("creation-dialog").expect_absent(30)
     optional_provider = provider if provider in ("modrinth", "atlauncher") else None
     wait_done(ui, ax, "instance/"+key, "creation-error", "pack installation", 650,
               optional_provider=optional_provider)

@@ -309,7 +309,17 @@ def create_vanilla(ui, app, *, from_loader=False, invalid=False):
             form.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
             name.run("value", value=".")
         name.fill(prefix)
-        apply(ax, form, prefix)
+        from ..modpacks.archives import held_fixture_backend
+        with held_fixture_backend(ui):
+            identified(submit(form), "AXButton", press=True).click(45)
+            ax.get_by_id("creation-dialog").expect_absent()
+            pending = identified(ax.get_by_id("pane/0/creating-instance", name=prefix + " · Creating instance…"), "AXGroup")
+            if "AXPress" in pending.inspect():
+                raise AssertionError("Pending instance can be activated")
+            ax.get_by_id("instance/" + prefix).expect_absent()
+            no_instance(ui, base, prefix)
+        ax.get_by_id("instance/" + prefix, name=prefix).wait_until_visible(45)
+        pending.expect_absent()
         reopen_and_verify(ui, app, base, prefix, ALTERNATE)
         print("Chosen name and Minecraft version persisted with exactly one enabled component.", flush=True)
 

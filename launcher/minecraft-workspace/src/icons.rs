@@ -287,6 +287,21 @@ pub fn icon(name: &'static str) -> Div {
     })
 }
 
+pub(crate) fn resolve_artwork(
+    source: &ImageSource,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    match source {
+        ImageSource::Image(image) => image.clone().use_render_image(window, cx),
+        ImageSource::Render(image) => Some(image.clone()),
+        ImageSource::Resource(resource) => window
+            .use_asset::<gpui::ImgResourceLoader>(resource, cx)?
+            .ok(),
+        ImageSource::Custom(load) => load(window, cx)?.ok(),
+    }
+}
+
 pub fn library_icon(launcher: Option<&crate::client::WorkspaceStore>, key: &str) -> Img {
     rounded_icon(library_icon_source(launcher, key), gpui::rems(0.375))
 }

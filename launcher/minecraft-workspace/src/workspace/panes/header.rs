@@ -401,7 +401,7 @@ impl Workspace {
                 "pane-close",
                 "Close Pane",
                 PaneAction::Close,
-                !self.tabs.is_sole_library_pane(),
+                !self.tabs.is_sole_library_pane() && !self.creating_in_pane(leaf),
             ),
         ];
         let pane_index = self.tabs.pane_index(leaf).unwrap_or_default();

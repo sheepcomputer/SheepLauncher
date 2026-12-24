@@ -13,6 +13,7 @@ use super::{
 use crate::{
     client::Instance,
     icons::{glyph, library_icon_source, rounded_icon},
+    workspace::creation::feedback::PendingCreation,
     workspace::{
         Workspace,
         drag_preview::{DragWithGrab, Grab},
@@ -86,6 +87,11 @@ pub(super) fn draggable_tile(
     )
 }
 
+enum Card<'a> {
+    Instance(&'a Instance),
+    Creating(&'a PendingCreation),
+}
+
 struct LibraryGrid {
     columns: u16,
     keyboard_rows: CardRows,
@@ -116,7 +122,7 @@ impl Workspace {
         {
             navigation.retain_cards(&self.instances);
         }
-        let mut sections: BTreeMap<&str, Vec<&Instance>> = self
+        let mut sections: BTreeMap<&str, Vec<Card<'_>>> = self
             .groups
             .keys()
             .map(|name| (name.as_str(), Vec::new()))
@@ -125,7 +131,13 @@ impl Workspace {
             sections
                 .entry(instance.group.as_deref().unwrap_or(""))
                 .or_default()
-                .push(instance);
+                .push(Card::Instance(instance));
+        }
+        if let Some(pending) = &self.sheep.creating
+            && pending.pane == pane
+        {
+            let cards = sections.entry(&pending.group).or_default();
+            cards.insert(pending.position.min(cards.len()), Card::Creating(pending));
         }
         if sections.keys().all(|name| name.is_empty()) {
             return sections
@@ -153,7 +165,7 @@ impl Workspace {
 
     fn instance_grid(
         &self,
-        instances: &[&Instance],
+        instances: &[Card<'_>],
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -168,7 +180,10 @@ impl Workspace {
             .when(cx.is_some() && ready, |grid| {
                 let ids: Vec<_> = instances
                     .iter()
-                    .map(|instance| instance.id.clone())
+                    .filter_map(|card| match card {
+                        Card::Instance(instance) => Some(instance.id.clone()),
+                        Card::Creating(_) => None,
+                    })
                     .collect();
                 let rows = layout.keyboard_rows.clone();
                 grid.on_children_prepainted(move |bounds, _, _| {
@@ -186,15 +201,18 @@ impl Workspace {
                     );
                 })
             })
-            .children(instances.iter().map(|instance| {
-                self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
+            .children(instances.iter().map(|card| match card {
+                Card::Instance(instance) => {
+                    self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
+                }
+                Card::Creating(pending) => self.creating_tile(pending, cx),
             }))
     }
 
     fn library_group(
         &self,
         index: usize,
-        (name, instances): (&str, Vec<&Instance>),
+        (name, instances): (&str, Vec<Card<'_>>),
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -205,11 +223,15 @@ impl Workspace {
         } else {
             name.to_owned().into()
         };
-        let collapsed = if name.is_empty() {
-            self.ungrouped_collapsed
-        } else {
-            self.groups.get(name).copied().unwrap_or(false)
-        };
+        let has_pending = instances
+            .iter()
+            .any(|card| matches!(card, Card::Creating(_)));
+        let collapsed = !has_pending
+            && if name.is_empty() {
+                self.ungrouped_collapsed
+            } else {
+                self.groups.get(name).copied().unwrap_or(false)
+            };
         let chevron = glyph(
             if collapsed {
                 "chevron-right"
@@ -368,7 +390,7 @@ impl Workspace {
             })
     }
 
-    fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.busy || self.dialog.is_some() || self.palette.is_some() {
             return;
         }

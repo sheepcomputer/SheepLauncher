@@ -44,11 +44,7 @@ impl Workspace {
             Self::archive_locked_text(INPUT_ID, INPUT_LABEL, translate("Pack archive"))
                 .into_any_element()
         };
-        let submitting = self
-            .creation_window
-            .as_ref()
-            .map_or(self.busy, |draft| draft.submitting);
-        let message = if submitting {
+        let message = if self.busy {
             Some(self.archive_import_status())
         } else if archive.browsing {
             Some(translate("Choosing an archive…"))
