@@ -75,7 +75,7 @@ pub(super) fn is_key(key: &str) -> bool {
 
 const CUSTOM_PREFIX: &str = "custom/";
 
-pub(super) const SIDE: u32 = 20;
+pub(super) const SIDE: u32 = 18;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Selection<'a> {

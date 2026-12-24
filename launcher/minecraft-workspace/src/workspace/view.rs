@@ -40,8 +40,8 @@ use std::{
 
 use crate::workspace::theme::{self, color, number};
 use gpui::{
-    AccessibleAction, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId,
-    FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
+    AccessibleAction, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div,
+    ElementId, FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
     PathBuilder, Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation,
     SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, img,
     point, prelude::*, px, rgba,
@@ -2014,13 +2014,25 @@ impl Workspace {
             .tab_preview
             .as_ref()
             .is_some_and(|(source, _)| *source == id);
+        let landing_ghost = if self.tab_drag.is_none() {
+            self.tab_preview
+                .as_ref()
+                .filter(|(source, _)| *source == id)
+                .and_then(|(_, preview)| preview.read(cx).landing_ghost_fade())
+        } else {
+            None
+        };
         if self
             .tab_drag
-            .is_some_and(|drag| drag.source == id && !drag.outside)
-            || (owns_preview && self.tab_drag.is_none())
+            .is_some_and(|drag| drag.source == id && drag.ghost_since.is_none())
+            || (owns_preview && self.tab_drag.is_none() && landing_ghost.is_none())
         {
             return slot;
         }
+        let entering_ghost = self
+            .tab_drag
+            .is_some_and(|drag| owns_preview && drag.source == id && drag.ghost_since.is_some())
+            && !cx.reduce_motion();
         let chrome_opacity = if owns_preview {
             chrome_opacity * tab_stack::GHOST_OPACITY
         } else {
@@ -2107,6 +2119,9 @@ impl Workspace {
             )
             .child({
                 label.ghost = owns_preview;
+                label.animate_appearance = self.tab_drag.is_none()
+                    && self.tab_preview.is_none()
+                    && self.tab_landing.is_none();
                 label
             });
         let tab = if self.tab_drag.is_some() || self.moving_pane.is_some() {
@@ -2202,7 +2217,22 @@ impl Workspace {
         } else {
             tab.into_any_element()
         };
-        slot.child(tab)
+        let layer = div().size_full().child(tab);
+        if let Some(fade) = landing_ghost {
+            slot.child(layer.with_animation(
+                ("tab-ghost-exit", id),
+                Animation::new(fade.duration),
+                move |layer, progress| layer.opacity(fade.opacity * (1. - progress)),
+            ))
+        } else if entering_ghost {
+            slot.child(layer.with_animation(
+                ("tab-ghost-entrance", id),
+                Animation::new(tab_motion::GHOST_FADE_DURATION),
+                |layer, progress| layer.opacity(tab_motion::ease_ghost_fade(progress)),
+            ))
+        } else {
+            slot.child(layer)
+        }
     }
 
     fn instance_artwork(&self, instance: &Instance) -> Div {
@@ -2214,11 +2244,6 @@ impl Workspace {
     }
 
     pub(super) fn pane_icon(&self, pane: &Tab, size: Pixels) -> Div {
-        if matches!(pane, Tab::Console(_)) {
-            return crate::icons::inherited_glyph("console")
-                .size(size)
-                .flex_none();
-        }
         if matches!(pane, Tab::Library(_)) {
             return crate::icons::launcher_pane_icon(size);
         }
@@ -2243,6 +2268,9 @@ impl Workspace {
     }
 
     pub(super) fn tab_artwork(&self, pane: &Tab) -> ImageSource {
+        if matches!(pane, Tab::Console(_)) {
+            return crate::icons::CONSOLE_TAB_ARTWORK.into();
+        }
         if matches!(pane, Tab::Library(_)) {
             return ImageSource::Custom(Arc::new(|window, _| {
                 let side = (super::tab_icons::SIDE as f32 * window.scale_factor()).round() as u32;
@@ -2285,6 +2313,7 @@ impl Workspace {
             front_grayscale: prefs.color.grayscale(active, true),
             rear_grayscale: prefs.color.grayscale(active, false),
             behind,
+            stack_upward: self.vertical_tab_bar(),
             animate_appearance: true,
             ghost: false,
         }
@@ -3511,7 +3540,7 @@ struct TabDrag {
     label: TabLabel,
 }
 
-pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
+pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences, layout: Layout) -> Div {
     div()
         .w_full()
         .flex()
@@ -3555,6 +3584,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
                                 .into_iter()
                                 .take(prefs.count.saturating_sub(1))
                                 .collect(),
+                            stack_upward: layout.is_vertical(),
                             animate_appearance: true,
                             ghost: false,
                         })

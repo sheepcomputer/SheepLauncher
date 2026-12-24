@@ -234,6 +234,7 @@ pub(crate) fn monochrome_glyph(key: &'static str) -> Div {
 }
 
 const INSTANCE_GRASS: &str = "instances/grass";
+pub(crate) const CONSOLE_TAB_ARTWORK: &str = "tabs/console.png";
 
 impl AssetSource for LauncherIcons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -250,12 +251,16 @@ impl AssetSource for LauncherIcons {
         if path.starts_with("providers/") {
             return Ok(Some(Cow::Borrowed(registry::lookup(path).svg)));
         }
-        Ok((path == INSTANCE_GRASS)
-            .then(|| Cow::Borrowed(include_bytes!("../resources/grass.png").as_slice())))
+        let image: Option<&'static [u8]> = match path {
+            INSTANCE_GRASS => Some(include_bytes!("../resources/grass.png")),
+            CONSOLE_TAB_ARTWORK => Some(include_bytes!("../resources/console-tab.png")),
+            _ => None,
+        };
+        Ok(image.map(Cow::Borrowed))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok([INSTANCE_GRASS]
+        Ok([INSTANCE_GRASS, CONSOLE_TAB_ARTWORK]
             .into_iter()
             .filter(|name| name.starts_with(path))
             .map(SharedString::from)

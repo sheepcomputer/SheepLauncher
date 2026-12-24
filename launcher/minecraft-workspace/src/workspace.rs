@@ -348,6 +348,7 @@ impl Dialog {
 #[derive(Clone, Copy)]
 struct TabStripDrag {
     outside: bool,
+    ghost_since: Option<Instant>,
     over_pane: bool,
     source: u64,
     target: u64,
@@ -1188,10 +1189,7 @@ impl Workspace {
     }
 
     fn vertical_tab_bar(&self) -> bool {
-        matches!(
-            self.toolbar.layout,
-            toolbar::Layout::Left | toolbar::Layout::Right
-        )
+        self.toolbar.layout.is_vertical()
     }
 
     fn focus_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {

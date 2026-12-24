@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-const REVEAL_DURATION: Duration = Duration::from_millis(140);
+pub(super) const REVEAL_DURATION: Duration = Duration::from_millis(140);
 
 pub(in crate::workspace) struct Reveal {
     opening: bool,
@@ -21,6 +21,10 @@ impl Reveal {
             progress: Duration::ZERO,
             last_frame: now,
         }
+    }
+
+    pub(super) fn remaining_retraction(&self) -> Duration {
+        self.progress
     }
 
     pub(super) fn is_closed(&self) -> bool {
