@@ -13,6 +13,7 @@ use super::Tab;
 use crate::{icons::rounded_icon, workspace::tab_icons::SIDE};
 
 const STEP: f32 = 7.;
+const UPWARD_STEP: f32 = 3.;
 const SHRINK: f32 = 2.;
 const CORNER_RADIUS: f32 = 4.5;
 const FADE: Duration = Duration::from_millis(150);
@@ -26,6 +27,7 @@ pub(super) struct TabLabel {
     pub(super) front_grayscale: bool,
     pub(super) rear_grayscale: bool,
     pub(super) behind: Vec<ImageSource>,
+    pub(super) stack_upward: bool,
     pub(super) animate_appearance: bool,
     pub(super) ghost: bool,
 }
@@ -44,13 +46,13 @@ fn render_card(source: ImageSource, scale: f32, grayscale: bool) -> Div {
     )
 }
 
-fn rear_layer(source: ImageSource, depth: usize, grayscale: bool) -> Div {
+fn rear_layer(source: ImageSource, depth: usize, top: f32, grayscale: bool) -> Div {
     let d = depth as f32;
     let side = SIDE as f32 - SHRINK * d;
     let scale = side / SIDE as f32;
     div()
         .absolute()
-        .top(px(2. + SHRINK * d / 2.))
+        .top(px(top))
         .size(px(side))
         .child(render_card(source, scale, grayscale))
 }
@@ -59,8 +61,7 @@ fn entrance_easing(t: f32) -> f32 {
     t * (2. - t)
 }
 
-fn place_icon(layer: Div, depth: usize, animate: bool) -> AnyElement {
-    let left = STEP * depth as f32;
+fn place_icon(layer: Div, depth: usize, left: f32, animate: bool) -> AnyElement {
     if !animate {
         return layer.left(px(left)).into_any_element();
     }
@@ -77,11 +78,15 @@ fn place_icon(layer: Div, depth: usize, animate: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn tilted(source: &RenderImage, scale: u32) -> Arc<RenderImage> {
+fn stack_front(source: &RenderImage, scale: u32, stack_upward: bool) -> Arc<RenderImage> {
     let size = source.size(0);
     let (width, height) = (usize::from(size.width), usize::from(size.height));
     let bytes = source.as_bytes(0).expect("decoded tab artwork");
-    let (sin, cos) = 7_f32.to_radians().sin_cos();
+    let (sin, cos) = if stack_upward {
+        (0., 1.)
+    } else {
+        7_f32.to_radians().sin_cos()
+    };
     let half = SIDE as f32 / 2.;
     let corner_center = half - CORNER_RADIUS;
     let side = SIDE * scale;
@@ -179,7 +184,7 @@ fn dim_artwork(
 
 struct Front {
     pane: Tab,
-    key: (ImageId, u32),
+    key: (ImageId, u32, bool),
     image: Arc<RenderImage>,
     outgoing: Option<(Arc<RenderImage>, Instant)>,
 }
@@ -188,7 +193,7 @@ impl Front {
     fn update(
         &mut self,
         pane: &Tab,
-        key: (ImageId, u32),
+        key: (ImageId, u32, bool),
         render: impl FnOnce() -> Arc<RenderImage>,
         now: Instant,
         animate: bool,
@@ -218,8 +223,19 @@ impl Front {
 }
 
 impl TabLabel {
+    fn front_top(&self) -> f32 {
+        if self.stack_upward && !self.behind.is_empty() {
+            UPWARD_STEP * self.behind.len() as f32
+        } else {
+            2.
+        }
+    }
+
     fn front_layer(&self, source: &ImageSource, window: &mut Window, cx: &mut App) -> Div {
-        let layer = div().absolute().top(px(2.)).size(px(SIDE as f32));
+        let layer = div()
+            .absolute()
+            .top(px(self.front_top()))
+            .size(px(SIDE as f32));
         if self.behind.is_empty() {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         }
@@ -229,8 +245,8 @@ impl TabLabel {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         };
         let scale = window.scale_factor().ceil().clamp(1., 3.) as u32;
-        let key = (source.id, scale);
-        let render = || tilted(&source, scale);
+        let key = (source.id, scale, self.stack_upward);
+        let render = || stack_front(&source, scale, self.stack_upward);
         let animate = !self.ghost && !cx.reduce_motion();
         window.with_global_id("stack-front".into(), |id, window| {
             window.with_element_state(id, |state: Option<Front>, window| {
@@ -318,20 +334,28 @@ impl RenderOnce for TabLabel {
             }
         }
         let animate = self.animate_appearance && !self.ghost && !cx.reduce_motion();
+        let stack_upward = self.stack_upward;
+        let front_top = self.front_top();
         let target = if self.front.is_some() {
-            SIDE as f32 + (STEP - SHRINK) * self.behind.len() as f32 + TITLE_GAP
+            let spread = if stack_upward {
+                0.
+            } else {
+                (STEP - SHRINK) * self.behind.len() as f32
+            };
+            SIDE as f32 + spread + TITLE_GAP
         } else {
             0.
         };
         let width = artwork_slot_width(target, animate, window);
+        let height = SIDE as f32 + if stack_upward { front_top.max(4.) } else { 4. };
         let mut stack = div()
             .relative()
             .w(px(width))
-            .h(px(SIDE as f32 + 4.))
+            .h(px(height))
             .flex_none()
             .overflow_hidden();
         if let Some(source) = self.front.as_ref() {
-            let front = place_icon(self.front_layer(source, window, cx), 0, animate);
+            let front = place_icon(self.front_layer(source, window, cx), 0, 0., animate);
             stack = stack
                 .children(
                     self.behind
@@ -340,7 +364,18 @@ impl RenderOnce for TabLabel {
                         .rev()
                         .map(|(index, icon)| {
                             let depth = index + 1;
-                            place_icon(rear_layer(icon, depth, self.rear_grayscale), depth, animate)
+                            let offset = SHRINK * depth as f32 / 2.;
+                            let (left, top) = if stack_upward {
+                                (offset, front_top - UPWARD_STEP * depth as f32)
+                            } else {
+                                (STEP * depth as f32, front_top + offset)
+                            };
+                            place_icon(
+                                rear_layer(icon, depth, top, self.rear_grayscale),
+                                depth,
+                                left,
+                                animate,
+                            )
                         }),
                 )
                 .child(front);

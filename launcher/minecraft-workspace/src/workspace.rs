@@ -1188,10 +1188,7 @@ impl Workspace {
     }
 
     fn vertical_tab_bar(&self) -> bool {
-        matches!(
-            self.toolbar.layout,
-            toolbar::Layout::Left | toolbar::Layout::Right
-        )
+        self.toolbar.layout.is_vertical()
     }
 
     fn focus_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {

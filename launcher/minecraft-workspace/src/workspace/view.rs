@@ -2214,11 +2214,6 @@ impl Workspace {
     }
 
     pub(super) fn pane_icon(&self, pane: &Tab, size: Pixels) -> Div {
-        if matches!(pane, Tab::Console(_)) {
-            return crate::icons::inherited_glyph("console")
-                .size(size)
-                .flex_none();
-        }
         if matches!(pane, Tab::Library(_)) {
             return crate::icons::launcher_pane_icon(size);
         }
@@ -2243,6 +2238,9 @@ impl Workspace {
     }
 
     pub(super) fn tab_artwork(&self, pane: &Tab) -> ImageSource {
+        if matches!(pane, Tab::Console(_)) {
+            return crate::icons::CONSOLE_TAB_ARTWORK.into();
+        }
         if matches!(pane, Tab::Library(_)) {
             return ImageSource::Custom(Arc::new(|window, _| {
                 let side = (super::tab_icons::SIDE as f32 * window.scale_factor()).round() as u32;
@@ -2285,6 +2283,7 @@ impl Workspace {
             front_grayscale: prefs.color.grayscale(active, true),
             rear_grayscale: prefs.color.grayscale(active, false),
             behind,
+            stack_upward: self.vertical_tab_bar(),
             animate_appearance: true,
             ghost: false,
         }
@@ -3511,7 +3510,7 @@ struct TabDrag {
     label: TabLabel,
 }
 
-pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
+pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences, layout: Layout) -> Div {
     div()
         .w_full()
         .flex()
@@ -3555,6 +3554,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
                                 .into_iter()
                                 .take(prefs.count.saturating_sub(1))
                                 .collect(),
+                            stack_upward: layout.is_vertical(),
                             animate_appearance: true,
                             ghost: false,
                         })
