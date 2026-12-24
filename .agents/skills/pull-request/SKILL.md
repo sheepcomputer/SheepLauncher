@@ -125,8 +125,13 @@ CI result or merge is needed for a preview. Never update or publish integration.
   Use a short title describing the change and a body covering user impact,
   relevant issue links, tests, results and open risks. Keep private evidence
   out of public text. Update the same PR for follow-ups.
-- Drafts normally run preliminary checks. Mark ready to run selected checks,
-  or request `full-build` when appropriate. Monitor `gh pr checks <number>`,
-  address failures on the topic branch, and confirm **CI passed** on the
+- Drafts and ready PRs run the same Linux checks. Monitor `gh pr checks <number>`,
+  address failures on the topic branch and confirm **CI passed** on the
   latest revision before reporting green. Report the PR link and remaining
   issues. Leave merging to the authorized PR agent.
+- Before authorizing queue entry, require a successful local
+  `bash .github/scripts/verify-macos.sh` on a trusted, clean checkout of
+  the reviewed head SHA. Repeat after any head change. Keep required VM
+  checks separate. For authorized merges into queue-protected main, use
+  `gh pr merge NUMBER --auto --match-head-commit SHA` with that verified SHA.
+  Confirm the actual merge before sending notifications.

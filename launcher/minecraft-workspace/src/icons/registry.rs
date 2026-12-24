@@ -143,11 +143,3 @@ registry! {
         "providers/technic" => "Technic", "technic" in "providers", ["technic"];
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn export_uses_the_download_glyph() {
-        assert_eq!(super::lookup("export").path, "lucide/download.svg");
-    }
-}

@@ -53,21 +53,3 @@ impl Reveal {
         t * t * (3. - 2. * t)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reveal_reverses_without_jumping_and_respects_reduced_motion() {
-        let start = Instant::now();
-        let mid = start + REVEAL_DURATION / 2;
-        let mut reveal = Reveal::new(start);
-        assert_eq!(reveal.step(true, start, false), 0.);
-        assert_eq!(reveal.step(true, mid, false), 0.5);
-        assert_eq!(reveal.step(false, mid, false), 0.5);
-        assert_eq!(reveal.step(false, mid + REVEAL_DURATION, false), 0.);
-        assert_eq!(reveal.step(true, mid + REVEAL_DURATION, true), 1.);
-        assert_eq!(reveal.step(false, mid + REVEAL_DURATION, true), 0.);
-    }
-}

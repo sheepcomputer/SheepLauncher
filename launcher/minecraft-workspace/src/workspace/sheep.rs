@@ -42,7 +42,7 @@ pub(super) struct Connection {
     discovery: u64,
     discovery_pending: bool,
     renaming_instance: bool,
-    library_loaded: bool,
+    pub(super) library_loaded: bool,
     pub(super) can_undo_trash: bool,
     pub(super) selection_dirty: bool,
     pub(super) demo_selected: bool,
@@ -105,6 +105,8 @@ impl Workspace {
         self.settings = preferences.settings().unwrap_or_default();
         super::preferences::apply_appearance(&preferences, cx);
         if let Ok(config) = preferences.read_preferences() {
+            self.restore_workspace = crate::client::setting(&config, super::restoration::KEY)
+                .is_none_or(|value| value.eq_ignore_ascii_case("true") || value == "1");
             self.left_toolbar_width =
                 super::toolbar::width_from_config(&config, super::toolbar::LEFT_WIDTH_KEY);
             self.right_toolbar_width =
@@ -132,6 +134,9 @@ impl Workspace {
                     return;
                 }
             };
+        if let Some(data) = self.sheep.data_override.clone() {
+            self.restore_workspace_from(&data, cx);
+        }
         self.sheep.connecting = true;
         let start = cx.background_executor().spawn(config.start());
         cx.spawn(async move |workspace, cx| {
@@ -568,6 +573,8 @@ impl Workspace {
             self.save_selection(cx);
         }
         if first_load
+            && self.restore_workspace
+            && !self.workspace_restored
             && selected.is_none()
             && let Some(id) = &self.settings.selected_instance
             && let super::Tab::Library(pane) = self.tabs.selected()

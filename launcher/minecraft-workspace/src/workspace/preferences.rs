@@ -679,6 +679,7 @@ impl Preferences {
             let reload_library = changes.keys().any(|key| {
                 *key != "DockIcon"
                     && *key != pane_animation::KEY
+                    && *key != super::restoration::KEY
                     && !theme::glass::is_key(key)
                     && !toolbar::is_key(key)
                     && !pane_appearance::is_key(key)
@@ -695,6 +696,9 @@ impl Preferences {
                 .any(|key| pane_appearance::is_key(key))
                 .then(|| pane_appearance::Preferences::from_values(&self.initial));
             let _ = self.owner.update(cx, |workspace, cx| {
+                if let Some(value) = changes.get(super::restoration::KEY) {
+                    workspace.restore_workspace = value == "true";
+                }
                 if changes.keys().any(|key| tab_icons::is_key(key)) {
                     workspace.tab_icon_preferences = tab_icons::Preferences::from_values(
                         &self.initial[tab_icons::COUNT.key],
@@ -1031,6 +1035,7 @@ impl Preferences {
                         | "DownloadGameFilesDuringInstanceCreation"
                         | "ConsoleOverflowStop"
                         | pane_appearance::ACTIVE_EDGES
+                        | super::restoration::KEY
                 ) {
                     let enabled = !matches!(
                         key,

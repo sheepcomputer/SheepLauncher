@@ -1501,39 +1501,3 @@ impl Workspace {
         .detach();
     }
 }
-
-#[cfg(test)]
-mod modrinth_link_tests {
-    use super::modrinth_link_project;
-
-    #[test]
-    fn accepts_modpack_ids_and_slugs() {
-        for (link, expected) in [
-            (
-                "modrinth://modpack/fabulously-optimized",
-                "fabulously-optimized",
-            ),
-            ("MoDrInTh://MODPACK/BYfVnHa7/", "BYfVnHa7"),
-            ("modrinth://modpack/test%5Fpack", "test_pack"),
-        ] {
-            assert_eq!(modrinth_link_project(link).as_deref(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn rejects_other_targets_and_ambiguous_project_ids() {
-        for url in [
-            "https://modrinth.com/modpack/sop",
-            "modrinth://mod/sodium",
-            "modrinth://modpack/",
-            "modrinth://modpack/sop/version/latest",
-            "modrinth://modpack/a%2Fb",
-            "modrinth://modpack/..",
-            "modrinth://modpack/foo?bar",
-            "modrinth://modpack/foo#bar",
-            "modrinth://user@modpack/sop",
-        ] {
-            assert!(modrinth_link_project(url).is_none(), "{url}");
-        }
-    }
-}

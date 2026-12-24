@@ -2,18 +2,10 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-    paths:
-      - 'launcher/minecraft-workspace/Cargo.toml'
-      - 'launcher/minecraft-workspace/Cargo.lock'
-      - 'launcher/minecraft-workspace/native/qr/**'
-      - 'launcher/minecraft-workspace/build.rs'
-      - '**/rust-toolchain*'
-      - '**/.cargo/config*'
-      - '.github/workflows/ci.yml'
-  schedule:
-    - cron: '17 */4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -26,219 +18,46 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
-  source:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      full: ${{ steps.plan.outputs.full }}
-      base: ${{ steps.plan.outputs.base }}
-    steps:
-      - &checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Select full checks
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        run: python3 -B .github/scripts/ci_plan.py >> "$GITHUB_OUTPUT"
-      - name: Test CI decisions
-        run: python3 -B -m unittest discover -s .github/scripts
-      - name: Check formatting and source diff
-        env:
-          BASE_SHA: ${{ steps.plan.outputs.base }}
-        run: |
-          rustup component add rustfmt
-          clang-format --version
-          python3 -B .github/scripts/quality.py source
-
-  rust:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    runs-on: macos-26
-    strategy:
-      fail-fast: false
-      matrix:
-        task: [clippy, console]
-    env:
-      RUST_TASK: ${{ matrix.task }}
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: launcher/minecraft-workspace
+  verify:
+    name: CI passed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - &toolchain
-        name: Prepare Rust and Metal
+      - name: Verify privacy checks against Git history
+        run: python3 -B -m unittest discover -s .github/scripts -p test_quality.py
+      - name: Check formatting and source diff
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if ! xcrun -sdk macosx metal -v; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-          xcrun -sdk macosx metal -v
-          rustup default stable
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then test -n "$BASE_SHA"; fi
+          rustup component add rustfmt
+          clang-format --version
+          python3 -B .github/scripts/quality.py source
+      - name: Prepare Linux client lint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libfontconfig-dev libxkbcommon-dev libssl-dev libwayland-dev
           rustup component add clippy
-          sdk=$(xcrun --sdk macosx --show-sdk-build-version)
-          echo "SHEEP_SDK=$sdk" >> "$GITHUB_ENV"
-      - &qr-toolchain
-        name: Identify QR toolchain
-        if: env.RUST_TASK != 'clippy'
-        id: qr
-        shell: bash
-        run: |
-          deployment=${MACOSX_DEPLOYMENT_TARGET:-12.3}
-          {
-            xcrun clang++ --version
-            xcodebuild -version
-            echo "$SHEEP_SDK"
-            echo "$deployment"
-          } > "$RUNNER_TEMP/qr-toolchain"
-          echo "key=$(shasum -a 256 "$RUNNER_TEMP/qr-toolchain" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          echo "SHEEP_QR_LIB_DIR=$RUNNER_TEMP/sheep-qr" >> "$GITHUB_ENV"
-      - &qr-cache
-        name: Cache QR and OpenCV static libraries
-        if: env.RUST_TASK != 'clippy'
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/sheep-qr
-          key: qr-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qr.outputs.key }}-${{ hashFiles('launcher/minecraft-workspace/native/qr/**', 'launcher/minecraft-workspace/build.rs') }}
-      - &rust-cache
-        uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: launcher/minecraft-workspace
-          shared-key: sheep-macos-${{ env.SHEEP_SDK }}-${{ env.RUST_TASK || 'console' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check and lint all Rust targets
-        if: matrix.task == 'clippy'
-        env:
-          SHEEP_QR_CHECK_ONLY: '1'
-        run: cargo clippy --locked --all-targets --no-deps -- -D warnings
-      - name: Run console unit tests
-        if: matrix.task == 'console'
-        run: |
-          cargo test --locked --bin minecraft-workspace -- launch::console::tests::
-
-  verdict:
-    name: CI passed
-    if: always() && github.event_name == 'pull_request'
-    needs: [source, rust]
-    runs-on: ubuntu-latest
-    steps:
-      - run: test "${{ needs.source.result }}" = success && test "${{ needs.rust.result }}" = success
-
-  build:
-    needs: source
-    if: needs.source.outputs.full == 'true'
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - *checkout
-      - *toolchain
-      - *qr-toolchain
-      - *qr-cache
-      - *rust-cache
-      - name: Prepare ccache
-        id: ccache
-        shell: bash
-        continue-on-error: true
-        run: |
-          if ! command -v ccache >/dev/null; then
-            brew install ccache
-          fi
-          # The system clang can be a shim, so include the selected Xcode and SDK in the cache key.
-          compiler=$(xcrun clang --version)
-          sdk=$(xcrun --sdk macosx --show-sdk-build-version)
-          toolchain=$(printf '%s\n' "$compiler" "$sdk" | shasum -a 256 | cut -d ' ' -f 1)
-          {
-            echo "CCACHE_DIR=$RUNNER_TEMP/sheep-ccache"
-            echo "CCACHE_MAXSIZE=500M"
-            echo "CCACHE_COMPILERCHECK=content"
-            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
-            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
-          } >> "$GITHUB_ENV"
-          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
-
-      - name: Cache C and C++ compiler outputs
-        if: steps.ccache.outputs.toolchain != ''
-        uses: actions/cache@v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/sheep-ccache
-          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.toolchain }}-${{ github.sha }}
-          restore-keys: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.toolchain }}-
-      - name: Build the Sheep backend and its tests
-        run: |
-          if [[ "${CMAKE_CXX_COMPILER_LAUNCHER:-}" == ccache ]]; then
-            set -- -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
-          fi
-          bash .github/scripts/configure-backend.sh "$@"
-          cmake --build build/sheep --target sheep-backend LauncherTests --parallel 4
-
-      - name: Run backend tests
-        run: ctest --test-dir build/sheep -L '^backend$' --no-tests=error --output-on-failure
-
-      - name: Run Rust tests with the built backend
+      - name: Lint the GPUI client and verify module coverage
         working-directory: launcher/minecraft-workspace
         env:
-          SHEEP_TEST_BACKEND: ${{ github.workspace }}/build/sheep/sheep-backend
-        # Keep the icon pack test in custom_theme.
+          CC: clang
         run: |
-          cargo test --locked -- \
-            --skip '::schemes::tests::' \
-            --skip '::theme_v2::tests::' \
-            --skip '::custom_theme::tests::legacy_sheep_overrides_are_kept_but_qt_themes_are_excluded' \
-            --skip '::custom_theme::tests::sheep_colors_round_trip_through_the_editor_and_archive'
-
-      - name: Build the GPUI client
-        working-directory: launcher/minecraft-workspace
-        run: |
-          cargo build --locked --bin minecraft-workspace
-          install -m 755 target/debug/minecraft-workspace ../../build/sheep/SheepLauncher
-
-      - name: Assemble and verify the macOS bundle
-        run: |
-          make -C branding/macos BUILD="$PWD/build/sheep" app
-          contents=build/sheep/SheepLauncher.app/Contents
-          plutil -lint "$contents/Info.plist"
-          for binary in SheepLauncher sheep-backend; do
-            test -x "$contents/MacOS/$binary"
+          cargo clippy --locked --features linux-lint -- -D warnings
+          # A normal Linux build only compiles the unsupported-platform message.
+          shopt -s globstar nullglob
+          depfiles=(target/**/minecraft_workspace.d target/**/minecraft_workspace-*.d)
+          test "${#depfiles[@]}" -gt 0
+          for module in backend client icons keybindings launch macos workspace; do
+            grep -Fq "src/$module.rs" "${depfiles[@]}"
           done
-          for jar in JavaCheck NewLaunch NewLaunchLegacy; do
-            test -s "$contents/MacOS/jars/$jar.jar"
-          done
-
-  clang-tidy:
-    needs: source
-    if: needs.source.outputs.full == 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
-    env:
-      BASE_SHA: ${{ needs.source.outputs.base }}
-    steps:
-      - *checkout
-      - name: Prepare LLVM and the compilation database
-        run: |
-          brew install llvm
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          # Homebrew LLVM cannot read Apple Clang's precompiled headers.
-          bash .github/scripts/configure-backend.sh -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
-          cmake --build build/sheep --target Launcher_logic_autogen sheep-backend_autogen LauncherTests_autogen --parallel 4
-
-      - name: Lint every Sheep source and header
-        shell: bash
-        run: |
-          # Some headers are included only by translation units outside launcher/sheep.
-          git ls-files -z -- 'launcher/sheep/*.cpp' 'launcher/sheep/*.cc' 'launcher/sheep/*.cxx' \
-            'launcher/sheep/*.mm' 'launcher/sheep/*.h' 'launcher/sheep/*.hpp' 'launcher/sheep/*.hh' 'launcher/sheep/*.hxx' |
-            xargs -0 -P 3 -n 1 clang-tidy -p build/sheep --quiet --warnings-as-errors='*' \
-              --header-filter='.*/launcher/sheep/.*'
-
-      - name: Check changed lines in the rest of the C++ code
-        run: python3 -B .github/scripts/quality.py tidy-shared

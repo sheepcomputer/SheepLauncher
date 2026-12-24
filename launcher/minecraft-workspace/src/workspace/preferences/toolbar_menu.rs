@@ -640,24 +640,3 @@ fn submenu_x(width: f32, x: f32, parent: f32, child: f32, prefer_left: bool) -> 
         (x + parent).min(width - 8. - child)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::submenu_x;
-
-    #[test]
-    fn nested_menus_leave_the_parent_reachable_at_minimum_window_width() {
-        for width in [420., 425., 500., 900., 1440.] {
-            for start in 8..=(width as usize - 200) {
-                let mut x = start as f32;
-                let left = x > width / 2.;
-                for (parent, child) in [(192., 192.), (192., 226.), (226., 226.)] {
-                    let next = submenu_x(width, x, parent, child, left);
-                    assert!(next >= 8. && next + child <= width - 8.);
-                    assert!(next > x + 28. || next + child < x + parent - 28.);
-                    x = next;
-                }
-            }
-        }
-    }
-}

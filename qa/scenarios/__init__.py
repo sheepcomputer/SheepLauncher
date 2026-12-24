@@ -518,7 +518,7 @@ CASES = (
     Scenario("instance_management.undo_trash", "Undo Trash and verify group, shortcut, save and instance after restart", undo_trash.exercise, manages_app=True),
     Scenario("instance_management.keyboard_navigation", "Navigate library rows and groups, then restart", keyboard_navigation.exercise, manages_app=True),
     Scenario("instance_management.keyboard_context", "Open and dismiss the menu of the keyboard-focused card", keyboard_navigation.context, manages_app=True),
-    Scenario("instance_management.restore_selection", "Remember the last explicit instance ID, preserve separate panes and clear a missing selection", restore_selection.exercise, manages_app=True),
+    Scenario("instance_management.restore_selection", "Restore the surviving pane and its instance by ID, and clear a missing selection", restore_selection.exercise, manages_app=True),
     Scenario("instance_management.copy", "Copy files with independent metadata, playtime and saves", partial(copy.exercise, mode="files"), manages_app=True),
     Scenario("instance_management.copy_content", "Exclude saves, mods, config and playtime", partial(copy.exercise, mode="selective"), manages_app=True),
     Scenario("instance_management.copy_group", "Set a new group and exercise Sheep's palette and icon picker", partial(copy.exercise, mode="group"), manages_app=True),
