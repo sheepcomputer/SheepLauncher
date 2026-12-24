@@ -697,9 +697,14 @@ Result<QStringList> namesInDirectory(int folder)
     return names;
 }
 
+struct ArchivePreview {
+    QJsonArray files;
+    QJsonArray sizes;
+};
+
 class ArchiveContents {
    public:
-    ArchiveContents(MMCZip::ArchiveWriter* writer, const InstanceExportOptions& options, QJsonArray* preview)
+    ArchiveContents(MMCZip::ArchiveWriter* writer, const InstanceExportOptions& options, ArchivePreview* preview)
         : m_writer(writer), m_options(&options), m_preview(preview)
     {}
 
@@ -757,10 +762,11 @@ class ArchiveContents {
                 return std::unexpected(tr("A selected instance file is linked or is not a regular file."));
             }
             m_previewBytes += relative.toUtf8().size();
-            if (m_preview->size() >= 5000 || m_previewBytes > 500000) {
-                return std::unexpected(tr("Too many files to preview. Select fewer categories."));
+            if (m_preview->files.size() >= 5000 || m_previewBytes > 500000) {
+                return std::unexpected(tr("Too many files to preview."));
             }
-            m_preview->append(relative);
+            m_preview->files.append(relative);
+            m_preview->sizes.append(static_cast<qint64>(info.st_size));
             return {};
         }
         const Descriptor descriptor(S_ISREG(info.st_mode) ? openFileAt(folder, encoded.constData(), g_fileFlags) : -1);
@@ -786,7 +792,7 @@ class ArchiveContents {
    private:
     MMCZip::ArchiveWriter* m_writer;
     const InstanceExportOptions* m_options;
-    QJsonArray* m_preview;
+    ArchivePreview* m_preview;
     qsizetype m_previewBytes = 0;
     qsizetype m_count = 3;
     qsizetype m_written = 0;
@@ -834,11 +840,14 @@ Result<> writePackIndex(MMCZip::ArchiveWriter& writer,
             loaders.append(QJsonObject{ { "id", id }, { "primary", true } });
         }
     }
-    QJsonObject index{ { "name", name }, { "files", QJsonArray{} } };
+    QJsonObject index{ { "name", options.name.isEmpty() ? name : options.name }, { "files", QJsonArray{} } };
     if (options.format == "modrinth") {
         index.insert("formatVersion", 1);
         index.insert("game", "minecraft");
         index.insert("versionId", options.version);
+        if (!options.summary.isEmpty()) {
+            index.insert("summary", options.summary);
+        }
         index.insert("dependencies", dependencies);
         return writer.addFile("modrinth.index.json", QJsonDocument(index).toJson());
     }
@@ -863,7 +872,7 @@ Result<> walkContent(int instance,
                      const QString& game,
                      const InstanceExportOptions& options,
                      MMCZip::ArchiveWriter* writer,
-                     QJsonArray* preview)
+                     ArchivePreview* preview)
 {
     const QString prefix = options.format == "instance" ? "minecraft/" : "overrides/";
     const Descriptor gameFolder(openFileAt(instance, QFile::encodeName(game).constData(), g_folderOpenFlags));
@@ -1165,6 +1174,20 @@ Result<InstanceExportOptions> InstanceExportOptions::parse(const QJsonValue& val
     if (fields.contains("version")) {
         options.version = fields.take("version").toString().trimmed();
     }
+    if (fields.contains("name")) {
+        const auto name = fields.take("name");
+        if (options.format == "instance" || !name.isString() || name.toString().size() > 256) {
+            return std::unexpected(tr("Invalid pack name."));
+        }
+        options.name = name.toString().trimmed();
+    }
+    if (fields.contains("summary")) {
+        const auto summary = fields.take("summary");
+        if (options.format != "modrinth" || !summary.isString() || summary.toString().size() > 4096) {
+            return std::unexpected(tr("Invalid pack summary."));
+        }
+        options.summary = summary.toString().trimmed();
+    }
     options.author = fields.take("author").toString().trimmed();
     options.references = fields.take("references").toBool();
     if ((options.format != "instance" && options.format != "modrinth" && options.format != "curseforge") || options.version.isEmpty() ||
@@ -1205,9 +1228,9 @@ bool InstanceExportOptions::includesFolder(const QString& folder) const
 
 Result<QJsonObject> previewInstanceArchive(int instance, const QString& game, const InstanceExportOptions& options)
 {
-    QJsonArray files;
-    TRY(walkContent(instance, game, options, nullptr, &files));
-    return QJsonObject{ { "files", files } };
+    ArchivePreview preview;
+    TRY(walkContent(instance, game, options, nullptr, &preview));
+    return QJsonObject{ { "files", preview.files }, { "sizes", preview.sizes } };
 }
 
 Result<> exportInstanceArchive(int instanceDescriptor,

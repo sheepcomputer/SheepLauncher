@@ -244,7 +244,7 @@ enum Dialog {
         rename_folder: RenameFolder,
     },
     Copy(Box<copy::CopyDialog>),
-    Export(export::ExportDialog),
+    Export(Box<export::ExportDialog>),
     Shortcut(Box<shortcut::ShortcutDialog>),
     ResourceTarget(Box<resource_target::ResourceTarget>),
     OfflineLaunch {

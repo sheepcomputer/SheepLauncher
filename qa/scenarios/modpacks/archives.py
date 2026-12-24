@@ -404,7 +404,7 @@ def open_export(ax):
     action(ax, "sidebar-export-instance", "Export Instance…").click()
     ax.get_by_id("export-instance-dialog", name="Export Instance: WoolSource").wait_until_visible()
     dialog = ax.within("export-instance-dialog")
-    dialog.get_by_id("export-instance-contents", name="ZIP contents").wait_until_visible()
+    dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
     return dialog
 
 
@@ -442,33 +442,27 @@ def export(ui, app, *, selection):
             unchanged(ui, base)
             print("Export context menu cancellation verified", flush=True)
             dialog = open_export(ax)
-        categories = [
-            ("mods", "Mods"),
-            ("config", "Mod configuration and scripts"),
-            ("resource-packs", "Resource packs"),
-            ("shader-packs", "Shader packs"),
-            ("pack-data", "Modpack data"),
-            ("game-options", "Game options"),
-            ("saves", "World saves"),
-        ]
-        for suffix, label in categories:
-            item = action(dialog, "export-instance-" + suffix, label, "AXCheckBox")
-            checked(item, suffix not in ("saves", "game-options"))
+        names = ("asm", "bin", "config", "datapacks", "fancymenu_data", "mods",
+                 "resourcepacks", "resources", "shaderpacks", "options.txt", "saves")
+        for name in names:
+            item = dialog.get_by_role("AXCheckBox", name=name)
+            optional = name in ("saves", "options.txt")
+            checked(item, not optional)
             if selection:
                 item.click()
-                checked(item, suffix in ("saves", "game-options"))
-        print("Verified category AX state and actions", flush=True)
+                checked(item, optional)
+        print("Verified file tree AX state and actions", flush=True)
         save = action(dialog, "export-instance-confirm", "Save ZIP…")
         if selection:
             save.click()
             native(ui)
             save.wait_until_actionable()
-            dialog.get_by_id("export-instance-saves").expect_checked()
-            dialog.get_by_id("export-instance-game-options").expect_checked()
-            checked(dialog.get_by_id("export-instance-pack-data"), False)
+            dialog.get_by_role("AXCheckBox", name="saves").expect_checked()
+            dialog.get_by_role("AXCheckBox", name="options.txt").expect_checked()
+            checked(dialog.get_by_role("AXCheckBox", name="datapacks"), False)
             check(ui, base + 'test ! -e "$homezip"', "Cancelled save created a ZIP")
-            # A linked file in a selected folder must fail without writing a partial ZIP.
-            check(ui, base + 'ln -s check "$src/saves/Example/link"', "Cannot seed synthetic link")
+            # A selected file replaced with a link must fail without writing a partial ZIP.
+            check(ui, base + 'mv "$src/saves/Example/check" "$dir/held"; ln -s "$dir/held" "$src/saves/Example/check"', "Cannot seed synthetic link")
             print("Checking rejected linked save entry", flush=True)
             save.click()
             ax.get_by_role("AXButton", name="Save").click()
@@ -478,8 +472,9 @@ def export(ui, app, *, selection):
             save.wait_until_actionable()
             check(ui, base + r'''
                 test ! -e "$homezip"
-                test -L "$src/saves/Example/link"
-                unlink "$src/saves/Example/link"
+                test -L "$src/saves/Example/check"
+                unlink "$src/saves/Example/check"
+                mv "$dir/held" "$src/saves/Example/check"
             ''', "Failed export left a partial ZIP or changed source")
         else:
             check(ui, base + r'''
@@ -514,8 +509,9 @@ def export(ui, app, *, selection):
                 ax.get_by_role("AXButton", name="Save").click()
                 dialog.get_by_id("export-instance-status", name="Exporting instance…").wait_until_visible()
                 save.expect_disabled()
-                for suffix in ("cancel", "mods", "pack-data", "game-options"):
-                    dialog.get_by_id("export-instance-" + suffix).expect_disabled()
+                dialog.get_by_id("export-instance-cancel").expect_disabled()
+                for name in ("mods", "datapacks", "options.txt"):
+                    dialog.get_by_role("AXCheckBox", name=name).expect_disabled()
         ax.get_by_id("export-instance-dialog").expect_absent(60)
         check(ui, base + r'''
             [[ -s "$homezip" && ! -L "$homezip" && ! -e "$file" && ! -L "$file" ]]
