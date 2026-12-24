@@ -57,6 +57,11 @@ const QSet<QString>& settingKeys()
         "LaunchMaximized",
         "MinecraftWinWidth",
         "MinecraftWinHeight",
+        "ResourceManagement",
+        "ActiveInstanceFPS",
+        "InactiveInstanceFPS",
+        "HiddenInstanceFPS",
+        "MuteBackgroundInstances",
         "CloseAfterLaunch",
         "QuitAfterGameStop",
         "ShowGameTime",
@@ -123,7 +128,8 @@ const QHash<QString, QPair<int, int>>& settingRanges()
         { "ConsoleMaxLines", { 10000, 1000000 } }, { "MinecraftWinWidth", { 1, 65536 } },
         { "MinecraftWinHeight", { 1, 65536 } },    { "MinMemAlloc", { 8, 1048576 } },
         { "MaxMemAlloc", { 8, 1048576 } },         { "ProxyPort", { 0, 65535 } },
-        { "JProfilerPort", { 1, 65535 } },
+        { "JProfilerPort", { 1, 65535 } },         { "ActiveInstanceFPS", { 0, 1000 } },
+        { "InactiveInstanceFPS", { 1, 1000 } },    { "HiddenInstanceFPS", { 1, 1000 } },
     };
     return s_ranges;
 }

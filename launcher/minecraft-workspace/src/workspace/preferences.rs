@@ -499,9 +499,10 @@ fn input(
             .accessible_label(label);
         if key == services::PASTE_BASE_KEY {
             field.verbatim_placeholder().accessible_id(key)
-        } else if services::SERVER_KEYS
-            .iter()
-            .any(|&(server_key, _)| key == server_key)
+        } else if runtime::resource_fps_bounds(key).is_some()
+            || services::SERVER_KEYS
+                .iter()
+                .any(|&(server_key, _)| key == server_key)
             || matches!(
                 key,
                 services::USER_AGENT_KEY
@@ -537,7 +538,7 @@ fn numeric_bounds(key: &str) -> Option<(u32, u32)> {
             Some((0, pane_appearance::MAX_PADDING))
         }
         "MinecraftWinWidth" | "MinecraftWinHeight" => Some(shell::WINDOW_DIMENSION_BOUNDS),
-        _ => None,
+        _ => runtime::resource_fps_bounds(key),
     }
 }
 
@@ -1040,6 +1041,8 @@ impl Preferences {
                         | "SkipModpackUpdatePrompt"
                         | "DownloadGameFilesDuringInstanceCreation"
                         | "ConsoleOverflowStop"
+                        | "ResourceManagement"
+                        | "MuteBackgroundInstances"
                         | pane_appearance::ACTIVE_EDGES
                         | super::restoration::KEY
                 ) {

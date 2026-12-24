@@ -51,5 +51,11 @@ done
 for jar in JavaCheck NewLaunch NewLaunchLegacy; do
   test -s "$contents/MacOS/jars/$jar.jar"
 done
+cc -std=c11 -Wall -Wextra -Werror qa/resource-policy.c -o build/sheep/resource-policy-test
+build/sheep/resource-policy-test
+qa/resource-audio/verify.sh
+clang -fobjc-arc -framework AppKit -framework Carbon -framework CoreGraphics -framework ImageIO \
+  -framework OpenGL -framework QuartzCore -framework ScreenCaptureKit qa/resource-pacing.m -o build/sheep/resource-pacing-test
+build/sheep/resource-pacing-test
 check_revision
 echo "Native macOS checks passed for $revision"

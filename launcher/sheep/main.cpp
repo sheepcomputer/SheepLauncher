@@ -13,6 +13,8 @@
 #include <QLockFile>
 #include <QRegularExpression>
 #include <QResource>
+#include <QSaveFile>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 
@@ -211,6 +213,30 @@ class Server final : public QObject {
     }
 
    private:
+    // The backend owns this directory. Never write preferences to a path
+    // supplied by an instance or an RPC caller.
+    QString publishResourceSettings()
+    {
+        if (!m_resourceDirectory.isValid()) {
+            return {};
+        }
+        const auto path = m_resourceDirectory.filePath("policy");
+        auto* settings = APPLICATION->settings();
+        const auto policy = QStringLiteral("%1 %2 %3 %4 %5\n")
+                                .arg(settings->get("ResourceManagement").toBool())
+                                .arg(settings->get("ActiveInstanceFPS").toInt())
+                                .arg(settings->get("InactiveInstanceFPS").toInt())
+                                .arg(settings->get("HiddenInstanceFPS").toInt())
+                                .arg(settings->get("MuteBackgroundInstances").toBool())
+                                .toLatin1();
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(policy) != policy.size() || !file.commit()) {
+            QFile::remove(path);
+            return {};
+        }
+        return path;
+    }
+
     void quitIfIdle()
     {
         if (m_closing && m_sessions.isEmpty() && !m_library.staging() && !m_library.catalog.managingJava()) {
@@ -419,6 +445,9 @@ class Server final : public QObject {
             const auto changes = params.value("changes").toObject();
             const auto failure =
                 Sheep::updateGlobalSettings(changes, !m_active.isEmpty() || m_library.staging() || m_library.catalog.managingJava());
+            if (failure.isEmpty() && !m_sessions.isEmpty()) {
+                publishResourceSettings();
+            }
             reply(failure.isEmpty() ? Sheep::globalSettings(changes.contains("PinnedJavaPaths")) : QJsonObject{}, failure);
             return;
         } else if (method == "settings.profiler.check") {
@@ -769,7 +798,7 @@ class Server final : public QObject {
                 session->deleteLater();
                 quitIfIdle();
             });
-            if (const auto failure = session->start(); !failure.isEmpty()) {
+            if (const auto failure = session->start(publishResourceSettings()); !failure.isEmpty()) {
                 m_sessions.remove(key);
                 m_active.remove(instanceId);
                 m_launchLocks.remove(instanceId);
@@ -803,6 +832,7 @@ class Server final : public QObject {
         send({ { "id", id }, { "result", result } });
     }
 
+    QTemporaryDir m_resourceDirectory;
     QLocalServer m_listener;
     Sheep::Accounts m_accounts;
     Sheep::Library m_library;

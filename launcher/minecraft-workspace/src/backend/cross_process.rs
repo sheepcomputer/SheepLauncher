@@ -610,6 +610,13 @@ fn global_settings_are_validated_redacted_and_persisted() {
     .unwrap();
     std::os::unix::fs::symlink(root.join("home"), root.join("data/link")).unwrap();
     let (mut companion, backend, _events) = fixture_backend(&executable, &root);
+    let defaults = request(&backend, "settings.get", json!({}));
+    let defaults = &defaults["values"];
+    assert_eq!(defaults["ResourceManagement"], "true");
+    assert_eq!(defaults["ActiveInstanceFPS"], "0");
+    assert_eq!(defaults["InactiveInstanceFPS"], "30");
+    assert_eq!(defaults["HiddenInstanceFPS"], "5");
+    assert_eq!(defaults["MuteBackgroundInstances"], "true");
     let updated = request(
         &backend,
         "settings.update",
@@ -618,6 +625,9 @@ fn global_settings_are_validated_redacted_and_persisted() {
             "InstanceDir":"primary", "AdditionalInstanceDirs":"[\"secondary\"]",
             "CentralModsDir":"shared/mods", "SkinsDir":root.join("custom-skins"),
             "MaxMemAlloc":"4096", "RecordGameTime":"false",
+            "ResourceManagement":"false", "ActiveInstanceFPS":"120",
+            "InactiveInstanceFPS":"45", "HiddenInstanceFPS":"10",
+            "MuteBackgroundInstances":"false",
             "ResourceURLOverride":"http://example.invalid:80/cache?custom=1#section",
             "LegacyFMLLibsURLOverride":"http://[::1]:8080/cache",
             "JvmArgs":"-Dfirst=true\n-Dsecond=true"
@@ -646,6 +656,10 @@ fn global_settings_are_validated_redacted_and_persisted() {
         json!({"InstanceDir":"secondary"}),
         json!({"InstanceDir":"assets"}),
         json!({"MinMemAlloc":"8192"}),
+        json!({"ActiveInstanceFPS":"-1"}),
+        json!({"InactiveInstanceFPS":"1001"}),
+        json!({"HiddenInstanceFPS":"0","ResourceManagement":"true"}),
+        json!({"MuteBackgroundInstances":"maybe"}),
         json!({"accounts":"unsupported"}),
     ] {
         assert!(complete(backend.request("settings.update", json!({"changes":invalid}))).is_err());
@@ -660,6 +674,11 @@ fn global_settings_are_validated_redacted_and_persisted() {
     assert_eq!(values["InstanceDir"], "primary");
     assert_eq!(values["MaxMemAlloc"], "4096");
     assert_eq!(values["RecordGameTime"], "false");
+    assert_eq!(values["ResourceManagement"], "false");
+    assert_eq!(values["ActiveInstanceFPS"], "120");
+    assert_eq!(values["InactiveInstanceFPS"], "45");
+    assert_eq!(values["HiddenInstanceFPS"], "10");
+    assert_eq!(values["MuteBackgroundInstances"], "false");
     assert_eq!(values["ProxyPass"], "••••••••");
     let cleared = request(
         &backend,

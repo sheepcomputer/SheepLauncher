@@ -25,7 +25,7 @@ class LaunchSession : public QObject {
    public:
     explicit LaunchSession(MinecraftInstance* instance, Accounts& accounts, QJsonObject options, QObject* parent = nullptr);
 
-    QString start();
+    QString start(const QString& resourceSettings);
     bool cancel();
     void frontendDisconnected();
     bool respond(const QString& promptId, const QJsonValue& response);

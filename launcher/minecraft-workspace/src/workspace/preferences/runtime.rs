@@ -22,6 +22,10 @@ use super::{
     translate,
 };
 
+const RESOURCE_MANAGEMENT_SUPPORT: &str = "Minecraft resource management support";
+const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
+const INACTIVE_INSTANCE_FPS: &str = "InactiveInstanceFPS";
+const HIDDEN_INSTANCE_FPS: &str = "HiddenInstanceFPS";
 const PLAYTIME_HOURS: &str = "Always show durations in hours";
 const SHOW_TOTAL: &str = "Show total time played across instances";
 const ENVIRONMENT: &str = "Environment Variables";
@@ -56,6 +60,17 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
                     "Quit the launcher when the game closes",
                     false,
                 ),
+            ],
+        },
+        Group {
+            label: "Resource Management",
+            fields: &[
+                Field::Custom(RESOURCE_MANAGEMENT_SUPPORT),
+                Field::Toggle("ResourceManagement", "Manage Minecraft resources", true),
+                Field::Number(ACTIVE_INSTANCE_FPS, "Active instance FPS", "0"),
+                Field::Number(INACTIVE_INSTANCE_FPS, "Inactive visible instance FPS", "30"),
+                Field::Number(HIDDEN_INSTANCE_FPS, "Hidden instance FPS", "5"),
+                Field::Toggle("MuteBackgroundInstances", "Mute background instances", true),
             ],
         },
         Group {
@@ -297,6 +312,14 @@ impl RuntimePreferences {
     }
 }
 
+pub(super) fn resource_fps_bounds(key: &str) -> Option<(u32, u32)> {
+    match key {
+        ACTIVE_INSTANCE_FPS => Some((0, 1000)),
+        INACTIVE_INSTANCE_FPS | HIDDEN_INSTANCE_FPS => Some((1, 1000)),
+        _ => None,
+    }
+}
+
 fn number(value: &str, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
     value
         .trim()
@@ -336,6 +359,13 @@ pub(super) fn validate(changes: &Edits, values: &Edits) -> Result<(), String> {
         memory_pair(&values["MinMemAlloc"], &values["MaxMemAlloc"])?;
     }
     for (&key, value) in changes {
+        if let Some((minimum, maximum)) = resource_fps_bounds(key)
+            && number(value, minimum..=maximum).is_none()
+        {
+            return Err(format!(
+                "Enter a whole number between {minimum} and {maximum} FPS."
+            ));
+        }
         match key {
             "MinecraftWinWidth" | "MinecraftWinHeight" if number(value, 1..=65_536).is_none() => {
                 return Err("Enter a whole number between 1 and 65536 pixels.".into());
@@ -408,6 +438,9 @@ impl Preferences {
             "Download, remove and refresh managed Java installations" => {
                 self.managed_java_control(cx)
             }
+            RESOURCE_MANAGEMENT_SUPPORT => runtime_notice(translate(
+                "Applies to all instances. Set active FPS to 0 to use Minecraft’s own limit.",
+            )),
             "Maximized window compatibility" => runtime_notice(
                 "Embedded games use the pane dimensions. Maximizing applies to standalone game windows.",
             ),
