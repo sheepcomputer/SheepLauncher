@@ -1851,7 +1851,12 @@ impl Workspace {
         {
             return slot;
         }
-        let label = self.tab_label(entry);
+        let chrome_opacity = if owns_preview {
+            chrome_opacity * tab_stack::GHOST_OPACITY
+        } else {
+            chrome_opacity
+        };
+        let mut label = self.tab_label(entry);
         let active = self.tabs.selected() == entry;
         let strip = self.tab_scroll_handle.clone();
         let drag_owner = cx.weak_entity();
@@ -1930,7 +1935,10 @@ impl Workspace {
                     pill
                 },
             )
-            .child(label);
+            .child({
+                label.ghost = owns_preview;
+                label
+            });
         let tab = if self.tab_drag.is_some() || self.moving_pane.is_some() {
             tab.child(div().size(PANE_BUTTON_SIZE).flex_none())
         } else {
@@ -2024,18 +2032,7 @@ impl Workspace {
         } else {
             tab.into_any_element()
         };
-        let opacity = if owns_preview {
-            SpringAnimation::new(TAB_SPRING).to(0.16_f32).from(0.)
-        } else {
-            SpringAnimation::new(TAB_SPRING)
-                .to(1.)
-                .playback(SpringPlayback::Completed)
-        };
-        slot.child(div().size_full().child(tab).with_spring(
-            ("tab-ghost-opacity", id),
-            opacity,
-            |tab, opacity: f32| tab.opacity(opacity.clamp(0., 1.)),
-        ))
+        slot.child(tab)
     }
 
     fn instance_artwork(&self, instance: &Instance) -> Div {
@@ -2119,6 +2116,7 @@ impl Workspace {
             rear_grayscale: prefs.color.grayscale(active, false),
             behind,
             animate_appearance: true,
+            ghost: false,
         }
     }
 
@@ -3378,6 +3376,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences) -> Div {
                                 .take(prefs.count.saturating_sub(1))
                                 .collect(),
                             animate_appearance: true,
+                            ghost: false,
                         })
                 }),
         )
