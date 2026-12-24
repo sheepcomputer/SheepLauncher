@@ -2,6 +2,7 @@ use super::super::QuickPlay;
 use super::super::view::disabled_control;
 use super::navigation::{card, muted};
 use super::*;
+use crate::workspace::drag_preview::DragWithGrab;
 use gpui::AccessibleAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -2745,20 +2746,37 @@ impl Editor {
         }
     }
 
-    fn draggable_file(&self, name: Div, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn draggable_file(
+        &self,
+        name: Div,
+        index: usize,
+        section: Section,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let file = &self.content.listing.items[index];
+        let icon = if section == Section::Servers {
+            self.content.servers.icon(file)
+        } else {
+            file.resource_icon.clone()
+        }
+        .map_or(
+            super::versions::RowDragIcon::Glyph(section.info().1),
+            super::versions::RowDragIcon::Image,
+        );
         let item = FileRowDrag {
             editor: cx.entity_id(),
             generation: self.content.generation,
             index,
-            name: self.content.listing.items[index].name.clone(),
+            name: file.name.clone(),
         };
         let hovered = item.clone();
         name.id(("file-drag", index))
             .cursor(gpui::CursorStyle::OpenHand)
-            .on_drag(item, |drag, cursor_offset, _, cx| {
+            .on_grab_drag(item, move |drag, grab, _, cx| {
                 cx.new(|_| super::versions::RowDragPreview {
                     name: drag.name.clone(),
-                    offset: cursor_offset + gpui::point(px(-4.), px(10.)),
+                    grab,
+                    icon: Some(icon.clone()),
                 })
             })
             .drag_over::<FileRowDrag>(move |style, drag, _, _| {
@@ -3888,7 +3906,7 @@ impl Editor {
                             div()
                                 .flex_1()
                                 .min_w(column.width())
-                                .child(self.draggable_file(name, index, cx))
+                                .child(self.draggable_file(name, index, c.section, cx))
                         } else {
                             name
                         };
@@ -4093,7 +4111,8 @@ impl Editor {
                     }))
                 })
                 .child(if reorder {
-                    self.draggable_file(name, index, cx).into_any_element()
+                    self.draggable_file(name, index, section, cx)
+                        .into_any_element()
                 } else {
                     name.into_any_element()
                 })

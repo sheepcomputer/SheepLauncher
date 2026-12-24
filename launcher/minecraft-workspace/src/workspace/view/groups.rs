@@ -1,12 +1,12 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, Div, FontWeight, ImageSource, Pixels, Point, Render,
-    Role, Stateful, WeakEntity, Window, anchored, div, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, ImageSource, Pixels, Point, Render, Role,
+    Stateful, WeakEntity, Window, div, prelude::*,
 };
 
 use super::{
-    disabled_control,
+    INSTANCE_ARTWORK_MAX_SIZE, INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, disabled_control,
     library_keyboard::{CardGeometry, CardRows},
     pane_units, workspace_action,
 };
@@ -15,6 +15,7 @@ use crate::{
     icons::{glyph, library_icon_source, rounded_icon},
     workspace::{
         Workspace,
+        drag_preview::{DragWithGrab, Grab},
         preferences::translate,
         theme::{color, preset_color},
     },
@@ -27,35 +28,33 @@ struct InstanceDrag {
 struct InstancePreview {
     name: String,
     icon: ImageSource,
+    grab: Grab,
 }
 
 impl Render for InstancePreview {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        anchored()
-            .anchor(Anchor::RightCenter)
-            .position(window.mouse_position() - point(px(8.), px(0.)))
-            .snap_to_window()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .max_w(px(240.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color("window.accent"))
-                    .bg(preset_color("workspace.tile", "window.surface"))
-                    .text_color(color("window.text"))
-                    .pl_1()
-                    .pr_2()
-                    .py_1()
-                    .child(
-                        rounded_icon(self.icon.clone(), px(4.))
-                            .flex_none()
-                            .size(px(24.)),
-                    )
-                    .child(div().min_w_0().truncate().child(self.name.clone())),
-            )
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.grab.preview(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(color("window.accent"))
+                .bg(preset_color("workspace.tile", "window.surface"))
+                .text_color(color("window.accentText"))
+                .p(pane_units(INSTANCE_TILE_PADDING))
+                .child(
+                    rounded_icon(self.icon.clone(), pane_units(INSTANCE_CORNER_RADIUS))
+                        .flex_none()
+                        .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                )
+                .child(
+                    Workspace::instance_title(self.name.clone().into())
+                        .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                ),
+        )
     }
 }
 
@@ -66,11 +65,11 @@ pub(super) fn draggable_tile(
 ) -> Stateful<Div> {
     let name = instance.name.clone();
     let key = instance.icon_key.clone();
-    tile.on_drag(
+    tile.on_grab_drag(
         InstanceDrag {
             id: instance.id.clone(),
         },
-        move |_, _, _, cx| {
+        move |_, grab, _, cx| {
             let owner = workspace.upgrade();
             let icon = library_icon_source(
                 owner
@@ -81,6 +80,7 @@ pub(super) fn draggable_tile(
             cx.new(|_| InstancePreview {
                 name: name.clone(),
                 icon,
+                grab,
             })
         },
     )

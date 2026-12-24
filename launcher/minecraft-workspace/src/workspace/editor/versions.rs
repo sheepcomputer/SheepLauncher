@@ -4,13 +4,14 @@ use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, 
 
 use gpui::{
     AccessibleAction, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    PathPromptOptions, Pixels, Point, PromptLevel, Render, Role, ScrollHandle, SharedString,
+    PathPromptOptions, PromptLevel, Render, Role, ScrollHandle, SharedString,
     UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Editor, Page, button, color, primary, with_scrollbar};
+use crate::workspace::drag_preview::{DragWithGrab, Grab};
 use crate::workspace::notification::{self, Notification};
 use crate::workspace::{input::TextInput, preferences::shell, scrollbar, table};
 
@@ -28,32 +29,54 @@ impl ComponentDrag {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum RowDragIcon {
+    Image(std::sync::Arc<gpui::Image>),
+    Glyph(&'static str),
+}
+
 pub(super) struct RowDragPreview {
     pub(super) name: String,
-    pub(super) offset: Point<Pixels>,
+    pub(super) grab: Grab,
+    pub(super) icon: Option<RowDragIcon>,
 }
 
 impl Render for RowDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::anchored()
-            .anchor(gpui::Anchor::BottomRight)
-            .offset(self.offset)
-            .snap_to_window()
-            .child(
-                div()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color("controls.divider"))
-                    .bg(color("window.surface"))
-                    .text_color(color("window.text"))
-                    .text_size(px(13.))
-                    .when_some(super::theme::font_family(), |preview, family| {
-                        preview.font_family(family)
-                    })
-                    .px_3()
-                    .py_1()
-                    .child(self.name.clone()),
-            )
+        self.grab.preview(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(color("controls.divider"))
+                .bg(color("window.surface"))
+                .text_color(color("window.text"))
+                .text_size(px(13.))
+                .when_some(super::theme::font_family(), |preview, family| {
+                    preview.font_family(family)
+                })
+                .px_3()
+                .py_1()
+                .when_some(self.icon.as_ref(), |row, icon| {
+                    row.child(
+                        div().size(px(20.)).flex_none().child(match icon {
+                            RowDragIcon::Image(image) => {
+                                gpui::img(gpui::ImageSource::Image(image.clone()))
+                                    .size_full()
+                                    .rounded_sm()
+                                    .object_fit(gpui::ObjectFit::Contain)
+                                    .into_any_element()
+                            }
+                            RowDragIcon::Glyph(key) => crate::icons::inherited_glyph(key)
+                                .size_full()
+                                .into_any_element(),
+                        }),
+                    )
+                })
+                .child(self.name.clone()),
+        )
     }
 }
 
@@ -2587,10 +2610,11 @@ impl Editor {
         let keyboard_uid = component.uid.clone();
         row.cursor(CursorStyle::OpenHand)
             .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
-            .on_drag(item, |drag, cursor_offset, _, cx| {
+            .on_grab_drag(item, |drag, grab, _, cx| {
                 cx.new(|_| RowDragPreview {
                     name: drag.name.clone(),
-                    offset: cursor_offset + point(px(-4.), px(10.)),
+                    grab,
+                    icon: None,
                 })
             })
             .drag_over::<ComponentDrag>(move |style, drag, _, _| {

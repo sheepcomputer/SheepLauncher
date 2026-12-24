@@ -39,7 +39,7 @@
 | mod_loaders.disable_component | Disable a component | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs`, `sheep/InstanceVersions.cpp` The Status column reports the persisted state without changing selection. | Present | Not run |
 | mod_loaders.remove_component | Remove an installed component | `ui/pages/instance/VersionPage.cpp` | `sheep/InstanceVersions.cpp` | Present | Not run |
 | mod_loaders.move_component_up | Move a component earlier in the application order | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` | Present | Not run |
-| mod_loaders.move_component_down | Move a component later in the application order | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` | Present | Passed 2026-12-19 |
+| mod_loaders.move_component_down | Move a component later in the application order | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` | Present | Not run |
 | mod_loaders.customize_component | Create a local override of a stock component | `ui/pages/instance/VersionPage.cpp` | `sheep/InstanceVersions.cpp` | Present | Not run |
 | mod_loaders.edit_component | Open a component override for editing | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` | Present | Not run |
 | mod_loaders.revert_component | Revert a component to its default metadata | `ui/pages/instance/VersionPage.cpp` | `sheep/InstanceVersions.cpp` | Present | Not run |

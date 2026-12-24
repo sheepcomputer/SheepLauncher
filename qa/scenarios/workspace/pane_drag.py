@@ -136,13 +136,15 @@ def title_drag(ui, app):
         # Drop back over the source. The preview must disappear without moving a pane.
         point = left + 60, top + 100
         preview = ax.get_by_id("pane-drag-preview")
+        handle_x, handle_y, _, _ = handle(ax, 0).frame()
         with dragging(ui, origin, point):
             image = frame(ui)
-            x, y = point
-            labels = ui.enlarged_words((x + 8, y + 8, x + 198, y + 42))
+            x = point[0] - (origin[0] - handle_x)
+            y = point[1] - (origin[1] - handle_y)
+            labels = ui.enlarged_words((x, y, x + 190, y + 34))
             if "sheep launcher" not in " ".join(label.lower() for label, _, _ in labels):
                 raise AssertionError("Missing library title in drag preview")
-            lo, hi = image.crop((x + 14, y + 14, x + 35, y + 34)).convert("L").getextrema()
+            lo, hi = image.crop((x + 3, y + 6, x + 27, y + 26)).convert("L").getextrema()
             if hi - lo < 45:
                 raise AssertionError("Missing artwork in drag preview")
         preview.expect_absent()
