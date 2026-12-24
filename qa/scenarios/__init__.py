@@ -459,9 +459,9 @@ CASES = (
     Scenario("modpacks.local_curseforge_import", "Reject an invalid manifest, import only local overrides and inspect saved references and remote denials", platform_archives.offline, manages_app=True),
     *(Scenario("modpacks.export_" + case, description, partial(platform_archives.platform,mode=mode), manages_app=True)
       for case,mode,description in (
-          ("modrinth","modrinth","Inspect the Modrinth index and bundled overrides"),
+          ("modrinth","modrinth","Inspect the Modrinth summary, name, version and bundled overrides"),
           ("curseforge","curseforge","Explicitly include saved file IDs with the local override ZIP"),
-          ("pack_metadata","metadata","Set author and version, verify metadata and no external IDs by default"),
+          ("pack_metadata","metadata","Set name, author and version, verify metadata and no external IDs by default"),
           ("pack_overrides","overrides","Select a single override and inspect the resulting .mrpack"),
           ("instance_files","instance","Expand and reset individual selection, reject stale files and inspect the ZIP"))),
     Scenario("modpacks.archive_drag_drop", "Drop native files and HTTPS URLs, cancel drafts and verify both local formats after restart", external_packs.archives, manages_app=True),
@@ -479,7 +479,7 @@ CASES = (
                partial(live_archives.exercise, provider=provider), manages_app=True)
       for provider in ("modrinth", "atlauncher", "ftb", "technic")),
     Scenario("modpacks.export_instance_zip", "Cancel, export default contents, inspect the ZIP and reimport it", partial(archives.export, selection=False), manages_app=True),
-    Scenario("modpacks.export_instance_selection", "Toggle each category and verify pack data, bin restrictions, options and saves", partial(archives.export, selection=True), manages_app=True),
+    Scenario("modpacks.export_instance_selection", "Select files in the tree and verify pack data, bin restrictions, options and saves", partial(archives.export, selection=True), manages_app=True),
     Scenario("modpacks.local_instance_zip_import", "Cancel, reject invalid files, import wrapped instance and verify fresh identity", partial(archives.local_import, mrpack=False), manages_app=True),
     Scenario("modpacks.local_mrpack_import", "Import a local Modrinth archive and verify index and overrides after restart", partial(archives.local_import, mrpack=True), manages_app=True),
     Scenario("modpacks.open_modrinth_catalog", "Open the Modrinth catalog and find search controls", modpacks.modrinth, manages_app=True),

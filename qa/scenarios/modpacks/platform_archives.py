@@ -25,9 +25,9 @@ FALLBACK = "https://raw.githubusercontent.com/github/gitignore/e111f1c746c268ced
 FALLBACK_HASH = "f34afdf1ab31fa26bd04c104baefab0a2e77403b960db5624f29b6a3de5496b518336761e10f17b8c467d9c8ecf4f4d6ca1d23940e3017c404c9d9afe38223e4"
 
 
-def field(scope, key, label):
+def field(scope, key, label, role="AXTextField"):
     item = scope.get_by_id(key, name=label).wait_until_visible()
-    if item.inspect()[:2] != ["AXTextField", "id"]:
+    if item.inspect()[:2] != [role, "id"]:
         raise AssertionError("Missing text-field semantics for " + key)
     return item
 
@@ -85,13 +85,6 @@ def offline(ui, app):
 
 
 def select_files(ui, ax, dialog):
-    preview = action(dialog, "export-preview", "Choose individual files…")
-    with held_fixture_backend(ui):
-        preview.click()
-        dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
-        for name in ("export-preview", "export-instance-confirm", "format-curseforge"):
-            dialog.get_by_id(name).expect_disabled()
-    print("QA file preview busy state verified",flush=True)
     tree = dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
     if tree.inspect()[:2] != ["AXGroup", "id"]:
         raise AssertionError("Missing file tree group")
@@ -108,6 +101,7 @@ def select_files(ui, ax, dialog):
     action(dialog, "export-folder-0", "Expand config").click()
     leaf = action(dialog, "export-file-1", "alternate", "AXCheckBox")
     checked(leaf, True)
+    dialog.get_by_id("export-file-1", name="5 B").wait_until_visible()
     leaf.click()
     checked(leaf, False)
     count(1)
@@ -126,23 +120,61 @@ def platform(ui, app, *, mode):
         cf = mode in ("curseforge", "metadata")
         fmt = "curseforge" if cf else "instance" if mode == "instance" else "modrinth"
         ext = "mrpack" if fmt == "modrinth" else "zip"
-        base += f'out="$HOME/$key.{ext}"\n'
+        renamed_pack = mode in ("modrinth", "metadata")
+        pack_name = f"Exported-{key}" if renamed_pack else key
+        summary = "An exported test pack." if mode == "modrinth" else ""
+        base += f'out="$HOME/{pack_name}.{ext}"\n'
+        base += "pack_name=" + shlex.quote(pack_name) + "\n"
         check(ui, base + '[[ ! -e "$out" && ! -L "$out" ]]', "Destination occupied")
-        action(ax, "sidebar-export-instance", "Export Instance…").click()
-        ax.get_by_id("export-instance-dialog", name="Export Instance: " + key).wait_until_visible()
         dialog = ax.within("export-instance-dialog")
-        dialog.get_by_id("export-format",name="Export format").wait_until_visible()
-        print("QA checking format radio controls",flush=True)
-        radios = {f:action(dialog, "format-"+f, title, "AXRadioButton")
-                  for f,title in (("instance","Instance ZIP"), ("modrinth","Modrinth"), ("curseforge","CurseForge"))}
-        checked(radios["instance"], True)
-        radios[fmt].click()
-        for name, radio in radios.items():
-            checked(radio, name == fmt)
+        export = action(ax, "sidebar-export-instance", "Export Instance…")
+        if mode in ("instance", "overrides"):
+            with held_fixture_backend(ui):
+                export.click()
+                dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
+                for name in ("export-instance-confirm", "export-format"):
+                    dialog.get_by_id(name).expect_disabled()
+        else:
+            export.click()
+        ax.get_by_id("export-instance-dialog", name="Export Instance: " + key).wait_until_visible()
+        dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
+        format_trigger = action(dialog, "export-format", "Export format")
+
+        def pick_format(target, current):
+            format_trigger.click()
+            for value, title in (
+                ("instance", "Instance ZIP"), ("modrinth", "Modrinth"), ("curseforge", "CurseForge"),
+            ):
+                radio = action(ax, "format-" + value, title, "AXRadioButton")
+                checked(radio, value == current)
+            ax.get_by_id("format-" + target).click()
+            ax.get_by_id("format-" + target).expect_absent()
+
+        format_trigger.click()
+        ax.get_by_id("format-instance").wait_until_visible()
+        ui.key("esc")
+        ax.get_by_id("format-instance").expect_absent()
+        format_trigger.wait_until_visible()
+        pick_format(fmt, "instance")
         if fmt != "instance":
+            name = field(dialog, "export-pack-name", "Pack name")
+            name.run("value", value=key)
+            if renamed_pack:
+                name.fill(pack_name)
+            elif mode == "overrides":
+                name.fill(" ")
             version = field(dialog, "export-version", "Pack version")
             version.run("value", value="1.0.0")
             version.fill("1.2.3")
+        if fmt == "modrinth":
+            if summary:
+                field(dialog, "export-summary", "Pack summary", "AXTextArea").fill(summary)
+                pick_format("curseforge", "modrinth")
+                dialog.get_by_id("export-summary").expect_absent()
+                pick_format("modrinth", "curseforge")
+                field(dialog, "export-summary", "Pack summary", "AXTextArea").run("value", value=summary)
+        else:
+            dialog.get_by_id("export-summary").expect_absent()
         if cf:
             field(dialog,"export-author","Pack author").fill("Wool QA")
             refs = action(dialog,"export-references","Include original IDs from curseforge-files.json","AXCheckBox")
@@ -155,11 +187,20 @@ def platform(ui, app, *, mode):
             dialog.get_by_id("export-author").expect_absent()
         print("QA pack fields verified",flush=True)
         save = action(dialog,"export-instance-confirm","Save .mrpack…" if fmt == "modrinth" else "Save ZIP…")
+        cancel = action(dialog, "export-instance-cancel", "Cancel")
+        if save.frame()[2:] != cancel.frame()[2:]:
+            raise AssertionError("Export footer buttons differ in size")
         if mode in ("instance", "overrides"):
+            search = field(dialog, "export-file-search", "Search files")
+            search.fill("alternate")
+            dialog.get_by_id("export-file-1", name="config/alternate").wait_until_visible()
+            search.fill("")
+            dialog.get_by_id("export-file-1").expect_absent()
             select_files(ui, ax, dialog)
             action(dialog,"export-preview","Reset file selection").click()
-            dialog.get_by_id("export-file-tree").expect_absent()
-            dialog.get_by_id("export-instance-config").expect_checked()
+            dialog.get_by_id("export-file-tree").wait_until_visible()
+            dialog.get_by_id("export-file-1").expect_checked()
+            action(dialog, "export-folder-0", "Collapse config").click()
             select_files(ui, ax, dialog)
         save.click()
         ax.get_by_role("AXButton",name="Cancel").click()
@@ -184,10 +225,12 @@ def platform(ui, app, *, mode):
             ax.get_by_role("AXButton",name="Save").click()
             dialog.get_by_id("export-instance-status",name="Exporting instance…").wait_until_visible()
             save.expect_disabled()
-            for item in radios.values():
-                item.expect_disabled()
+            format_trigger.expect_disabled()
             if fmt != "instance":
                 dialog.get_by_id("export-version").expect_disabled()
+                dialog.get_by_id("export-pack-name").expect_disabled()
+            if fmt == "modrinth":
+                field(dialog, "export-summary", "Pack summary", "AXTextArea").expect_disabled()
             if cf:
                 dialog.get_by_id("export-author").expect_disabled()
                 refs.expect_disabled()
@@ -210,7 +253,7 @@ def platform(ui, app, *, mode):
             unzip -p exported manifest.json > info.json
             test "$(plutil -extract version raw info.json)" = 1.2.3
             test "$(plutil -extract author raw info.json)" = 'Wool QA'
-            test "$(plutil -extract name raw info.json)" = "$key"
+            test "$(plutil -extract name raw info.json)" = "$pack_name"
             test "$(plutil -extract minecraft.modLoaders.0.id raw info.json)" = fabric-0.16.0
             """ + (r"""
             test "$(plutil -extract files.0.projectID raw info.json)" = 42
@@ -219,11 +262,13 @@ def platform(ui, app, *, mode):
             """ if mode == "curseforge" else 'test "$(plutil -extract files raw info.json)" = 0\n') if cf else r"""
             unzip -p exported modrinth.index.json > info.json
             test "$(plutil -extract versionId raw info.json)" = 1.2.3
-            test "$(plutil -extract name raw info.json)" = "$key"
+            test "$(plutil -extract name raw info.json)" = "$pack_name"
             test "$(plutil -extract dependencies.minecraft raw info.json)" = 1.21.1
             test "$(plutil -extract dependencies.fabric-loader raw info.json)" = 0.16.0
             test "$(plutil -extract files raw info.json)" = 0
-            """ if fmt == "modrinth" else 'unzip -p exported mmc-pack.json | grep -q net.fabricmc.fabric-loader\n'),
+            """ + (r"""
+            test "$(plutil -extract summary raw info.json)" = 'An exported test pack.'
+            """ if summary else ' ! plutil -extract summary raw info.json >/dev/null 2>&1\n') if fmt == "modrinth" else 'unzip -p exported mmc-pack.json | grep -q net.fabricmc.fabric-loader\n'),
             "Exported archive metadata, references or selection mismatch")
 
 
