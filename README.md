@@ -212,9 +212,9 @@ If you use a separate build directory, set `SHEEP_BUILD_DIR` to that directory w
 
 **CI passed** runs as one Linux job with a three-minute timeout. Each PR and merge group checks the Git privacy scanner, formatting, the source diff and Linux Clippy with `linux-lint`. Dependency files must show that Clippy checked all seven client modules. Failure or timeout blocks the merge. Runner wait time is outside the job timeout.
 
-Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The backend build, tests and Clang-Tidy run locally before queue entry.
+Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The backend build, tests and Clang-Tidy run locally.
 
-### Native verification before queueing
+### Local native verification
 
 On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#build-and-run-on-macos), install Homebrew LLVM and run
 
@@ -224,15 +224,15 @@ bash .github/scripts/verify-macos.sh
 
 The script builds and tests the backend, runs Clang-Tidy on Sheep sources and headers, native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
 
-Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. The person authorizing the merge must confirm the local result for the reviewed SHA.
+Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. Report native and VM results separately from GitHub CI.
 
 ### Main merge queue
 
-After the updated CI workflow lands on `main`, enable **Allow auto-merge** in repository settings and create the branch ruleset once with
-`gh api --method POST repos/{owner}/{repo}/rulesets --input .github/main-queue.json`.
-Check for existing rules before applying it. The ruleset requires resolved conversations and **CI passed** from GitHub Actions, blocks deletion and force pushes, and processes one PR at a time using merge commits. It does not require a separate GitHub approval.
+**Keep work in draft until it can ship.** Ready PRs targeting `main` automatically enter the queue when the author has write access, the branch belongs to this repository, GitHub reports a clean merge, and checks including **CI passed** succeed on the current head. Local native checks and VM results do not gate queue entry. Forks and outside contributors without write access require separate review and manual queue entry.
 
-For each authorized, verified PR targeting `main`, run `gh pr merge NUMBER --auto --match-head-commit SHA` with the reviewed head SHA. GitHub queues the PR when eligible and merges automatically after the queued checks pass. Opening a PR alone does not authorize merging. GitHub removes candidates whose required check does not report within three minutes. Investigate failures before requeueing. Confirm the merge on remote main and follow the merge notification instructions in AGENTS.md.
+The [queue workflow](.github/workflows/enqueue.yml) checks after successful PR CI and when a draft becomes ready. A scheduled scan every 15 minutes catches changes such as resolved review threads. The workflow submits the exact checked SHA. If a PR is removed from the queue, investigate the reason and rerun CI or push a fix before automatic re-entry.
+
+The [main ruleset](.github/main-queue.json) requires resolved conversations and processes one PR at a time. GitHub tests the proposed merge against current main and merges only after **CI passed** succeeds within the three-minute queue deadline. No separate GitHub approval is required. Confirm the merge on remote main before sending the notifications in AGENTS.md.
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.
 
