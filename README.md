@@ -10,6 +10,8 @@ SheepLauncher is an independent fork of [Prism Launcher](https://prismlauncher.o
 
 To play the demo once, right-click a supported instance, choose **Launch Demo** (⌘⌥O), and enter a player name. This leaves your default and per-instance account selections unchanged.
 
+In **Launcher Settings → Minecraft → Resource Management**, set frame rate ceilings for active, visible inactive, and hidden games. The defaults keep the active game's own limit, cap visible background games at 30 FPS and hidden games at 5 FPS, and mute background audio. These global settings apply live to embedded games across Minecraft versions and mod loaders. Active FPS of 0 preserves Minecraft’s own limit. Sheep paces OpenGL and Metal presentations and pauses background audio on OpenAL devices supporting `ALC_SOFT_pause_device`. Mods that use separate rendering or audio systems can behave differently.
+
 Right-click an empty area of the instance pane and choose **New Instance** to create a vanilla instance or **New Group** to organize instances. To play side by side, launch one instance, press `⌘D` to split the pane, then launch a different instance in the new pane.
 
 | Action | Default shortcut |

@@ -326,3 +326,57 @@ def console_switches(ui, app):
             set_switch(ui, ax, label, not default)
             saved(ui, base, key, str(default).lower())
         print("All three global console switches persisted and reloaded.", flush=True)
+
+
+def resource_management(ui, app):
+    """Check the global policy editor without using playback as a persistence proxy."""
+    from ..instance_management.creation_flow import identified
+
+    switches = (
+        ("MuteBackgroundInstances", "Mute background instances", True),
+        ("ResourceManagement", "Manage Minecraft resources", True),
+    )
+    limits = (
+        ("ActiveInstanceFPS", "Active instance FPS", 0, 0, 120),
+        ("InactiveInstanceFPS", "Inactive visible instance FPS", 1, 30, 24),
+        ("HiddenInstanceFPS", "Hidden instance FPS", 1, 5, 3),
+    )
+    seeds = {key: str(initial).lower() for key, _, initial in switches}
+    seeds.update({key: str(initial) for key, _, _, initial, _ in limits})
+    seeds["SuspendBackgroundRendering"] = "true"
+    with global_fixture(ui, app, seeds) as base:
+        ax = open_runtime(ui, app, "Resource Management")
+        ax.get_by_id("preferences-toggle/SuspendBackgroundRendering").expect_absent()
+        ax.get_by_role("AXCheckBox", "Suspend background rendering (experimental)").expect_absent()
+        for key, label, minimum, initial, target in limits:
+            field = identified(ax.get_by_id(key, name=label), "AXTextField")
+            field.run("value", value=str(initial))
+            field.fill("1001")
+            ax.within("preferences-status-dialog").get_by_id(
+                "preferences-status", name=f"Enter a whole number between {minimum} and 1000 FPS."
+            ).wait_until_visible()
+            saved(ui, base, key, initial)
+            field.fill(str(minimum))
+            ax.get_by_id("preferences-status-dialog").expect_absent()
+            saved(ui, base, key, minimum)
+            ax.get_by_id(f"{key}/Decrease", name=f"Decrease {label}").expect_disabled()
+            field.fill("1000")
+            saved(ui, base, key, 1000)
+            ax.get_by_id(f"{key}/Increase", name=f"Increase {label}").expect_disabled()
+            field.fill(str(target))
+            saved(ui, base, key, target)
+        for key, label, initial in switches:
+            toggle = identified(ax.get_by_id(f"preferences-toggle/{key}", name=label), "AXCheckBox", press=True)
+            checked(toggle, initial)
+            toggle.click()
+            checked(toggle, not initial)
+            saved(ui, base, key, str(not initial).lower())
+        stop(ui, app)
+        ax = open_runtime(ui, app, "Resource Management")
+        ax.get_by_id("preferences-toggle/SuspendBackgroundRendering").expect_absent()
+        ax.get_by_role("AXCheckBox", "Suspend background rendering (experimental)").expect_absent()
+        for key, label, initial in reversed(switches):
+            checked(ax.get_by_id(f"preferences-toggle/{key}", name=label), not initial)
+        for key, label, _, _, target in limits:
+            ax.get_by_id(key, name=label).run("value", value=str(target))
+        print("All resource switches and frame limits persisted across restart.", flush=True)

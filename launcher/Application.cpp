@@ -742,6 +742,13 @@ Application::Application(int& argc, char** argv, Mode mode) : QApplication(argc,
         m_settings->registerSetting({ "MinecraftWinWidth", "MCWindowWidth" }, 854);
         m_settings->registerSetting({ "MinecraftWinHeight", "MCWindowHeight" }, 480);
 
+        // Embedded Minecraft resource management
+        m_settings->registerSetting("ResourceManagement", true);
+        m_settings->registerSetting("ActiveInstanceFPS", 0);
+        m_settings->registerSetting("InactiveInstanceFPS", 30);
+        m_settings->registerSetting("HiddenInstanceFPS", 5);
+        m_settings->registerSetting("MuteBackgroundInstances", true);
+
         // Proxy Settings
         m_settings->registerSetting("ProxyType", "None");
         m_settings->registerSetting({ "ProxyAddr", "ProxyHostName" }, "127.0.0.1");

@@ -203,6 +203,8 @@ CASES = (
           ("network_retry_limit", "Persist retry limits and count loopback failures and retries"),
           ("network_timeout", "Persist HTTP timeout and measure loopback disconnects"),
       )),
+    Scenario("launcher_settings.minecraft_resource_management", "Validate and reload global resource limits and switches",
+             runtime_parity.resource_management, manages_app=True),
     Scenario("launcher_settings.minecraft_legacy_online_fixes", "Save and reload the global legacy online fixes switch",
              runtime_parity.legacy, manages_app=True),
     Scenario("launcher_settings.minecraft_use_system_glfw", "Toggle and reload all three global native library paths",
@@ -581,7 +583,7 @@ def exercise_app(ui, case):
             raise AssertionError("Unexpected persisted display name")
         return
     ui.launch(app)
-    if case.id in ("launcher_settings.general", "workspace.new_tab"):
+    if case.id in ("launcher_settings.general", "launcher_settings.minecraft_open", "workspace.new_tab"):
         ui.ax(app).get_by_id("instance/Seed", name=rename.ORIGINAL_NAME).wait_until_visible(45)
     else:
         ui.wait(rename.ORIGINAL_NAME, timeout=45)

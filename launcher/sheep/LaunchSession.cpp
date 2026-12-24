@@ -34,7 +34,7 @@ LaunchSession::LaunchSession(MinecraftInstance* instance, Accounts& accounts, QJ
     connect(&m_progressTimer, &QTimer::timeout, this, &LaunchSession::reportProgress);
 }
 
-QString LaunchSession::start()
+QString LaunchSession::start(const QString& resourceSettings)
 {
     if (m_controller || m_finished) {
         return tr("This launch request has already started.");
@@ -189,6 +189,9 @@ QString LaunchSession::start()
     }
 
     if (m_options.contains("agentPath")) {
+        if (!resourceSettings.isEmpty()) {
+            options.environment.insert("SHEEP_RESOURCE_SETTINGS", resourceSettings);
+        }
         options.environment.insert("MINECRAFT_WORKSPACE_BACKEND_PID", QString::number(QCoreApplication::applicationPid()));
     }
 

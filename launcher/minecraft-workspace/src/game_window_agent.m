@@ -4,6 +4,7 @@
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <objc/runtime.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <libproc.h>
 #include <limits.h>
 #include <notify.h>
@@ -17,6 +18,10 @@
 #include "live_pane.h"
 #include "pane_corners.h"
 #include "shortcut_keys.h"
+#include "resource_policy.h"
+#include "frame_pacing.h"
+#include "resource_audio.h"
+#include <time.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "game_gl_preview.h"
@@ -405,6 +410,96 @@ static _Atomic CGWindowID previewWindowID;
 static _Atomic CGWindowID awaitingGLWindowID;
 static void capturePresentedPreview(NSOpenGLContext *context, NSWindow *legacyWindow);
 
+static _Atomic int frameLimit;
+static _Atomic uint64_t frameLimitExpiry;
+static _Atomic int placementToken = -1;
+static char gameSurfaceKey;
+
+static _Atomic bool gameSelected;
+static char frameTimerKey;
+
+@interface MWFrameTimer : NSObject {
+@public
+    MWFrameClock clock;
+}
+@end
+
+@implementation MWFrameTimer
+@end
+
+static void waitForGameFrame(MWFrameTimer *timer, uintptr_t key) {
+    MWFrameClock clock = timer->clock;
+    int fps = atomic_load(&frameLimit);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!fps || now >= atomic_load(&frameLimitExpiry)) {
+        timer->clock = (MWFrameClock){0};
+        return;
+    }
+    uint64_t delay = mw_frame_wait(clock, key, fps, now);
+    int token = atomic_load(&placementToken);
+    while (delay && fps == atomic_load(&frameLimit)) {
+        int changed = 0;
+        if (token >= 0 && delay > 50 * NSEC_PER_MSEC && !atomic_load(&gameSelected) &&
+            notify_check(token, &changed) == NOTIFY_STATUS_OK && changed) {
+            MWTabSelection next = mw_read_tab_selection(getenv("MINECRAFT_WORKSPACE_TAB_SELECTION"), nil, nil, NULL);
+            if (next.pid == getpid() && next.mode == MWPaneFocusGame) break;
+        }
+        uint64_t slice = MIN(delay, 16 * NSEC_PER_MSEC);
+        struct timespec wait = {0, (long)slice};
+        nanosleep(&wait, NULL);
+        now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        delay = mw_frame_wait(clock, key, fps, now);
+    }
+    timer->clock = (MWFrameClock){key, fps, now};
+}
+
+static void paceGameFrame(id surface) {
+    MWFrameTimer *timer = objc_getAssociatedObject(surface, &frameTimerKey);
+    if (!timer) {
+        @synchronized (MWFrameTimer.class) {
+            timer = objc_getAssociatedObject(surface, &frameTimerKey);
+            if (!timer) {
+                timer = [MWFrameTimer new];
+                objc_setAssociatedObject(surface, &frameTimerKey, timer, OBJC_ASSOCIATION_RETAIN);
+            }
+        }
+    }
+    @synchronized (timer) {
+        waitForGameFrame(timer, (uintptr_t)(__bridge void *)surface);
+    }
+}
+
+static void markMetalSurfaces(CALayer *layer) {
+    if ([layer isKindOfClass:CAMetalLayer.class]) {
+        if (!objc_getAssociatedObject(layer, &gameSurfaceKey)) {
+            objc_setAssociatedObject(layer, &gameSurfaceKey, @YES, OBJC_ASSOCIATION_RETAIN);
+        }
+        return;
+    }
+    for (CALayer *child in layer.sublayers) markMetalSurfaces(child);
+}
+
+static void markGameViews(NSView *view) {
+    if (!view) return;
+    if (!objc_getAssociatedObject(view, &gameSurfaceKey)) {
+        objc_setAssociatedObject(view, &gameSurfaceKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
+    for (NSView *child in view.subviews) markGameViews(child);
+}
+
+@interface CAMetalLayer (MWFramePacing)
+- (id<CAMetalDrawable>)mw_nextDrawable;
+@end
+
+@implementation CAMetalLayer (MWFramePacing)
+- (id<CAMetalDrawable>)mw_nextDrawable {
+    if (atomic_load(&frameLimit) && objc_getAssociatedObject(self, &gameSurfaceKey)) {
+        paceGameFrame(self);
+    }
+    return [self mw_nextDrawable];
+}
+@end
+
 @interface NSOpenGLContext (MWWindowPlacement)
 - (void)mw_flushBuffer;
 @end
@@ -418,6 +513,9 @@ static void capturePresentedPreview(NSOpenGLContext *context, NSWindow *legacyWi
         atomic_load_explicit(&awaitingGLWindowID, memory_order_relaxed)) {
         capturePresentedPreview(self, placement.window);
     }
+    if (atomic_load(&frameLimit) && (placement.window || objc_getAssociatedObject(self.view, &gameSurfaceKey))) {
+        paceGameFrame(self);
+    }
     [self mw_flushBuffer];
     [placement applyPendingFrame];
 }
@@ -426,6 +524,9 @@ static void capturePresentedPreview(NSOpenGLContext *context, NSWindow *legacyWi
 static void installSwapHook(void) {
     static dispatch_once_t installed;
     dispatch_once(&installed, ^{
+        method_exchangeImplementations(
+            class_getInstanceMethod(CAMetalLayer.class, @selector(nextDrawable)),
+            class_getInstanceMethod(CAMetalLayer.class, @selector(mw_nextDrawable)));
         method_exchangeImplementations(
             class_getInstanceMethod(NSOpenGLContext.class, @selector(flushBuffer)),
             class_getInstanceMethod(NSOpenGLContext.class, @selector(mw_flushBuffer)));
@@ -1128,6 +1229,33 @@ static void capturePresentedPreview(NSOpenGLContext *context, NSWindow *legacyWi
 }
 #pragma clang diagnostic pop
 
+static void updateResourcePolicy(const char *path, TabSelection selection, NSWindow *game,
+                                 BOOL launcherActive, BOOL preview, double now) {
+    if (!path) return;
+    static MWResourceSettings settings;
+    static double refreshAt, hiddenSince;
+    if (now >= refreshAt) {
+        settings = mw_read_resource_settings(path);
+        if (settings.inactive) {
+            markGameViews(game.contentView);
+            markMetalSurfaces(game.contentView.layer);
+        }
+        refreshAt = now + 0.25;
+    }
+    BOOL selected = selection.pid == getpid() && selection.mode == MWPaneFocusGame;
+    atomic_store(&gameSelected, selected);
+    BOOL controlled = (selection.ownPaneVisible && game.isVisible && NSRunningApplication.currentApplication.isActive) ||
+        (selected && launcherActive);
+    BOOL hidden = !game.isVisible && !controlled && !preview;
+    if (!hidden) hiddenSince = 0;
+    else if (!hiddenSince) hiddenSince = now;
+    MWResourcePolicy policy = selection.revision ? mw_resource_policy(settings, controlled,
+        hidden && now - hiddenSince >= 0.25, preview) : (MWResourcePolicy){0};
+    mw_resource_audio_update(policy.mute);
+    atomic_store(&frameLimit, policy.fps);
+    atomic_store(&frameLimitExpiry, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 1500 * NSEC_PER_MSEC);
+}
+
 __attribute__((visibility("default")))
 int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
     unsigned int overview;
@@ -1147,6 +1275,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         }
         gameParentPID = (pid_t)value;
     }
+    NSString *resourcePath = NSProcessInfo.processInfo.environment[@"SHEEP_RESOURCE_SETTINGS"];
     NSString *selectionPath = [NSString stringWithUTF8String:path];
     NSString *geometryPath = [selectionPath stringByAppendingString:@".geometry"];
     NSString *keybindingsPath = [selectionPath stringByAppendingString:@".keybindings"];
@@ -1316,6 +1445,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             NSRunningApplication *launcher = [NSRunningApplication runningApplicationWithProcessIdentifier:launcherPID];
             NSWindow *game = managedWindow;
             if (!launcherOwnsGame(launcherPID, gameParentPID)) {
+                atomic_store(&frameLimit, 0);
+                mw_resource_audio_update(false);
                 legacyPlacement.pending = NO;
                 if (game && parkedToken) {
                     objc_setAssociatedObject(game, &parkingPaneKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1348,6 +1479,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                     setPaneUnderPalette(game, NO);
                     setPaneMousePassthrough(game, nil);
                 }
+                int token = atomic_exchange(&placementToken, -1);
+                if (token >= 0) notify_cancel(token);
                 dispatch_source_cancel(timer);
                 return;
             }
@@ -1363,6 +1496,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!game) {
                 game = findGameWindow(NO);
                 if (!game) {
+                    atomic_store(&frameLimit, 0);
+                    mw_resource_audio_update(false);
                     return;
                 }
                 if (pendingWindow != game) {
@@ -1415,6 +1550,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 requestThumbnail(game, thumbnailPath, now);
                 thumbnailRefreshAt = now + 2;
             }
+            updateResourcePolicy(resourcePath.fileSystemRepresentation, selection, game, launcher.isActive,
+                                 liveCapture != nil || parkedToken != 0 || atomic_load(&thumbnailDeadline) > now, now);
             if (!selection.ownPaneVisible && !wasShown && !game.isVisible && !application.isActive && !liveCapture) {
                 return;
             }
@@ -1641,6 +1778,9 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         dispatch_source_set_event_handler(timer, placePane);
         NSString *notificationName = [NSString stringWithFormat:@"com.minecraft-workspace.geometry.%d", launcherPID];
         int token;
+        if (resourcePath && notify_register_check(notificationName.UTF8String, &token) == NOTIFY_STATUS_OK) {
+            atomic_store(&placementToken, token);
+        }
         if (notify_register_dispatch(notificationName.UTF8String, &token, dispatch_get_main_queue(),
                                      ^(__unused int _) { placePane(); }) == NOTIFY_STATUS_OK) {
             geometryNotification = token;
