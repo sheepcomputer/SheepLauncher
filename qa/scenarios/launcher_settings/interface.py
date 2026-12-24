@@ -408,7 +408,7 @@ def compact_split(ui, app):
             ax.get_by_id(f"pane/{index}/instance/WoolSource").wait_until_visible()
             for key, label in controls.items():
                 control = ax.get_by_id(key if index == 0 else key + "/1", name=label)
-                role = "AXCheckBox" if key == "toggle_float_pane" else "AXButton"
+                role = "AXCheckBox" if key in ("toggle_float_pane", "zoom_pane") else "AXButton"
                 if not {role, "id", "AXPress"}.issubset(control.wait_until_actionable().inspect()):
                     raise AssertionError("Expected an identified pane button with AXPress")
         print("Verified single-pane Float and disabled Zoom and ten unique split actions", flush=True)
