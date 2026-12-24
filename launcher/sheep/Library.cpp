@@ -2160,6 +2160,21 @@ QJsonObject Library::archiveOperation(const QString& operationId, bool cancel)
     };
 }
 
+int Library::creationPosition(const QString& name, const QString& group)
+{
+    const auto* list = APPLICATION->instances();
+    const auto mode = APPLICATION->settings()->get("InstSortMode").toString();
+    const InstanceSort sort;
+    int position = 0;
+    for (int i = 0; i < list->count(); ++i) {
+        const auto* instance = list->at(i);
+        if (list->getInstanceGroup(instance->id()) == group && sort.beforeNew(*instance, name, mode)) {
+            ++position;
+        }
+    }
+    return position;
+}
+
 void Library::create(const QJsonObject& params, bool importPack, const Reply& reply)
 {
     if (m_creating) {

@@ -324,7 +324,22 @@ impl CommandPalette {
 impl Workspace {
     fn palette_results(&self, search: &PaletteSearch) -> Vec<PaletteItem> {
         match &search.page {
-            Page::Commands => results(false, &search.query),
+            Page::Commands => {
+                let mut commands = results(false, &search.query);
+                if self.sheep.creating.is_some() {
+                    commands.retain(|item| {
+                        !matches!(
+                            item,
+                            PaletteItem::Command(TabCommand::Instance(InstanceAction::New))
+                                | PaletteItem::InstanceCommand(InstanceCommand::Copy)
+                                | PaletteItem::Command(TabCommand::Group(
+                                    GroupAction::Create | GroupAction::Rename | GroupAction::Delete
+                                ))
+                        )
+                    });
+                }
+                commands
+            }
             Page::Shortcuts => results(true, &search.query),
             Page::CreateChoice(ChoiceKind::Version) => self
                 .creation_versions()

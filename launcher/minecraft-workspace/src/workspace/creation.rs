@@ -1,4 +1,5 @@
 pub(super) mod archive_import;
+pub(super) mod feedback;
 pub(super) mod ftb_app;
 mod pack_icon;
 pub(super) use pack_icon::install_pack_icon;
@@ -995,7 +996,9 @@ impl Workspace {
 
     pub(super) fn open_modrinth_project(&mut self, project: &str, cx: &mut Context<Self>) {
         self.open_add(cx);
-        self.set_creation_source("modrinth", None, Some(project), cx);
+        if self.creation_window.is_some() {
+            self.set_creation_source("modrinth", None, Some(project), cx);
+        }
     }
 
     pub(super) fn set_source(&mut self, source: &'static str, cx: &mut Context<Self>) {

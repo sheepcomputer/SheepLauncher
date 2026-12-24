@@ -385,7 +385,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(action, PaneAction::Close) && self.tabs.is_sole_library_pane() {
+        if matches!(action, PaneAction::Close)
+            && (self.tabs.is_sole_library_pane() || self.creating_in_pane(self.tabs.selected()))
+        {
             return;
         }
         let [w, h] = self.content_size();
@@ -435,7 +437,7 @@ impl Workspace {
                     .tabs
                     .tab_members(&selected)
                     .into_iter()
-                    .filter(|leaf| *leaf != &selected)
+                    .filter(|leaf| *leaf != &selected && !self.creating_in_pane(leaf))
                     .cloned()
                     .collect();
                 for sibling in &siblings {

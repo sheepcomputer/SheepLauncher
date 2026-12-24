@@ -894,6 +894,7 @@ impl Workspace {
             && quit_after_game_stop
             && self.sessions.is_empty()
             && !self.busy
+            && self.sheep.creating.is_none()
             && self.dialog.is_none()
             && !self.has_open_editors(cx)
             && !self.opening_preferences
@@ -1282,7 +1283,7 @@ impl Workspace {
     }
 
     fn request_close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_close_pending || self.tabs.is_sole_library_pane() {
+        if self.tab_close_pending || !self.can_close_tab(id) {
             return;
         }
         let Some(tab) = self.tabs.tab_by_id(id) else {
@@ -1736,6 +1737,7 @@ impl Workspace {
 
     fn open_add_to_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
         if self.activate_creation_window(cx)
+            || self.sheep.creating.is_some()
             || self.busy
             || self.dialog.is_some()
             || self.sheep_backend().is_none()
@@ -1748,7 +1750,11 @@ impl Workspace {
     }
 
     fn open_palette_add(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.sheep_backend().is_none() || self.creation_window.is_some() {
+        if self.busy
+            || self.sheep.creating.is_some()
+            || self.sheep_backend().is_none()
+            || self.creation_window.is_some()
+        {
             return;
         }
         let dialog = Self::creation_form(None, cx);

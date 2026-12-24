@@ -328,7 +328,7 @@ def local_imports(ui, ax, base, tag):
     form.get_by_id("creation-import-error").expect_absent()
     with held_fixture_backend(ui):
         submit(form).click()
-        busy(form, "Importing instance…")
+        busy(ax, "Importing instance…")
     success(ui, ax, tag + "zip", warning=COMMANDS_WARNING)
     print("Create Instance verified source validation, failed archive retry, idle cancellation, native browse and the warning for stripped commands. The native picker used keyboard navigation.", flush=True)
 
@@ -339,7 +339,7 @@ def local_imports(ui, ax, base, tag):
     add_group(ax, form, tag + "group")
     with held_fixture_backend(ui):
         submit(form).click()
-        busy(form, "Importing instance…", new_group=True)
+        busy(ax, "Importing instance…")
     review = prompt(ax, TRUST_TITLE)
     review_rows(review, "mods/fixture.jar")
     action(review, "pack-prompt-cancel", "Cancel").click()
@@ -360,8 +360,10 @@ def remote_imports(ui, ax, base, tag):
         set_source(form, url)
         name_field(form).run("value", value="held")
         submit(form).click()
-        busy(form, "Downloading archive…", can_cancel=True)
+        busy(ax, "Downloading archive…", can_cancel=True)
         guest(ui, base, 'test -f "$dir/connected"', "Sheep did not start the archive connection")
+        ax.get_by_id("creation-import-cancel").click()
+        form.get_by_id("creation-import-submit").wait_until_actionable()
         cancel(ax, form)
     unchanged(ui, base, imported=("zip", "local"))
 
@@ -377,7 +379,7 @@ def remote_imports(ui, ax, base, tag):
     name_field(form).fill(tag + "remote")
     with held_fixture_backend(ui):
         submit(form).click()
-        busy(form, "Importing instance…")
+        busy(ax, "Importing instance…")
     success(ui, ax, tag + "remote", optional_provider="modrinth")
     print("Create Instance verified HTTPS download cancellation, a failed-download retry and a successful direct archive import.", flush=True)
 
@@ -398,33 +400,37 @@ def extraction_cancel(ui, ax, base, tag):
     path = f"/tmp/{tag}/{tag}large.zip"
     form = open_import(ax)
     choose_import_file(ui, form, path)
-    cancel_creation_extraction(ui, form, base, tag)
+    cancel_creation_extraction(ui, ax, form, base, tag)
     cancel(ax, form)
     unchanged(ui, base)
     print("Browsed archive extraction cancelled and staging cleaned.", flush=True)
 
     open_palette_import(ui, ax)
-    cancel_creation_extraction(ui, ax, base, tag, path)
+    cancel_creation_extraction(ui, ax, ax, base, tag, path)
     action(ax, "creation-import-cancel", "Cancel").click()
     ax.get_by_id("creation-import-source").expect_absent()
     ui.key("esc")
     ax.get_by_id("command-palette").expect_absent()
     print("Palette extraction cancelled with draft intact and staging cleaned.", flush=True)
     form = open_import(ax)
-    cancel_creation_extraction(ui, form, base, tag, path)
+    cancel_creation_extraction(ui, ax, form, base, tag, path)
     print("Create Instance exposed cancellable extraction progress and cleaned the abandoned stage.", flush=True)
     return form
 
 
-def cancel_creation_extraction(ui, form, base, tag, path=None):
+def cancel_creation_extraction(ui, ax, form, base, tag, path=None):
     if path is not None:
         set_source(form, path)
     name_field(form).run("value", value=tag + "large")
     submit(form).click()
-    progress = form.get_by_id("creation-import-progress", name="Archive extraction")
+    progress = ax.get_by_id("creation-import-progress", name="Archive extraction")
     progress.run("visible", timeout=45, role="AXProgressIndicator")
-    form.get_by_id("creation-import-submit").expect_disabled()
-    close = form.get_by_id("creation-import-cancel").wait_until_actionable(10)
+    if form is ax:
+        form.get_by_id("creation-import-submit").expect_disabled()
+    else:
+        ax.get_by_id("creation-dialog").expect_absent()
+        ax.get_by_id("pane/0/creating-instance").wait_until_visible()
+    close = ax.get_by_id("creation-import-cancel").wait_until_actionable(10)
     close.click()
     identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup", timeout=45)
     submit(form).wait_until_actionable()

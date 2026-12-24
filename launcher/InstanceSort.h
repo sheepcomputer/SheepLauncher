@@ -30,15 +30,32 @@ class InstanceSort {
 
     bool lessThan(const BaseInstance& left, const BaseInstance& right, const QString& mode) const
     {
-        if (mode == "LastLaunch") {
-            return left.lastLaunch() > right.lastLaunch();
-        }
-        if (mode == "Playtime" && left.totalTimePlayed() != right.totalTimePlayed()) {
-            return left.totalTimePlayed() > right.totalTimePlayed();
-        }
-        return m_names.compare(left.name(), right.name()) < 0;
+        return lessThan(left.name(), left.lastLaunch(), left.totalTimePlayed(), right.name(), right.lastLaunch(), right.totalTimePlayed(),
+                        mode);
+    }
+
+    bool beforeNew(const BaseInstance& existing, const QString& name, const QString& mode) const
+    {
+        return !lessThan(name, 0, 0, existing.name(), existing.lastLaunch(), existing.totalTimePlayed(), mode);
     }
 
    private:
+    bool lessThan(const QString& leftName,
+                  qint64 leftLaunch,
+                  int64_t leftPlaytime,
+                  const QString& rightName,
+                  qint64 rightLaunch,
+                  int64_t rightPlaytime,
+                  const QString& mode) const
+    {
+        if (mode == "LastLaunch") {
+            return leftLaunch > rightLaunch;
+        }
+        if (mode == "Playtime" && leftPlaytime != rightPlaytime) {
+            return leftPlaytime > rightPlaytime;
+        }
+        return m_names.compare(leftName, rightName) < 0;
+    }
+
     QCollator m_names;
 };

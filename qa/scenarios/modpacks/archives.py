@@ -203,21 +203,17 @@ def expect_error(form, message, *, input_error=False):
     identified(form.get_by_id(key, name=message), "AXGroup", timeout=45)
 
 
-def busy(form, message, *, can_cancel=False, new_group=False):
-    identified(form.get_by_id("creation-import-status", name=message), "AXGroup", timeout=60)
-    form.get_by_id("creation-import-submit").expect_disabled()
-    form.get_by_id("creation-import-browse").expect_disabled()
-    close = form.get_by_id("creation-import-cancel")
+def busy(ax, message, *, can_cancel=False):
+    ax.get_by_id("creation-dialog").expect_absent(30)
+    pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup", timeout=60)
+    if "AXPress" in pending.inspect():
+        raise AssertionError("Pending instance can be activated")
+    identified(ax.get_by_id("creation-import-status", name=message), "AXGroup", timeout=60)
+    close = ax.get_by_id("creation-import-cancel")
     if can_cancel:
         close.wait_until_actionable()
     else:
         close.expect_disabled()
-        form.get_by_id("add-instance-group", name="Group").expect_disabled()
-        fields = [source_field(form), name_field(form)]
-        if new_group:
-            fields.append(identified(form.get_by_id("creation-new-group-name", name="New group name"), "AXTextField"))
-        for field in fields:
-            field.expect_disabled()
 
 
 def open_palette_creation(ui, ax):
@@ -551,6 +547,6 @@ def export(ui, app, *, selection):
             unchanged(ui, base)
             with held_fixture_backend(ui):
                 submit(dialog).click()
-                busy(dialog, "Importing instance…")
+                busy(ax, "Importing instance…")
             print("Synthetic import pending state verified and backend resumed", flush=True)
             persisted(ui, app, ax, base, key)

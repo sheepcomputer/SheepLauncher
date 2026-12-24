@@ -1,6 +1,9 @@
 use gpui::{Context, Div, Role, Toggled, div, prelude::*, px};
 
-use super::{Button, Dialog, Workspace, color, control, form, library_thumbnail};
+use super::{
+    Button, Dialog, INSTANCE_CORNER_RADIUS, Workspace, color, control, form, library_thumbnail,
+    pane_units,
+};
 use crate::workspace::{
     preferences::{shell, translate},
     resource_target::{ResourceTarget, target_status},
@@ -88,9 +91,15 @@ impl Workspace {
             let element = if grid {
                 self.instance_card(
                     element,
-                    div(),
-                    key,
-                    instance.name.clone().into(),
+                    div().child(
+                        library_thumbnail(
+                            self.launcher.as_ref(),
+                            key,
+                            pane_units(INSTANCE_CORNER_RADIUS),
+                        )
+                        .size_full(),
+                    ),
+                    Self::instance_title(instance.name.clone().into()),
                     chosen,
                     available,
                 )

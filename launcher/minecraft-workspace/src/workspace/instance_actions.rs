@@ -229,6 +229,7 @@ impl Workspace {
                         }
                     })
             }
+            Copy if self.sheep.creating.is_some() => false,
             LaunchDemo if !instance.supports_demo => false,
             Launch => self.sheep_backend().is_some() && (session || !instance.locked),
             ChangeIcon | Edit | Content | Notes | Logs | MinecraftFolder | ModsFolder

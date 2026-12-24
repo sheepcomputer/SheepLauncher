@@ -5,6 +5,7 @@ mod archive_import;
 mod backdrop;
 pub(in crate::workspace) mod context_menu;
 mod copy;
+pub(super) mod creation_feedback;
 mod creation_icon;
 mod download_failure;
 mod export;
@@ -166,7 +167,7 @@ impl Render for Workspace {
         }
         theme::sync_appearance(window.appearance());
         macos::dock_icon::sync(theme::light_mode());
-        if let Some(prompt) = self.packwiz_warning(false, cx) {
+        if let Some(prompt) = self.packwiz_warning(cx) {
             return prompt.text_color(color("window.text")).text_size(px(14.0));
         }
         self.show_next_download_failure(cx);
@@ -494,8 +495,22 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                let can_cancel_import = this.dialog.is_none()
+                    && this.library_menu.is_none()
+                    && this.sheep.packwiz_prompt.is_none()
+                    && this.creating_in_pane(this.tabs.selected());
+                if key.key == "escape"
+                    && can_cancel_import
+                    && this.cancel_archive_download()
+                {
+                    this.restore_creation(None, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if key.key == "escape"
                     && this.dialog.is_none()
+                    && (this.sheep.creating.is_none() || can_cancel_import)
                     && this.archive_can_cancel_extraction()
                 {
                     this.cancel_archive_extraction(cx);
@@ -2182,7 +2197,7 @@ impl Workspace {
         let tab = if self.tab_drag.is_some() || self.moving_pane.is_some() {
             tab.child(div().size(PANE_BUTTON_SIZE).flex_none())
         } else {
-            let enabled = !self.tabs.is_sole_library_pane();
+            let enabled = self.can_close_tab(id);
             let opacity = if enabled {
                 chrome_opacity
             } else {
@@ -2512,8 +2527,7 @@ impl Workspace {
         &self,
         tile: Stateful<Div>,
         icon: Div,
-        icon_key: &str,
-        name: SharedString,
+        title: Div,
         selected: bool,
         ready: bool,
     ) -> Stateful<Div> {
@@ -2532,18 +2546,10 @@ impl Workspace {
                     .max_h(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .aspect_square()
                     .flex_none()
-                    .rounded(pane_units(INSTANCE_CORNER_RADIUS))
-                    .child(
-                        library_thumbnail(
-                            self.launcher.as_ref(),
-                            icon_key,
-                            pane_units(INSTANCE_CORNER_RADIUS),
-                        )
-                        .size_full(),
-                    ),
+                    .rounded(pane_units(INSTANCE_CORNER_RADIUS)),
             )
             .child(
-                Self::instance_title(name)
+                title
                     .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .flex_none()
                     .when(selected, |label| {
@@ -2585,9 +2591,15 @@ impl Workspace {
         let tile = self
             .instance_card(
                 div().id(tile_id.clone()),
-                icon,
-                &instance.icon_key,
-                name.clone(),
+                icon.child(
+                    library_thumbnail(
+                        self.launcher.as_ref(),
+                        &instance.icon_key,
+                        pane_units(INSTANCE_CORNER_RADIUS),
+                    )
+                    .size_full(),
+                ),
+                Self::instance_title(name.clone()),
                 selected,
                 cx.is_some() && ready,
             )

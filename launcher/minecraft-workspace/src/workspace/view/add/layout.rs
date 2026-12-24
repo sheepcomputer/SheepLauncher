@@ -196,24 +196,7 @@ impl Workspace {
                     .items_center()
                     .px_2()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                    .children(if draft.submitting && !archive {
-                        let label = translate(if ftb_app {
-                            "Importing instance…"
-                        } else {
-                            "Creating instance…"
-                        });
-                        Some(
-                            div()
-                                .id("creation-working")
-                                .accessibility_id("creation-working")
-                                .role(Role::Status)
-                                .aria_label(label.clone())
-                                .flex_1()
-                                .child(label),
-                        )
-                    } else {
-                        self.creation_summary(cx)
-                    }),
+                    .children(self.creation_summary(cx)),
             )
             .child(
                 control(
@@ -223,10 +206,7 @@ impl Workspace {
                         _ => "close-dialog",
                     },
                     "Cancel",
-                    !draft.submitting
-                        || (archive
-                            && (self.sheep.archive_download.is_some()
-                                || self.archive_can_cancel_extraction())),
+                    true,
                 )
                 .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx)),
             )

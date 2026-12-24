@@ -108,17 +108,6 @@ fn stack_front(source: &RenderImage, scale: u32, stack_upward: bool) -> Arc<Rend
     Arc::new(RenderImage::new([Frame::new(image)]))
 }
 
-fn artwork(source: &ImageSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    match source {
-        ImageSource::Image(image) => image.clone().use_render_image(window, cx),
-        ImageSource::Render(image) => Some(image.clone()),
-        ImageSource::Resource(resource) => window
-            .use_asset::<gpui::ImgResourceLoader>(resource, cx)?
-            .ok(),
-        ImageSource::Custom(load) => load(window, cx)?.ok(),
-    }
-}
-
 pub(super) const GHOST_OPACITY: f32 = 0.16;
 
 fn dim_artwork(
@@ -127,7 +116,7 @@ fn dim_artwork(
     window: &mut Window,
     cx: &mut App,
 ) -> ImageSource {
-    let Some(image) = artwork(source, window, cx) else {
+    let Some(image) = crate::icons::resolve_artwork(source, window, cx) else {
         return source.clone();
     };
     let size = image.size(0);
@@ -225,7 +214,7 @@ impl TabLabel {
         if self.behind.is_empty() {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));
         }
-        let Some(source) = artwork(source, window, cx)
+        let Some(source) = crate::icons::resolve_artwork(source, window, cx)
             .filter(|s| s.frame_count() == 1 && s.size(0).width.0 > 0 && s.size(0).height.0 > 0)
         else {
             return layer.child(render_card(source.clone(), 1., self.front_grayscale));

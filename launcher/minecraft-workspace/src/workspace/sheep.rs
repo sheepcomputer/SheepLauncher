@@ -9,7 +9,9 @@ use std::{
 use gpui::{Context, PromptLevel};
 use serde_json::json;
 
-use super::{Dialog, DownloadFailureDialog, Workspace, tabs::Direction};
+use super::{
+    Dialog, DownloadFailureDialog, Workspace, creation::feedback::PendingCreation, tabs::Direction,
+};
 use crate::{
     backend::{self, Backend, Event, LaunchEvent, LaunchState, Library},
     client::{Instance, WorkspaceStore, setting},
@@ -21,6 +23,7 @@ pub(super) mod archive;
 
 #[derive(Default)]
 pub(super) struct Connection {
+    pub(super) creating: Option<PendingCreation>,
     pub(super) archive_cancelled: bool,
     pub(super) archive_extraction: Option<archive::Extraction>,
     pub(super) packwiz_prompt: Option<archive::PackwizPrompt>,
@@ -40,7 +43,7 @@ pub(super) struct Connection {
     agent: Option<tempfile::TempDir>,
     next_launch: u64,
     discovery: u64,
-    discovery_pending: bool,
+    pub(super) discovery_pending: bool,
     renaming_instance: bool,
     pub(super) library_loaded: bool,
     pub(super) can_undo_trash: bool,
@@ -224,6 +227,14 @@ impl Workspace {
         let Some(backend) = state.backend.clone() else {
             return;
         };
+        if state
+            .creating
+            .as_ref()
+            .is_some_and(|pending| pending.created_id.is_none())
+        {
+            state.discovery_pending = true;
+            return;
+        }
         if library_event && state.renaming_instance {
             state.discovery_pending = true;
             return;
@@ -244,7 +255,11 @@ impl Workspace {
                 }
                 match instances {
                     Ok(instances) => workspace.set_sheep_instances(instances, cx),
-                    Err(error) => workspace.report_error(error, cx),
+                    Err(error) => {
+                        state.select_instance = None;
+                        state.creating = None;
+                        workspace.report_error(error, cx);
+                    }
                 }
             });
         })
@@ -256,7 +271,9 @@ impl Workspace {
             return false;
         };
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.busy = false;
+        if self.sheep.creating.is_none() {
+            self.busy = false;
+        }
         true
     }
 
@@ -310,29 +327,16 @@ impl Workspace {
             }
             return;
         };
-        if self.busy {
+        if self.busy || (created && self.sheep.creating.is_some()) {
             return;
         }
         let renaming = method == "instances.rename";
         self.sheep.renaming_instance |= renaming;
-        self.busy = true;
         if method == archive::IMPORT {
             self.sheep.archive_cancelled = false;
         }
-        if creating_in_window && let Some(draft) = &mut self.creation_window {
-            draft.error = None;
-            draft.submitting = true;
-        } else {
-            self.dialog_error = None;
-        }
-        cx.notify();
-        let prompt_window: gpui::AnyWindowHandle = self
-            .creation_window
-            .as_ref()
-            .filter(|_| creating_in_window)
-            .and_then(|draft| draft.handle)
-            .map(Into::into)
-            .unwrap_or_else(|| self.home.into());
+        self.dialog_error = None;
+        let prompt_window: gpui::AnyWindowHandle = self.home.into();
         let transfer = if method == "instances.import" && params["url"].is_string() {
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             self.sheep.archive_download = Some(cancel.clone());
@@ -350,6 +354,37 @@ impl Workspace {
             }
             _ => None,
         };
+        let preview = creating_in_window
+            .then(|| self.begin_creation_feedback(&params, cx))
+            .flatten();
+        let creating_in_window = preview.is_some();
+        self.busy = !creating_in_window;
+        if let Some(preview) = preview {
+            self.sheep.discovery += 1;
+            if let Ok(reply) = backend.queue_request("instances.creationPosition", preview) {
+                let revision = self.sheep.discovery;
+                cx.spawn(async move |workspace, cx| {
+                    let Ok(Ok(reply)) = reply.recv().await else {
+                        return;
+                    };
+                    let Some(position) = reply["index"].as_u64() else {
+                        return;
+                    };
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        if workspace.sheep.discovery == revision
+                            && let Some(pending) = &mut workspace.sheep.creating
+                            && pending.position != position as usize
+                        {
+                            pending.position = position as usize;
+                            pending.reveal.set(true);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
         cx.spawn(async move |workspace, cx| {
             let renamed = renaming
                 .then(|| params["instanceId"].as_str().map(str::to_owned))
@@ -358,10 +393,9 @@ impl Workspace {
                 archive::ArchiveRequest {
                     backend,
                     workspace: workspace.clone(),
-                    creating_in_window,
                     prompt_window,
                 }.run(params, transfer, cx).await
-            } else if interactive {
+            } else if interactive && params["provider"].is_string() {
                 let result = super::pack_prompt::run(&backend, method, params, workspace.clone(), Some(prompt_window), cx).await;
                 if let (Some(key), Ok(created)) = (logo, &result)
                     && created["updated"] != true
@@ -377,11 +411,13 @@ impl Workspace {
                 return;
             }
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.busy = false;
+                if !creating_in_window {
+                    workspace.busy = false;
+                }
                 match result {
                     Ok(result) if (interactive || method == archive::IMPORT) && result["cancelled"] == true => {
-                        if creating_in_window && let Some(draft) = &mut workspace.creation_window {
-                            draft.submitting = false;
+                        if creating_in_window {
+                            workspace.restore_creation(None, cx);
                         }
                         if method == archive::IMPORT {
                             workspace.sheep.archive_cancelled = true;
@@ -396,9 +432,7 @@ impl Workspace {
                             cx.notify();
                             return;
                         }
-                        if creating_in_window {
-                            workspace.creation_window = None;
-                        } else {
+                        if !creating_in_window {
                             workspace.close_dialog(cx);
                         }
                         if let Some(warning) = result["warning"].as_str().filter(|s| !s.is_empty()) {
@@ -422,25 +456,32 @@ impl Workspace {
                                 workspace.report_error("Some items couldn’t be restored. Check the Trash for the instance or its shortcuts.".into(), cx);
                             }
                         }
-                        if created {
-                            workspace.sheep.select_instance =
-                                result["id"].as_str().map(str::to_owned);
+                        if creating_in_window {
+                            if let Some(id) = result["id"].as_str()
+                                && let Some(pending) = &mut workspace.sheep.creating
+                            {
+                                pending.created_id = Some(id.to_owned());
+                            } else {
+                                workspace.sheep.creating = None;
+                            }
+                        } else if created {
+                            workspace.sheep.select_instance = result["id"].as_str().map(str::to_owned);
                         }
                         workspace.discover_sheep(cx);
                     }
                     Err(error) if interactive && error == "Aborted" => {
-                        if let Some(draft) = &mut workspace.creation_window {
-                            draft.submitting = false;
+                        if creating_in_window {
+                            workspace.restore_creation(None, cx);
                         }
                     }
-                    Err(error) if creating_in_window => workspace.creation_error(error, cx),
+                    Err(error) if creating_in_window => workspace.restore_creation(Some(error), cx),
                     Err(error) => workspace.report_error(error, cx),
                 }
                 if renaming {
                     workspace.sheep.renaming_instance = false;
-                    if workspace.sheep.discovery_pending {
-                        workspace.discover_sheep(cx);
-                    }
+                }
+                if workspace.sheep.discovery_pending && workspace.sheep.creating.is_none() {
+                    workspace.discover_sheep(cx);
                 }
                 cx.notify();
             });
@@ -586,6 +627,7 @@ impl Workspace {
         {
             self.selected_instances.insert(*pane, id.clone());
         }
+        self.finish_creation_feedback(cx);
         if let Some(id) = selected
             && let super::Tab::Library(pane) = self.tabs.selected()
         {
@@ -774,6 +816,7 @@ impl Workspace {
                 state.account_error = None;
                 state.discovery += 1;
                 state.discovery_pending = false;
+                state.creating = None;
                 self.instances.clear();
                 self.groups.clear();
                 self.global_play_time = None;

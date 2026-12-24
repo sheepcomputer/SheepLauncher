@@ -206,6 +206,21 @@ fn rust_rpc_client_manages_a_local_library_and_shuts_down() {
     assert_eq!((original.min_mib, original.max_mib), (None, None));
     assert!(original.override_console && original.show_console && !original.locked);
 
+    for (name, group, expected) in [
+        ("Alpha", "", 0),
+        ("seed", "", 1),
+        ("Zulu", "", 1),
+        ("Zulu", "Other", 0),
+    ] {
+        let placement = request(
+            &backend,
+            "instances.creationPosition",
+            json!({"name": name, "group": group}),
+        );
+        assert_eq!(placement["index"], expected);
+    }
+    assert_eq!(complete(backend.instances()).unwrap().instances.len(), 1);
+
     let catalog = complete(backend.versions(false)).unwrap();
     let versions = catalog.versions;
     assert_eq!(versions.len(), 1);

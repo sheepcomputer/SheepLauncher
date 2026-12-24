@@ -47,7 +47,7 @@ def recover_share_fixture(ui):
 
 def show_stage(ax, stage):
     for identifier in ("pack-prompt", "pack-prompt-error", "pack-prompt-status", "pack-prompt-accept",
-                       "creation-dialog", "creation-working", "creation-error", "confirm-dialog", "pane/0/library"):
+                       "creation-dialog", "pane/0/creating-instance", "creation-error", "confirm-dialog", "pane/0/library"):
         try:
             state = ",".join(ax.get_by_id(identifier).inspect())
         except AXError as error:

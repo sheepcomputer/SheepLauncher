@@ -32,7 +32,6 @@ pub(in crate::workspace) enum Consent {
 
 pub(in crate::workspace) struct PackwizPrompt {
     pub focus: FocusHandle,
-    pub creating_in_window: bool,
     pub insecure: bool,
     pub host: String,
     answer: async_channel::Sender<Consent>,
@@ -141,7 +140,6 @@ impl Workspace {
 pub(super) struct ArchiveRequest {
     pub backend: Arc<Backend>,
     pub workspace: WeakEntity<Workspace>,
-    pub creating_in_window: bool,
     pub prompt_window: AnyWindowHandle,
 }
 
@@ -322,7 +320,6 @@ impl ArchiveRequest {
                 let focus = cx.focus_handle();
                 workspace.sheep.packwiz_prompt = Some(PackwizPrompt {
                     focus: focus.clone(),
-                    creating_in_window: self.creating_in_window,
                     insecure: confirmation.insecure,
                     host: confirmation.host.to_owned(),
                     answer,

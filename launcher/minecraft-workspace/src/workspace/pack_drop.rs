@@ -15,6 +15,7 @@ impl Workspace {
             && self.palette.is_none()
             && !self.busy
             && self.creation_window.is_none()
+            && self.sheep.creating.is_none()
             && self.sheep_backend().is_some()
     }
 

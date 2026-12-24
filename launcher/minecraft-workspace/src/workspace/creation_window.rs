@@ -11,11 +11,10 @@ use gpui::{
 };
 
 pub(super) struct Draft {
-    dialog: Dialog,
+    pub(super) dialog: Dialog,
     pub(super) handle: Option<WindowHandle<CreationWindow>>,
     viewport: [f32; 2],
     pub error: Option<String>,
-    pub submitting: bool,
     back: Vec<Page>,
     forward: Vec<Page>,
     navigating: bool,
@@ -46,12 +45,11 @@ impl Draft {
     }
 
     pub(super) fn can_navigate(&self, forward: bool) -> bool {
-        !self.submitting
-            && if forward {
-                !self.forward.is_empty()
-            } else {
-                !self.back.is_empty()
-            }
+        if forward {
+            !self.forward.is_empty()
+        } else {
+            !self.back.is_empty()
+        }
     }
 }
 
@@ -149,7 +147,6 @@ impl Workspace {
     pub(super) fn creation_error(&mut self, error: String, cx: &mut Context<Self>) {
         if let Some(draft) = &mut self.creation_window {
             draft.error = Some(error);
-            draft.submitting = false;
             cx.notify();
         } else {
             self.report_error(error, cx);
@@ -191,7 +188,6 @@ impl Workspace {
             viewport,
             handle: None,
             error: None,
-            submitting: false,
             back: Vec::new(),
             forward: Vec::new(),
             navigating: false,
@@ -230,13 +226,6 @@ impl Workspace {
     }
 
     pub(super) fn cancel_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = &self.creation_window else {
-            return;
-        };
-        if draft.submitting && !self.cancel_archive_download() {
-            self.cancel_archive_extraction(cx);
-            return;
-        }
         self.creation_window = None;
         window.remove_window();
         cx.notify();
@@ -252,20 +241,15 @@ impl CreationWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         if let Some(workspace) = owner.upgrade() {
-            let mut page = ("custom", false, false);
+            let mut page = ("custom", false);
             cx.observe_in(&workspace, window, move |this, workspace, window, cx| {
                 let workspace = workspace.read(cx);
                 if this.current(workspace) {
                     if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog() {
-                        let importing = creation.source == archive_import::SOURCE
-                            && workspace
-                                .creation_window
-                                .as_ref()
-                                .is_some_and(|draft| draft.submitting);
-                        let next = (creation.source, creation.project.is_some(), importing);
+                        let next = (creation.source, creation.project.is_some());
                         if page != next {
                             page = next;
-                            let focus = if creation.source == archive_import::SOURCE && !importing {
+                            let focus = if creation.source == archive_import::SOURCE {
                                 creation.archive_import.input.read(cx).focus_handle()
                             } else {
                                 this.focus.clone()
@@ -284,26 +268,6 @@ impl CreationWindow {
         } else {
             window.remove_window();
         }
-        let weak = owner.clone();
-        let close_name = name.clone();
-        window.on_window_should_close(cx, move |_, app| {
-            weak.update(app, |workspace, cx| {
-                let submitting = workspace.creation_window.as_ref().is_some_and(|draft| {
-                    draft.dialog.input() == Some(&close_name) && draft.submitting
-                });
-                if !submitting {
-                    return true;
-                }
-                let cancelled = workspace.cancel_archive_download();
-                if cancelled {
-                    cx.notify();
-                } else {
-                    workspace.cancel_archive_extraction(cx);
-                }
-                cancelled
-            })
-            .unwrap_or(true)
-        });
         cx.on_release(|this, app| {
             let name = this.name.clone();
             let owner = this.owner.clone();
@@ -375,11 +339,7 @@ impl Render for CreationWindow {
                 if let Some(draft) = &mut workspace.creation_window {
                     draft.viewport = [viewport.width.into(), viewport.height.into()];
                 }
-                if let Some(prompt) = workspace.packwiz_warning(true, cx) {
-                    prompt.into_any_element()
-                } else {
-                    workspace.creation_body(cx).into_any_element()
-                }
+                workspace.creation_body(cx).into_any_element()
             })
             .ok();
         shell::root(&self.focus)

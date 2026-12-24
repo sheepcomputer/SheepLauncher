@@ -109,6 +109,11 @@ impl Workspace {
         {
             return false;
         }
+        if let Some(pending) = &mut self.sheep.creating
+            && pending.pane == pane
+        {
+            pending.auto_select = false;
+        }
         if self.library_selection(pane) != Some(id) {
             self.sidebar_scroll.set_offset(Point::default());
         }

@@ -190,6 +190,9 @@ impl Workspace {
         let items: Vec<_> = actions
             .into_iter()
             .take(3 + usize::from(has_undo))
+            .filter(|(key, ..)| {
+                self.sheep.creating.is_none() || !matches!(*key, "new-instance" | "new-group")
+            })
             .map(|(key, label, icon, run)| MenuItem {
                 key: key.into(),
                 label,
@@ -298,6 +301,9 @@ impl Workspace {
         let Tab::Library(pane) = *self.tabs.selected() else {
             return;
         };
+        if self.sheep.creating.is_some() {
+            return;
+        }
         let items = [
             ("add", "Add Instance…"),
             ("rename", "Rename Group…"),

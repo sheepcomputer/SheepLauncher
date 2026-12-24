@@ -13,6 +13,7 @@ use super::{
 use crate::{
     client::Instance,
     icons::{glyph, library_icon_source, rounded_icon},
+    workspace::creation::feedback::PendingCreation,
     workspace::{
         Workspace,
         drag_preview::{DragWithGrab, Grab},
@@ -86,6 +87,11 @@ pub(super) fn draggable_tile(
     )
 }
 
+enum Card<'a> {
+    Instance(&'a Instance),
+    Creating(&'a PendingCreation),
+}
+
 struct LibraryGrid {
     columns: u16,
     keyboard_rows: CardRows,
@@ -116,7 +122,7 @@ impl Workspace {
         {
             navigation.retain_cards(&self.instances);
         }
-        let mut sections: BTreeMap<&str, Vec<&Instance>> = self
+        let mut sections: BTreeMap<&str, Vec<Card<'_>>> = self
             .groups
             .keys()
             .map(|name| (name.as_str(), Vec::new()))
@@ -125,7 +131,13 @@ impl Workspace {
             sections
                 .entry(instance.group.as_deref().unwrap_or(""))
                 .or_default()
-                .push(instance);
+                .push(Card::Instance(instance));
+        }
+        if let Some(pending) = &self.sheep.creating
+            && pending.pane == pane
+        {
+            let cards = sections.entry(&pending.group).or_default();
+            cards.insert(pending.position.min(cards.len()), Card::Creating(pending));
         }
         if sections.keys().all(|name| name.is_empty()) {
             return sections
@@ -153,7 +165,7 @@ impl Workspace {
 
     fn instance_grid(
         &self,
-        instances: &[&Instance],
+        instances: &[Card<'_>],
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -168,7 +180,10 @@ impl Workspace {
             .when(cx.is_some() && ready, |grid| {
                 let ids: Vec<_> = instances
                     .iter()
-                    .map(|instance| instance.id.clone())
+                    .map(|card| match card {
+                        Card::Instance(instance) => Some(instance.id.clone()),
+                        Card::Creating(_) => None,
+                    })
                     .collect();
                 let rows = layout.keyboard_rows.clone();
                 grid.on_children_prepainted(move |bounds, _, _| {
@@ -177,7 +192,7 @@ impl Workspace {
                         .iter()
                         .cloned()
                         .zip(bounds)
-                        .map(|(id, bounds)| CardGeometry { id, bounds })
+                        .filter_map(|(id, bounds)| id.map(|id| CardGeometry { id, bounds }))
                         .collect();
                     rows.extend(
                         cards
@@ -186,15 +201,18 @@ impl Workspace {
                     );
                 })
             })
-            .children(instances.iter().map(|instance| {
-                self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
+            .children(instances.iter().map(|card| match card {
+                Card::Instance(instance) => {
+                    self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
+                }
+                Card::Creating(pending) => self.creating_tile(pending, cx),
             }))
     }
 
     fn library_group(
         &self,
         index: usize,
-        (name, instances): (&str, Vec<&Instance>),
+        (name, instances): (&str, Vec<Card<'_>>),
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -205,11 +223,15 @@ impl Workspace {
         } else {
             name.to_owned().into()
         };
-        let collapsed = if name.is_empty() {
-            self.ungrouped_collapsed
-        } else {
-            self.groups.get(name).copied().unwrap_or(false)
-        };
+        let has_pending = instances
+            .iter()
+            .any(|card| matches!(card, Card::Creating(_)));
+        let collapsed = !has_pending
+            && if name.is_empty() {
+                self.ungrouped_collapsed
+            } else {
+                self.groups.get(name).copied().unwrap_or(false)
+            };
         let chevron = glyph(
             if collapsed {
                 "chevron-right"
@@ -248,31 +270,34 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(format!("Group options for {title}"))
                 .accessibility_id(format!("pane/{pane}/group-options/{index}"));
-            if ready {
-                let menu_name = name.to_owned();
-                (
-                    workspace_action(
-                        disclosure
-                            .cursor_pointer()
-                            .focus_visible(|row| row.underline()),
-                        move |this, _, cx| this.toggle_group(&toggle_name, cx),
-                        cx,
-                    ),
-                    workspace_action(
-                        options
-                            .cursor_pointer()
-                            .group_hover("group-name", |style| style.opacity(1.))
-                            .hover(|style| style.bg(color("window.hover")))
-                            .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
-                        move |this, window, cx| {
-                            this.group_menu(&menu_name, menu_anchor.get(), window, cx)
-                        },
-                        cx,
-                    ),
+            let disclosure = if ready && !has_pending {
+                workspace_action(
+                    disclosure
+                        .cursor_pointer()
+                        .focus_visible(|row| row.underline()),
+                    move |this, _, cx| this.toggle_group(&toggle_name, cx),
+                    cx,
                 )
             } else {
-                (disabled_control(disclosure), disabled_control(options))
-            }
+                disabled_control(disclosure)
+            };
+            let options = if ready && self.sheep.creating.is_none() {
+                let menu_name = name.to_owned();
+                workspace_action(
+                    options
+                        .cursor_pointer()
+                        .group_hover("group-name", |style| style.opacity(1.))
+                        .hover(|style| style.bg(color("window.hover")))
+                        .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
+                    move |this, window, cx| {
+                        this.group_menu(&menu_name, menu_anchor.get(), window, cx)
+                    },
+                    cx,
+                )
+            } else {
+                disabled_control(options)
+            };
+            (disclosure, options)
         } else {
             (disclosure, options)
         };
@@ -294,7 +319,7 @@ impl Workspace {
                             .role(Role::Button)
                             .aria_label(format!("Toggle {title}"))
                             .aria_expanded(!collapsed);
-                        if ready {
+                        if ready && !has_pending {
                             workspace_action(
                                 button.cursor_pointer(),
                                 move |this, _, cx| this.toggle_group(&toggle_name, cx),
@@ -351,16 +376,19 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when_some(cx, |row, cx| {
-                        row.on_aux_click(cx.listener(
-                            move |this, click: &ClickEvent, window, cx| {
-                                if click.is_right_click() {
-                                    cx.stop_propagation();
-                                    this.group_menu(&menu_name, click.position(), window, cx);
-                                }
-                            },
-                        ))
-                    })
+                    .when_some(
+                        cx.filter(|_| ready && self.sheep.creating.is_none()),
+                        |row, cx| {
+                            row.on_aux_click(cx.listener(
+                                move |this, click: &ClickEvent, window, cx| {
+                                    if click.is_right_click() {
+                                        cx.stop_propagation();
+                                        this.group_menu(&menu_name, click.position(), window, cx);
+                                    }
+                                },
+                            ))
+                        },
+                    )
                     .child(header),
             )
             .when(!collapsed && !instances.is_empty(), |section| {
@@ -368,7 +396,7 @@ impl Workspace {
             })
     }
 
-    fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.busy || self.dialog.is_some() || self.palette.is_some() {
             return;
         }
