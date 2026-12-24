@@ -26,7 +26,6 @@ class Accounts final : public QObject {
     ~Accounts() override;
 
     QJsonObject snapshot() const;
-    bool demoSelected() const;
     bool canChooseForLaunch(const MinecraftAccountPtr& account) const;
     static bool validOfflineName(const QString& name);
     QString loadError() const { return m_storageError; }
@@ -34,7 +33,7 @@ class Accounts final : public QObject {
     QString addOffline(const QString& name);
     QString login(const QString& id, const QString& accountId, bool useDeviceCode);
     QString cancel(const QString& id);
-    QString select(const QString& id, bool demo = false);
+    QString select(const QString& id);
     QString move(const QString& id, const QString& targetId);
     QString remove(const QString& id);
     void refresh(const QString& id, Reply reply);
@@ -54,7 +53,6 @@ class Accounts final : public QObject {
     AccountList* const m_list;
     const QString m_path;
     const bool m_configured;
-    bool m_demo = false;
     QString m_storageError;
     QHash<AuthFlow*, QList<Reply>> m_refreshReplies;
     QSet<QString> m_unsavedRefreshes;

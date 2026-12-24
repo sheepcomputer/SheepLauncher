@@ -118,24 +118,14 @@ impl AccountsWindow {
                     .map(|(index, profile)| {
                         let status = profile_status(profile);
                         let row = self.sidebar_row(
-                            Page::Profile(profile.id.clone()),
+                            profile,
                             format!("account-profile/{index}").into(),
-                            profile.name.clone().into(),
                             status,
-                            avatar(profile),
                             cx,
                         );
                         self.reorderable_row(row, index, profile, cx)
                     }),
-            )
-            .child(self.sidebar_row(
-                Page::Demo,
-                "demo-account".into(),
-                translate("Demo Mode"),
-                "No account",
-                icon("minecraft").size(px(36.)).flex_none(),
-                cx,
-            ));
+            );
         let add_label = translate("Add Account");
         let add_enabled = self.session.can_sign_in();
         theme::settings_sidebar()
@@ -158,6 +148,7 @@ impl AccountsWindow {
                     .flex_none()
                     .border_t_1()
                     .border_color(color("window.border"))
+                    .child(self.ask_each_time(cx))
                     .child(self.offline_action(
                         "add-offline-account",
                         "Add Offline Profile",
@@ -216,28 +207,16 @@ impl AccountsWindow {
 
     fn sidebar_row(
         &self,
-        page: Page,
+        profile: &Account,
         accessibility_id: SharedString,
-        name: SharedString,
         status: &str,
-        avatar: Div,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (id, is_default) = match &page {
-            Page::Profile(id) => (
-                (ElementId::from("account"), id.clone()).into(),
-                id == self.session.active_id(),
-            ),
-            _ => (
-                ElementId::from("demo-account"),
-                self.session
-                    .accounts
-                    .as_ref()
-                    .is_some_and(|accounts| accounts.demo_selected),
-            ),
-        };
+        let name: SharedString = profile.name.clone().into();
+        let page = Page::Profile(profile.id.clone());
+        let is_default = profile.id == self.session.active_id();
         let selected = self.page == page;
-        let hint = if matches!(page, Page::Profile(_)) && self.session.can_reorder() {
+        let hint = if self.session.can_reorder() {
             format!(
                 "{} · {}",
                 name,
@@ -258,7 +237,7 @@ impl AccountsWindow {
             _ => "window.mutedText",
         };
         div()
-            .id(id)
+            .id((ElementId::from("account"), profile.id.clone()))
             .accessibility_id(accessibility_id)
             .role(Role::Button)
             .aria_label(name.clone())
@@ -303,7 +282,7 @@ impl AccountsWindow {
                         });
                     })
             })
-            .child(avatar)
+            .child(avatar(profile))
             .child(
                 div()
                     .min_w_0()
@@ -415,60 +394,38 @@ impl AccountsWindow {
                     )
                 },
             )
-            .child(self.appearance(Some(&profile), window, cx))
-        } else if self.page == Page::Demo {
-            main.child(self.no_default_choices(cx))
-                .child(self.appearance(None, window, cx))
+            .child(self.appearance(&profile, window, cx))
         } else {
             main.child(self.sign_in_start(cx))
         }
     }
 
-    fn no_default_choices(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let enabled =
-            self.session.accounts.is_some() && !self.session.busy && self.session.sign_in.is_none();
-        div()
-            .id("account-default-mode")
-            .accessibility_id("account-default-mode")
-            .role(Role::RadioGroup)
-            .aria_label(translate("Launch without a default account"))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .children(
-                [
-                    ("account-default-mode-ask", "Ask Each Time", false),
-                    ("account-default-mode-demo", "Use Demo Mode", true),
-                ]
-                .into_iter()
-                .map(|(id, label, demo)| {
-                    let checked = self.session.accounts.as_ref().is_some_and(|accounts| {
-                        accounts.active_id.is_empty() && accounts.demo_selected == demo
-                    });
-                    let choice = button(id, label, enabled)
-                        .accessibility_id(id)
-                        .role(Role::RadioButton)
-                        .aria_toggled(if checked {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                        .when(checked, |row| row.border_color(color("window.accent")));
-                    if !enabled {
-                        return crate::workspace::view::disabled_control(choice);
-                    }
-                    let view = cx.weak_entity();
-                    choice
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.select_no_default(demo, cx)),
-                        )
-                        .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| view.select_no_default(demo, cx));
-                        })
-                }),
-            )
+    fn ask_each_time(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let id = "account-default-mode-ask";
+        let checked = self
+            .session
+            .accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.active_id.is_empty());
+        let enabled = self.session.accounts.is_some()
+            && !self.session.busy
+            && self.session.sign_in.is_none()
+            && !checked;
+        control(
+            button(id, "Ask Each Time", enabled)
+                .w_full()
+                .role(Role::RadioButton)
+                .aria_toggled(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .when(checked, |row| row.border_color(color("window.accent"))),
+            id,
+            enabled,
+            cx,
+            |this, _, cx| this.select_no_default(cx),
+        )
     }
 
     fn selected_profile(&self) -> Option<&Account> {
@@ -498,8 +455,7 @@ impl AccountsWindow {
             .selected_profile()
             .filter(|p| !p.offline)
             .map(|account| account.id.clone());
-        let has_options =
-            selected_id.is_some() || (self.page == Page::Demo && self.session.accounts.is_some());
+        let has_options = selected_id.is_some();
         let can_navigate = self.session.can_navigate();
         let enabled = !self.session.busy && self.session.sign_in.is_none();
         div()
@@ -592,30 +548,20 @@ impl AccountsWindow {
     }
 
     fn account_options(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, profile_name, can_play) = match self.selected_profile() {
-            Some(profile) => (
-                profile.id.clone(),
-                Some(profile.name.clone()),
-                profile.owns_minecraft,
-            ),
-            None if self.page == Page::Demo => (String::new(), None, true),
-            None => return,
+        let Some(profile) = self.selected_profile() else {
+            return;
         };
-        let checked = if id.is_empty() {
-            self.session
-                .accounts
-                .as_ref()
-                .is_some_and(|accounts| accounts.demo_selected)
-        } else {
-            id == self.session.active_id()
-        };
-        let can_set_default = can_play && !checked;
+        let id = profile.id.clone();
+        let profile_name = profile.name.clone();
+        let checked = id == self.session.active_id();
+        let can_set_default = profile.owns_minecraft && !checked;
         let default = translate("Set Default");
         let sign_out = translate("Sign Out…");
-        let mut items = vec![(default.as_ref(), can_set_default)];
-        if profile_name.is_some() {
-            items.extend([("", false), (sign_out.as_ref(), true)]);
-        }
+        let items = [
+            (default.as_ref(), can_set_default),
+            ("", false),
+            (sign_out.as_ref(), true),
+        ];
         let Some(menu) = macos::show_checked_context_menu(
             window,
             event.position(),
@@ -636,11 +582,7 @@ impl AccountsWindow {
                     }
                     match choice {
                         0 if can_set_default => this.select_account(&id, cx),
-                        2 if profile_name.is_some() => {
-                            if let Some(name) = profile_name {
-                                this.confirm_sign_out(id, &name, window, cx);
-                            }
-                        }
+                        2 => this.confirm_sign_out(id, &profile_name, window, cx),
                         _ => {}
                     }
                 })

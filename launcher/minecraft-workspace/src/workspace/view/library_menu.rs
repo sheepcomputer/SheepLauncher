@@ -265,7 +265,11 @@ impl Workspace {
             .map(|(index, action)| {
                 let target = id.to_owned();
                 MenuItem {
-                    key: format!("action-{index}"),
+                    key: if action == super::super::instance_actions::InstanceAction::LaunchDemo {
+                        "launch-demo".into()
+                    } else {
+                        format!("action-{index}")
+                    },
                     label: self.instance_action_label(id, action),
                     icon: None,
                     action: Rc::new(move |workspace, window, cx| {

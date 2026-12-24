@@ -43,71 +43,91 @@ QString LaunchSession::start()
         return tr("The requested Minecraft instance is unavailable or already running.");
     }
 
+    const bool allowInvalid = m_options.value("allowInvalidUsername").toBool();
+    const auto validLaunchName = [allowInvalid](const QString& name) {
+        if (!allowInvalid) {
+            return Accounts::validOfflineName(name);
+        }
+        return !name.isEmpty() && !name.contains(QChar::Null) && !name.contains('\n') && !name.contains('\r');
+    };
+    const auto demoName = m_options.value("demoName");
+    const bool demo = !demoName.isUndefined();
+    if (demo) {
+        if (!demoName.isString() || !validLaunchName(demoName.toString())) {
+            return tr("Use 3–16 letters, numbers or underscores for the demo name.");
+        }
+        if (m_options.contains("offlineName") || m_options.contains("username") || m_options.contains("accountId") ||
+            m_options.contains("profileId") || m_options.contains("chosenProfileId") || m_options.contains("rememberAccount")) {
+            return tr("A demo launch cannot specify an account or an offline name.");
+        }
+        if (!m_instance->supportsDemo()) {
+            return tr("This instance's Minecraft version does not support demo mode.");
+        }
+    }
+
     const auto offlineName = m_options.value("offlineName");
-    if (!offlineName.isUndefined() && (!offlineName.isString() || !Accounts::validOfflineName(offlineName.toString()))) {
+    if (!offlineName.isUndefined() && (!offlineName.isString() || !validLaunchName(offlineName.toString()))) {
         return tr("Use 3–16 letters, numbers or underscores for the offline name.");
     }
     if (!offlineName.isUndefined() && m_options.contains("username")) {
         return tr("Use offlineName for an offline launch.");
     }
 
-    const auto* accounts = APPLICATION->accounts();
-    auto account = accounts ? accounts->defaultAccount() : nullptr;
-    const auto activeId = account ? account->profileId().toLower() : QString();
-    const auto requestedId = m_options.value("accountId");
-    if (!requestedId.isUndefined() && !requestedId.isString()) {
-        return tr("accountId must be a string.");
-    }
-    const bool shortcutAccount = m_options.contains("profileId");
-    auto pinnedAccount =
-        shortcutAccount ? std::optional(m_options.value("profileId").toString().toLower()) : instanceAccountId(*m_instance);
-    const auto chosen = m_options.value("chosenProfileId");
+    MinecraftAccountPtr account;
+    std::optional<QString> pinnedAccount;
     const auto remember = m_options.value("rememberAccount");
-    if ((!remember.isUndefined() && !remember.isBool()) || (remember.toBool() && chosen.isUndefined())) {
-        return tr("Choose an account before setting the launcher default.");
-    }
-    if (!chosen.isUndefined()) {
-        if (!chosen.isString() || chosen.toString().isEmpty()) {
-            return tr("Choose a signed-in Minecraft account.");
+    if (!demo) {
+        const auto* accounts = APPLICATION->accounts();
+        account = accounts ? accounts->defaultAccount() : nullptr;
+        const auto activeId = account ? account->profileId().toLower() : QString();
+        const auto requestedId = m_options.value("accountId");
+        if (!requestedId.isUndefined() && !requestedId.isString()) {
+            return tr("accountId must be a string.");
         }
-        if (pinnedAccount || account || m_accounts.demoSelected()) {
-            return tr("The launch account preferences have changed. Launch the instance again.");
+        const bool shortcutAccount = m_options.contains("profileId");
+        pinnedAccount = shortcutAccount ? std::optional(m_options.value("profileId").toString().toLower()) : instanceAccountId(*m_instance);
+        const auto chosen = m_options.value("chosenProfileId");
+        if ((!remember.isUndefined() && !remember.isBool()) || (remember.toBool() && chosen.isUndefined())) {
+            return tr("Choose an account before setting the launcher default.");
         }
-        pinnedAccount = chosen.toString().toLower();
-    }
-    if (pinnedAccount) {
-        const auto& profileId = *pinnedAccount;
-        const int index = accounts && !profileId.isEmpty() ? accounts->findAccountByProfileId(profileId, Qt::CaseInsensitive) : -1;
-        account = index >= 0 ? accounts->at(index) : nullptr;
-        if (!chosen.isUndefined() && !m_accounts.canChooseForLaunch(account)) {
-            return tr("The chosen Minecraft account is unavailable. Choose a signed-in account and retry.");
+        if (!chosen.isUndefined()) {
+            if (!chosen.isString() || chosen.toString().isEmpty()) {
+                return tr("Choose a signed-in Minecraft account.");
+            }
+            if (pinnedAccount || account) {
+                return tr("The launch account preferences have changed. Launch the instance again.");
+            }
+            pinnedAccount = chosen.toString().toLower();
         }
-        if (!account) {
-            return shortcutAccount ? tr("The shortcut account is unavailable. Sign in to that account and retry.")
-                                   : tr("The account selected for this instance is unavailable. Choose a saved account in instance "
-                                        "settings or use the launcher account.");
+        if (pinnedAccount) {
+            const auto& profileId = *pinnedAccount;
+            const int index = accounts && !profileId.isEmpty() ? accounts->findAccountByProfileId(profileId, Qt::CaseInsensitive) : -1;
+            account = index >= 0 ? accounts->at(index) : nullptr;
+            if (!chosen.isUndefined() && !m_accounts.canChooseForLaunch(account)) {
+                return tr("The chosen Minecraft account is unavailable. Choose a signed-in account and retry.");
+            }
+            if (!account) {
+                return shortcutAccount ? tr("The shortcut account is unavailable. Sign in to that account and retry.")
+                                       : tr("The account selected for this instance is unavailable. Choose a saved account in instance "
+                                            "settings or use the launcher account.");
+            }
+        } else if (!requestedId.isUndefined() && requestedId.toString() != activeId) {
+            return tr("The active Minecraft account has changed. Choose the account again and retry.");
         }
-    } else if (!requestedId.isUndefined() && requestedId.toString() != activeId) {
-        return tr("The active Minecraft account has changed. Choose the account again and retry.");
     }
 
     auto mode = offlineName.isUndefined() ? LaunchMode::Normal : LaunchMode::Offline;
     auto launchName = offlineName.toString();
-    if (account) {
+    if (demo) {
+        mode = LaunchMode::Demo;
+        launchName = demoName.toString();
+    } else if (account) {
         static const QRegularExpression s_profileIdPattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
         if (!s_profileIdPattern.match(account->profileId().toLower()).hasMatch() || account->profileId() == QString(32, '0')) {
             return tr("The active account has no valid Microsoft Minecraft profile. Sign in again and retry.");
         }
         if (m_options.contains("username")) {
             return tr("The active account supplies the Minecraft username.");
-        }
-    } else if (mode == LaunchMode::Normal && m_accounts.demoSelected()) {
-        mode = LaunchMode::Demo;
-        launchName = m_options.value("username").toString("SheepDemo");
-        static const QRegularExpression s_usernamePattern(QStringLiteral("\\A[A-Za-z0-9_]{1,16}\\z"));
-        if ((m_options.contains("username") && !m_options.value("username").isString()) ||
-            !s_usernamePattern.match(launchName).hasMatch()) {
-            return tr("The demo username must contain one to sixteen letters, digits, or underscores.");
         }
     }
 

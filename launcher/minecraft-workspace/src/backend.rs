@@ -429,8 +429,6 @@ pub struct Accounts {
     pub configured: bool,
     pub accounts: Vec<Account>,
     pub active_id: String,
-    #[serde(default)]
-    pub demo_selected: bool,
     pub login: Option<Login>,
 }
 
@@ -629,6 +627,8 @@ pub struct InstanceRecord {
     pub supports_resource_packs: bool,
     #[serde(default)]
     pub supports_texture_packs: bool,
+    #[serde(default)]
+    pub supports_demo: bool,
     pub group: Option<String>,
     #[serde(default)]
     pub last_launch: u64,

@@ -314,10 +314,11 @@ SHEEP_QA_SOFTWARE_GL=1 build/qa/venv/bin/python -B qa/run.py --record \
 Use separate VM boots for the two game launches to isolate shutdown checks.
 All tests check the recovery path before clearing the default. A salted
 comparison digest in the disposable guest fixture identifies the original
-profile even if row order changes. The first test checks cancellation and
-the instance pin bypass. The other two check one-time and remembered launches
-with actual game players. All verify recovery in a finally block and leave
-demo mode untouched. No profile names or identifiers leave the guest.
+profile even if row order changes. The tests check Ask Each Time in the account
+manager and quick switch menu. The first checks cancellation and the instance
+pin bypass. The other two check one-time and remembered launches with actual
+game players. All verify recovery in a finally block. No profile names or
+identifiers leave the guest.
 
 ### Instance shortcuts
 

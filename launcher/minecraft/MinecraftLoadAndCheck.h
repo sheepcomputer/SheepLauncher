@@ -23,7 +23,7 @@ class MinecraftInstance;
 class MinecraftLoadAndCheck : public Task {
     Q_OBJECT
    public:
-    explicit MinecraftLoadAndCheck(MinecraftInstance* inst, Net::Mode netmode, bool headlessDemo = false);
+    explicit MinecraftLoadAndCheck(MinecraftInstance* inst, Net::Mode netmode, bool headless = false, bool requireDemo = false);
     virtual ~MinecraftLoadAndCheck() = default;
     void executeTask() override;
 
@@ -38,5 +38,6 @@ class MinecraftLoadAndCheck : public Task {
     MinecraftInstance* m_inst = nullptr;
     Task::Ptr m_task;
     Net::Mode m_netmode;
-    bool m_headlessDemo;
+    bool m_headless;
+    bool m_requireDemo;
 };

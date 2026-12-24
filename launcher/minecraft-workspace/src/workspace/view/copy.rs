@@ -344,6 +344,15 @@ pub(super) fn copy_option(
     cx: &Context<Workspace>,
     activate: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
 ) -> Stateful<Div> {
+    copy_action(option_row(id, label, checked, radio), enabled, cx, activate)
+}
+
+pub(super) fn option_row(
+    id: impl Into<SharedString>,
+    label: SharedString,
+    checked: bool,
+    radio: bool,
+) -> Stateful<Div> {
     let id = id.into();
     let mark = div()
         .flex()
@@ -375,37 +384,32 @@ pub(super) fn copy_option(
         .when(checked && !radio, |mark| {
             mark.child(glyph("check", color("controls.primaryText").into()).size(px(11.)))
         });
-    copy_action(
-        div()
-            .id(id.clone())
-            .accessibility_id(id)
-            .role(if radio {
-                Role::RadioButton
-            } else {
-                Role::CheckBox
-            })
-            .aria_label(label.clone())
-            .aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .min_h(px(23.))
-            .px_1()
-            .py(px(1.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .child(mark)
-            .child(div().min_w_0().child(label)),
-        enabled,
-        cx,
-        activate,
-    )
+    div()
+        .id(id.clone())
+        .accessibility_id(id)
+        .role(if radio {
+            Role::RadioButton
+        } else {
+            Role::CheckBox
+        })
+        .aria_label(label.clone())
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .min_h(px(23.))
+        .px_1()
+        .py(px(1.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(mark)
+        .child(div().min_w_0().child(label))
 }
 
 pub(super) fn copy_action(

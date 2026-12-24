@@ -26,6 +26,7 @@ pub struct Instance {
     pub global_data_packs_enabled: bool,
     pub supports_resource_packs: bool,
     pub supports_texture_packs: bool,
+    pub supports_demo: bool,
     pub locked: bool,
     pub max_mib: Option<u64>,
     pub min_mib: Option<u64>,

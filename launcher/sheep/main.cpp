@@ -372,11 +372,11 @@ class Server final : public QObject {
                     return;
                 }
                 const auto demo = params.value("demo");
-                if (method == "accounts.select" && !demo.isUndefined() && (!demo.isBool() || (demo.toBool() && !key.isEmpty()))) {
-                    error(id, -32602, "Demo mode requires an empty account ID");
+                if (method == "accounts.select" && !demo.isUndefined() && (!demo.isBool() || demo.toBool())) {
+                    error(id, -32602, "Use Launch Demo to play in demo mode");
                     return;
                 }
-                const auto failure = method == "accounts.select" ? m_accounts.select(key, demo.toBool()) : m_accounts.remove(key);
+                const auto failure = method == "accounts.select" ? m_accounts.select(key) : m_accounts.remove(key);
                 if (!failure.isEmpty()) {
                     error(id, -32005, failure);
                     return;
@@ -727,7 +727,7 @@ class Server final : public QObject {
                 result.insert(key, profiler && profiler->checkForLaunch(&failure));
             }
         } else if (method == "launch.start") {
-            if (!m_accounts.loadError().isEmpty()) {
+            if (!params.contains("demoName") && !m_accounts.loadError().isEmpty()) {
                 error(id, -32005, m_accounts.loadError());
                 return;
             }

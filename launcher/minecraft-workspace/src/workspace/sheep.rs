@@ -45,7 +45,6 @@ pub(super) struct Connection {
     pub(super) library_loaded: bool,
     pub(super) can_undo_trash: bool,
     pub(super) selection_dirty: bool,
-    pub(super) demo_selected: bool,
     select_instance: Option<String>,
     prompts: VecDeque<Prompt>,
     download_failures: VecDeque<DownloadFailureDialog>,
@@ -196,7 +195,6 @@ impl Workspace {
         }
         self.sheep.account_error = None;
         self.sheep.active_id = accounts.active_id;
-        self.sheep.demo_selected = accounts.demo_selected;
         self.sheep.profiles = accounts.accounts;
         cx.notify();
     }
@@ -515,6 +513,7 @@ impl Workspace {
                     global_data_packs_enabled: record.global_data_packs_enabled,
                     supports_resource_packs: record.supports_resource_packs,
                     supports_texture_packs: record.supports_texture_packs,
+                    supports_demo: record.supports_demo,
                     locked: record.locked,
                     max_mib: record.max_mib,
                     min_mib: record.min_mib,
@@ -645,7 +644,9 @@ impl Workspace {
             self.finish_start(key, Err("The Sheep backend is unavailable.".into()), cx);
             return;
         };
-        if let Some(error) = state.account_error.clone() {
+        if options.demo_name.is_none()
+            && let Some(error) = state.account_error.clone()
+        {
             self.finish_start(key, Err(error), cx);
             return;
         }
@@ -662,10 +663,6 @@ impl Workspace {
             .unwrap_or_default();
         launch::console::set_limits(key, &console_defaults);
         let mut parameters = backend::launch_parameters(launch_id, instance, tab, &agent);
-        parameters["accountId"] = json!(self.active_account().map_or("", |a| a.id.as_str()));
-        if let Some(name) = options.offline_name {
-            parameters["offlineName"] = json!(name);
-        }
         if let Some(uuid) = options
             .restart
             .map(|restart| restart.uuid.as_str())
@@ -673,30 +670,41 @@ impl Workspace {
         {
             parameters["instanceUuid"] = json!(uuid);
         }
-        if let Some(profile) = options
-            .restart
-            .and_then(|restart| restart.preparation.as_ref())
-            .and_then(|launch| launch.profile.as_deref())
-        {
-            parameters["profileId"] = json!(profile);
+        if options.allow_invalid_username {
+            parameters["allowInvalidUsername"] = json!(true);
         }
-        if let Some(request) = options.shortcut {
-            parameters["instanceUuid"] = json!(request.uuid);
-            if let Some(profile) = &request.profile {
+        if let Some(name) = options.demo_name {
+            parameters["demoName"] = json!(name);
+        } else {
+            parameters["accountId"] = json!(self.active_account().map_or("", |a| a.id.as_str()));
+            if let Some(name) = options.offline_name {
+                parameters["offlineName"] = json!(name);
+            }
+            if let Some(profile) = options
+                .restart
+                .and_then(|restart| restart.preparation.as_ref())
+                .and_then(|launch| launch.profile.as_deref())
+            {
                 parameters["profileId"] = json!(profile);
             }
-        }
-        if let Some(choice) = options.account_choice {
-            parameters["instanceUuid"] = json!(choice.instance_uuid);
-            parameters["chosenProfileId"] = json!(choice.profile_id);
-            parameters["rememberAccount"] = json!(choice.remember);
-        }
-        if let Some(target) = options.target {
-            let (kind, value) = match target {
-                super::QuickPlay::World(name) => ("world", name),
-                super::QuickPlay::Server(address) => ("server", address),
-            };
-            parameters["quickPlay"] = json!({"type":kind, "value":value});
+            if let Some(request) = options.shortcut {
+                parameters["instanceUuid"] = json!(request.uuid);
+                if let Some(profile) = &request.profile {
+                    parameters["profileId"] = json!(profile);
+                }
+            }
+            if let Some(choice) = options.account_choice {
+                parameters["instanceUuid"] = json!(choice.instance_uuid);
+                parameters["chosenProfileId"] = json!(choice.profile_id);
+                parameters["rememberAccount"] = json!(choice.remember);
+            }
+            if let Some(target) = options.target {
+                let (kind, value) = match target {
+                    super::QuickPlay::World(name) => ("world", name),
+                    super::QuickPlay::Server(address) => ("server", address),
+                };
+                parameters["quickPlay"] = json!({"type":kind, "value":value});
+            }
         }
         let launch_id = launch_id.to_owned();
         let key = key.to_owned();

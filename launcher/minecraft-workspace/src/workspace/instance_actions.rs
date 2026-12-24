@@ -7,6 +7,7 @@ pub(super) enum InstanceAction {
     Launch,
     Profiler,
     LaunchOffline,
+    LaunchDemo,
     Stop,
     Restart,
     Edit,
@@ -157,8 +158,9 @@ impl Workspace {
         match action {
             Launch if self.session_for(id).is_some() => "Show Game",
             Launch => "Launch",
-            Profiler => "Launch Profiler…",
+            Profiler => "Launch Profiler",
             LaunchOffline => "Launch Offline",
+            LaunchDemo => "Launch Demo",
             Stop if self
                 .session_for(id)
                 .is_some_and(|session| session.game.is_none()) =>
@@ -200,7 +202,18 @@ impl Workspace {
         instance: &Instance,
         action: InstanceAction,
     ) -> bool {
-        if self.busy || self.dialog.is_some() || self.palette.is_some() || self.launcher.is_none() {
+        !self.busy
+            && self.dialog.is_none()
+            && self.palette.is_none()
+            && self.instance_action_available(instance, action)
+    }
+
+    pub(super) fn instance_action_available(
+        &self,
+        instance: &Instance,
+        action: InstanceAction,
+    ) -> bool {
+        if self.launcher.is_none() {
             return false;
         }
         use InstanceAction::*;
@@ -216,6 +229,7 @@ impl Workspace {
                         }
                     })
             }
+            LaunchDemo if !instance.supports_demo => false,
             Launch => self.sheep_backend().is_some() && (session || !instance.locked),
             ChangeIcon | Edit | Content | Notes | Logs | MinecraftFolder | ModsFolder
             | ConfigFolder | InstanceFolder | Worlds | Screenshots => true,
@@ -241,6 +255,7 @@ impl Workspace {
             Profiler => self.open_profiler(id, cx),
             Launch => self.launch(id, window.viewport_size(), cx),
             LaunchOffline => self.open_offline_launch(instance.clone(), cx),
+            LaunchDemo => self.open_demo_launch(instance.clone(), cx),
             Stop | Restart => self.request_game_stop(id, action, window, cx),
             Edit => self.open_instance_editor(id, window, cx),
             Content => self.open_editor(id, Some(Page::MODS), cx),

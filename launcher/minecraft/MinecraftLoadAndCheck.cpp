@@ -7,8 +7,8 @@
 #include "PackProfile.h"
 #include "meta/Index.h"
 
-MinecraftLoadAndCheck::MinecraftLoadAndCheck(MinecraftInstance* inst, Net::Mode netmode, bool headlessDemo)
-    : m_inst(inst), m_netmode(netmode), m_headlessDemo(headlessDemo)
+MinecraftLoadAndCheck::MinecraftLoadAndCheck(MinecraftInstance* inst, Net::Mode netmode, bool headless, bool requireDemo)
+    : m_inst(inst), m_netmode(netmode), m_headless(headless), m_requireDemo(requireDemo)
 {}
 
 void MinecraftLoadAndCheck::executeTask()
@@ -16,7 +16,7 @@ void MinecraftLoadAndCheck::executeTask()
     auto* components = m_inst->getPackProfile();
     if (m_netmode == Net::Mode::Online && m_inst->settings()->get("UseLatestMinecraftVersion").toBool()) {
         const bool onlyRelease = m_inst->settings()->get("UseLatestMinecraftVersionType").toString() == "release";
-        if (m_headlessDemo) {
+        if (m_headless) {
             // Load the catalog asynchronously so other Sheep sessions stay responsive.
             const auto list = APPLICATION->metadataIndex()->get("net.minecraft");
             m_task = list->getLoadTask();
@@ -82,11 +82,11 @@ void MinecraftLoadAndCheck::loadComponents()
 
 void MinecraftLoadAndCheck::finishLoad()
 {
-    if (m_headlessDemo && m_inst->getPackProfile()->hasExternalChanges()) {
+    if (m_headless && m_inst->getPackProfile()->hasExternalChanges()) {
         emitFailed(tr("The component profile changed during resolution. Please launch again."));
         return;
     }
-    if (m_headlessDemo && m_netmode != Net::Mode::Offline && !m_inst->supportsDemo()) {
+    if (m_requireDemo && !m_inst->supportsDemo()) {
         emitFailed(tr("This instance's Minecraft version does not support demo mode."));
         return;
     }
@@ -95,7 +95,7 @@ void MinecraftLoadAndCheck::finishLoad()
 
 bool MinecraftLoadAndCheck::canAbort() const
 {
-    if (m_headlessDemo) {
+    if (m_headless) {
         return true;
     }
     if (m_task) {
@@ -106,7 +106,7 @@ bool MinecraftLoadAndCheck::canAbort() const
 
 bool MinecraftLoadAndCheck::abort()
 {
-    if (m_headlessDemo && m_task) {
+    if (m_headless && m_task) {
         // Other instances can depend on the same metadata downloads.
         disconnect(m_task.get(), nullptr, this, nullptr);
         m_task.reset();
