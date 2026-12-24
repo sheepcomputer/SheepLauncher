@@ -56,15 +56,7 @@ pub(super) fn tab_pull(
             },
         )
     };
-    let margin = if detached { px(4.) } else { px(0.) };
-    let halfway_outside = if vertical {
-        let center = grabbed.x + width * 0.5;
-        center <= bounds.left() + margin || center >= bounds.right() - margin
-    } else {
-        let center = grabbed.y + px(PILL_HEIGHT * 0.5);
-        center <= bounds.top() + margin || center >= bounds.bottom() - margin
-    };
-    let outside = fully_outside || halfway_outside;
+    let outside = fully_outside || halfway_outside(bounds, grabbed, width, vertical, detached);
     TabPull {
         origin: window.pixel_snap_point(origin),
         outside,
@@ -76,6 +68,26 @@ pub(super) fn tab_pull(
             }
         },
     }
+}
+
+fn halfway_outside(
+    bounds: gpui::Bounds<Pixels>,
+    grabbed: Point<Pixels>,
+    width: Pixels,
+    vertical: bool,
+    detached: bool,
+) -> bool {
+    let margin = if detached { px(4.) } else { px(0.) };
+    let (center, start, end) = if vertical {
+        (grabbed.x + width * 0.5, bounds.left(), bounds.right())
+    } else {
+        (
+            grabbed.y + px(PILL_HEIGHT * 0.5),
+            bounds.top(),
+            bounds.bottom(),
+        )
+    };
+    center <= start + margin || center >= end - margin
 }
 
 impl Workspace {
@@ -392,5 +404,98 @@ impl Workspace {
             self.tabs.move_tab(id, target);
         }
         self.end_tab_drag(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, size};
+
+    #[test]
+    fn horizontal_tabs_detach_halfway_through_either_edge() {
+        let bounds = Bounds::new(point(px(40.), px(100.)), size(px(500.), px(32.)));
+        for (inside, halfway) in [(85., 84.), (115., 116.)] {
+            assert!(!halfway_outside(
+                bounds,
+                point(px(130.), px(inside)),
+                px(120.),
+                false,
+                false
+            ));
+            assert!(halfway_outside(
+                bounds,
+                point(px(130.), px(halfway)),
+                px(120.),
+                false,
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn side_tabs_detach_halfway_through_the_pane_edge() {
+        let left = Bounds::new(point(px(0.), px(38.)), size(px(180.), px(500.)));
+        let right = Bounds::new(point(px(620.), px(38.)), size(px(180.), px(500.)));
+        for (bounds, inside, halfway) in [(left, 99., 100.), (right, 541., 540.)] {
+            assert!(!halfway_outside(
+                bounds,
+                point(px(inside), px(118.)),
+                px(160.),
+                true,
+                false
+            ));
+            assert!(halfway_outside(
+                bounds,
+                point(px(halfway), px(118.)),
+                px(160.),
+                true,
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn detached_tab_has_reattach_clearance_without_affecting_reordering() {
+        let bounds = Bounds::new(point(px(0.), px(38.)), size(px(180.), px(500.)));
+        let nearly_outside = point(px(97.), px(238.));
+        assert!(!halfway_outside(
+            bounds,
+            nearly_outside,
+            px(160.),
+            true,
+            false
+        ));
+        assert!(halfway_outside(
+            bounds,
+            nearly_outside,
+            px(160.),
+            true,
+            true
+        ));
+        assert!(!halfway_outside(
+            bounds,
+            point(px(94.), px(238.)),
+            px(160.),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn ghost_and_preview_use_the_same_fade_duration_and_curve() {
+        use super::super::reveal::Reveal;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        let mut preview = Reveal::new(start);
+        assert_eq!(preview.step(true, start, false), ease_ghost_fade(0.));
+        for quarter in 1..=4 {
+            let at = start + GHOST_FADE_DURATION * quarter / 4;
+            assert_eq!(
+                preview.step(true, at, false),
+                ease_ghost_fade(quarter as f32 / 4.)
+            );
+        }
     }
 }

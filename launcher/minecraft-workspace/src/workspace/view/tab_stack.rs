@@ -292,6 +292,49 @@ impl StackMotion {
             front_top: self.from.front_top + (self.to.front_top - self.from.front_top) * t,
         }
     }
+
+    fn new(target: StackLayout, count: usize, now: Instant) -> Self {
+        Self {
+            from: target,
+            to: target,
+            started: now,
+            arrivals: vec![None; count],
+        }
+    }
+
+    fn update(
+        &mut self,
+        target: StackLayout,
+        count: usize,
+        animate: bool,
+        now: Instant,
+    ) -> (StackLayout, Vec<f32>) {
+        if !animate {
+            self.from = target;
+            self.to = target;
+            self.arrivals.clear();
+            self.arrivals.resize(count, None);
+        } else {
+            if self.to != target {
+                self.from = self.layout(now);
+                self.to = target;
+                self.started = now;
+            }
+            self.arrivals.resize(count, Some(now));
+        }
+        let progress = self
+            .arrivals
+            .iter_mut()
+            .map(|arrival| {
+                let progress = arrival.map_or(1., |started| entrance_progress(started, now));
+                if progress >= 1. {
+                    *arrival = None;
+                }
+                progress
+            })
+            .collect();
+        (self.layout(now), progress)
+    }
 }
 
 fn artwork_motion(
@@ -303,37 +346,8 @@ fn artwork_motion(
     let now = Instant::now();
     window.with_global_id("tab-title-offset".into(), |id, window| {
         window.with_element_state(id, |state: Option<StackMotion>, window| {
-            let mut motion = state.unwrap_or_else(|| StackMotion {
-                from: target,
-                to: target,
-                started: now,
-                arrivals: vec![None; count],
-            });
-            if !animate {
-                motion.from = target;
-                motion.to = target;
-                motion.arrivals.clear();
-                motion.arrivals.resize(count, None);
-            } else {
-                if motion.to != target {
-                    motion.from = motion.layout(now);
-                    motion.to = target;
-                    motion.started = now;
-                }
-                motion.arrivals.resize(count, Some(now));
-            }
-            let layout = motion.layout(now);
-            let progress: Vec<_> = motion
-                .arrivals
-                .iter_mut()
-                .map(|arrival| {
-                    let progress = arrival.map_or(1., |started| entrance_progress(started, now));
-                    if progress >= 1. {
-                        *arrival = None;
-                    }
-                    progress
-                })
-                .collect();
+            let mut motion = state.unwrap_or_else(|| StackMotion::new(target, count, now));
+            let (layout, progress) = motion.update(target, count, animate, now);
             if layout != target || progress.iter().any(|&value| value < 1.) {
                 window.request_animation_frame();
             }
@@ -420,5 +434,65 @@ impl RenderOnce for TabLabel {
             .items_center()
             .child(stack)
             .child(div().flex_1().min_w_0().truncate().child(self.title))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_icons_preserves_existing_opacity_and_moves_title_smoothly() {
+        let now = Instant::now();
+        let original = StackLayout {
+            width: 24.,
+            front_top: 2.,
+        };
+        let expanded = StackLayout {
+            width: 29.,
+            front_top: 2.,
+        };
+        let mut motion = StackMotion::new(original, 1, now);
+        assert!(motion.update(original, 1, true, now) == (original, vec![1.]));
+        assert!(motion.update(expanded, 2, true, now) == (original, vec![1., 0.]));
+        let (halfway, opacity) = motion.update(expanded, 2, true, now + FADE / 2);
+        assert!(halfway.width > original.width && halfway.width < expanded.width);
+        assert_eq!(opacity, vec![1., 0.75]);
+        assert!(motion.update(expanded, 2, true, now + FADE) == (expanded, vec![1., 1.]));
+    }
+
+    #[test]
+    fn adding_a_side_icon_animates_even_when_title_width_stays_constant() {
+        let now = Instant::now();
+        let original = StackLayout {
+            width: 24.,
+            front_top: 3.,
+        };
+        let expanded = StackLayout {
+            width: 24.,
+            front_top: 6.,
+        };
+        let mut motion = StackMotion::new(original, 2, now);
+        let (layout, opacity) = motion.update(expanded, 3, true, now);
+        assert!(layout == original);
+        assert_eq!(opacity, vec![1., 1., 0.]);
+        let (layout, opacity) = motion.update(expanded, 3, true, now + FADE / 2);
+        assert_eq!(layout.width, original.width);
+        assert!(layout.front_top > original.front_top && layout.front_top < expanded.front_top);
+        assert_eq!(opacity, vec![1., 1., 0.75]);
+    }
+
+    #[test]
+    fn drag_handoff_does_not_restart_existing_icon_animations() {
+        let now = Instant::now();
+        let layout = StackLayout {
+            width: 29.,
+            front_top: 2.,
+        };
+        let mut motion = StackMotion::new(layout, 2, now);
+        assert!(motion.update(layout, 2, false, now) == (layout, vec![1., 1.]));
+        assert!(motion.update(layout, 2, true, now + FADE / 2) == (layout, vec![1., 1.]));
+        let mut remounted = StackMotion::new(layout, 2, now + FADE);
+        assert!(remounted.update(layout, 2, true, now + FADE) == (layout, vec![1., 1.]));
     }
 }
