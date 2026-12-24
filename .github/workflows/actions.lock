@@ -6,8 +6,6 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'swatinem/rust-cache@v2.9.3'
-    '.github/workflows/enqueue.yml':
-        - 'actions/checkout@v7.0.1'
     '.github/workflows/security.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.5'

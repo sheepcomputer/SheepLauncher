@@ -1,6 +1,5 @@
 """Enqueue ready main PRs using only GitHub metadata and trusted main code."""
 import json
-import os
 import subprocess
 import sys
 from urllib.parse import quote
@@ -37,7 +36,7 @@ mutation($id: ID!, $sha: GitObjectID!) {
 
 
 def api(*args):
-    return json.loads(subprocess.check_output(["gh", "api", *args]))
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", *args], timeout=30))
 
 
 def eligible(repo, pr):
@@ -65,7 +64,7 @@ def eligible(repo, pr):
 
 
 def main():
-    repo = os.environ["GITHUB_REPOSITORY"]
+    repo = "sheepcomputer/SheepLauncher"
     owner, name = repo.split("/")
     pages = api("graphql", "--paginate", "--slurp", "-f", f"query={QUERY}",
                 "-f", f"owner={owner}", "-f", f"name={name}")
