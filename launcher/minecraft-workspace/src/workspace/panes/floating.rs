@@ -1,11 +1,14 @@
 use super::{PaneRect, Tab, Workspace};
-use crate::macos;
+use crate::{
+    macos,
+    workspace::drag_preview::{DragWithGrab, Grab},
+};
 use gpui::{Context, Div, Pixels, Point, Render, Stateful, Window, div, prelude::*};
 use std::time::Instant;
 
 pub(in crate::workspace) struct FloatDrag {
     pane: Tab,
-    start: Point<Pixels>,
+    grab: Grab,
     original: PaneRect,
     over_toolbar: bool,
     pointer: Point<Pixels>,
@@ -73,38 +76,32 @@ impl Workspace {
     ) -> Stateful<Div> {
         let owner = cx.weak_entity();
         let pane = leaf.clone();
-        let press = std::rc::Rc::new(std::cell::Cell::new(None));
-        let origin = press.clone();
-        handle
-            .on_mouse_down(gpui::MouseButton::Left, move |event, _, _| {
-                origin.set(Some(event.position))
-            })
-            .on_drag(pane, move |pane, _, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    this.stop_rebound();
-                    let Some(original) = this.tabs.floating_rect(pane) else {
-                        return;
-                    };
-                    this.dismiss_control_tooltip();
-                    this.pane_motion.clear();
-                    this.tabs.select(pane.clone());
-                    this.floating_drag = Some(FloatDrag {
-                        pane: pane.clone(),
-                        start: press.get().unwrap_or_else(|| window.mouse_position()),
-                        original,
-                        over_toolbar: false,
-                        pointer: window.mouse_position(),
-                        hover_start: Instant::now(),
-                        hover_from: 0.,
-                        preview: 0.,
-                        offset: [0.; 2],
-                    });
-                    this.publish_game_layout(false);
-                    this.drag_float(window.mouse_position(), cx);
-                    cx.notify();
+        handle.on_grab_drag(pane, move |pane, grab, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.stop_rebound();
+                let Some(original) = this.tabs.floating_rect(pane) else {
+                    return;
+                };
+                this.dismiss_control_tooltip();
+                this.pane_motion.clear();
+                this.tabs.select(pane.clone());
+                this.floating_drag = Some(FloatDrag {
+                    pane: pane.clone(),
+                    grab,
+                    original,
+                    over_toolbar: false,
+                    pointer: window.mouse_position(),
+                    hover_start: Instant::now(),
+                    hover_from: 0.,
+                    preview: 0.,
+                    offset: [0.; 2],
                 });
-                cx.new(|_| LivePane)
-            })
+                this.publish_game_layout(false);
+                this.drag_float(window.mouse_position(), cx);
+                cx.notify();
+            });
+            cx.new(|_| LivePane)
+        })
     }
 
     pub(in crate::workspace) fn drag_float(
@@ -118,7 +115,7 @@ impl Workspace {
             return;
         };
         let mut rect = drag.original;
-        let delta = position - drag.start;
+        let delta = position - drag.grab.press();
         (rect.x, drag.offset[0]) = axis(rect.x, rect.width, delta.x.into(), w, [edge, edge]);
         (rect.y, drag.offset[1]) = axis(rect.y, rect.height, delta.y.into(), h, [top, edge]);
         if self.tabs.set_floating_rect(&drag.pane, Some(rect)) {
@@ -210,10 +207,14 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn float_toolbar_pointer(&self) -> Option<Point<Pixels>> {
+        self.float_tab_grab().map(|(pointer, _)| pointer)
+    }
+
+    pub(in crate::workspace) fn float_tab_grab(&self) -> Option<(Point<Pixels>, Grab)> {
         self.floating_drag
             .as_ref()
             .filter(|drag| drag.preview > 0.)
-            .map(|drag| drag.pointer)
+            .map(|drag| (drag.pointer, drag.grab))
     }
 
     pub(in crate::workspace) fn float_preview(&self, pane: &Tab) -> f32 {

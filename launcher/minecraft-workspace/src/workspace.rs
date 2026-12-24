@@ -2,6 +2,7 @@ mod account_window;
 mod copy;
 mod creation;
 mod creation_window;
+mod drag_preview;
 mod editor;
 mod export;
 mod input;
@@ -401,7 +402,6 @@ pub struct Workspace {
     workspace_restored: bool,
     hovered_tab: Option<u64>,
     tooltip: Option<view::Tooltip>,
-    tab_press: Option<(u64, gpui::Point<Pixels>)>,
     floating_drag: Option<panes::FloatDrag>,
     rebound: Option<panes::Rebound>,
     moving_pane: Option<Tab>,
@@ -681,7 +681,6 @@ impl Workspace {
             workspace_restored: false,
             hovered_tab: None,
             tooltip: None,
-            tab_press: None,
             floating_drag: None,
             rebound: None,
             moving_pane: None,

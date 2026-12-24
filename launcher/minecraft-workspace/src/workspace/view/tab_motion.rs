@@ -48,12 +48,14 @@ pub(super) fn tab_pull(
     TabPull {
         origin: window.pixel_snap_point(origin),
         outside,
-        over_pane: outside
-            || if vertical {
-                origin.x < bounds.left() || origin.x + width > bounds.right()
+        over_pane: outside || {
+            let grabbed = pointer - grab;
+            if vertical {
+                grabbed.x < bounds.left() || grabbed.x + width > bounds.right()
             } else {
-                origin.y < bounds.top() || origin.y + px(PILL_HEIGHT) > bounds.bottom()
-            },
+                grabbed.y < bounds.top() || grabbed.y + px(PILL_HEIGHT) > bounds.bottom()
+            }
+        },
     }
 }
 
@@ -353,7 +355,9 @@ impl Workspace {
                 .entry_index(target)
                 .and_then(|index| strip.bounds_for_item(index))
             {
-                let offset = pull.origin - slot.origin - strip.offset();
+                let offset = window.pixel_snap_point(window.mouse_position() - drag.grab)
+                    - slot.origin
+                    - strip.offset();
                 self.tab_landing = (offset != Point::default()).then_some((id, offset));
             }
             self.tabs.move_tab(id, target);

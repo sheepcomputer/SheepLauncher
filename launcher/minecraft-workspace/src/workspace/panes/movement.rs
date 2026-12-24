@@ -1,15 +1,20 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
 
 use gpui::{
-    Anchor, BorderStyle, Bounds, Context, CursorStyle, Div, ImageSource, Pixels, Point, Render,
-    Role, Stateful, Window, anchored, canvas, div, point, prelude::*, px, quad,
+    BorderStyle, Bounds, Context, CursorStyle, Div, ImageSource, Pixels, Point, Render, Role,
+    Stateful, Window, canvas, div, prelude::*, px, quad,
 };
 
 use super::{Direction, PaneRect, Tab, Workspace, position};
 use crate::{
     icons::rounded_icon,
     macos,
-    workspace::{tab_icons, theme::color, view::tab_pill},
+    workspace::{
+        drag_preview::{DragWithGrab, Grab},
+        tab_icons,
+        theme::color,
+        view::tab_pill,
+    },
 };
 
 struct MovingPane(Tab);
@@ -18,33 +23,30 @@ struct Preview {
     title: String,
     artwork: Option<ImageSource>,
     grayscale: bool,
+    grab: Grab,
 }
 
 impl Render for Preview {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        anchored()
-            .anchor(Anchor::TopLeft)
-            .position(window.mouse_position() + point(px(8.), px(8.)))
-            .snap_to_window()
-            .child(
-                tab_pill(true, 1.)
-                    .id("pane-drag-preview")
-                    .accessibility_id("pane-drag-preview")
-                    .role(Role::Status)
-                    .aria_label(self.title.clone())
-                    .max_w(px(240.))
-                    .gap(px(6.))
-                    .pr(px(10.))
-                    .when_some(self.artwork.clone(), |pill, image| {
-                        pill.child(
-                            rounded_icon(image, px(4.5))
-                                .grayscale(self.grayscale)
-                                .flex_none()
-                                .size(px(tab_icons::SIDE as f32)),
-                        )
-                    })
-                    .child(div().min_w_0().truncate().child(self.title.clone())),
-            )
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.grab.preview(
+            tab_pill(true, 1.)
+                .id("pane-drag-preview")
+                .accessibility_id("pane-drag-preview")
+                .role(Role::Status)
+                .aria_label(self.title.clone())
+                .max_w(px(240.))
+                .gap(px(6.))
+                .pr(px(10.))
+                .when_some(self.artwork.clone(), |pill, image| {
+                    pill.child(
+                        rounded_icon(image, px(4.5))
+                            .grayscale(self.grayscale)
+                            .flex_none()
+                            .size(px(tab_icons::SIDE as f32)),
+                    )
+                })
+                .child(div().min_w_0().truncate().child(self.title.clone())),
+        )
     }
 }
 
@@ -105,7 +107,7 @@ impl Workspace {
         if !self.tabs.is_zoomed() && self.tabs.floating_rect(leaf).is_some() {
             return self.float_handle(leaf, handle, cx);
         }
-        handle.on_drag(MovingPane(leaf.clone()), move |drag, _, _, cx| {
+        handle.on_grab_drag(MovingPane(leaf.clone()), move |drag, grab, _, cx| {
             let preview = owner
                 .update(cx, |this, cx| {
                     this.dismiss_control_tooltip();
@@ -117,6 +119,7 @@ impl Workspace {
                         artwork: (this.tab_icon_preferences.count > 0)
                             .then(|| this.tab_artwork(&drag.0)),
                         grayscale: this.tab_icon_preferences.color.grayscale(true, true),
+                        grab,
                     }
                 })
                 .expect("drag source belongs to a live workspace");

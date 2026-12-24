@@ -1,3 +1,4 @@
+use super::drag_preview::DragWithGrab;
 mod account_manager;
 pub(in crate::workspace) mod add;
 mod archive_import;
@@ -715,6 +716,21 @@ impl Render for Workspace {
                     root.child(div().absolute().inset_0().child(preview.clone()))
                 })
             })
+            .when_some(self.float_tab_grab(), |root, (_, grab)| {
+                let origin = window.pixel_snap_point(grab.origin(window.mouse_position()));
+                let width = self
+                    .tab_scroll_handle
+                    .bounds_for_item(0)
+                    .map_or(px(TAB_WIDTH), |slot| slot.size.width)
+                    .max(grab.offset().x + px(4.));
+                root.child(
+                    self.float_tab_pill()
+                        .absolute()
+                        .left(origin.x)
+                        .top(origin.y)
+                        .w(width),
+                )
+            })
             .children(self.library_context_menu(window, cx))
             .children(self.toolbar_context_menu(window, cx))
             .children(self.instance_sidebar_overlays(window, cx))
@@ -1399,23 +1415,7 @@ impl Workspace {
                         .inset_0()
                         .occlude()
                         .on_drag_move(cx.listener(Self::hover_float_toolbar))
-                        .on_drop(cx.listener(Self::drop_float_on_toolbar))
-                        .when_some(
-                            self.float_toolbar_pointer().filter(|_| vertical),
-                            |overlay, pointer| {
-                                let first = self.tab_scroll_handle.bounds_for_item(0);
-                                let width = first.map_or(px(TAB_WIDTH), |slot| slot.size.width);
-                                let x = first.map_or(pointer.x - width * 0.5, |slot| slot.origin.x);
-                                let origin =
-                                    gpui::point(x, pointer.y - px(tab_motion::PILL_HEIGHT * 0.5));
-                                overlay.child(
-                                    gpui::anchored()
-                                        .position(origin)
-                                        .snap_to_window()
-                                        .child(self.float_tab_pill().w(width)),
-                                )
-                            },
-                        ),
+                        .on_drop(cx.listener(Self::drop_float_on_toolbar)),
                 )
             })
     }
@@ -1665,15 +1665,7 @@ impl Workspace {
                         } else {
                             left + width
                         };
-                    viewport.child(div().h_0().w(reserved)).child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .child(div().w(left).min_w_0().flex_initial())
-                            .child(self.float_tab_pill().w(width).max_w_full().flex_none()),
-                    )
+                    viewport.child(div().h_0().w(reserved))
                 })
                 .child(
                     div().absolute().left_1().right_1().bottom_0().child(
@@ -1911,37 +1903,20 @@ impl Workspace {
                 tab.underline()
                     .text_color(color(key).opacity(chrome_opacity))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
-                    this.tab_press = Some((id, event.position));
-                }),
-            )
-            .on_drag(
+            .on_grab_drag(
                 TabDrag {
                     id,
                     label: label.clone(),
                 },
-                move |drag, cursor_offset, window, cx| {
+                move |drag, grab, window, cx| {
                     let width = strip
                         .bounds_for_item(index)
                         .map_or(px(TAB_WIDTH), |bounds| bounds.size.width);
-                    let grab = drag_owner
-                        .update(cx, |this, _| {
-                            this.tab_press
-                                .take()
-                                .filter(|(tab, _)| *tab == id)
-                                .map_or(cursor_offset, |(_, press)| {
-                                    cursor_offset + (press - window.mouse_position())
-                                })
-                        })
-                        .unwrap_or(cursor_offset);
                     let preview = tab_preview::TabPreview::new(drag_owner.clone(), id, vertical);
                     let pill = cx.new(|cx| {
                         DraggedTabPill::new(
                             drag.label.clone(),
                             width,
-                            cursor_offset,
                             grab,
                             strip.clone(),
                             preview,
@@ -1949,7 +1924,7 @@ impl Workspace {
                         )
                     });
                     let _ = drag_owner.update(cx, |this, cx| {
-                        this.begin_tab_drag(id, grab, width, window, cx);
+                        this.begin_tab_drag(id, grab.offset(), width, window, cx);
                         this.tab_preview = Some((id, pill.clone()));
                     });
                     pill

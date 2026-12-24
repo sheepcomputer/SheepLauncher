@@ -4,7 +4,7 @@
 | --- | --- | --- | --- | --- | --- |
 | instance_content.list_mods | Open and list installed loader mods | `ui/pages/instance/ModFolderPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-19 |
 | instance_content.mod_padding | Switch row padding across installed Mods, downloads and Version | — Sheep-specific display setting | `gpui/workspace/table.rs` | Different | Passed 2026-12-19 |
-| instance_content.mod_reorder | Persist installed mod order after a drag and preserve per-instance columns | `ui/pages/instance/ExternalResourcesPage.cpp` | `gpui/workspace/editor/content.rs`, `sheep/InstanceContent.cpp` Sheep adds manual row ordering. | Different | Blocked 2026-12-19 |
+| instance_content.mod_reorder | Persist installed mod order after a drag and preserve per-instance columns | `ui/pages/instance/ExternalResourcesPage.cpp` | `gpui/workspace/editor/content.rs`, `sheep/InstanceContent.cpp` Sheep adds manual row ordering. | Different | Not run |
 | instance_content.local_add_mods | Install local loader mods | `ui/pages/instance/ModFolderPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-19 |
 | instance_content.local_remove_mods | Remove installed loader mods | `ui/pages/instance/ModFolderPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Not run |
 | instance_content.local_enable_mods | Enable installed loader mods | `ui/pages/instance/ModFolderPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Not run |
@@ -119,8 +119,8 @@
 | instance_content.server_edit_address | Edit a saved server’s address | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` Uses a stable AX field ID and verifies the saved replacement after reopening. | Present | Passed 2026-12-21 |
 | instance_content.server_resource_policy | Set the server resource pack policy to ask, accept or reject | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
 | instance_content.server_remove | Remove saved servers | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-20 |
-| instance_content.server_move_up | Move a saved server up in the list | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
-| instance_content.server_move_down | Move a saved server down in the list | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
+| instance_content.server_move_up | Move a saved server up in the list | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Not run |
+| instance_content.server_move_down | Move a saved server down in the list | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Not run |
 | instance_content.server_join | Launch directly into a saved multiplayer server | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` The synthetic launch wrapper received the selected loopback host and port. Joining from a running game remains unverified. | Present | Blocked 2026-12-20 |
 | instance_content.server_status | Ping saved servers and show their icons and player counts | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content/servers.rs`, `gpui/workspace/editor/content.rs`, `sheep/InstanceContent.cpp` Refresh rereads the list, supersedes the current check, and updates each count as its server responds. | Present | Passed 2026-12-20 |
 | instance_content.server_refresh | Refresh server pings and the saved server list | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content/servers.rs`, `gpui/workspace/editor/content.rs`, `sheep/InstanceContent.cpp` Refresh rereads the list, supersedes the current check, and updates each count as its server responds. | Present | Passed 2026-12-20 |

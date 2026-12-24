@@ -1,3 +1,4 @@
+use crate::workspace::drag_preview::Grab;
 use std::{
     collections::{HashMap, HashSet},
     panic::Location,
@@ -7,7 +8,7 @@ use std::{
 use gpui::{
     App, Bounds, Context, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
     ObjectFit, Pixels, Point, Render, ScrollHandle, Size, Task, WeakEntity, Window, div, img,
-    point, prelude::*, px, size,
+    prelude::*, px, size,
 };
 
 use super::{
@@ -41,8 +42,7 @@ struct ReturnToSlot {
 pub(in crate::workspace) struct DraggedTabPill {
     label: TabLabel,
     width: Pixels,
-    cursor_offset: Point<Pixels>,
-    grab: Point<Pixels>,
+    grab: Grab,
     strip: ScrollHandle,
     preview: TabPreview,
     reveal: Reveal,
@@ -65,8 +65,7 @@ impl DraggedTabPill {
     pub(super) fn new(
         mut label: TabLabel,
         width: Pixels,
-        cursor_offset: Point<Pixels>,
-        grab: Point<Pixels>,
+        grab: Grab,
         strip: ScrollHandle,
         preview: TabPreview,
         cx: &mut Context<Self>,
@@ -80,7 +79,6 @@ impl DraggedTabPill {
         Self {
             label,
             width,
-            cursor_offset,
             grab,
             strip,
             preview,
@@ -98,9 +96,9 @@ impl Render for DraggedTabPill {
         let origin = if self.returning.is_some() {
             Point::default()
         } else {
-            window.pixel_snap_point(pointer - self.cursor_offset)
+            self.grab.gpui_origin(pointer)
         };
-        let viewport = window.viewport_size();
+        let grabbed_origin = window.pixel_snap_point(self.grab.origin(pointer));
         let pill = tab_pill(true, 1.)
             .when_some(theme::font_family(), |pill, font| pill.font_family(font))
             .flex_none()
@@ -116,7 +114,7 @@ impl Render for DraggedTabPill {
         let pull = tab_pull(
             &self.strip,
             pointer,
-            self.grab,
+            self.grab.offset(),
             self.width,
             self.preview.vertical,
             detached,
@@ -132,7 +130,7 @@ impl Render for DraggedTabPill {
                 self.finish(cx);
                 return self.position_pill(pill, origin, landing.to);
             }
-            return self.position_pill(pill, origin, pull.origin);
+            return self.position_pill(pill, origin, grabbed_origin);
         }
         if !opening || expansion < 1. {
             window.request_animation_frame();
@@ -153,7 +151,7 @@ impl Render for DraggedTabPill {
             return self.position_pill(
                 pill.when(theme::shadows(), |pill| pill.shadow_md()),
                 origin,
-                pull.origin,
+                grabbed_origin,
             );
         };
         if !self.preview.games.is_empty() && self.game_refresh.is_none() {
@@ -166,21 +164,15 @@ impl Render for DraggedTabPill {
                 });
             }));
         }
-        let preview_width = body_size.width + (PREVIEW_BORDER + expanded_inset) * 2.;
+        let preview_width =
+            (body_size.width + (PREVIEW_BORDER + expanded_inset) * 2.).max(self.width);
         let width = self.width + (preview_width - self.width) * expansion;
-        let cursor_fraction = (f32::from(self.grab.x) / f32::from(self.width)).clamp(0., 1.);
-        let left = (pointer.x - preview_width * cursor_fraction).clamp(
-            px(8.),
-            (viewport.width - preview_width - px(8.)).max(px(8.)),
-        );
         let body_height = (body_size.height + expanded_inset) * expansion;
         let card_height = px(PILL_HEIGHT) + body_height;
-        let top =
-            (pointer.y - self.grab.y).clamp(px(0.), (viewport.height - card_height).max(px(0.)));
         let at = if let Some(landing) = &self.returning {
             landing.to + (landing.from - landing.to) * (expansion / landing.expansion)
         } else {
-            pull.origin + (point(left, top) - pull.origin) * expansion
+            grabbed_origin
         };
         self.last_origin = at;
         macos::set_tab_preview_bounds(Bounds::new(at, gpui::size(width, card_height)), radius);

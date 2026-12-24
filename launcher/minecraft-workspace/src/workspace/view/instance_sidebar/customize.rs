@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::drag_preview::{DragWithGrab, Grab};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarComponent {
@@ -117,7 +118,7 @@ pub(in crate::workspace::view) struct SidebarComponentDrag {
     component: SidebarComponent,
     index: Option<usize>,
     label: SharedString,
-    cursor_offset: Point<Pixels>,
+    grab: Grab,
     workspace: gpui::WeakEntity<Workspace>,
 }
 
@@ -128,21 +129,24 @@ impl Render for SidebarComponentDrag {
             workspace.as_ref().map(|workspace| workspace.read(cx)),
             px(15.),
         );
-        div()
-            .w(px(166.).max(self.cursor_offset.x + px(8.)))
-            .min_h(px(26.).max(self.cursor_offset.y + px(4.)))
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(color("window.accent"))
-            .bg(color("window.surface"))
-            .px_3()
-            .py_1()
-            .text_size(px(12.))
-            .child(artwork)
-            .child(div().min_w_0().truncate().child(self.label.clone()))
+        self.grab.preview(
+            div()
+                .w(px(166.).max(self.grab.offset().x + px(4.)))
+                .h(px(26.).max(self.grab.offset().y + px(4.)))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(color("window.accent"))
+                .bg(color("window.surface"))
+                .text_color(color("window.text"))
+                .px_3()
+                .py_1()
+                .text_size(px(12.))
+                .child(artwork)
+                .child(div().min_w_0().truncate().child(self.label.clone())),
+        )
     }
 }
 
@@ -223,17 +227,17 @@ impl Workspace {
             return row;
         };
         row.cursor(gpui::CursorStyle::OpenHand)
-            .on_drag(
+            .on_grab_drag(
                 SidebarComponentDrag {
                     component,
                     index: Some(index),
                     label: translate(component.label(self)),
-                    cursor_offset: point(px(0.), px(0.)),
+                    grab: Grab::default(),
                     workspace: cx.weak_entity(),
                 },
-                |drag, cursor_offset, _, cx| {
+                |drag, grab, _, cx| {
                     cx.new(|_| SidebarComponentDrag {
-                        cursor_offset,
+                        grab,
                         ..drag.clone()
                     })
                 },
@@ -730,17 +734,17 @@ impl Workspace {
                                         },
                                         cx,
                                     )
-                                    .on_drag(
+                                    .on_grab_drag(
                                         SidebarComponentDrag {
                                             component,
                                             index: None,
                                             label,
-                                            cursor_offset: point(px(0.), px(0.)),
+                                            grab: Grab::default(),
                                             workspace: cx.weak_entity(),
                                         },
-                                        |drag, cursor_offset, _, cx| {
+                                        |drag, grab, _, cx| {
                                             cx.new(|_| SidebarComponentDrag {
-                                                cursor_offset,
+                                                grab,
                                                 ..drag.clone()
                                             })
                                         },
