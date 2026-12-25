@@ -274,7 +274,7 @@ bool containsSymlink(const QString& path)
 
 QJsonObject Library::instanceQuickPlay(MinecraftInstance& instance)
 {
-    const auto settings = instance.settings();
+    auto* const settings = instance.settings();
     if (!settings->get("JoinServerOnLaunch").toBool()) {
         return {};
     }
