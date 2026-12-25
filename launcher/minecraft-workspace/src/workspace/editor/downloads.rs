@@ -1553,6 +1553,9 @@ impl Editor {
                 .accessibility_id("download-filter-panel")
                 .role(Role::Group)
                 .aria_label("Search filters")
+                .when(state.loading_filters, |panel| {
+                    panel.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+                })
                 .max_h(px(460.))
                 .overflow_y_scroll();
             if !is_mod {
@@ -1677,8 +1680,6 @@ impl Editor {
                     .when_some(state.exclusion_error.clone(), |panel, error| {
                         panel.child(download_hint(error))
                     });
-            } else if state.loading_filters {
-                panel = panel.child(download_hint("Loading Modrinth filters…"));
             }
             if let Some(Ok(versions)) = &state.game_options {
                 panel = panel
@@ -1994,7 +1995,14 @@ impl Editor {
             .min_h_0()
             .overflow_y_scroll();
         if state.loading_versions.contains(project_id) {
-            list = list.child(download_hint("Loading versions…").p_2());
+            list = list.child(
+                crate::workspace::view::loading::centered_loading(
+                    "download-versions-loading",
+                    crate::workspace::preferences::translate("Loading versions…"),
+                    cx,
+                )
+                .min_h(px(64.)),
+            );
         } else {
             match state.version_catalogs.get(project_id) {
                 Some(Ok(versions)) if !versions.is_empty() => {

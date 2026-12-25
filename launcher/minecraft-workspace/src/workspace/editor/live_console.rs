@@ -922,25 +922,31 @@ impl Editor {
                             }
                         },
                         |body| {
-                            let (id, message) = if archived && self.archived_log_busy() {
-                                ("archived-log-loading", "Loading log…")
+                            let (id, message, loading) = if archived && self.archived_log_busy() {
+                                ("archived-log-loading", "Loading log…", true)
                             } else if archived {
-                                ("archived-log-empty", "Empty log")
+                                ("archived-log-empty", "Empty log", false)
                             } else if log.follows_saved_log() && self.details.loading {
-                                ("console-empty", "Loading the latest game log…")
+                                ("console-empty", "Loading the latest game log…", true)
                             } else {
-                                ("console-empty", "No console output available.")
+                                ("console-empty", "No console output available.", false)
                             };
-                            body.child(
-                                div()
-                                    .id(id)
-                                    .accessibility_id(id)
-                                    .role(Role::Status)
-                                    .aria_label(message)
-                                    .p_3()
-                                    .text_color(color("window.mutedText"))
-                                    .child(message),
-                            )
+                            if loading {
+                                body.child(crate::workspace::view::loading::centered_loading(
+                                    id, crate::workspace::preferences::translate(message), cx,
+                                ))
+                            } else {
+                                body.child(
+                                    div()
+                                        .id(id)
+                                        .accessibility_id(id)
+                                        .role(Role::Status)
+                                        .aria_label(message)
+                                        .p_3()
+                                        .text_color(color("window.mutedText"))
+                                        .child(message),
+                                )
+                            }
                         },
                     ),
             )

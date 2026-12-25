@@ -64,6 +64,9 @@ impl Workspace {
             .accessibility_id("pack-filter-panel")
             .role(Role::ScrollView)
             .aria_label(translate("Filter Options"))
+            .when(state.pack_options.is_none(), |panel| {
+                panel.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+            })
             .text_size(px(12.))
             .flex()
             .flex_col()
@@ -126,8 +129,7 @@ impl Workspace {
                 Some(Err(error)) if self.creation_window.is_none() => {
                     Some(SharedString::from(error.clone()))
                 }
-                Some(Err(_)) => None,
-                _ => Some(translate("Loading filters…")),
+                _ => None,
             };
             content = content
                 .when_some(label, |body, label| {
@@ -276,13 +278,26 @@ impl Workspace {
                 .join(", ")
                 .into()
         };
+        let Some(Dialog::Add {
+            versions, loading, ..
+        }) = self.creation_dialog()
+        else {
+            return div();
+        };
+        if *loading && versions.is_empty() {
+            let button = dropdown_trigger(
+                "pack-game-version",
+                translate("Minecraft versions"),
+                value,
+                false,
+            )
+            .a11y_synthetic_children(|tree| {
+                tree.parent_node().set_busy();
+                tree.parent_node().set_disabled();
+            });
+            return div().child(button);
+        }
         let menu = (state.pack_menu == Some(PackMenu::Versions)).then(|| {
-            let Some(Dialog::Add {
-                versions, loading, ..
-            }) = self.creation_dialog()
-            else {
-                return div();
-            };
             let shown = versions
                 .iter()
                 .filter(|v| {
@@ -291,11 +306,7 @@ impl Workspace {
                 .map(|v| v.version.clone())
                 .collect::<Vec<_>>();
             if shown.is_empty() {
-                return div().p_2().child(translate(if *loading {
-                    "Loading versions…"
-                } else {
-                    "No versions available."
-                }));
+                return div().p_2().child(translate("No versions available."));
             }
             let count = shown.len();
             let rows = gpui::uniform_list(

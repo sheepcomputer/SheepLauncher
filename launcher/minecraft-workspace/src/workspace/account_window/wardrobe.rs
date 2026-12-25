@@ -849,17 +849,15 @@ impl AccountsWindow {
                     }),
                 );
             }
-            if !capes.is_empty() {
-                if gallery.in_flight.is_some() {
-                    cape_notice = Some(translate("Loading cape previews…"));
-                } else if gallery.backend.is_none()
+            if !capes.is_empty()
+                && gallery.in_flight.is_none()
+                && (gallery.backend.is_none()
                     || gallery
                         .textures
                         .values()
-                        .any(|texture| matches!(texture, CapeTexture::Unavailable))
-                {
-                    cape_notice = Some(translate("Some cape previews are unavailable."));
-                }
+                        .any(|texture| matches!(texture, CapeTexture::Unavailable)))
+            {
+                cape_notice = Some(translate("Some cape previews are unavailable."));
             }
         } else {
             let entries = self
@@ -910,6 +908,21 @@ impl AccountsWindow {
         }
         let mut grid = div()
             .id("appearance-grid")
+            .accessibility_id("appearance-grid")
+            .role(Role::Group)
+            .aria_label(translate(if self.wardrobe.capes {
+                "Capes"
+            } else {
+                "Skins"
+            }))
+            .when(
+                if self.wardrobe.capes {
+                    self.wardrobe.cape_gallery.in_flight.is_some()
+                } else {
+                    self.wardrobe.loading_imports
+                },
+                |grid| grid.a11y_synthetic_children(|tree| tree.parent_node().set_busy()),
+            )
             .size_full()
             .min_h_0()
             .overflow_y_scroll()

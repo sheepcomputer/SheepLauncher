@@ -7,7 +7,9 @@ use serde_json::json;
 
 use super::{Editor, Page, button, color, primary};
 use crate::workspace::input::TextInput;
+use crate::workspace::preferences::translate;
 use crate::workspace::view::disabled_control;
+use gpui::px;
 
 const NOTES_LIMIT: usize = 1024 * 1024 - 4096;
 
@@ -260,7 +262,7 @@ impl Editor {
             && !input.is_composing()
             && fits;
         let status = if self.details.loading {
-            Some("Loading notes…")
+            None
         } else if self.details.saving {
             Some("Saving notes…")
         } else if !self.available {
@@ -339,6 +341,16 @@ impl Editor {
                             )
                         }),
                 )
+                .when(self.details.loading, |panel| {
+                    panel.child(
+                        crate::workspace::view::loading::centered_loading(
+                            "instance-notes-status",
+                            translate("Loading notes…"),
+                            cx,
+                        )
+                        .min_h(px(100.)),
+                    )
+                })
                 .when_some(status, |panel, status| {
                     panel.child(
                         div()
