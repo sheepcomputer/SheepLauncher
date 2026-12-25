@@ -662,7 +662,6 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
         Content => "mods",
         Worlds => "viewfolder",
         Screenshots => "screenshots",
-        Logs => "logs",
         Export => {
             return Some(
                 inherited_glyph("export")

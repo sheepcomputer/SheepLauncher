@@ -32,7 +32,7 @@ use tab_stack::TabLabel;
 mod tooltip;
 pub(super) use tab_preview::DraggedTabPill;
 pub(super) use tooltip::Tooltip;
-use tooltip::{control_tooltip, instance_tooltip};
+use tooltip::control_tooltip;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2511,6 +2511,14 @@ impl Workspace {
             .children(self.library_groups(pane, width, ready, cx))
     }
 
+    fn instance_title_color(selected: bool) -> gpui::Rgba {
+        color(if selected {
+            "window.accentText"
+        } else {
+            "window.text"
+        })
+    }
+
     fn instance_title(name: SharedString) -> Div {
         div()
             .w_full()
@@ -2535,6 +2543,10 @@ impl Workspace {
         ready: bool,
     ) -> Stateful<Div> {
         tile.w_full()
+            .max_w(pane_units(
+                INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING,
+            ))
+            .self_start()
             .min_w_0()
             .flex_none()
             .flex()
@@ -2556,7 +2568,7 @@ impl Workspace {
                     .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .flex_none()
                     .when(selected, |label| {
-                        label.text_color(color("window.accentText"))
+                        label.text_color(Self::instance_title_color(selected))
                     }),
             )
     }
@@ -2619,22 +2631,12 @@ impl Workspace {
                 tile.opacity(crate::workspace::theme::DISABLED_OPACITY)
             });
         };
-        let details = instance
-            .version
-            .iter()
-            .chain(instance.group.iter())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" · ");
         let tile = tile
             .role(Role::Button)
             .accessibility_id(tile_id)
             .aria_selected(selected)
             .aria_label(name.clone())
-            .when_some(status, |tile, status| tile.aria_description(status))
-            .when(!self.game_overlay_open(), |tile| {
-                tile.tooltip(instance_tooltip(name.clone(), details, id.clone(), cx))
-            });
+            .when_some(status, |tile, status| tile.aria_description(status));
         if !ready {
             return disabled_control(tile.opacity(crate::workspace::theme::DISABLED_OPACITY));
         }
@@ -2645,7 +2647,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let focus = self.library_card_focus(pane, &id, cx);
         let keyboard_rows = keyboard_rows.clone();
-        groups::draggable_tile(tile, instance, workspace.clone())
+        groups::draggable_tile(tile, instance, selected, workspace.clone())
             .track_focus(&focus)
             .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
             .cursor_pointer()
@@ -2748,39 +2750,7 @@ impl Workspace {
         if !self.select_library_instance(pane, id, cx) {
             return;
         }
-        use super::instance_actions::InstanceAction::*;
-        self.show_instance_context_menu(
-            pane,
-            id,
-            at,
-            window,
-            cx,
-            &[
-                Launch,
-                LaunchOffline,
-                LaunchDemo,
-                Stop,
-                Restart,
-                Edit,
-                Content,
-                Notes,
-                Logs,
-                Memory,
-                ChangeIcon,
-                Rename,
-                ChangeGroup,
-                Copy,
-                Export,
-                Shortcut,
-                InstanceFolder,
-                MinecraftFolder,
-                ModsFolder,
-                ConfigFolder,
-                Worlds,
-                Screenshots,
-                Delete,
-            ],
-        );
+        self.show_instance_context_menu(pane, id, at, window, cx);
     }
 
     fn tab_icon_strip(

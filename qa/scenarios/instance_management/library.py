@@ -75,6 +75,31 @@ def select(ui, app):
         grid.verify_selection(ui, app, root)
 
 
+def check_instance_menu(ax):
+    menu = "pane/0/instance-context-menu"
+    ax.get_by_id(menu).wait_until_visible()
+    scope = ax.within(menu)
+    actions = (
+        ("launch", "Launch"),
+        ("rename", "Rename"),
+        ("edit", "Edit Instance"),
+        ("change-icon", "Change Icon"),
+        ("change-group", "Change Group"),
+        ("delete", "Delete"),
+    )
+    if sum(",AXMenuItem," in row for row in scope.tree()) != len(actions):
+        raise AssertionError("Unexpected number of instance menu actions")
+    positions = []
+    for key, label in actions:
+        item = scope.get_by_id(f"{menu}/{key}", name=label).wait_until_actionable()
+        if not {"AXMenuItem", "AXPress", "id"}.issubset(item.inspect()):
+            raise AssertionError(f"Missing menu action semantics for {label}")
+        positions.append(item.frame()[1])
+    if any(top >= bottom for top, bottom in zip(positions, positions[1:])):
+        raise AssertionError("Instance actions are out of order")
+    return scope
+
+
 def context_menu(ui, app):
     """Control-click a different card, open its rename dialog and cancel."""
     with fixture(ui, app, "context", unique=True) as root:
@@ -100,9 +125,7 @@ def context_menu(ui, app):
             time.sleep(.3)
         finally:
             ui.screen.keyUp("ctrl")
-        menu = "pane/0/instance-context-menu"
-        ax.get_by_id(menu).wait_until_visible()
-        ax.within(menu).get_by_role("AXMenuItem", name="Rename").click()
+        check_instance_menu(ax).get_by_role("AXMenuItem", name="Rename").click()
         ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
         ui.key("esc")
         selected.wait_until_visible()
