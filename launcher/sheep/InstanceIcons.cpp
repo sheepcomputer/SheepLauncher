@@ -11,7 +11,9 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
+#include <QImageWriter>
 #include <QJsonArray>
+#include <QSaveFile>
 #include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
@@ -139,6 +141,37 @@ bool sameFile(int left, int right, const QByteArray& name)
            ::fstatat(right, name.constData(), &b, AT_SYMLINK_NOFOLLOW) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+QImage readIconInput(const QString& path, QString& error)
+{
+    const QFileInfo source(path);
+    if (!source.isAbsolute() || path.contains(QChar::Null) || !validKey(source.completeBaseName()) ||
+        !IconUtils::isIconSuffix(source.suffix().toLower())) {
+        error = tr("Choose a supported local image with a usable filename.");
+        return {};
+    }
+    const auto image = readIcon(source);
+    if (image.isNull()) {
+        error = tr("Could not read the image. Choose a supported image no larger than 4096 × 4096 pixels and 16 MiB.");
+    }
+    return image;
+}
+
+bool replaceIcon(const QFileInfo& target, const QString& source, QString& error)
+{
+    const auto image = readIconInput(source, error);
+    if (image.isNull()) {
+        return false;
+    }
+    QSaveFile output(target.absoluteFilePath());
+    output.setDirectWriteFallback(false);
+    const auto format = target.suffix().toLatin1();
+    if (!output.open(QIODevice::WriteOnly) || !image.save(&output, format.constData()) || !output.commit()) {
+        error = tr("Could not replace the custom icon. The original icon was kept.");
+        return false;
+    }
+    return true;
+}
+
 QStringList importIcons(const QDir& directory, const QJsonValue& input, QString& error)
 {
     const auto paths = input.toArray();
@@ -170,17 +203,12 @@ QStringList importIcons(const QDir& directory, const QJsonValue& input, QString&
         const auto path = value.toString();
         const QFileInfo source(path);
         const auto key = source.completeBaseName();
-        if (!source.isAbsolute() || path.contains(QChar::Null) || !validKey(key) || !IconUtils::isIconSuffix(source.suffix().toLower())) {
-            error = tr("Choose a supported local image with a usable filename.");
+        const auto image = readIconInput(path, error);
+        if (image.isNull()) {
             return {};
         }
         if (used.contains(key.toCaseFolded())) {
             error = tr("An icon with this name already exists. Rename the image and retry.");
-            return {};
-        }
-        const auto image = readIcon(source);
-        if (image.isNull()) {
-            error = tr("Could not read the image. Choose a supported image no larger than 4096 × 4096 pixels and 16 MiB.");
             return {};
         }
         if (!image.save(staging.filePath(key + ".png"), "PNG")) {
@@ -252,8 +280,13 @@ QJsonArray customInstanceIcons()
         return {};
     }
     QJsonArray entries;
+    const auto writable = QImageWriter::supportedImageFormats();
     for (const auto& file : customFiles(QDir(path))) {
-        entries.append(QJsonObject{ { "key", file.completeBaseName() }, { "path", file.absoluteFilePath() } });
+        entries.append(QJsonObject{
+            { "key", file.completeBaseName() },
+            { "path", file.absoluteFilePath() },
+            { "replaceable", writable.contains(file.suffix().toLatin1()) },
+        });
     }
     return entries;
 }
@@ -288,14 +321,23 @@ QJsonObject instanceIcons(const QString& method, const QJsonObject& params, QStr
         if (!error.isEmpty()) {
             return {};
         }
-    } else if (method == "instances.icons.remove") {
+    } else if (method == "instances.icons.remove" || method == "instances.icons.replace") {
         const auto key = params.value("icon").toString();
         const auto file = customFile(directory, key);
         if (!file.isFile()) {
-            error = tr("Choose an installed custom icon to remove.");
+            error = tr("Choose an installed custom icon.");
             return {};
         }
-        if (!FS::trash(file.absoluteFilePath())) {
+        if (method == "instances.icons.replace") {
+            const auto paths = params.value("paths").toArray();
+            if (paths.size() != 1) {
+                error = tr("Choose one local image to replace the custom icon.");
+                return {};
+            }
+            if (!replaceIcon(file, paths.first().toString(), error)) {
+                return {};
+            }
+        } else if (!FS::trash(file.absoluteFilePath())) {
             error = tr("Could not move the custom icon to the Trash.");
             return {};
         }
