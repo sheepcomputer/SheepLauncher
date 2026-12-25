@@ -261,7 +261,7 @@ CASES = (
                                 ("browse", "can cancel, reject or accept a native selection"))),
     Scenario("instance_management.total_playtime", "Count hidden instances, exclude opted-out time and hide zero", playtime.aggregate, manages_app=True),
     Scenario("launcher_settings.minecraft_show_total_playtime", "Toggle and persist visibility of total time", partial(playtime.aggregate, visibility=True), manages_app=True),
-    Scenario("instance_management.playtime", "Check duration formatting in library, sidebar, overview and tooltip", playtime.formatting, manages_app=True),
+    Scenario("instance_management.playtime", "Check duration formatting in the sidebar and overview and confirm cards have no tooltip", playtime.formatting, manages_app=True),
     Scenario("launcher_settings.minecraft_playtime_hours", "Persist total hours and format after restart", partial(playtime.formatting, hours=True), manages_app=True),
     Scenario("accounts.account_avatar", "Verify account avatar rendering and read-only account controls", avatar.exercise, manages_app=True),
     Scenario("launcher_settings.minecraft_open", "Open global game window controls", launcher_settings.minecraft),

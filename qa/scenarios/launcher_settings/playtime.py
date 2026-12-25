@@ -166,10 +166,7 @@ def details(ui, ax, duration, *, name="WoolSource", hidden=False):
     ui.screen.mouseMove(x, y)
     time.sleep(1.1)
     visible = not hidden and duration != "0min 0s"
-    if visible:
-        status(ax, "tooltip-playtime", duration + " played")
-    else:
-        ax.get_by_id("tooltip-playtime").expect_absent()
+    ax.get_by_id("tooltip-playtime").expect_absent()
     ui.screen.mouseMove(3, 3)
     ax.get_by_id("instance/" + name).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
@@ -185,7 +182,7 @@ def details(ui, ax, duration, *, name="WoolSource", hidden=False):
     ax.get_by_id("editor-nav-Minecraft").wait_until_visible()
     ui.click("Overview", exact=True, leftmost=True)
     status(ax, "overview-playtime", "Time played " + ("Hidden" if hidden else duration))
-    print("Playtime hover, sidebar and overview checked", flush=True)
+    print("Verified no card tooltip and checked playtime in the sidebar and overview", flush=True)
 
 
 def formatting(ui, app, *, hours=False):

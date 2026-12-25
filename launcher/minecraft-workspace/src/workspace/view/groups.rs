@@ -1,8 +1,8 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, ImageSource, Pixels, Point, Render, Role,
-    Stateful, WeakEntity, Window, div, prelude::*,
+    AnyElement, Context, Div, FontWeight, ImageSource, Pixels, Point, Render, Role, Stateful,
+    WeakEntity, Window, div, prelude::*,
 };
 
 use super::{
@@ -28,6 +28,7 @@ struct InstanceDrag {
 
 struct InstancePreview {
     name: String,
+    selected: bool,
     icon: ImageSource,
     grab: Grab,
 }
@@ -44,7 +45,6 @@ impl Render for InstancePreview {
                 .border_1()
                 .border_color(color("window.accent"))
                 .bg(preset_color("workspace.tile", "window.surface"))
-                .text_color(color("window.accentText"))
                 .p(pane_units(INSTANCE_TILE_PADDING))
                 .child(
                     instance_thumbnail(
@@ -56,6 +56,7 @@ impl Render for InstancePreview {
                 )
                 .child(
                     Workspace::instance_title(self.name.clone().into())
+                        .text_color(Workspace::instance_title_color(self.selected))
                         .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 ),
         )
@@ -65,6 +66,7 @@ impl Render for InstancePreview {
 pub(super) fn draggable_tile(
     tile: Stateful<Div>,
     instance: &Instance,
+    selected: bool,
     workspace: WeakEntity<Workspace>,
 ) -> Stateful<Div> {
     let name = instance.name.clone();
@@ -83,6 +85,7 @@ pub(super) fn draggable_tile(
             );
             cx.new(|_| InstancePreview {
                 name: name.clone(),
+                selected,
                 icon,
                 grab,
             })
@@ -352,7 +355,6 @@ impl Workspace {
                     ),
             );
         let drop_name = name.to_owned();
-        let menu_name = name.to_owned();
         div()
             .id(format!("group-section/{name}"))
             .flex_none()
@@ -379,19 +381,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when_some(
-                        cx.filter(|_| ready && self.sheep.creating.is_none()),
-                        |row, cx| {
-                            row.on_aux_click(cx.listener(
-                                move |this, click: &ClickEvent, window, cx| {
-                                    if click.is_right_click() {
-                                        cx.stop_propagation();
-                                        this.group_menu(&menu_name, click.position(), window, cx);
-                                    }
-                                },
-                            ))
-                        },
-                    )
+                    .on_aux_click(|click, _, cx| {
+                        if click.is_right_click() {
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(header),
             )
             .when(!collapsed && !instances.is_empty(), |section| {
