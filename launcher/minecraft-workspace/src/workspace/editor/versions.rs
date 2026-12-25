@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{Editor, Page, button, color, primary, with_scrollbar};
 use crate::workspace::drag_preview::{DragWithGrab, Grab};
 use crate::workspace::notification::{self, Notification};
-use crate::workspace::{input::TextInput, preferences::shell, scrollbar, table};
+use crate::workspace::{input::TextInput, preferences::shell, scrollbar, table, version_list};
 
 #[derive(Clone)]
 struct ComponentDrag {
@@ -115,20 +115,6 @@ fn component_table_row(
         table::row(cx, columns)
     };
     row.child(actions.w(px(24.)).flex_none())
-}
-
-fn catalog_columns(version: Div, released: SharedString, kind: SharedString) -> [Div; 3] {
-    [
-        version.flex_1().min_w_0(),
-        div()
-            .w(px(106.))
-            .flex_none()
-            .child(div().truncate().child(released)),
-        div()
-            .w(px(92.))
-            .flex_none()
-            .child(div().truncate().child(kind)),
-    ]
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -2982,7 +2968,7 @@ impl Editor {
                                     .child(
                                         table::row(
                                             cx,
-                                            catalog_columns(
+                                            version_list::catalog_columns(
                                                 div()
                                                     .flex()
                                                     .items_center()
@@ -3072,21 +3058,11 @@ impl Editor {
                                 )
                             }),
                     )
-                    .child(
-                        div().pr(px(scrollbar::TRACK_WIDTH)).child(
-                            table::header(catalog_columns(
-                                div()
-                                    .pl(px(17.))
-                                    .truncate()
-                                    .child(super::translate("Version")),
-                                super::translate("Released"),
-                                super::translate("Type"),
-                            ))
-                            .when(inline_actions, |header| {
-                                header.child(div().w(px(126.)).flex_none())
-                            }),
-                        ),
-                    )
+                    .child(div().pr(px(scrollbar::TRACK_WIDTH)).child(
+                        version_list::catalog_header().when(inline_actions, |header| {
+                            header.child(div().w(px(126.)).flex_none())
+                        }),
+                    ))
                     .child(
                         div()
                             .id("instance-version-catalog")

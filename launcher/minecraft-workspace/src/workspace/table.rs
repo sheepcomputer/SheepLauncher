@@ -269,7 +269,7 @@ pub(super) fn entry(
                     }
                     if progress > 0. {
                         window.paint_quad(
-                            fill(bounds, color("controls.button").opacity(progress))
+                            fill(bounds, color("window.hover").opacity(progress))
                                 .corner_radii(px(5.)),
                         );
                     }

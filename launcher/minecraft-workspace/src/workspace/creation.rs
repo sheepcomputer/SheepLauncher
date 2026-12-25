@@ -18,6 +18,8 @@ use std::{
     sync::Arc,
 };
 
+pub(super) const DEFAULT_LOADER_UID: &str = "net.fabricmc.fabric-loader";
+
 pub(super) const FILTERS: [(&str, &str); 6] = [
     ("release", "Releases"),
     ("snapshot", "Snapshots"),
@@ -410,6 +412,7 @@ pub(super) struct Creation {
     pub icon_picker: Option<CreationIconPicker>,
     pub loaders: Vec<Loader>,
     pub loader: Option<Loader>,
+    pub automatic_loader: bool,
     pub choices: Vec<Choice>,
     pub selected: Option<usize>,
     pub fetching: bool,
@@ -450,7 +453,9 @@ pub(super) struct Creation {
     pub choosing_group: bool,
     pub group_scroll: ScrollHandle,
     pub version_search: Entity<TextInput>,
+    pub loader_search: Entity<TextInput>,
     pub filters: [bool; 6],
+    pub custom_page: CustomPage,
     pub catalog_refresh: Option<Result<(), String>>,
     pub body_scroll: ScrollHandle,
     pub vanilla_scroll: UniformListScrollHandle,
@@ -466,6 +471,7 @@ impl Creation {
         cx.observe(&new_group, |_, _, cx| cx.notify()).detach();
         let version_search = cx.new(|cx| {
             TextInput::new("", "Search versions", cx)
+                .inline()
                 .accessible_id("creation-version-search")
                 .accessible_label("Search Minecraft versions")
         });
@@ -478,6 +484,30 @@ impl Creation {
                 previous = value.to_owned();
                 creation
                     .vanilla_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(Default::default());
+                cx.notify();
+            }
+        })
+        .detach();
+        let loader_search = cx.new(|cx| {
+            TextInput::new("", "Search versions", cx)
+                .inline()
+                .accessible_id("creation-loader-search")
+                .accessible_label("Search loader versions")
+        });
+        let mut previous = String::new();
+        cx.observe(&loader_search, move |workspace, input, cx| {
+            let value = input.read(cx).value();
+            if previous != value
+                && let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut()
+                && creation.loader_search == input
+            {
+                previous = value.to_owned();
+                creation
+                    .choice_scroll
                     .0
                     .borrow()
                     .base_handle
@@ -515,6 +545,7 @@ impl Creation {
             icon_picker: None,
             loaders: Vec::new(),
             loader: None,
+            automatic_loader: false,
             choices: Vec::new(),
             selected: None,
             fetching: false,
@@ -554,8 +585,10 @@ impl Creation {
             choosing_group: false,
             group_scroll: ScrollHandle::new(),
             version_search,
+            loader_search,
             editing_group: false,
             filters: [true, false, false, false, false, false],
+            custom_page: CustomPage::Summary,
             catalog_refresh: None,
             body_scroll: ScrollHandle::new(),
             vanilla_scroll: UniformListScrollHandle::new(),
@@ -652,6 +685,16 @@ impl Creation {
             Ok(Some(name.to_owned()))
         } else {
             Ok(selected.clone())
+        }
+    }
+
+    pub fn can_save_selection(&self, version: Option<&str>) -> bool {
+        match self.custom_page {
+            CustomPage::Minecraft => version.is_some(),
+            CustomPage::Loader => {
+                !self.fetching && (self.loader.is_none() || self.choice().is_some())
+            }
+            CustomPage::Summary => false,
         }
     }
 
@@ -764,6 +807,16 @@ impl Creation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CustomPage {
+    Summary,
+    Minecraft,
+    Loader,
+}
+
+pub(super) const CATALOG_FEEDBACK_ID: &str = "creation-version-catalog-feedback";
+pub(super) const CATALOG_REFRESHED: &str = "Minecraft versions refreshed.";
+
 impl Workspace {
     pub(super) fn creation_catalog_feedback(&self, id: &'static str) -> Option<Stateful<Div>> {
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog() else {
@@ -772,10 +825,9 @@ impl Workspace {
         let (role, message, color) = match creation.catalog_refresh.as_ref()? {
             Ok(()) => (
                 Role::Status,
-                super::preferences::translate("Minecraft versions refreshed."),
+                super::preferences::translate(CATALOG_REFRESHED),
                 "window.mutedText",
             ),
-            Err(_) if self.creation_window.is_some() => return None,
             Err(error) => (Role::Alert, error.clone().into(), "window.danger"),
         };
         Some(
@@ -798,6 +850,16 @@ impl Workspace {
             ..
         }) = self.creation_dialog_mut()
         {
+            let changed_game = creation.source == "custom" && creation.base != *version;
+            if changed_game && creation.automatic_loader {
+                creation.loader = version.as_ref().and_then(|_| {
+                    creation
+                        .loaders
+                        .iter()
+                        .find(|loader| loader.uid == DEFAULT_LOADER_UID)
+                        .cloned()
+                });
+            }
             let suggestion = creation.suggestion(version.as_deref(), cx);
             let current = name.read(cx).value();
             if current.is_empty() || creation.automatic_name.as_deref() == Some(current) {
@@ -808,7 +870,7 @@ impl Workspace {
             } else {
                 creation.automatic_name = None;
             }
-            if creation.source == "custom" && creation.base != *version {
+            if changed_game {
                 creation.base = version.clone();
                 creation.clear_choices();
                 if creation.loader.is_some() && version.is_some() {
@@ -945,6 +1007,12 @@ impl Workspace {
         else {
             return;
         };
+        if creation.custom_page != CustomPage::Summary {
+            if creation.can_save_selection(version.as_deref()) {
+                self.open_custom_page(CustomPage::Summary, cx);
+            }
+            return;
+        }
         if !creation.ready(version.as_deref(), cx) {
             return;
         }
@@ -1074,13 +1142,18 @@ impl Workspace {
         creation.reset_pack_results();
         creation.ftb_app.choosing_sort = false;
         creation.source = source;
+        creation.custom_page = CustomPage::Summary;
         creation.source_revision += 1;
         creation.icon_picker = None;
         creation.choosing_root = false;
         creation.choosing_group = false;
         creation.body_scroll.set_offset(Default::default());
         creation.loader = None;
-        creation.base = version.clone();
+        creation.base = if source == "custom" && state.is_none() && creation.automatic_loader {
+            None
+        } else {
+            version.clone()
+        };
         creation.project = None;
         creation.select_linked_project = linked_project.is_some();
         creation.pack_options = None;
@@ -1170,6 +1243,10 @@ impl Workspace {
             return;
         }
         creation.clear_choices();
+        creation.automatic_loader = false;
+        creation
+            .loader_search
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
         creation.loader = loader;
         creation.base = version.clone();
         let load = creation.loader.is_some() && version.is_some();
@@ -1504,6 +1581,16 @@ impl Workspace {
                                 project.description = results.description;
                             }
                             project.links = results.links;
+                        }
+                        if creation.source == "custom"
+                            && creation.automatic_loader
+                            && results.versions.is_empty()
+                        {
+                            // Older Minecraft releases may have no compatible Fabric build.
+                            creation.loader = None;
+                            this.update_creation_name(cx);
+                            cx.notify();
+                            return;
                         }
                         creation.choices = results.versions;
                         creation.selected = creation

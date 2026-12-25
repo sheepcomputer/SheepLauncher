@@ -4,12 +4,13 @@ import time
 
 
 def picker(ui, app):
-    from ..instance_management.creation_flow import FABRIC, FORGE, close_form, fixture, identified, launch, open_form
+    from ..instance_management.creation_flow import FABRIC, FORGE, close_form, fixture, identified, launch, open_form, open_loader
 
     with fixture(ui, app):
         ax = launch(ui, app)
         dialog = open_form(ax)
         dialog.get_by_id("confirm-dialog").wait_until_actionable(60)
+        open_loader(dialog)
         for uid, name in ((FABRIC, "Fabric"), (FORGE, "Forge"), ("org.quiltmc.quilt-loader", "Quilt")):
             identified(dialog.get_by_id("creation-loader/" + uid, name=name), "AXRadioButton", press=True)
             print("Creation loader verified through Accessibility:", name, flush=True)

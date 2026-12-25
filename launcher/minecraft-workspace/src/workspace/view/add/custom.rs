@@ -1,5 +1,9 @@
 use super::*;
-use crate::{backend::Release, workspace::preferences::translate};
+use crate::workspace::creation::{CustomPage, DEFAULT_LOADER_UID};
+use crate::{
+    backend::{Release, matches_version_filter},
+    workspace::{preferences::translate, table},
+};
 
 const OPTIONS_WIDTH: f32 = 144.;
 
@@ -17,13 +21,22 @@ fn filtered_versions(
         .collect()
 }
 
+fn filtered_loader_versions(state: &Creation, cx: &Context<Workspace>) -> Vec<usize> {
+    let query = state.loader_search.read(cx).value().trim().to_lowercase();
+    state
+        .choices
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| {
+            matches_version_filter(choice.label(), &choice.kind, choice.recommended, &query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 impl Workspace {
     fn creation_version_list_height(&self) -> Pixels {
-        if self.creation_size()[1] < 660. {
-            px(112.)
-        } else {
-            px(140.)
-        }
+        px((self.creation_size()[1] - 210.).max(112.))
     }
 
     pub(in crate::workspace) fn creation_key(
@@ -48,6 +61,21 @@ impl Workspace {
             creation.choosing_group = false;
             window.focus(&name.read(cx).focus_handle(), cx);
             cx.notify();
+            return true;
+        }
+        if creation.custom_page == CustomPage::Loader
+            && event.keystroke.key == "enter"
+            && creation
+                .loader_search
+                .read(cx)
+                .focus_handle()
+                .is_focused(window)
+        {
+            if !creation.loader_search.read(cx).is_composing()
+                && let Some(index) = filtered_loader_versions(creation, cx).first()
+            {
+                self.select_creation_choice(*index, cx);
+            }
             return true;
         }
         if creation.source == "custom"
@@ -155,18 +183,10 @@ impl Workspace {
                     }
                 })
             }));
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(creation.version_search.clone()),
-            )
-            .child(crate::workspace::table::padding_button(
+        let header = table::toolbar()
+            .child(table::search(
                 "create-minecraft-versions",
+                creation.version_search.clone(),
                 cx,
             ))
             .child(
@@ -196,15 +216,17 @@ impl Workspace {
                         range
                             .filter_map(|index| versions.get(*filtered.get(index)?))
                             .map(|release| {
+                                let selected = version.as_ref() == Some(&release.version);
                                 version_list::row(
                                     release,
-                                    version.as_ref() == Some(&release.version),
+                                    selected,
                                     !this.busy,
                                     cx,
                                     |this, _, cx, selected| {
                                         this.choose_creation_version(selected, cx)
                                     },
                                 )
+                                .when(selected, |row| row.text_color(color("window.accentText")))
                                 .when(this.busy, disabled_control)
                             })
                             .collect()
@@ -220,26 +242,13 @@ impl Workspace {
                 .text_color(color("window.mutedText"))
                 .child(text)
         });
-        let feedback = self.creation_catalog_feedback("creation-version-catalog-feedback");
-        let list = div()
-            .flex()
-            .flex_col()
-            .gap_2()
+        let list = table::card()
+            .px_0()
             .min_w_0()
-            .flex_1()
             .child(header)
             .child(results.when(count == 0, |d| d.children(notice.take())))
-            .child(
-                div()
-                    .min_h(px(18.))
-                    .text_size(px(12.))
-                    .children(notice)
-                    .children(feedback),
-            );
-        layout::section(
-            "Minecraft Version",
-            card().child(div().flex().gap_4().child(list).child(filters)),
-        )
+            .children(notice.map(|notice| notice.px_2().py_1().text_size(px(12.))));
+        div().flex().gap_4().child(list).child(filters)
     }
 
     pub(super) fn creation_loaders_panel(&self, state: &Creation, cx: &Context<Self>) -> Div {
@@ -250,26 +259,27 @@ impl Workspace {
                 ..
             })
         );
-        let header = div().flex().h(px(30.)).items_center().justify_end().when(
-            state.loader.is_some(),
-            |bar| {
-                bar.gap_2()
-                    .child(crate::workspace::table::padding_button(
-                        "creation-loader-versions",
-                        cx,
-                    ))
-                    .child(
-                        refresh_button("refresh-choices", state.fetching, !self.busy && has_game)
-                            .on_workspace_action(cx, |this, _, cx| this.fetch_choices(true, cx)),
-                    )
-            },
-        );
+        let header = table::toolbar().when(state.loader.is_some(), |bar| {
+            bar.child(table::search(
+                "creation-loader-versions",
+                state.loader_search.clone(),
+                cx,
+            ))
+            .child(
+                refresh_button("refresh-choices", state.fetching, !self.busy && has_game)
+                    .on_workspace_action(cx, |this, _, cx| this.fetch_choices(true, cx)),
+            )
+        });
+        let filtered = filtered_loader_versions(state, cx);
+        let count = filtered.len();
         let status = if state.fetching {
             Some(translate("Loading…"))
         } else if state.loader.is_none() {
             Some(translate("No mod loader is selected."))
         } else if !has_game {
             Some(translate("Choose a Minecraft version."))
+        } else if count == 0 && !state.choices.is_empty() {
+            Some(translate("No loader versions match your search."))
         } else {
             None
         };
@@ -282,7 +292,6 @@ impl Workspace {
                 .text_color(color("window.mutedText"))
                 .child(label)
         });
-        let count = state.choices.len();
         let height = self.creation_version_list_height();
         let results = div()
             .flex()
@@ -303,12 +312,13 @@ impl Workspace {
                     height,
                     Some(&state.choice_scroll),
                     cx,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         let Some(Dialog::Add { creation, .. }) = this.creation_dialog() else {
                             return Vec::new();
                         };
                         range
-                            .filter_map(|i| {
+                            .filter_map(|index| {
+                                let i = *filtered.get(index)?;
                                 let choice = creation.choices.get(i)?;
                                 let release = Release {
                                     version: choice.label().to_owned(),
@@ -320,13 +330,15 @@ impl Workspace {
                                     kind: choice.kind.clone(),
                                     recommended: choice.recommended,
                                 };
+                                let selected = creation.selected == Some(i);
                                 let row = version_list::table_row(
                                     format!("creation-loader-version/{i}").into(),
                                     &release,
-                                    creation.selected == Some(i),
+                                    selected,
                                     !this.busy,
                                     cx,
-                                );
+                                )
+                                .when(selected, |row| row.text_color(color("window.accentText")));
                                 Some(if this.busy {
                                     disabled_control(row)
                                 } else {
@@ -339,30 +351,24 @@ impl Workspace {
                     }),
                 ))
             });
-        let list = div()
-            .flex()
-            .flex_col()
-            .gap_2()
+        let list = table::card()
+            .px_0()
             .min_w_0()
-            .flex_1()
             .child(header)
             .child(results)
-            .child(div().min_h(px(18.)).text_size(px(12.)).children(notice));
-        layout::section(
-            "Mod Loader",
-            card().child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(list)
-                    .child(self.loader_choices(state, cx)),
-            ),
-        )
+            .children(notice.map(|notice| notice.px_2().py_1().text_size(px(12.))));
+        div()
+            .flex()
+            .gap_4()
+            .child(list)
+            .child(self.loader_choices(state, cx))
     }
 
     pub(super) fn loader_choices(&self, state: &Creation, cx: &Context<Self>) -> Stateful<Div> {
+        let mut loaders = state.loaders.iter().collect::<Vec<_>>();
+        loaders.sort_by_key(|loader| loader.uid != DEFAULT_LOADER_UID);
         let choices = std::iter::once(None)
-            .chain(state.loaders.iter().map(Some))
+            .chain(loaders.into_iter().map(Some))
             .map(|loader| {
                 let selected = loader.map(|l| &l.uid) == state.loader.as_ref().map(|l| &l.uid);
                 let (key, label) =

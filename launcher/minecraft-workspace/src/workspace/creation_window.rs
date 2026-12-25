@@ -1,6 +1,6 @@
 use super::{
     Dialog, TextInput, Workspace,
-    creation::{CatalogState, archive_import, ftb_app},
+    creation::{CatalogState, CustomPage, archive_import, ftb_app},
     notification::{self, Notification, Position},
     preferences::{shell, translate},
     theme,
@@ -25,9 +25,11 @@ pub(super) struct Draft {
 
 struct Page {
     source: &'static str,
+    custom_page: CustomPage,
     project_id: Option<String>,
     catalog: Option<CatalogState>,
     loader: Option<crate::backend::Loader>,
+    automatic_loader: bool,
 }
 
 impl Draft {
@@ -37,6 +39,7 @@ impl Draft {
         };
         Page {
             source: creation.source,
+            custom_page: creation.custom_page,
             project_id: creation.project.as_ref().map(|project| project.id.clone()),
             catalog: (!matches!(
                 creation.source,
@@ -44,6 +47,7 @@ impl Draft {
             ))
             .then(|| creation.catalog_state(cx)),
             loader: creation.loader.clone(),
+            automatic_loader: creation.automatic_loader,
         }
     }
 
@@ -81,7 +85,9 @@ impl Workspace {
         {
             let current = draft.page(cx);
             if draft.back.last().is_some_and(|last| {
-                last.source == current.source && last.project_id == current.project_id
+                last.source == current.source
+                    && last.custom_page == current.custom_page
+                    && last.project_id == current.project_id
             }) {
                 draft.back.pop();
             }
@@ -90,6 +96,33 @@ impl Workspace {
             }
             draft.back.push(current);
             draft.forward.clear();
+        }
+    }
+
+    pub(super) fn open_custom_page(&mut self, page: CustomPage, cx: &mut Context<Self>) {
+        if self.busy
+            || !matches!(self.creation_dialog(), Some(Dialog::Add { creation, .. })
+            if creation.source == "custom" && creation.custom_page != page)
+        {
+            return;
+        }
+        if page == CustomPage::Summary
+            && self
+                .creation_window
+                .as_ref()
+                .and_then(|draft| draft.back.last())
+                .is_some_and(|previous| previous.source == "custom" && previous.custom_page == page)
+        {
+            self.navigate_creation(false, cx);
+            return;
+        }
+        self.record_creation_navigation(cx);
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.custom_page = page;
+            creation.choosing_group = false;
+            creation.choosing_root = false;
+            creation.body_scroll.set_offset(Default::default());
+            cx.notify();
         }
     }
 
@@ -114,10 +147,24 @@ impl Workspace {
             creation.choosing_group = false;
             creation.choosing_root = false;
             creation.dismiss_pack_menu();
+            if creation.source == "custom" && next.source == "custom" {
+                // Page navigation must preserve the live draft and any in-flight loader request.
+                creation.custom_page = next.custom_page;
+                creation.body_scroll.set_offset(Default::default());
+                draft.navigating = false;
+                cx.notify();
+                return;
+            }
         }
         self.restore_source(next.source, next.catalog, cx);
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.custom_page = next.custom_page;
+        }
         if next.source == "custom" && next.loader.is_some() {
             self.set_loader(next.loader, cx);
+        }
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.automatic_loader = next.automatic_loader;
         }
         if let Some(draft) = &mut self.creation_window {
             draft.navigating = false;
@@ -183,7 +230,10 @@ impl Workspace {
         false
     }
 
-    pub(super) fn present_creation_window(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+    pub(super) fn present_creation_window(&mut self, mut dialog: Dialog, cx: &mut Context<Self>) {
+        if let Dialog::Add { creation, .. } = &mut dialog {
+            creation.automatic_loader = true;
+        }
         let name = dialog.input().expect("creation name").clone();
         let owner = cx.weak_entity();
         let viewport = [1040., 720.];
@@ -253,12 +303,16 @@ impl CreationWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         if let Some(workspace) = owner.upgrade() {
-            let mut page = ("custom", false);
+            let mut page = ("custom", false, CustomPage::Summary);
             cx.observe_in(&workspace, window, move |this, workspace, window, cx| {
                 let workspace = workspace.read(cx);
                 if this.current(workspace) {
                     if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog() {
-                        let next = (creation.source, creation.project.is_some());
+                        let next = (
+                            creation.source,
+                            creation.project.is_some(),
+                            creation.custom_page,
+                        );
                         if page != next {
                             page = next;
                             let focus = if creation.source == archive_import::SOURCE {
@@ -381,6 +435,8 @@ impl Render for CreationWindow {
                         || workspace.creation_key(event, window, cx))
                     {
                         match key {
+                            "escape" if matches!(workspace.creation_dialog(), Some(Dialog::Add { creation, .. })
+                                if creation.custom_page != CustomPage::Summary) => workspace.navigate_creation(false, cx),
                             "escape" => workspace.cancel_creation(window, cx),
                             "enter" if workspace.pack_search_enter(window, cx) => {}
                             "enter" if !event.is_held && !workspace.busy => {
