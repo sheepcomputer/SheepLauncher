@@ -5,6 +5,7 @@ import uuid
 from ax import AXError
 
 from ..instance_management.copy import fixture
+from ..instance_management.creation_flow import back_to_summary, open_minecraft
 from ..workspace import open_creation
 
 
@@ -33,21 +34,27 @@ def refresh_minecraft_catalog(ui, app):
         dialog = open_creation(ax)
         draft = dialog.get_by_id("creation-instance-name")
         draft.fill(name)
+        open_minecraft(dialog)
         refresh = dialog.get_by_id("refresh-minecraft-versions", name="Refresh")
         refresh.wait_until_actionable(45)
         if not {"AXButton", "AXPress"}.issubset(refresh.inspect()):
             raise AssertionError("The creation dialog refresh action is inaccessible.")
         refresh.click()
         sample_refresh(dialog, "refresh-minecraft-versions", "Refreshing…")
-        status = dialog.get_by_id(
+        popup = dialog.get_by_id("creation-notification", name="Instance creation notification")
+        status = popup.get_by_id(
             "creation-version-catalog-feedback", name="Minecraft versions refreshed."
         )
         status.wait_until_visible(60)
-        draft.run("value", value=name)
         if "AXGroup" not in status.inspect():
             raise AssertionError("The catalog feedback has an unexpected accessibility role.")
         refresh.wait_until_actionable()
-        print("Catalog dialog refresh retained the creation draft.", flush=True)
+        popup.get_by_id("creation-notification-close", name="Close").click()
+        popup.expect_absent()
+        dialog.get_by_id("creation-version-catalog-feedback").expect_absent()
+        back_to_summary(dialog)
+        draft.run("value", value=name)
+        print("Catalog refresh notification dismissed and creation draft retained.", flush=True)
         dialog.get_by_id("close-dialog").click()
         ax.get_by_id("creation-dialog").expect_absent()
 

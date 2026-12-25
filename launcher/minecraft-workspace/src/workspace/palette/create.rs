@@ -395,7 +395,10 @@ impl Workspace {
         else {
             return false;
         };
-        if creation.icon_picker.is_some() || creation.source == "curseforge" {
+        if creation.icon_picker.is_some() {
+            return true;
+        }
+        if creation.source == "curseforge" {
             return false;
         }
         let from_group = *from_group;
@@ -578,9 +581,11 @@ impl Workspace {
                         body.child(self.creation_picker(creation, true, cx))
                     })
                     .children(rows)
-                    .when(!ftb_app && !archive, |body| {
+                    .when(!archive, |body| {
                         body.child(self.creation_icon_control(creation, cx))
-                            .child(self.creation_template_control(creation, cx))
+                    })
+                    .when(!ftb_app && !archive, |body| {
+                        body.child(self.creation_template_control(creation, cx))
                             .child(self.creation_root_control(creation, cx))
                     })
                     .when(creation.editing_group, |body| {

@@ -182,7 +182,7 @@ def exercise(ui, app, mode):
         elif mode == "group":
             ax.get_by_id("copy-icon").click()
             ax.get_by_id("copy-icon-built-in/stone").expect_absent()
-            ax.get_by_id("copy-icon-built-in/grass", name="Grass · Default").click()
+            ax.get_by_id("copy-icon-built-in/grass", name="Sheep · Default").click()
             ax.get_by_id("copy-icon").click()
             ax.get_by_id("copy-group").click()
             ax.get_by_id("copy-new-group").click()

@@ -9,8 +9,10 @@ class QImage;
 namespace Sheep {
 
 QJsonArray customInstanceIcons();
+QString currentInstanceIconKey(const QString& key);
+bool isBuiltInIcon(const QString& key);
 bool isCustomInstanceIcon(const QString& key);
-QImage loadCustomInstanceIcon(const QString& key);
+QImage loadInstanceIcon(const QString& key);
 QJsonObject instanceIcons(const QString& method, const QJsonObject& params, QString& error);
 
 }

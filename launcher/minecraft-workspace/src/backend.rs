@@ -549,12 +549,21 @@ pub struct Release {
 
 impl Release {
     pub(crate) fn matches_filter(&self, query: &str) -> bool {
-        query.split_whitespace().all(|term| {
-            self.version.to_lowercase().contains(term)
-                || self.kind.to_lowercase().contains(term)
-                || (self.recommended && "recommended".starts_with(term))
-        })
+        matches_version_filter(&self.version, &self.kind, self.recommended, query)
     }
+}
+
+pub(crate) fn matches_version_filter(
+    version: &str,
+    kind: &str,
+    recommended: bool,
+    query: &str,
+) -> bool {
+    query.split_whitespace().all(|term| {
+        version.to_lowercase().contains(term)
+            || kind.to_lowercase().contains(term)
+            || (recommended && "recommended".starts_with(term))
+    })
 }
 
 #[derive(Deserialize)]

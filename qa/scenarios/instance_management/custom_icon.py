@@ -16,12 +16,12 @@ def picker(ui, app):
     return ax.within("instance-icon-dialog").get_by_id
 
 
-def choose(ui, control, source):
-    control("instance-icon-add").click()
+def choose(ui, control, source, *, button="instance-icon-add"):
+    control(button).click()
     time.sleep(1)
     if source is None:
         ui.key("esc")
-        control("instance-icon-add").wait_until_actionable()
+        control(button).wait_until_actionable()
         return
     ui.key("meta-shift-g")
     time.sleep(.4)

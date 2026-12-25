@@ -16,8 +16,12 @@ impl Workspace {
         pending: &PendingCreation,
         cx: Option<&Context<Self>>,
     ) -> Stateful<Div> {
-        let animated = cx.is_some_and(|cx| !cx.reduce_motion());
-        let status = if pending.archive {
+        let animated = !pending.refresh_failed && cx.is_some_and(|cx| !cx.reduce_motion());
+        let status = if pending.refresh_failed {
+            translate("Instance created. Refresh the library to see it.")
+        } else if pending.created_id.is_some() {
+            translate("Refreshing library…")
+        } else if pending.archive {
             self.archive_import_status()
         } else {
             translate("Creating instance…")
@@ -27,9 +31,9 @@ impl Workspace {
             .relative()
             .overflow_hidden()
             .child(
-                crate::icons::rounded_icon(
+                crate::icons::instance_thumbnail(
                     pending.artwork.clone(),
-                    pane_units(INSTANCE_CORNER_RADIUS),
+                    pane_units(INSTANCE_CORNER_RADIUS).into(),
                 )
                 .size_full()
                 .opacity(0.56),
@@ -81,35 +85,63 @@ impl Workspace {
             false,
             false,
         );
-        tile.when_some(cx.filter(|_| pending.archive), |tile, cx| {
-            tile.child(
-                div()
-                    .id("creation-import-status")
-                    .accessibility_id("creation-import-status")
-                    .role(Role::Status)
-                    .aria_label(status.clone())
-                    .text_xs()
-                    .text_color(color("window.mutedText"))
-                    .child(status),
-            )
-            .children(self.archive_progress("creation-import-progress"))
-            .map(|tile| {
-                let can_cancel =
-                    self.sheep.archive_download.is_some() || self.archive_can_cancel_extraction();
-                tile.child(
-                    control("creation-import-cancel", "Cancel", can_cancel).on_workspace_action(
+        let tile = tile.when_some(cx.filter(|_| pending.refresh_failed), |tile, cx| {
+            tile.child(div().text_xs().child(status.clone()))
+                .child(
+                    control(
+                        "creation-retry-refresh",
+                        "Refresh Library",
+                        self.sheep_backend().is_some(),
+                    )
+                    .on_workspace_action(cx, |this, _, cx| this.retry_creation_refresh(cx)),
+                )
+                .child(
+                    control("creation-dismiss-refresh", "Dismiss", true).on_workspace_action(
                         cx,
                         |this, _, cx| {
-                            if this.cancel_archive_download() {
-                                this.restore_creation(None, cx);
-                            } else {
-                                this.cancel_archive_extraction(cx);
+                            if this
+                                .sheep
+                                .creating
+                                .as_ref()
+                                .is_some_and(|pending| pending.refresh_failed)
+                            {
+                                this.sheep.creating = None;
+                                cx.notify();
                             }
                         },
                     ),
                 )
-            })
-        })
+        });
+        tile.when_some(
+            cx.filter(|_| pending.archive && !pending.refresh_failed),
+            |tile, cx| {
+                tile.child(
+                    div()
+                        .id("creation-import-status")
+                        .accessibility_id("creation-import-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .text_xs()
+                        .text_color(color("window.mutedText"))
+                        .child(status),
+                )
+                .children(self.archive_progress("creation-import-progress"))
+                .map(|tile| {
+                    let can_cancel = self.sheep.archive_download.is_some()
+                        || self.archive_can_cancel_extraction();
+                    tile.child(
+                        control("creation-import-cancel", "Cancel", can_cancel)
+                            .on_workspace_action(cx, |this, _, cx| {
+                                if this.cancel_archive_download() {
+                                    this.restore_creation(None, cx);
+                                } else {
+                                    this.cancel_archive_extraction(cx);
+                                }
+                            }),
+                    )
+                })
+            },
+        )
     }
 }
 const SHINE_MS: u32 = 2000;

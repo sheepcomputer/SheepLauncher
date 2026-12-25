@@ -15,7 +15,7 @@ use crate::{
     workspace::{
         drag_preview::{DragWithGrab, Grab, insertion_line},
         editor::{button, history_buttons},
-        preferences::translate,
+        preferences::{shell, translate},
         scrollbar::with_scrollbar,
         theme::{self, color},
         view::disabled_control,
@@ -345,17 +345,18 @@ impl AccountsWindow {
     }
 
     pub(super) fn account_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let selected = self.selected_profile().cloned();
-        let main = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .flex_1()
+        let header = self.header(cx);
+        let body = self.account_body(window, cx);
+        shell::page(header, body)
             .ml(px(16.))
             .mr(px(13.))
             .pb(px(19.))
-            .child(self.header(cx))
-            .gap_3();
+            .gap_3()
+    }
+
+    fn account_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let selected = self.selected_profile().cloned();
+        let main = div().flex().flex_col().min_w_0().flex_1().gap_3();
         if self.page == Page::SignIn {
             main.child(self.sign_in_start(cx))
         } else if self.page == Page::Offline {

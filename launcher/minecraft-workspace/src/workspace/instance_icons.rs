@@ -3,13 +3,52 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Dialog, Workspace};
-use crate::{backend::CustomIcon, client::Instance};
+use crate::{
+    backend::{Backend, CustomIcon},
+    client::Instance,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IconCatalog {
     icons: Vec<CustomIcon>,
     first_imported: Option<String>,
+}
+
+fn prompt_icon_files(
+    cx: &mut Context<Workspace>,
+    multiple: bool,
+) -> impl Future<Output = Result<Option<Value>, String>> + use<> {
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple,
+        prompt: None,
+    });
+    async move {
+        match prompt.await {
+            Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                let paths = paths
+                    .iter()
+                    .map(|path| path.to_str())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| "Choose files with UTF-8 paths.".to_owned())?;
+                Ok(Some(json!({"paths": paths})))
+            }
+            Ok(Ok(_)) => Ok(None),
+            _ => Err("Couldn’t open the icon file picker.".into()),
+        }
+    }
+}
+
+async fn icon_catalog(
+    backend: &Backend,
+    method: &'static str,
+    params: Value,
+) -> Result<IconCatalog, String> {
+    let value = backend.request(method, params).await?;
+    serde_json::from_value(value)
+        .map_err(|_| "The launcher returned an invalid icon list.".to_owned())
 }
 
 pub(super) struct IconDialog {
@@ -50,12 +89,7 @@ impl Workspace {
         }
         self.busy = true;
         let picker_focus = picker.focus.clone();
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        });
+        let prompt = prompt_icon_files(cx, true);
         cx.spawn(async move |workspace, cx| {
             let result = prompt.await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -65,21 +99,85 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
-                        let paths = paths.iter().map(|path| path.to_str()).collect::<Option<Vec<_>>>();
-                        if let Some(paths) = paths {
-                            workspace.request_instance_icons("instances.icons.import", json!({"paths": paths}), cx);
-                        } else {
-                            workspace.report_error("Choose files with UTF-8 paths.".into(), cx);
-                        }
-                    }
-                    Ok(Ok(_)) => cx.notify(),
-                    _ => workspace.report_error("Couldn’t open the icon file picker.".into(), cx),
+                    Ok(Some(params)) => workspace.request_instance_icons("instances.icons.import", params, cx),
+                    Ok(None) => cx.notify(),
+                    Err(error) => workspace.report_error(error, cx),
                 }
             });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn import_creation_icon(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.sheep_backend().cloned() else {
+            return;
+        };
+        let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() else {
+            return;
+        };
+        let Some(picker) = &mut creation.icon_picker else {
+            return;
+        };
+        if picker.importing {
+            return;
+        }
+        picker.importing = true;
+        picker.error = None;
+        let focus = picker.focus.clone();
+        let prompt = prompt_icon_files(cx, false);
+        cx.notify();
+        cx.spawn(async move |workspace, cx| {
+            let result = match prompt.await {
+                Ok(Some(params)) => icon_catalog(&backend, "instances.icons.import", params)
+                    .await
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            let _ = workspace.update(cx, |workspace, cx| {
+                let selection = result.and_then(|catalog| {
+                    let Some(catalog) = catalog else {
+                        return Ok(None);
+                    };
+                    if let Some(store) = &mut workspace.launcher {
+                        store.set_custom_icons(&catalog.icons);
+                    }
+                    let key = catalog
+                        .first_imported
+                        .filter(|key| catalog.icons.iter().any(|icon| icon.key == *key))
+                        .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
+                    let index = workspace
+                        .installed_icon_keys()
+                        .iter()
+                        .position(|candidate| *candidate == key)
+                        .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
+                    Ok(Some((key, index)))
+                });
+                let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut() else {
+                    return;
+                };
+                let Some(picker) = &mut creation.icon_picker else {
+                    return;
+                };
+                if picker.focus != focus {
+                    return;
+                }
+                picker.importing = false;
+                match selection {
+                    Ok(Some((key, index))) => {
+                        picker.selected = Some(key);
+                        picker.custom_scroll.scroll_to_item(
+                            super::preferences::shell::PICKER_FIRST_ITEM + 1 + index,
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => picker.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn remove_highlighted_instance_icon(&mut self, cx: &mut Context<Self>) {
@@ -129,10 +227,7 @@ impl Workspace {
         self.dialog_error = None;
         let focus = picker.focus.clone();
         cx.spawn(async move |workspace, cx| {
-            let result = backend.request(method, params).await.and_then(|value| {
-                serde_json::from_value::<IconCatalog>(value)
-                    .map_err(|_| "The launcher returned an invalid icon list.".to_owned())
-            });
+            let result = icon_catalog(&backend, method, params).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 if updating {
                     workspace.busy = false;

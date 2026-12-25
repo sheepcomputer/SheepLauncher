@@ -49,6 +49,11 @@ impl ArchiveImport {
         Ok(())
     }
 
+    pub(in crate::workspace) fn error(&self) -> Option<&str> {
+        self.picker_error
+            .or_else(|| self.selection.as_ref()?.as_ref().err().map(String::as_str))
+    }
+
     pub(super) fn selected(&self, cx: &Context<Workspace>) -> Option<&ImportSource> {
         let field = self.input.read(cx);
         if field.is_composing() || field.value().trim() != self.validated_input {

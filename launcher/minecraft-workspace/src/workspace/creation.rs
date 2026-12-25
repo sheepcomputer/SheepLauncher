@@ -18,6 +18,8 @@ use std::{
     sync::Arc,
 };
 
+pub(super) const DEFAULT_LOADER_UID: &str = "net.fabricmc.fabric-loader";
+
 pub(super) const FILTERS: [(&str, &str); 6] = [
     ("release", "Releases"),
     ("snapshot", "Snapshots"),
@@ -348,8 +350,13 @@ pub(super) enum PackMenu {
 }
 
 pub(super) struct CreationIconPicker {
+    pub focus: gpui::FocusHandle,
+    pub previous_focus: Option<gpui::FocusHandle>,
+    pub importing: bool,
+    pub error: Option<String>,
     pub selected: Option<String>,
-    pub scroll: ScrollHandle,
+    pub built_in_scroll: ScrollHandle,
+    pub custom_scroll: ScrollHandle,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -405,6 +412,7 @@ pub(super) struct Creation {
     pub icon_picker: Option<CreationIconPicker>,
     pub loaders: Vec<Loader>,
     pub loader: Option<Loader>,
+    pub automatic_loader: bool,
     pub choices: Vec<Choice>,
     pub selected: Option<usize>,
     pub fetching: bool,
@@ -445,7 +453,9 @@ pub(super) struct Creation {
     pub choosing_group: bool,
     pub group_scroll: ScrollHandle,
     pub version_search: Entity<TextInput>,
+    pub loader_search: Entity<TextInput>,
     pub filters: [bool; 6],
+    pub custom_page: CustomPage,
     pub catalog_refresh: Option<Result<(), String>>,
     pub body_scroll: ScrollHandle,
     pub vanilla_scroll: UniformListScrollHandle,
@@ -461,6 +471,7 @@ impl Creation {
         cx.observe(&new_group, |_, _, cx| cx.notify()).detach();
         let version_search = cx.new(|cx| {
             TextInput::new("", "Search versions", cx)
+                .inline()
                 .accessible_id("creation-version-search")
                 .accessible_label("Search Minecraft versions")
         });
@@ -473,6 +484,30 @@ impl Creation {
                 previous = value.to_owned();
                 creation
                     .vanilla_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(Default::default());
+                cx.notify();
+            }
+        })
+        .detach();
+        let loader_search = cx.new(|cx| {
+            TextInput::new("", "Search versions", cx)
+                .inline()
+                .accessible_id("creation-loader-search")
+                .accessible_label("Search loader versions")
+        });
+        let mut previous = String::new();
+        cx.observe(&loader_search, move |workspace, input, cx| {
+            let value = input.read(cx).value();
+            if previous != value
+                && let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut()
+                && creation.loader_search == input
+            {
+                previous = value.to_owned();
+                creation
+                    .choice_scroll
                     .0
                     .borrow()
                     .base_handle
@@ -510,6 +545,7 @@ impl Creation {
             icon_picker: None,
             loaders: Vec::new(),
             loader: None,
+            automatic_loader: false,
             choices: Vec::new(),
             selected: None,
             fetching: false,
@@ -549,8 +585,10 @@ impl Creation {
             choosing_group: false,
             group_scroll: ScrollHandle::new(),
             version_search,
+            loader_search,
             editing_group: false,
             filters: [true, false, false, false, false, false],
+            custom_page: CustomPage::Summary,
             catalog_refresh: None,
             body_scroll: ScrollHandle::new(),
             vanilla_scroll: UniformListScrollHandle::new(),
@@ -576,11 +614,20 @@ impl Creation {
         }
     }
 
-    pub(super) fn modrinth_logo_key(&self) -> Option<&str> {
-        if self.source != "modrinth" {
-            return None;
-        }
+    pub(super) fn pack_logo_key(&self) -> Option<&str> {
         self.project.as_ref()?.logo_key.as_deref()
+    }
+
+    pub(super) fn selected_pack_artwork(&self, cx: &Context<Workspace>) -> Option<PackLogo> {
+        if self.source == ftb_app::SOURCE {
+            return self.ftb_app.selected(cx)?.icon.clone().map(PackLogo::Ready);
+        }
+        let project = self.project.as_ref()?;
+        project.logo_key.as_ref()?;
+        match self.pack_logo(project, cx) {
+            PackLogo::Unavailable => None,
+            artwork => Some(artwork),
+        }
     }
 
     pub fn pack_logo(&self, project: &Project, cx: &Context<Workspace>) -> PackLogo {
@@ -638,6 +685,16 @@ impl Creation {
             Ok(Some(name.to_owned()))
         } else {
             Ok(selected.clone())
+        }
+    }
+
+    pub fn can_save_selection(&self, version: Option<&str>) -> bool {
+        match self.custom_page {
+            CustomPage::Minecraft => version.is_some(),
+            CustomPage::Loader => {
+                !self.fetching && (self.loader.is_none() || self.choice().is_some())
+            }
+            CustomPage::Summary => false,
         }
     }
 
@@ -750,6 +807,16 @@ impl Creation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CustomPage {
+    Summary,
+    Minecraft,
+    Loader,
+}
+
+pub(super) const CATALOG_FEEDBACK_ID: &str = "creation-version-catalog-feedback";
+pub(super) const CATALOG_REFRESHED: &str = "Minecraft versions refreshed.";
+
 impl Workspace {
     pub(super) fn creation_catalog_feedback(&self, id: &'static str) -> Option<Stateful<Div>> {
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog() else {
@@ -758,7 +825,7 @@ impl Workspace {
         let (role, message, color) = match creation.catalog_refresh.as_ref()? {
             Ok(()) => (
                 Role::Status,
-                super::preferences::translate("Minecraft versions refreshed."),
+                super::preferences::translate(CATALOG_REFRESHED),
                 "window.mutedText",
             ),
             Err(error) => (Role::Alert, error.clone().into(), "window.danger"),
@@ -783,6 +850,16 @@ impl Workspace {
             ..
         }) = self.creation_dialog_mut()
         {
+            let changed_game = creation.source == "custom" && creation.base != *version;
+            if changed_game && creation.automatic_loader {
+                creation.loader = version.as_ref().and_then(|_| {
+                    creation
+                        .loaders
+                        .iter()
+                        .find(|loader| loader.uid == DEFAULT_LOADER_UID)
+                        .cloned()
+                });
+            }
             let suggestion = creation.suggestion(version.as_deref(), cx);
             let current = name.read(cx).value();
             if current.is_empty() || creation.automatic_name.as_deref() == Some(current) {
@@ -793,7 +870,7 @@ impl Workspace {
             } else {
                 creation.automatic_name = None;
             }
-            if creation.source == "custom" && creation.base != *version {
+            if changed_game {
                 creation.base = version.clone();
                 creation.clear_choices();
                 if creation.loader.is_some() && version.is_some() {
@@ -803,16 +880,31 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_creation_icon(&mut self, accept: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn finish_creation_icon(
+        &mut self,
+        accept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.busy {
             return false;
         }
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() else {
             return false;
         };
+        if creation
+            .icon_picker
+            .as_ref()
+            .is_some_and(|picker| picker.importing)
+        {
+            return false;
+        }
         let Some(picker) = creation.icon_picker.take() else {
             return false;
         };
+        if let Some(focus) = picker.previous_focus {
+            window.focus(&focus, cx);
+        }
         if accept {
             creation.icon = picker.selected;
         }
@@ -902,7 +994,7 @@ impl Workspace {
     }
 
     pub(super) fn submit_creation(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.sheep.creating.is_some() {
             return;
         }
         let Some(Dialog::Add {
@@ -915,6 +1007,12 @@ impl Workspace {
         else {
             return;
         };
+        if creation.custom_page != CustomPage::Summary {
+            if creation.can_save_selection(version.as_deref()) {
+                self.open_custom_page(CustomPage::Summary, cx);
+            }
+            return;
+        }
         if !creation.ready(version.as_deref(), cx) {
             return;
         }
@@ -1044,13 +1142,18 @@ impl Workspace {
         creation.reset_pack_results();
         creation.ftb_app.choosing_sort = false;
         creation.source = source;
+        creation.custom_page = CustomPage::Summary;
         creation.source_revision += 1;
         creation.icon_picker = None;
         creation.choosing_root = false;
         creation.choosing_group = false;
         creation.body_scroll.set_offset(Default::default());
         creation.loader = None;
-        creation.base = version.clone();
+        creation.base = if source == "custom" && state.is_none() && creation.automatic_loader {
+            None
+        } else {
+            version.clone()
+        };
         creation.project = None;
         creation.select_linked_project = linked_project.is_some();
         creation.pack_options = None;
@@ -1140,6 +1243,10 @@ impl Workspace {
             return;
         }
         creation.clear_choices();
+        creation.automatic_loader = false;
+        creation
+            .loader_search
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
         creation.loader = loader;
         creation.base = version.clone();
         let load = creation.loader.is_some() && version.is_some();
@@ -1304,7 +1411,7 @@ impl Workspace {
         let (Some(logos), Some(backend)) = (&creation.logos, self.sheep_backend()) else {
             return;
         };
-        if visible.end <= creation.projects.len() && visible != logos.read(cx).visible {
+        if visible.end <= creation.projects.len() {
             logos.update(cx, |page, cx| {
                 page.show(
                     &creation.projects,
@@ -1362,7 +1469,7 @@ impl Workspace {
         creation.project = project;
         let selected = creation
             .last_project
-            .filter(|_| creation.modrinth_logo_key().is_some());
+            .filter(|_| creation.pack_logo_key().is_some());
         creation.body_scroll.set_offset(Default::default());
         creation.description_scroll = ScrollHandle::new();
         if let Some(index) = selected {
@@ -1474,6 +1581,15 @@ impl Workspace {
                                 project.description = results.description;
                             }
                             project.links = results.links;
+                        }
+                        if creation.source == "custom"
+                            && creation.automatic_loader
+                            && results.versions.is_empty()
+                        {
+                            creation.loader = None;
+                            this.update_creation_name(cx);
+                            cx.notify();
+                            return;
                         }
                         creation.choices = results.versions;
                         creation.selected = creation

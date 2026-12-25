@@ -2,9 +2,16 @@ use super::{Backend, PackLogos};
 use serde_json::json;
 use std::path::PathBuf;
 
-fn icon_key(logo: &str) -> Option<String> {
+fn icon_key(provider: &str, logo: &str) -> Option<String> {
+    let prefix = match provider {
+        "modrinth" => "Modrinth",
+        "atlauncher" => "ATLauncher",
+        "ftb" => "FTB",
+        "technic" => "Technic",
+        _ => return None,
+    };
     (logo.len() == 64 && logo.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("Modrinth-{}", &logo[..16]))
+        .then(|| format!("{prefix}-{}", &logo[..16]))
 }
 
 fn prepare_icon(source: PathBuf, key: &str) -> Option<(tempfile::TempDir, PathBuf)> {
@@ -17,10 +24,11 @@ fn prepare_icon(source: PathBuf, key: &str) -> Option<(tempfile::TempDir, PathBu
 pub(in crate::workspace) async fn install_pack_icon(
     backend: &Backend,
     id: &str,
+    provider: &str,
     logo: &str,
     cx: &gpui::AsyncApp,
 ) -> Option<()> {
-    let key = icon_key(logo)?;
+    let key = icon_key(provider, logo)?;
     let library = backend.instances().await.ok()?;
     let instance = library.instances.iter().find(|item| item.id == id)?;
     if instance.icon.as_deref() != Some("grass") {

@@ -48,9 +48,21 @@ impl HintMotion {
     }
 }
 
+#[derive(Clone, Copy)]
+enum HintPlacement {
+    Above,
+    Below,
+}
+
+struct HintTarget {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    motion: HintMotion,
+    placement: HintPlacement,
+}
+
 struct Hint {
     label: SharedString,
-    target: Option<(Rc<Cell<Bounds<Pixels>>>, HintMotion)>,
+    target: Option<HintTarget>,
 }
 
 impl Render for Hint {
@@ -68,18 +80,26 @@ impl Render for Hint {
             .text_color(color("controls.text"))
             .child(self.label.clone());
         match &mut self.target {
-            Some((target, motion)) => {
-                let bounds = target.get();
+            Some(HintTarget {
+                bounds,
+                motion,
+                placement,
+            }) => {
+                let bounds = bounds.get();
                 let opacity = motion.opacity(bounds.contains(&window.mouse_position()), window, cx);
+                let (edge, anchor, direction) = match placement {
+                    HintPlacement::Above => (Anchor::TopCenter, Anchor::BottomCenter, -1.),
+                    HintPlacement::Below => (Anchor::BottomCenter, Anchor::TopCenter, 1.),
+                };
                 anchored()
-                    .attach(bounds, Anchor::BottomCenter)
-                    .anchor(Anchor::TopCenter)
-                    .offset(point(px(0.), px(5.)))
+                    .attach(bounds, edge)
+                    .anchor(anchor)
+                    .offset(point(px(0.), px(5. * direction)))
                     .snap_to_window_with_margin(px(6.))
                     .child(
                         bubble
                             .relative()
-                            .top(px(-3.) * (1. - opacity))
+                            .top(px(-3. * direction) * (1. - opacity))
                             .opacity(opacity),
                     )
                     .into_any_element()
@@ -103,6 +123,21 @@ pub(in crate::workspace) fn hint_below(
     control: Stateful<Div>,
     label: SharedString,
 ) -> Stateful<Div> {
+    anchored_hint(control, label, HintPlacement::Below)
+}
+
+pub(in crate::workspace) fn hint_above(
+    control: Stateful<Div>,
+    label: SharedString,
+) -> Stateful<Div> {
+    anchored_hint(control, label, HintPlacement::Above)
+}
+
+fn anchored_hint(
+    control: Stateful<Div>,
+    label: SharedString,
+    placement: HintPlacement,
+) -> Stateful<Div> {
     let bounds = Rc::new(Cell::new(Bounds::default()));
     let target = bounds.clone();
     control
@@ -116,14 +151,15 @@ pub(in crate::workspace) fn hint_below(
         .hoverable_tooltip(move |_, app| {
             app.new(|_| Hint {
                 label: label.clone(),
-                target: Some((
-                    bounds.clone(),
-                    HintMotion {
+                target: Some(HintTarget {
+                    bounds: bounds.clone(),
+                    motion: HintMotion {
                         progress: 0.,
                         hovered: true,
                         updated: Instant::now(),
                     },
-                )),
+                    placement,
+                }),
             })
             .into()
         })

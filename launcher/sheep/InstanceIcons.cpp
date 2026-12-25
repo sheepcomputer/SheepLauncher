@@ -43,9 +43,19 @@ bool validKey(const QString& key)
            std::ranges::none_of(key, [](QChar character) { return character.category() == QChar::Other_Control; });
 }
 
-QSet<QString> builtInKeys()
+const QHash<QString, QString>& builtInArtwork()
 {
-    return { "default", "grass" };
+    static const auto s_artwork = [] {
+        const QDir directory(":/icons/sheep/instances");
+        QHash<QString, QString> result{ { "grass", directory.filePath("grass.png") } };
+        // Colons are forbidden in custom icon keys, including existing uploads.
+        for (const auto& file : directory.entryList({ "sheep-gradient-*.png" }, QDir::Files)) {
+            const auto name = QFileInfo(file).completeBaseName().sliced(QStringLiteral("sheep-gradient-").size());
+            result.insert("sheep-gradient:" + name, directory.filePath(file));
+        }
+        return result;
+    }();
+    return s_artwork;
 }
 
 bool regularIcon(const QFileInfo& file)
@@ -57,7 +67,6 @@ bool regularIcon(const QFileInfo& file)
 
 QFileInfoList customFiles(const QDir& directory)
 {
-    const auto reserved = builtInKeys();
     const auto files = directory.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name | QDir::IgnoreCase);
     QHash<QString, qsizetype> counts;
     for (const auto& file : files) {
@@ -69,8 +78,8 @@ QFileInfoList customFiles(const QDir& directory)
     for (const auto& file : files) {
         const auto key = file.completeBaseName();
         const auto folded = key.toCaseFolded();
-        if (validKey(key) && !reserved.contains(folded) && counts.value(folded) == 1 && IconUtils::isIconSuffix(file.suffix()) &&
-            regularIcon(file)) {
+        if (validKey(key) && folded != "default" && folded != "grass" && counts.value(folded) == 1 &&
+            IconUtils::isIconSuffix(file.suffix()) && regularIcon(file)) {
             available.append(file);
         }
     }
@@ -146,7 +155,7 @@ QStringList importIcons(const QDir& directory, const QJsonValue& input, QString&
     }
     const auto closeDestination = qScopeGuard([destination] { ::close(destination); });
 
-    auto used = builtInKeys();
+    QSet<QString> used{ "default", "grass" };
     for (const auto& file : directory.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
         used.insert(file.completeBaseName().toCaseFolded());
     }
@@ -220,6 +229,22 @@ QFileInfo installedCustomIcon(const QString& key)
 
 }  // namespace
 
+QString currentInstanceIconKey(const QString& key)
+{
+    // Keep existing selections in the same slot when a bundled palette is replaced.
+    static const QHash<QString, QString> s_replacements{
+        { "sheep-gradient:yunagi", "sheep-gradient:benibana" },
+        { "sheep-gradient:tetsusabi", "sheep-gradient:ruri" },
+        { "sheep-gradient:urushi", "sheep-gradient:seiji" },
+    };
+    return s_replacements.value(key, key);
+}
+
+bool isBuiltInIcon(const QString& key)
+{
+    return builtInArtwork().contains(currentInstanceIconKey(key));
+}
+
 QJsonArray customInstanceIcons()
 {
     const auto path = instanceIconsDirectory();
@@ -238,8 +263,11 @@ bool isCustomInstanceIcon(const QString& key)
     return installedCustomIcon(key).isFile();
 }
 
-QImage loadCustomInstanceIcon(const QString& key)
+QImage loadInstanceIcon(const QString& key)
 {
+    if (isBuiltInIcon(key)) {
+        return QImage(builtInArtwork().value(currentInstanceIconKey(key)));
+    }
     const auto file = installedCustomIcon(key);
     return file.isFile() ? readIcon(file) : QImage{};
 }

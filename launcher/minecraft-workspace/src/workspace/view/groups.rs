@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     client::Instance,
-    icons::{glyph, library_icon_source, rounded_icon},
+    icons::{glyph, instance_thumbnail, library_icon_source},
     workspace::creation::feedback::PendingCreation,
     workspace::{
         Workspace,
@@ -47,9 +47,12 @@ impl Render for InstancePreview {
                 .text_color(color("window.accentText"))
                 .p(pane_units(INSTANCE_TILE_PADDING))
                 .child(
-                    rounded_icon(self.icon.clone(), pane_units(INSTANCE_CORNER_RADIUS))
-                        .flex_none()
-                        .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                    instance_thumbnail(
+                        self.icon.clone(),
+                        pane_units(INSTANCE_CORNER_RADIUS).into(),
+                    )
+                    .flex_none()
+                    .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 )
                 .child(
                     Workspace::instance_title(self.name.clone().into())

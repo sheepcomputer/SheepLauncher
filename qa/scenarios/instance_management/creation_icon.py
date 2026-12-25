@@ -56,6 +56,11 @@ def creation_fixture(ui, *, key_prefix="woolart"):
                 test ! -L "$icon" && cmp -s "$guard/image" "$icon" || exit 65
                 rm -- "$icon"
             fi
+            upload="../icons/${prefix}upload.png"
+            if [[ -e "$upload" ]]; then
+                test ! -L "$upload" && cmp -s "$guard/imported" "$upload" || exit 66
+                rm -- "$upload"
+            fi
             for suffix in cancel default stone custom missing; do
                 item="$prefix-$suffix"
                 if [[ -d "$item" ]]; then
@@ -93,7 +98,7 @@ def open_choices(ax):
     ax.get_by_id("creation-icon-choices").wait_until_visible()
     ax.get_by_id("creation-icon-built-in/grass").expect_absent()
     ax.get_by_id("creation-icon-built-in/stone").expect_absent()
-    return ax.get_by_id("creation-icon-default", name="Grass · Default")
+    return ax.get_by_id("creation-icon-default", name="Sheep · Default")
 
 
 def choose_custom(ax, key):
@@ -117,21 +122,45 @@ def saved(ui, base, name, key):
 
 
 def exercise(ui, app):
+    from . import custom_icon
+
     with creation_fixture(ui) as (base, prefix, key):
         ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("instance/Seed").wait_until_visible(45)
         control = ax.get_by_id
-        original = "Grass · Default"
+        original = "Sheep · Default"
         open_form(ui, ax, prefix+"-cancel")
         preview(ax, original)
         open_choices(ax).expect_checked()
         control("confirm-dialog").expect_disabled()
+        for gradient in ("benibana", "asagi", "seiji", "ayame", "kaki", "aotake", "sakura", "ruri", "yuzu", "gofun"):
+            control("creation-icon-built-in/sheep-gradient:" + gradient).wait_until_visible()
+        control("creation-icon-built-in/sheep-gradient:benibana", name="Benibana").click()
+        control("creation-icon-use").click()
+        preview(ax, "Benibana")
+        open_choices(ax)
+        custom_icon.choose(ui, control, None, button="creation-icon-import")
+        control("creation-icon-built-in/sheep-gradient:benibana").expect_checked()
+        imported = prefix + "upload"
+        ui.shell(base + r'''
+            test ! -e "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png"
+            cp "$guard/image" "$guard/${prefix}upload.png"
+        ''')
+        source = f"~/SheepQA/runtime/{prefix}/{imported}.png"
+        custom_icon.choose(ui, control, source, button="creation-icon-import")
+        uploaded = ax.get_by_role("AXRadioButton", name=imported)
+        uploaded.wait_until_visible(20)
+        uploaded.expect_checked()
+        ui.shell(base + f'''test -s "../icons/{imported}.png" && cp "../icons/{imported}.png" "$guard/imported"''')
+        custom_icon.choose(ui, control, source, button="creation-icon-import")
+        control("creation-icon-error").wait_until_visible(20)
+        uploaded.expect_checked()
         custom = ax.get_by_role("AXRadioButton", name=key)
         custom.click()
         custom.expect_checked()
         control("creation-icon-cancel").click()
-        preview(ax, original)
+        preview(ax, "Benibana")
         choose_custom(ax, key)
         control("creation-icon-use").click()
         preview(ax, key)
@@ -155,7 +184,7 @@ def exercise(ui, app):
         submit.click()
         control("instance/"+name).wait_until_visible(60)
         saved(ui, base, name, "grass")
-        print("Reset to the grass icon persisted", flush=True)
+        print("Reset to the sheep icon persisted", flush=True)
 
         name = prefix+"-missing"
         submit = open_form(ui, ax, name, palette=True)
@@ -193,4 +222,4 @@ def exercise(ui, app):
                 control("instance-icon-done").click()
         ui.shell(base + 'test ! -e "$prefix-missing" && test ! -e "$prefix-cancel" && cmp -s "$guard/image" "$icon"')
         ui.stop(app, menu=False)
-        print("Grass default and custom icon verified after restart", flush=True)
+        print("Sheep default and custom icon verified after restart", flush=True)

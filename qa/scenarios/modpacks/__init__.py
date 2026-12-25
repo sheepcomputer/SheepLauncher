@@ -9,7 +9,7 @@ def modrinth(ui, app):
     ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible()
     dialog = open_creation(ax)
     ax.get_by_id("confirm-dialog").wait_until_actionable(60)
-    ax.get_by_id("creation-icon-open", name="Instance icon: Grass · Default").wait_until_visible()
+    ax.get_by_id("creation-icon-open", name="Instance icon: Sheep · Default").wait_until_visible()
     source = dialog.get_by_id("creation-source/modrinth", name="Modrinth")
     if not {"AXButton", "AXPress", "id"}.issubset(source.inspect()):
         raise AssertionError("Expected the Modrinth provider button")
@@ -22,8 +22,8 @@ def modrinth(ui, app):
         raise AssertionError("Search modpacks should be a text field")
     for old in ("search-packs", "next-packs", "previous-packs"):
         ax.get_by_id(old).expect_absent()
-    ax.get_by_id("creation-icon-open", name="Instance icon: Grass · Default").wait_until_visible()
-    print("Modrinth instance preview uses the grass default", flush=True)
+    ax.get_by_id("creation-icon-open", name="Instance icon: Sheep · Default").wait_until_visible()
+    print("Modrinth instance preview uses the sheep default", flush=True)
     ui.key("esc")
     ax.get_by_id("creation-dialog").expect_absent()
     ui.stop(app, menu=False)
@@ -33,7 +33,7 @@ def curseforge_notice(ui, app):
     ax = ui.ax(app)
     dialog = open_creation(ax)
     ax.get_by_id("confirm-dialog").wait_until_actionable(60)
-    ax.get_by_id("creation-icon-open", name="Instance icon: Grass · Default").wait_until_visible()
+    ax.get_by_id("creation-icon-open", name="Instance icon: Sheep · Default").wait_until_visible()
     source = dialog.get_by_id("creation-source/curseforge", name="CurseForge")
     if not {"AXButton", "AXPress", "id"}.issubset(source.inspect()):
         raise AssertionError("Expected the CurseForge provider button")

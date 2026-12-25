@@ -17,6 +17,7 @@ pub(in crate::workspace) struct PendingCreation {
     pub pane: u64,
     pub position: usize,
     pub created_id: Option<String>,
+    pub refresh_failed: bool,
     pub auto_select: bool,
     pub archive: bool,
     pub reveal: Rc<Cell<bool>>,
@@ -50,19 +51,15 @@ impl Workspace {
         };
         let name = params["name"].as_str()?.to_owned();
         let group = params["group"].as_str().unwrap_or_default().to_owned();
-        let artwork = match (&creation.icon, &creation.project) {
-            (None, Some(project)) if creation.modrinth_logo_key().is_some() => {
-                match creation.pack_logo(project, cx) {
-                    PackLogo::Ready(image) => ImageSource::from(image),
-                    _ => library_icon_source(self.launcher.as_ref(), "grass"),
-                }
-            }
+        let artwork = match (&creation.icon, creation.selected_pack_artwork(cx)) {
+            (None, Some(PackLogo::Ready(image))) => ImageSource::from(image),
             _ => library_icon_source(
                 self.launcher.as_ref(),
                 creation.icon.as_deref().unwrap_or("grass"),
             ),
         };
         let archive = creation.source == super::archive_import::SOURCE;
+        self.clear_creation_error();
         let draft = self.creation_window.take()?;
         let folded = name.to_lowercase();
         let position = self
@@ -87,6 +84,7 @@ impl Workspace {
             pane,
             position,
             created_id: None,
+            refresh_failed: false,
             auto_select: true,
             archive,
             reveal: Rc::new(Cell::new(true)),
@@ -126,6 +124,32 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(in crate::workspace) fn creation_refresh_failed(
+        &mut self,
+        error: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pending) = &mut self.sheep.creating {
+            pending.refresh_failed = true;
+            self.report_error(error, cx);
+        }
+    }
+
+    pub(in crate::workspace) fn retry_creation_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.sheep_backend().is_none() {
+            return;
+        }
+        let Some(pending) = &mut self.sheep.creating else {
+            return;
+        };
+        if !pending.refresh_failed {
+            return;
+        }
+        pending.refresh_failed = false;
+        self.discover_sheep(cx);
+        cx.notify();
+    }
+
     pub(in crate::workspace) fn finish_creation_feedback(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.sheep.creating.take() else {
             return;
@@ -135,6 +159,11 @@ impl Workspace {
             return;
         };
         let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
+            self.sheep.creating = Some(pending);
+            self.creation_refresh_failed(
+                "The new instance could not be found in the library.".into(),
+                cx,
+            );
             return;
         };
         let group = instance.group.clone().unwrap_or_default();

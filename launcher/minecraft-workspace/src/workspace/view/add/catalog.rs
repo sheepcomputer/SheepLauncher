@@ -43,54 +43,54 @@ impl Workspace {
                 "Loading more modpacks…"
             })
         } else {
-            state.message.as_deref()
+            state.message.as_deref().filter(|message| {
+                self.creation_window.is_none() || *message == "No matching modpacks."
+            })
         };
-        let results =
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .flex_1()
-                .gap_1()
-                .children(self.pack_results(state, compact, height, cx))
-                .when_some(status, |body, message| {
-                    body.child(
+        let retry = !state.fetching
+            && state
+                .message
+                .as_deref()
+                .is_some_and(|message| message != "No matching modpacks.");
+        let results = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_1()
+            .gap_1()
+            .children(self.pack_results(state, compact, height, cx))
+            .when_some(status, |body, message| {
+                body.child(
+                    div().flex().items_center().gap_2().child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("pack-status")
-                                    .accessibility_id("pack-status")
-                                    .role(Role::Status)
-                                    .aria_label(message.to_owned())
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_color(color("window.mutedText"))
-                                    .child(message.to_owned()),
-                            )
-                            .when(
-                                !state.fetching && message != "No matching modpacks.",
-                                |row| {
-                                    row.child(
-                                        control("pack-retry", "Retry", !self.busy)
-                                            .on_workspace_action(cx, |this, _, cx| {
-                                                if let Some(Dialog::Add { creation, .. }) =
-                                                    this.creation_dialog()
-                                                    && creation.next.is_some()
-                                                    && !creation.projects.is_empty()
-                                                {
-                                                    this.load_more_packs(creation.generation, cx);
-                                                } else {
-                                                    this.search_packs(cx);
-                                                }
-                                            }),
-                                    )
-                                },
-                            ),
-                    )
-                });
+                            .id("pack-status")
+                            .accessibility_id("pack-status")
+                            .role(Role::Status)
+                            .aria_label(message.to_owned())
+                            .min_w_0()
+                            .flex_1()
+                            .text_color(color("window.mutedText"))
+                            .child(message.to_owned()),
+                    ),
+                )
+            })
+            .when(retry, |body| {
+                body.child(
+                    control("pack-retry", "Retry", !self.busy).on_workspace_action(
+                        cx,
+                        |this, _, cx| {
+                            if let Some(Dialog::Add { creation, .. }) = this.creation_dialog()
+                                && creation.next.is_some()
+                                && !creation.projects.is_empty()
+                            {
+                                this.load_more_packs(creation.generation, cx);
+                            } else {
+                                this.search_packs(cx);
+                            }
+                        },
+                    ),
+                )
+            });
         let panel = div()
             .flex()
             .gap_3()
@@ -659,9 +659,7 @@ fn pack_artwork(id: String, logo: PackLogo, size: f32) -> Stateful<Div> {
         .justify_center()
         .size(px(size));
     match logo {
-        PackLogo::Ready(image) => {
-            frame.child(img(image).size_full().object_fit(gpui::ObjectFit::Contain))
-        }
+        PackLogo::Ready(image) => frame.child(crate::icons::pack_thumbnail(image).size_full()),
         _ => frame.rounded(px(6.)).bg(color("controls.iconTile")).child(
             glyph("mods", color("window.mutedText").into())
                 .size(px(size * 0.48))

@@ -557,6 +557,14 @@ pub(in crate::workspace) fn header(
 }
 
 pub(in crate::workspace) fn page(header: impl IntoElement, body: impl IntoElement) -> Div {
+    page_with_background(header, body, color("window.settingsBackground"))
+}
+
+pub(super) fn page_with_background(
+    header: impl IntoElement,
+    body: impl IntoElement,
+    background: Rgba,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -565,49 +573,69 @@ pub(in crate::workspace) fn page(header: impl IntoElement, body: impl IntoElemen
         .h_full()
         .overflow_hidden()
         .child(header)
-        .child(body)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(body)
+                .child(header_fade(background)),
+        )
 }
 
-pub(in crate::workspace) fn with_header_fade(body: impl IntoElement, background: Rgba) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .child(body)
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let blur = px(8.);
-                    let margin = blur * 3.;
-                    let edge = Bounds::new(
-                        bounds.origin - point(margin, margin),
-                        size(bounds.size.width + margin * 2., margin),
-                    );
-                    let seam = Bounds::new(bounds.origin, size(bounds.size.width, px(14.)));
-                    let shadow =
-                        BoxShadow::new(px(0.), px(0.), background.into()).blur_radius(blur);
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        window.paint_drop_shadows(edge, Default::default(), &[shadow]);
-                        window.paint_quad(fill(
-                            seam,
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(background, 0.),
-                                linear_color_stop(background.opacity(0.), 1.),
-                            ),
-                        ));
-                    });
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(28.)),
-        )
+pub(in crate::workspace) fn titled_dialog(
+    id: &'static str,
+    title: SharedString,
+    body: impl IntoElement,
+) -> Stateful<Div> {
+    page(
+        div()
+            .flex_none()
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title.clone()),
+        body,
+    )
+    .id(id)
+    .accessibility_id(id)
+    .role(Role::Dialog)
+    .aria_label(title)
+    .gap_3()
+    .p_4()
+}
+
+fn header_fade(background: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let blur = px(8.);
+            let margin = blur * 3.;
+            let edge = Bounds::new(
+                bounds.origin - point(margin, margin),
+                size(bounds.size.width + margin * 2., margin),
+            );
+            let seam = Bounds::new(bounds.origin, size(bounds.size.width, px(14.)));
+            let shadow = BoxShadow::new(px(0.), px(0.), background.into()).blur_radius(blur);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_drop_shadows(edge, Default::default(), &[shadow]);
+                window.paint_quad(fill(
+                    seam,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(background, 0.),
+                        linear_color_stop(background.opacity(0.), 1.),
+                    ),
+                ));
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .h(px(28.))
 }
 
 pub(in crate::workspace) fn card() -> Div {
@@ -634,9 +662,9 @@ pub(in crate::workspace) fn preferences_card() -> Div {
 
 pub(super) const PICKER_HEADING_HEIGHT: f32 = 23.;
 pub(super) const PICKER_PREVIEW_HEIGHT: f32 = 76.;
-pub(super) const PICKER_FIRST_ITEM: usize = 1;
+pub(in crate::workspace) const PICKER_FIRST_ITEM: usize = 1;
 
-pub(super) fn picker_panel(
+pub(in crate::workspace) fn picker_panel(
     scroll: &ScrollHandle,
     track_id: &'static str,
     region: Stateful<Div>,

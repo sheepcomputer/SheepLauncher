@@ -1418,7 +1418,7 @@ impl Render for Preferences {
             super::scrollbar::with_scrollbar(
                 "launcher-preferences-scrollbar",
                 &self.scroll.handle,
-                shell::with_header_fade(body, background),
+                body,
             )
             .into_any_element()
         };
@@ -1524,7 +1524,7 @@ impl Render for Preferences {
             theme::preset_color("settings.sidebar", "sidebar.background"),
             theme::number("sidebar.borderRadius"),
         ))
-        .child(shell::page(
+        .child(shell::page_with_background(
             theme::dim_inactive_chrome(
                 shell::header(
                     translate(self.page.label),
@@ -1547,6 +1547,7 @@ impl Render for Preferences {
                 0.,
             ),
             body,
+            background,
         ))
         .when(!status.is_empty(), |root| {
             root.child(self.status_popup(status, cx))

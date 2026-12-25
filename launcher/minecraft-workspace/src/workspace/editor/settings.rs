@@ -2058,7 +2058,7 @@ impl Editor {
             .child(with_scrollbar(
                 "instance-settings-scrollbar",
                 &s.scroll.handle,
-                super::shell::with_header_fade(content, color("window.settingsBackground")),
+                content,
             ))
     }
     pub(super) fn settings_notification(&self, cx: &Context<Self>) -> Option<Div> {
