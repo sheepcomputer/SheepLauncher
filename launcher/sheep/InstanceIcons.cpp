@@ -282,9 +282,11 @@ QJsonArray customInstanceIcons()
     QJsonArray entries;
     const auto writable = QImageWriter::supportedImageFormats();
     for (const auto& file : customFiles(QDir(path))) {
-        entries.append(QJsonObject{ { "key", file.completeBaseName() },
-                                    { "path", file.absoluteFilePath() },
-                                    { "replaceable", writable.contains(file.suffix().toLatin1()) } });
+        entries.append(QJsonObject{
+            { "key", file.completeBaseName() },
+            { "path", file.absoluteFilePath() },
+            { "replaceable", writable.contains(file.suffix().toLatin1()) },
+        });
     }
     return entries;
 }
