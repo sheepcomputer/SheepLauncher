@@ -87,8 +87,10 @@ def account_window(ui):
     ui.launch("sheep")
     ax = ui.ax("sheep")
     ax.get_by_id("account-manager").click(45)
-    menu(ui, "Manage Accounts")
-    ax.get_by_id("account-default-mode-ask").wait_until_visible()
+    popup = ax.within("account-manager/menu")
+    popup.get_by_id("account-manager/manage", name="Manage Accounts").click()
+    ax.get_by_id("add-account").wait_until_visible()
+    ax.get_by_id("account-default-mode-ask").expect_absent(0)
     ax.get_by_id("demo-account").expect_absent(1)
     return ax
 
@@ -121,23 +123,17 @@ def stop(ui):
 
 
 @contextmanager
-def ask_mode(ui, base, *, quick):
+def ask_mode(ui, base):
     original, active = identity(ui, base, snapshot=True)
     if active != original:
         raise RuntimeError("A signed-in Sheep default is required")
     try:
         prepare_restore(ui, base, apply=False)
-        if quick:
-            stop(ui)
-            ui.launch("sheep")
-            ui.ax("sheep").get_by_id("account-manager").click(45)
-            menu(ui, "Ask Each Time")
-        else:
-            ax = ui.ax("sheep")
-            choice = ax.get_by_id("account-default-mode-ask", name="Ask Each Time")
-            choice.click()
-            choice.expect_checked()
-            ax.get_by_id("accounts-status", name="The launcher will ask for an account at launch.").wait_until_visible()
+        stop(ui)
+        ui.launch("sheep")
+        ax = ui.ax("sheep")
+        ax.get_by_id("account-manager").click(45)
+        ax.get_by_id("account-manager/ask", name="Ask Each Time").click()
         expect_mode(ui, base, ask=True)
         stop(ui)
         expect_mode(ui, base, ask=True)
@@ -269,7 +265,7 @@ def exercise(ui, app, *, games, remember=True):
                 log=WoolSource/.minecraft/logs/latest.log
                 test -f "WoolSource/$tag" && test ! -L WoolSource || exit 75
             '''
-            with ask_mode(ui, base, quick=games):
+            with ask_mode(ui, base):
                 if games:
                     launch(ui, base, remember=remember)
                     if remember:

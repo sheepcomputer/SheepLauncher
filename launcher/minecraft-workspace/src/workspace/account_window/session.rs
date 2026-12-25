@@ -167,21 +167,6 @@ impl AccountsWindow {
         self.request_accounts("accounts.select", json!({ "accountId": id }), None, cx);
     }
 
-    pub(super) fn select_no_default(&mut self, cx: &mut Context<Self>) {
-        if self.session.busy
-            || self.session.sign_in.is_some()
-            || self.session.active_id().is_empty()
-        {
-            return;
-        }
-        self.request_accounts(
-            "accounts.select",
-            json!({ "accountId": "" }),
-            Some("The launcher will ask for an account at launch."),
-            cx,
-        );
-    }
-
     pub(super) fn move_account(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
         if source == target || !self.session.can_reorder() {
             return;

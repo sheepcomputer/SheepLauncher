@@ -145,11 +145,9 @@ impl Render for Workspace {
             return self.render_onboarding(window, cx);
         }
         self.dismiss_unavailable_library_menu(window, cx);
-        if self.toolbar_menu.as_ref().is_some_and(|menu| {
-            !menu.focused(window)
-                || !window.is_window_active()
-                || self.toolbar_menu_blocked()
-                || self.tab_drag.is_some()
+        let menu_blocked = self.toolbar_menu_blocked() || self.tab_drag.is_some();
+        if self.toolbar_menu.as_mut().is_some_and(|menu| {
+            !menu.focused(window) || menu.lost_activation(window) || menu_blocked
         }) {
             self.dismiss_toolbar_menu(window, cx);
         }

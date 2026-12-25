@@ -910,7 +910,6 @@ impl Workspace {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .bg(color("commandPalette.backdrop"))
                         .occlude()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.dismiss_command_palette(window, cx);
