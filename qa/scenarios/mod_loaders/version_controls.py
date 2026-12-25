@@ -89,7 +89,7 @@ JSON
         row = f"instance-version-component/{uid}"
         ax.get_by_id(row, name=f"Fabric Loader, {uid}, {version}, Disabled").wait_until_visible()
         ax.get_by_id(f"instance-version-component-actions/{uid}").click()
-        ax.get_by_role("AXMenuItem", name="Change Version…").click()
+        ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
         ax.get_by_id(f"instance-loader-choice/{uid}").expect_selected()
         ax.get_by_id("instance-version-catalog-search").fill(version)
         ax.get_by_id(f"instance-version-catalog-choice/{version}").expect_selected()
@@ -136,7 +136,7 @@ def install_loader(ui, app, uid, minecraft, *, change_version=False):
         if change_version:
             replacement = "0.16.14" if original != "0.16.14" else "0.15.11"
             ax.get_by_id(f"instance-version-component-actions/{uid}").click()
-            ax.get_by_role("AXMenuItem", name="Change Version…").click()
+            ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
             loader.expect_selected()
             ax.get_by_id("instance-version-catalog-search").fill(replacement)
             ax.get_by_id(f"instance-version-catalog-choice/{replacement}").click(45)

@@ -834,6 +834,36 @@ static NSPoint prewarmPointer;
 
 static void publishOverviewGeometry(void);
 
+void mw_minimize_fullscreen_window(void) {
+    NSWindow *window = geometryWindow ?: overviewWindow();
+    if (!(window.styleMask & NSWindowStyleMaskFullScreen)) {
+        [window miniaturize:nil];
+        return;
+    }
+
+    static __weak NSWindow *pendingWindow;
+    static id exitObserver;
+    if (pendingWindow == window) {
+        return;
+    }
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (exitObserver) {
+        [center removeObserver:exitObserver];
+    }
+    pendingWindow = window;
+    exitObserver = [center addObserverForName:NSWindowDidExitFullScreenNotification
+        object:window queue:nil usingBlock:^(NSNotification *note) {
+            [NSNotificationCenter.defaultCenter removeObserver:exitObserver];
+            exitObserver = nil;
+            pendingWindow = nil;
+            __weak NSWindow *exited = note.object;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [exited miniaturize:nil];
+            });
+        }];
+    [window toggleFullScreen:nil];
+}
+
 static BOOL (*nativeKeyAppearance)(NSWindow *, SEL);
 
 static BOOL workspaceKeyAppearance(NSWindow *window, SEL selector) {
@@ -1744,17 +1774,6 @@ bool mw_register_tabs_hotkey(const char *binding) {
     return true;
 }
 
-@interface MWContextMenuTarget : NSObject
-@property (nonatomic) NSUInteger selection;
-- (void)selectItem:(NSMenuItem *)sender;
-@end
-
-@implementation MWContextMenuTarget
-- (void)selectItem:(NSMenuItem *)sender {
-    self.selection = (NSUInteger)sender.tag;
-}
-@end
-
 void mw_pick_paths(void *nativeView, const char *directory,
                    bool multiple, bool chooseDirectory, void (^onPath)(const char *)) {
     NSWindow *window = [(__bridge NSView *)nativeView window];
@@ -1782,49 +1801,6 @@ void mw_pick_paths(void *nativeView, const char *directory,
         }
         onPath(NULL);
     }];
-}
-
-void mw_show_context_menu(void *nativeView, float x, float y,
-    const char *const *titles, const bool *enabled, size_t count, size_t checked,
-    void (^onSelect)(size_t)) {
-    NSView *view = (__bridge NSView *)nativeView;
-    __weak NSWindow *window = view.window;
-    MWContextMenuTarget *target = [[MWContextMenuTarget alloc] init];
-    target.selection = NSNotFound;
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
-    menu.autoenablesItems = NO;
-    for (size_t index = 0; index < count; index++) {
-        NSString *title = [NSString stringWithUTF8String:titles[index]];
-        if (!title.length) {
-            [menu addItem:NSMenuItem.separatorItem];
-        } else {
-            NSMenuItem *item = [menu addItemWithTitle:title
-                action:@selector(selectItem:) keyEquivalent:@""];
-            item.tag = (NSInteger)index;
-            item.target = target;
-            item.enabled = enabled[index];
-            if (index == checked) {
-                item.state = NSControlStateValueOn;
-            }
-        }
-    }
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSWindow *owner = window;
-        NSView *content = owner.contentView;
-        if (!owner.isVisible || !content) {
-            return;
-        }
-        NSRect bounds = content.bounds;
-        NSPoint origin = NSMakePoint(NSMinX(bounds) + x,
-            content.isFlipped ? NSMinY(bounds) + y : NSMaxY(bounds) - y);
-        origin.x = MIN(MAX(origin.x, NSMinX(bounds)), NSMaxX(bounds));
-        origin.y = MIN(MAX(origin.y, NSMinY(bounds)), NSMaxY(bounds));
-        [menu popUpMenuPositioningItem:nil atLocation:origin inView:content];
-        if (target.selection != NSNotFound) {
-            onSelect(target.selection);
-        }
-    });
 }
 
 char *mw_language_name(const char *code) {

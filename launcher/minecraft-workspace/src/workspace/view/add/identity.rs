@@ -8,6 +8,16 @@ const GROUP_ROW_HEIGHT: f32 = 30.;
 const GROUP_ROW_GAP: f32 = 4.;
 const GROUP_MENU_HEIGHT: f32 = 240.;
 
+fn group_field<T: Styled>(field: T) -> T {
+    field
+        .h(px(GROUP_ROW_HEIGHT))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(color("controls.inputBorder"))
+        .bg(color("window.background"))
+        .text_color(color("window.text"))
+}
+
 pub(in crate::workspace) enum GroupEdit {
     ToggleMenu,
     New,
@@ -86,18 +96,12 @@ impl GroupPicker<'_> {
             let confirm = apply.clone();
             let confirmed_name = name.clone();
             let cancel_action = apply.clone();
-            return div()
-                .h(px(30.))
+            return group_field(div())
                 .flex()
                 .items_center()
                 .gap_1()
                 .pl_2()
                 .pr(px(3.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(color("controls.inputBorder"))
-                .bg(color("window.background"))
-                .text_color(color("window.text"))
                 .child(input.clone())
                 .child(shell::dropdown_action(
                     create,
@@ -138,26 +142,12 @@ impl GroupPicker<'_> {
             .selected
             .filter(|name| !name.is_empty())
             .map_or_else(|| translate("Ungrouped"), |name| name.to_owned().into());
-        let trigger = if matches!(self.kind, GroupPickerKind::Overview) {
-            let label = translate("Change group");
-            shell::setting_row()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .aria_description(value.clone())
-                .aria_expanded(self.open)
-                .child(label)
-                .child(
-                    div()
-                        .ml_auto()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color("window.mutedText"))
-                        .child(value),
-                )
+        let label = if matches!(self.kind, GroupPickerKind::Overview) {
+            "Change group"
         } else {
-            dropdown_trigger(id, translate("Group"), value, self.open)
+            "Group"
         };
+        let trigger = group_field(dropdown_trigger(id, translate(label), value, self.open));
         let toggle = apply.clone();
         let trigger = shell::dropdown_action(
             trigger,
@@ -255,7 +245,13 @@ pub(in crate::workspace) fn overview_identity_card(
                 .child(icon)
                 .child(field("Name", name)),
         )
-        .child(shell::card_row(true).pb_0().child(group))
+        .child(
+            shell::card_row(true).pb_0().child(
+                shell::setting_row()
+                    .child(translate("Change group"))
+                    .child(div().w(px(GROUP_WIDTH)).min_w_0().child(group)),
+            ),
+        )
 }
 
 pub(in crate::workspace) fn identity_card(

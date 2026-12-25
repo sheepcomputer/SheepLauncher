@@ -662,29 +662,43 @@ impl Preferences {
     ) -> Stateful<Div> {
         let id = "theme-more";
         let button = editor::button(id, "More", true);
-        shell::action(button, id, true, cx, move |_, window, cx| {
-            let labels = actions
-                .iter()
-                .map(|(action, enabled)| (translate(action.label()), *enabled))
-                .collect::<Vec<_>>();
-            let menu = labels
-                .iter()
-                .map(|(label, enabled)| (label.as_ref(), *enabled))
-                .collect::<Vec<_>>();
-            if let Some(reply) = macos::show_context_menu(window, window.mouse_position(), &menu) {
+        context_menu::trigger(
+            button,
+            id,
+            true,
+            self.popup_menu.is_some(),
+            cx,
+            move |this, at, window, cx| {
+                let items = actions
+                    .iter()
+                    .map(|&(action, enabled)| {
+                        let symbol = match action {
+                            ThemeAction::Duplicate => "copy",
+                            ThemeAction::Export => "export",
+                            ThemeAction::Remove => "delete",
+                            ThemeAction::OpenFolder => "folder",
+                            ThemeAction::OpenSelected => "viewfolder",
+                            ThemeAction::Reload => "refresh",
+                            ThemeAction::ResetColors => "undo-2",
+                            _ => "appearance",
+                        };
+                        context_menu::Item::new(symbol, translate(action.label()), symbol, enabled)
+                    })
+                    .collect();
                 let actions = actions.clone();
-                cx.spawn_in(window, async move |weak, cx| {
-                    if let Ok(index) = reply.recv().await
-                        && let Some(&(action, true)) = actions.get(index)
-                    {
-                        let _ = weak.update_in(cx, |this, window, cx| {
-                            this.theme_action(ThemeKind::Colors, action, window, cx)
-                        });
-                    }
-                })
-                .detach();
-            }
-        })
+                this.popup_menu = context_menu::Popup::open(
+                    "color-theme-menu",
+                    translate("More"),
+                    at,
+                    items,
+                    window,
+                    cx,
+                    move |this, index, window, cx| {
+                        this.theme_action(ThemeKind::Colors, actions[index].0, window, cx);
+                    },
+                );
+            },
+        )
     }
 
     pub(in crate::workspace::preferences) fn drop_theme(
