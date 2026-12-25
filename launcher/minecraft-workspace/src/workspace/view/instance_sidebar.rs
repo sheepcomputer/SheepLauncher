@@ -50,7 +50,28 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sidebar_width(&self) -> f32 {
-        self.sidebar_width_for(self.pane_size[0])
+        self.pane_motion
+            .sidebar_width()
+            .unwrap_or_else(|| self.sidebar_width_for(self.pane_size[0]))
+    }
+
+    pub(super) fn advance_sidebar(&mut self, window: &Window) {
+        let Some(previous) = self.pane_motion.sidebar_width() else {
+            return;
+        };
+        let target = self.sidebar_width_for(self.pane_size[0]);
+        let tab_id = self.tabs.tab_id(self.tabs.selected());
+        self.pane_motion.advance_sidebar(
+            tab_id,
+            target,
+            !self.instance_sidebar_fits(self.pane_size[0]) || macos::reduce_motion(),
+        );
+        if self.pane_motion.sidebar_width().is_some() {
+            window.request_animation_frame();
+        }
+        if self.sidebar_width() != previous && self.has_game_tab() {
+            self.update_game_placement();
+        }
     }
 
     pub(in crate::workspace) fn instance_sidebar_on_left(&self) -> bool {
@@ -78,14 +99,11 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn content_size(&self) -> [f32; 2] {
-        self.content_size_for(self.pane_size)
+        self.content_size_for(self.pane_size, self.sidebar_width())
     }
 
-    pub(super) fn content_size_for(&self, [width, height]: [f32; 2]) -> [f32; 2] {
-        crate::workspace::panes::layout_size(
-            [width - self.sidebar_width_for(width), height],
-            self.pane_appearance,
-        )
+    pub(super) fn content_size_for(&self, [width, height]: [f32; 2], sidebar: f32) -> [f32; 2] {
+        crate::workspace::panes::layout_size([width - sidebar, height], self.pane_appearance)
     }
 
     pub(super) fn library_selection(&self, pane: u64) -> Option<&str> {
@@ -167,6 +185,11 @@ impl Workspace {
             return;
         }
         self.dismiss_sidebar_customization(cx);
+        if self.pane_motion.enabled(macos::reduce_motion())
+            && let Some(tab_id) = self.tabs.tab_id(self.tabs.selected())
+        {
+            self.pane_motion.begin_sidebar(tab_id, self.sidebar_width());
+        }
         if self.has_game_tab() {
             self.game_sidebar_open = !self.game_sidebar_open;
             self.publish_game_layout(false);
@@ -183,7 +206,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sidebar_toggle_info(&self) -> (&'static str, &'static str, bool) {
-        let open = self.sidebar_width() > 0.;
+        let open = self.sidebar_width_for(self.pane_size[0]) > 0.;
         let fits = self.instance_sidebar_fits(self.pane_size[0]);
         let label = if !fits {
             "Instance Sidebar Needs More Space"
@@ -202,7 +225,7 @@ impl Workspace {
 
     pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
         let (label, icon, fits) = self.sidebar_toggle_info();
-        let open = self.sidebar_width() > 0.;
+        let open = self.sidebar_width_for(self.pane_size[0]) > 0.;
         let button = icon_button(
             "toggle-instance-sidebar",
             translate(label),
@@ -262,6 +285,7 @@ impl Workspace {
                 .bg(color)
         };
         let extension = self.compact_frame_extension();
+        let sliding = self.pane_motion.sidebar_width().is_some();
         let panel = library_sidebar_panel(compact, None)
             .map(|panel| {
                 let inset = pane_units(edge);
@@ -296,6 +320,12 @@ impl Workspace {
                 .flex_none()
                 .h_full()
                 .w(px(width))
+                .when(sliding, |slot| {
+                    slot.overflow_hidden()
+                        .mt(px(-extension))
+                        .pt(px(extension))
+                        .when(sidebar_on_left, |slot| slot.items_end())
+                })
                 .child(
                     div()
                         .id("instance-sidebar")
@@ -326,6 +356,9 @@ impl Workspace {
                             }),
                         )
                         .size_full()
+                        .when(sliding, |sidebar| {
+                            sidebar.w(px(Self::sidebar_extent(self.pane_size[0])))
+                        })
                         .relative()
                         .flex()
                         .flex_col()

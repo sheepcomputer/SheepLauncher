@@ -108,7 +108,7 @@
 | workspace.pane_overlay_games | Float a game, verify click routing over its sibling and dock back. Cross both games with a hover header. Verify controls remain clickable, game focus stays unchanged on hover and both surfaces return on exit. | — | `gpui/workspace/panes.rs`, `gpui/game_window_agent.m` | Different | Blocked 2026-12-23 |
 | workspace.pane_layout_recovery | Resize nested splits, zoom and restore, toggle compact style and constrain the window. Compare restored proportions, focus and native frames with the original layout. | — | `gpui/workspace/tabs.rs` | Different | Not run |
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |
-| workspace.game_sidebar | Toggle the sidebar alongside a game pane | — | `gpui/workspace/view/instance_sidebar.rs` | Different | Not run |
+| workspace.game_sidebar | Toggle the sidebar alongside a game pane and check that the game follows the sidebar during the transition | — | `gpui/workspace/view/instance_sidebar.rs`, `gpui/workspace/pane_animation.rs`, `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.concurrent_game_panes | Display multiple running game panes in the same workspace | — | `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.fullscreen | Use the macOS full-screen window controls | `ui/MainWindow.cpp` | `gpui/workspace/view.rs` | Present | Not run |
 | workspace.fullscreen_tab_bar | Reveal the workspace tabs and controls while in full screen | — | `gpui/workspace/view.rs` | Different | Not run |

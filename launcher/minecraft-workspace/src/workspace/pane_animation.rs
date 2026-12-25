@@ -48,6 +48,14 @@ impl Style {
 pub(super) struct Motion {
     style: Style,
     transition: Option<Transition>,
+    sidebar: Option<SidebarTransition>,
+}
+
+struct SidebarTransition {
+    tab_id: u64,
+    start: Instant,
+    from: f32,
+    width: f32,
 }
 
 struct Transition {
@@ -97,13 +105,43 @@ impl Motion {
             .transition
             .as_ref()
             .filter(|motion| motion.tab_id == tab_id)?;
+        self.progress_since(transition.start, now)
+    }
+
+    fn progress_since(&self, start: Instant, now: Instant) -> Option<f32> {
         let duration = self.style.duration()?;
-        let elapsed = now.saturating_duration_since(transition.start);
+        let elapsed = now.saturating_duration_since(start);
         if elapsed >= duration {
             return None;
         }
         let t = elapsed.as_secs_f32() / duration.as_secs_f32();
         Some(1. - (1. - t).powi(3))
+    }
+
+    pub(super) fn begin_sidebar(&mut self, tab_id: u64, width: f32) {
+        self.sidebar = Some(SidebarTransition {
+            tab_id,
+            start: Instant::now(),
+            from: width,
+            width,
+        });
+    }
+
+    pub(super) fn sidebar_width(&self) -> Option<f32> {
+        self.sidebar.as_ref().map(|sidebar| sidebar.width)
+    }
+
+    pub(super) fn advance_sidebar(&mut self, tab_id: Option<u64>, target: f32, reduced: bool) {
+        let Some(mut sidebar) = self.sidebar.take() else {
+            return;
+        };
+        if !reduced
+            && Some(sidebar.tab_id) == tab_id
+            && let Some(progress) = self.progress_since(sidebar.start, Instant::now())
+        {
+            sidebar.width = (sidebar.from + (target - sidebar.from) * progress).round();
+            self.sidebar = Some(sidebar);
+        }
     }
 
     pub(super) fn rect(&self, pane: &Tab, target: PaneRect, progress: f32) -> PaneRect {

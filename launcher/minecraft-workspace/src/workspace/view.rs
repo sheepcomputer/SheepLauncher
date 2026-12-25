@@ -265,6 +265,7 @@ impl Render for Workspace {
             insets[3] += BELOW_TAB_BAR_OVERLAP;
         }
         self.update_pane_size(window, fullscreen_inset, insets);
+        self.advance_sidebar(window);
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
         }
@@ -1165,7 +1166,8 @@ impl Workspace {
     }
 
     fn pane_headers_fit(&self, pane_size: [f32; 2], [leading, trailing]: [f32; 2]) -> bool {
-        let [width, height] = self.content_size_for(pane_size);
+        let [width, height] =
+            self.content_size_for(pane_size, self.sidebar_width_for(pane_size[0]));
         let heading_width = f32::from(PANE_BUTTON_SIZE)
             * self.toolbar_buttons.pane_count(self.tabs.is_zoomed()) as f32
             + 48.;
