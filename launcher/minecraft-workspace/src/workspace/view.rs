@@ -45,8 +45,8 @@ use gpui::{
     AccessibleAction, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div,
     ElementId, FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
     PathBuilder, Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation,
-    SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, img,
-    point, prelude::*, px, rgba,
+    SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, point,
+    prelude::*, px, rgba,
 };
 
 use crate::{
@@ -86,6 +86,9 @@ fn pane_units(pixels: f32) -> gpui::Rems {
 }
 
 const INSTANCE_CORNER_RADIUS: f32 = 8.;
+const ICON_PICKER_WIDTH: f32 = 640.;
+const ICON_PICKER_TILE_SIZE: f32 = 88.;
+const ICON_PICKER_PREVIEW_SIZE: f32 = 64.;
 const INSTANCE_TILE_PADDING: f32 = 8.;
 const INSTANCE_ARTWORK_MAX_SIZE: f32 = 120.;
 
@@ -444,7 +447,7 @@ impl Render for Workspace {
                 }
                 if event.keystroke.key == "escape"
                     && matches!(this.dialog, Some(Dialog::Add { .. }))
-                    && this.finish_creation_icon(false, cx)
+                    && this.finish_creation_icon(false, window, cx)
                 {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -2797,7 +2800,7 @@ impl Workspace {
         let count = custom.len() + 2;
         let choices = [
             (TabIconSelection::Automatic, "Automatic"),
-            (TabIconSelection::Grass, "Grass block"),
+            (TabIconSelection::Grass, "Sheep"),
         ]
         .into_iter()
         .chain(
@@ -2873,7 +2876,7 @@ impl Workspace {
                 this.dialog_error = None;
                 cx.notify();
             });
-            icon_navigation(button, scroll, index, count, enabled)
+            icon_navigation(button, scroll, index, count, 0, enabled)
         });
         general_group()
             .child(super::scrollbar::horizontal_viewport(
@@ -2914,74 +2917,25 @@ impl Workspace {
         cx: &Context<Self>,
         activate: impl Fn(&mut Self, &str, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
-        let id = match self.dialog {
-            Some(Dialog::Copy(_)) => "copy-icon-built-in/grass",
-            Some(Dialog::Shortcut(_)) => "shortcut-icon-built-in/grass",
-            _ => "instance-icon-built-in/grass",
+        let prefix = match self.dialog {
+            Some(Dialog::Copy(_)) => "copy-icon-built-in",
+            Some(Dialog::Shortcut(_)) => "shortcut-icon-built-in",
+            _ => "instance-icon-built-in",
         };
         let has_custom = self
             .launcher
             .as_ref()
             .is_some_and(|store| store.custom_icons.contains_key(current_icon));
-        let selected = !has_custom;
-        let can_apply = enabled && current_icon != "grass";
-        let label = super::preferences::translate("Grass · Default");
-        let tile = div()
-            .id(id)
-            .accessibility_id(id)
-            .role(Role::Button)
-            .aria_label(if selected {
-                format!("{label}, selected").into()
-            } else {
-                label.clone()
-            })
-            .aria_selected(selected)
-            .when(!can_apply, |tile| {
-                tile.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .w(px(100.0))
-            .max_w_full()
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .items_center()
-            .child(
-                div()
-                    .h(px(60.0))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(14.0))
-                    .border_2()
-                    .border_color(color(if selected {
-                        "controls.link"
-                    } else {
-                        "controls.divider"
-                    }))
-                    .bg(gpui::linear_gradient(
-                        130.0,
-                        gpui::linear_color_stop(color("controls.selectedItem"), 0.0),
-                        gpui::linear_color_stop(color("controls.iconTile"), 1.0),
-                    ))
-                    .child(library_icon(None, "grass").size(px(35.0))),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_center()
-                    .truncate()
-                    .text_size(px(11.0))
-                    .text_color(if selected {
-                        color("window.text")
-                    } else {
-                        color("controls.subdued")
-                    })
-                    .child(label),
+        let selected_key = if !has_custom && crate::icons::gradient_label(current_icon).is_none() {
+            "grass"
+        } else {
+            current_icon
+        };
+        let choices = std::iter::once(("grass", super::preferences::translate("Sheep · Default")))
+            .chain(
+                crate::icons::GRADIENTS
+                    .iter()
+                    .map(|(key, label, _)| (*key, SharedString::from(*label))),
             );
         general_group().child(
             div()
@@ -2989,12 +2943,42 @@ impl Workspace {
                 .w_full()
                 .min_w_0()
                 .flex()
-                .items_start()
-                .px_3()
-                .pt_3()
-                .pb_2()
-                .child(general_click(tile, can_apply, cx, move |this, _, cx| {
-                    activate(this, "grass", cx)
+                .flex_wrap()
+                .gap_2()
+                .p_2()
+                .children(choices.map(|(key, label)| {
+                    let id = format!("{prefix}/{key}");
+                    let selected = selected_key == key;
+                    let can_apply = enabled && current_icon != key;
+                    let tile = div()
+                        .id(id.clone())
+                        .accessibility_id(id)
+                        .role(Role::Button)
+                        .aria_label(if selected {
+                            format!("{label}, selected").into()
+                        } else {
+                            label
+                        })
+                        .aria_selected(selected)
+                        .flex_none()
+                        .flex()
+                        .size(px(ICON_PICKER_TILE_SIZE))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(if selected {
+                            color("window.accent")
+                        } else {
+                            gpui::transparent_black().into()
+                        })
+                        .when(selected, |tile| tile.bg(color("sidebar.selection")))
+                        .child(library_icon(None, key).size(px(ICON_PICKER_PREVIEW_SIZE)));
+                    if !can_apply {
+                        return disabled_control(tile);
+                    }
+                    let activate = activate.clone();
+                    workspace_button_action(tile, cx, move |this, _, cx| activate(this, key, cx))
                 })),
         )
     }
@@ -3446,6 +3430,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(match dialog {
                         Dialog::ResourceTarget(_) => 600.,
+                        Dialog::Icon(_) => ICON_PICKER_WIDTH,
                         Dialog::Export(_) => 640.,
                         _ if flat_launch_dialog => 360.,
                         _ => 480.,
@@ -3879,20 +3864,32 @@ fn icon_navigation(
     scroll: &ScrollHandle,
     index: usize,
     count: usize,
+    first: usize,
     enabled: bool,
 ) -> Stateful<Div> {
     let scroll = scroll.clone();
     tile.on_key_down(move |event: &KeyDownEvent, window, cx| {
-        if !enabled || event.keystroke.modifiers.modified() {
+        if !enabled {
+            return;
+        }
+        if event.keystroke.key == "tab" {
+            if event.keystroke.modifiers.shift && index > 0 {
+                scroll.scroll_to_item(first + index - 1);
+            } else if !event.keystroke.modifiers.shift && index + 1 < count {
+                scroll.scroll_to_item(first + index + 1);
+            }
+            return;
+        }
+        if event.keystroke.modifiers.modified() {
             return;
         }
         match event.keystroke.key.as_str() {
             "left" if index > 0 => {
-                scroll.scroll_to_item(index - 1);
+                scroll.scroll_to_item(first + index - 1);
                 window.focus_prev(cx);
             }
             "right" if index + 1 < count => {
-                scroll.scroll_to_item(index + 1);
+                scroll.scroll_to_item(first + index + 1);
                 window.focus_next(cx);
             }
             _ => return,

@@ -10,7 +10,9 @@ impl Workspace {
         let catalog = state.catalog(cx);
         let visible = state.visible(cx);
         let status = if let Some(error) = &state.error {
-            Some((Role::Alert, SharedString::from(error.clone())))
+            self.creation_window
+                .is_none()
+                .then(|| (Role::Alert, SharedString::from(error.clone())))
         } else if state.loading || catalog.is_none() {
             Some((Role::Status, translate("Looking for FTB App instances…")))
         } else if catalog.is_some_and(|catalog| catalog.items.is_empty()) {
@@ -264,11 +266,7 @@ impl Workspace {
 
     pub(super) fn ftb_app_artwork(&self, pack: Option<&FtbAppInstance>) -> Div {
         match pack.and_then(|pack| pack.icon.as_ref()) {
-            Some(icon) => div().child(
-                gpui::img(icon.clone())
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Contain),
-            ),
+            Some(icon) => crate::icons::pack_thumbnail(icon.clone()).size_full(),
             None => div().child(library_icon(None, "grass").size_full()),
         }
     }

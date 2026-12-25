@@ -348,8 +348,13 @@ pub(super) enum PackMenu {
 }
 
 pub(super) struct CreationIconPicker {
+    pub focus: gpui::FocusHandle,
+    pub previous_focus: Option<gpui::FocusHandle>,
+    pub importing: bool,
+    pub error: Option<String>,
     pub selected: Option<String>,
-    pub scroll: ScrollHandle,
+    pub built_in_scroll: ScrollHandle,
+    pub custom_scroll: ScrollHandle,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -576,11 +581,20 @@ impl Creation {
         }
     }
 
-    pub(super) fn modrinth_logo_key(&self) -> Option<&str> {
-        if self.source != "modrinth" {
-            return None;
-        }
+    pub(super) fn pack_logo_key(&self) -> Option<&str> {
         self.project.as_ref()?.logo_key.as_deref()
+    }
+
+    pub(super) fn selected_pack_artwork(&self, cx: &Context<Workspace>) -> Option<PackLogo> {
+        if self.source == ftb_app::SOURCE {
+            return self.ftb_app.selected(cx)?.icon.clone().map(PackLogo::Ready);
+        }
+        let project = self.project.as_ref()?;
+        project.logo_key.as_ref()?;
+        match self.pack_logo(project, cx) {
+            PackLogo::Unavailable => None,
+            artwork => Some(artwork),
+        }
     }
 
     pub fn pack_logo(&self, project: &Project, cx: &Context<Workspace>) -> PackLogo {
@@ -761,6 +775,7 @@ impl Workspace {
                 super::preferences::translate("Minecraft versions refreshed."),
                 "window.mutedText",
             ),
+            Err(_) if self.creation_window.is_some() => return None,
             Err(error) => (Role::Alert, error.clone().into(), "window.danger"),
         };
         Some(
@@ -803,16 +818,31 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_creation_icon(&mut self, accept: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn finish_creation_icon(
+        &mut self,
+        accept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.busy {
             return false;
         }
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() else {
             return false;
         };
+        if creation
+            .icon_picker
+            .as_ref()
+            .is_some_and(|picker| picker.importing)
+        {
+            return false;
+        }
         let Some(picker) = creation.icon_picker.take() else {
             return false;
         };
+        if let Some(focus) = picker.previous_focus {
+            window.focus(&focus, cx);
+        }
         if accept {
             creation.icon = picker.selected;
         }
@@ -902,7 +932,7 @@ impl Workspace {
     }
 
     pub(super) fn submit_creation(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.sheep.creating.is_some() {
             return;
         }
         let Some(Dialog::Add {
@@ -1304,7 +1334,7 @@ impl Workspace {
         let (Some(logos), Some(backend)) = (&creation.logos, self.sheep_backend()) else {
             return;
         };
-        if visible.end <= creation.projects.len() && visible != logos.read(cx).visible {
+        if visible.end <= creation.projects.len() {
             logos.update(cx, |page, cx| {
                 page.show(
                     &creation.projects,
@@ -1362,7 +1392,7 @@ impl Workspace {
         creation.project = project;
         let selected = creation
             .last_project
-            .filter(|_| creation.modrinth_logo_key().is_some());
+            .filter(|_| creation.pack_logo_key().is_some());
         creation.body_scroll.set_offset(Default::default());
         creation.description_scroll = ScrollHandle::new();
         if let Some(index) = selected {

@@ -6,71 +6,6 @@ use crate::workspace::{
 };
 
 impl Workspace {
-    fn creation_summary(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let Some(Dialog::Add {
-            creation: state,
-            version,
-            loading,
-            ..
-        }) = self.creation_dialog()
-        else {
-            return None;
-        };
-        let label = if state.icon_picker.is_some() {
-            translate("Choose an icon or cancel")
-        } else if state.choosing_group {
-            translate("Choose a group")
-        } else if state.choosing_root {
-            translate("Choose an instance folder")
-        } else if state.editing_group && state.new_group.read(cx).value().trim().is_empty() {
-            translate("Enter a group name")
-        } else if state.roots.as_ref().is_some_and(Vec::is_empty) {
-            translate("No instance folder available")
-        } else if state.roots.is_none()
-            || (!matches!(state.source, ARCHIVE_IMPORT | FTB_APP)
-                && matches!(state.template, Template::Loading))
-        {
-            translate("Checking instance folders…")
-        } else if state.source == ARCHIVE_IMPORT {
-            return None;
-        } else if state.source == FTB_APP {
-            if state.ftb_app.selected(cx).is_some() {
-                return None;
-            }
-            translate("Choose an FTB App instance")
-        } else if state.fetching {
-            translate("Loading…")
-        } else if state.source == "custom" {
-            match (version, &state.loader, state.choice()) {
-                (Some(_), None, _) | (Some(_), Some(_), Some(_)) => return None,
-                (None, _, _) if *loading => translate("Loading Minecraft versions…"),
-                (None, _, _) => translate("Choose a Minecraft version"),
-                _ => translate("Choose a loader version"),
-            }
-        } else {
-            match (&state.project, state.choice()) {
-                (Some(project), Some(choice)) => {
-                    format!("{} · {}", project.name, choice.label()).into()
-                }
-                (Some(_), _) => translate("Choose a pack version"),
-                _ => translate("Choose a modpack"),
-            }
-        };
-        Some(
-            div()
-                .id("creation-summary")
-                .accessibility_id("creation-summary")
-                .role(Role::Status)
-                .aria_label(label.clone())
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .text_color(color("window.mutedText"))
-                .truncate()
-                .child(label),
-        )
-    }
-
     pub(in crate::workspace) fn creation_body(&self, cx: &Context<Self>) -> Stateful<Div> {
         let title = translate("Create Instance");
         let root = div()
@@ -89,7 +24,6 @@ impl Workspace {
             return root;
         };
         let root = root.child(self.creation_navigation(state, cx));
-        let draft = self.creation_window.as_ref().expect("creation window");
         if state.source == "curseforge" {
             return root.child(
                 div()
@@ -195,8 +129,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px_2()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                    .children(self.creation_summary(cx)),
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .child(
                 control(
@@ -238,19 +171,7 @@ impl Workspace {
                 .child(
                     with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
                         .when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
-                )
-                .when_some(draft.error.as_ref(), |body, error| {
-                    body.child(
-                        error_box(error)
-                            .id("creation-error")
-                            .accessibility_id("creation-error")
-                            .role(Role::Alert)
-                            .aria_label(error.clone())
-                            .a11y_synthetic_children(|tree| {
-                                tree.parent_node().set_live(accesskit::Live::Assertive);
-                            }),
-                    )
-                }),
+                ),
         )
     }
 

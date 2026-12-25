@@ -634,9 +634,9 @@ pub(in crate::workspace) fn preferences_card() -> Div {
 
 pub(super) const PICKER_HEADING_HEIGHT: f32 = 23.;
 pub(super) const PICKER_PREVIEW_HEIGHT: f32 = 76.;
-pub(super) const PICKER_FIRST_ITEM: usize = 1;
+pub(in crate::workspace) const PICKER_FIRST_ITEM: usize = 1;
 
-pub(super) fn picker_panel(
+pub(in crate::workspace) fn picker_panel(
     scroll: &ScrollHandle,
     track_id: &'static str,
     region: Stateful<Div>,

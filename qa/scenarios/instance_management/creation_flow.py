@@ -306,7 +306,11 @@ def create_vanilla(ui, app, *, from_loader=False, invalid=False):
         if invalid:
             name.fill(".")
             submit(form).click(30)
-            form.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
+            popup = form.get_by_id("creation-notification", name="Instance creation error")
+            popup.wait_until_visible(30)
+            popup.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
+            identified(popup.get_by_id("creation-notification-close", name="Close"), "AXButton", press=True).click()
+            popup.expect_absent()
             name.run("value", value=".")
         name.fill(prefix)
         from ..modpacks.archives import held_fixture_backend

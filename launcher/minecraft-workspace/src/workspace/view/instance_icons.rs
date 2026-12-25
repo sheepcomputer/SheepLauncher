@@ -1,6 +1,11 @@
 use super::*;
 use crate::workspace::{instance_icons::IconDialog, preferences::translate};
 
+pub(super) fn icon_upload_hint(button: Stateful<Div>) -> Stateful<Div> {
+    let hint = translate("Upload icon. Recomended 120x120.");
+    crate::workspace::account_window::hint_above(button.aria_description(hint.clone()), hint)
+}
+
 impl Workspace {
     pub(super) fn custom_instance_icons(&self, picker: &IconDialog, cx: &Context<Self>) -> Div {
         let enabled = !self.busy && !picker.loading && self.sheep_backend().is_some();
@@ -38,7 +43,7 @@ impl Workspace {
                         .accessibility_id("instance-icon-custom-list")
                         .role(Role::RadioGroup)
                         .aria_label(translate("Installed custom icons"))
-                        .max_h(px(110.))
+                        .max_h(px(224.))
                         .overflow_y_scroll()
                         .track_scroll(&picker.custom_scroll)
                         .flex()
@@ -63,7 +68,7 @@ impl Workspace {
                                     .flex_none()
                                     .items_center()
                                     .gap_2()
-                                    .h(px(34.))
+                                    .h(px(72.))
                                     .px_2()
                                     .rounded(px(5.))
                                     .border_1()
@@ -74,11 +79,11 @@ impl Workspace {
                                     })
                                     .when(checked, |tile| tile.bg(color("window.selection")))
                                     .child(
-                                        crate::icons::rounded_icon(
+                                        crate::icons::instance_thumbnail(
                                             icon.path.clone().into(),
-                                            px(4.),
+                                            px(8.).into(),
                                         )
-                                        .size(px(25.))
+                                        .size(px(ICON_PICKER_PREVIEW_SIZE))
                                         .flex_none(),
                                     )
                                     .child(div().min_w_0().truncate().child(key.clone())),
@@ -100,14 +105,14 @@ impl Workspace {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(
+                    .child(icon_upload_hint(
                         control("instance-icon-add", "Add Icon…", enabled).on_workspace_action(
                             cx,
                             |this, _, cx| {
                                 this.choose_instance_icon_files(cx);
                             },
                         ),
-                    )
+                    ))
                     .child(
                         control("instance-icon-use", "Use Icon", can_use).on_workspace_action(
                             cx,

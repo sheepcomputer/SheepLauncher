@@ -4,6 +4,7 @@ mod custom;
 mod ftb_app;
 mod identity;
 mod layout;
+mod notifications;
 use super::*;
 use crate::icons::monochrome_glyph;
 use crate::workspace::creation::{
@@ -67,6 +68,9 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let Some(label) = labels.get(state.selected_root) else {
+            if self.creation_window.is_some() && state.roots.is_some() {
+                return div();
+            }
             let message = translate(if state.roots.is_some() {
                 "No configured instance folder is available."
             } else {
@@ -241,24 +245,7 @@ pub(in crate::workspace) fn dropdown_menu<V: 'static>(
         .min_w_0()
         .child(trigger)
         .when_some(menu, |container, menu| {
-            let popup = div()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .p_1()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(color("window.border"))
-                .bg(color("window.surface"))
-                .text_color(color("window.text"))
-                .when(theme::shadows(), |d| d.shadow_lg())
-                .occlude()
-                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
-                    dismiss(this, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
-                .child(menu);
+            let popup = popup_card(menu, width, cx, move |this, _, cx| dismiss(this, cx));
             container.child(
                 div().absolute().left_0().top(gpui::relative(1.)).child(
                     gpui::deferred(
@@ -271,6 +258,32 @@ pub(in crate::workspace) fn dropdown_menu<V: 'static>(
                 ),
             )
         })
+}
+
+pub(super) fn popup_card<V: 'static>(
+    menu: impl IntoElement,
+    width: f32,
+    cx: &Context<V>,
+    dismiss: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Div {
+    div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .p_1()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(color("window.border"))
+        .bg(color("window.surface"))
+        .text_color(color("window.text"))
+        .when(theme::shadows(), |d| d.shadow_lg())
+        .occlude()
+        .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+            dismiss(this, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
+        .child(menu)
 }
 
 fn card() -> Div {
@@ -503,8 +516,10 @@ impl Workspace {
             Some("No mod loader is selected.")
         } else if custom && !has_game {
             Some("Choose a Minecraft version.")
-        } else {
+        } else if self.creation_window.is_none() {
             state.message.as_deref()
+        } else {
+            None
         };
         versions = versions.when_some(status, |panel, msg| {
             let id = if custom {

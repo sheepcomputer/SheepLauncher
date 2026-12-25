@@ -78,7 +78,10 @@ impl Workspace {
                 .child(
                     group("Categories")
                         .when(options.categories.is_empty(), |body| {
-                            body.child(translate("Categories unavailable.")).child(
+                            body.when(self.creation_window.is_none(), |body| {
+                                body.child(translate("Categories unavailable."))
+                            })
+                            .child(
                                 control("pack-retry-categories", "Retry", !self.busy)
                                     .on_workspace_action(cx, |this, _, cx| {
                                         this.load_pack_options(cx)
@@ -120,18 +123,23 @@ impl Workspace {
                 );
         } else {
             let label = match &state.pack_options {
-                Some(Err(error)) => SharedString::from(error.clone()),
-                _ => translate("Loading filters…"),
+                Some(Err(error)) if self.creation_window.is_none() => {
+                    Some(SharedString::from(error.clone()))
+                }
+                Some(Err(_)) => None,
+                _ => Some(translate("Loading filters…")),
             };
             content = content
-                .child(
-                    div()
-                        .id("pack-filter-status")
-                        .accessibility_id("pack-filter-status")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .child(label),
-                )
+                .when_some(label, |body, label| {
+                    body.child(
+                        div()
+                            .id("pack-filter-status")
+                            .accessibility_id("pack-filter-status")
+                            .role(Role::Status)
+                            .aria_label(label.clone())
+                            .child(label),
+                    )
+                })
                 .when(state.pack_options.is_some(), |d| {
                     d.child(
                         control("pack-retry-options", "Retry", !self.busy)
@@ -169,17 +177,23 @@ impl Workspace {
                             .text_color(color("window.mutedText"))
                             .child(translate("These filters are saved globally.")),
                     )
-                    .when_some(state.exclusion_error.as_ref(), |d, error| {
-                        d.child(
-                            div()
-                                .id("pack-exclusion-error")
-                                .accessibility_id("pack-exclusion-error")
-                                .role(Role::Alert)
-                                .aria_label(error.clone())
-                                .text_color(color("window.danger"))
-                                .child(error.clone()),
-                        )
-                    })
+                    .when_some(
+                        state
+                            .exclusion_error
+                            .as_ref()
+                            .filter(|_| self.creation_window.is_none()),
+                        |d, error| {
+                            d.child(
+                                div()
+                                    .id("pack-exclusion-error")
+                                    .accessibility_id("pack-exclusion-error")
+                                    .role(Role::Alert)
+                                    .aria_label(error.clone())
+                                    .text_color(color("window.danger"))
+                                    .child(error.clone()),
+                            )
+                        },
+                    )
                     .when(state.saving_exclusions, |d| {
                         d.child(
                             div()

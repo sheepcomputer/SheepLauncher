@@ -20,9 +20,9 @@ def grid_icon(ui):
         original = source.convert("RGB")
     gray = image.convert("L").load()
 
-    # Check all four edges and the turf line before comparing the entire image.
+    # Check all four edges and the center mark before comparing the entire image.
     probes = ((0, 40), (79, 40), (40, 0), (40, 79),
-              (18, 24), (18, 32), (60, 24), (60, 32))
+              (36, 38), (42, 38), (40, 44), (40, 32))
     candidates = []
     # A full-width tile starts at 116 points minus padding and group borders.
     for size in range(97, min(226, baseline - 2, image.width + 1)):
@@ -45,27 +45,27 @@ def grid_icon(ui):
         surface = Image.new("RGB", region.size, region.getpixel((0, 0)))
         target = Image.composite(template, surface, alpha)
         score = max(ImageStat.Stat(ImageChops.difference(target, region)).mean)
-        matches.append((score, x, y, size, ImageChops.difference(region, surface)))
+        matches.append((score, x, y, size, region))
     if not matches:
-        raise AssertionError("No room for a grass block above the grid title")
-    score, x, y, size, ink = min(matches, key=lambda match: match[0])
+        raise AssertionError("No room for a sheep icon above the grid title")
+    score, x, y, size, region = min(matches, key=lambda match: match[0])
     if score > 9:
-        raise AssertionError(f"The grid icon did not match the grass artwork (pixel error {score:.1f})")
+        raise AssertionError(f"The grid icon did not match the sheep artwork (pixel error {score:.1f})")
     if size > 121:
         raise AssertionError(f"Grid artwork exceeded the 120-point cap: {size} points")
 
-    # Corners expose the pane surface while the middle spans the entire square.
-    mid = size // 2
-    ink = ink.convert("L").point(lambda value: 255 if value > 24 else 0)
-    if any(ink.getpixel((a, b)) for a in (1, size - 2) for b in (1, size - 2)):
+    # Compare the sheep against the tile, since dark themes can match its background.
+    pane = region.getpixel((0, 0))
+    if any(max(abs(a - b) for a, b in zip(region.getpixel((u, v)), pane)) > 8
+           for u in (1, size - 2) for v in (1, size - 2)):
         raise AssertionError("Expected rounded grid icon corners")
-    horizontal = ink.crop((0, mid - 1, size, mid + 2)).getbbox()
-    vertical = ink.crop((mid - 1, 0, mid + 2, size)).getbbox()
-    if not horizontal or not vertical:
-        raise AssertionError("The grid icon has no visible grass block")
-    width, height = horizontal[2] - horizontal[0], vertical[3] - vertical[1]
-    if any(abs(edge - size) > 1.5 for edge in (width, height)):
-        raise AssertionError(f"Unexpected grass dimensions {width} by {height} in a {size}-point icon")
+    tile = region.getpixel((size // 2, 0))
+    ink = ImageChops.difference(region, Image.new("RGB", region.size, tile)).convert("L")
+    inset = size // 8
+    center = ink.crop((inset, inset, size - inset, size - inset))
+    bounds = center.point(lambda value: 255 if value > 50 else 0).getbbox()
+    if not bounds or abs(bounds[2] - bounds[0] - size / 2) > 2:
+        raise AssertionError(f"Expected a sheep spanning half the tile, got {bounds} at {size} points")
     return image, x, y, size
 
 

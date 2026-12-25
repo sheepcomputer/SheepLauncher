@@ -17,7 +17,7 @@ def create_sheep(ui, mode, row, name=None):
     control("shortcut-desktop").expect_checked()
     if mode == "desktop":
         control("shortcut-icon").click()
-        control("shortcut-icon-built-in/grass", name="Grass · Default, selected").wait_until_visible()
+        control("shortcut-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
         control("shortcut-icon-built-in/stone").expect_absent()
         control("shortcut-icon").click()
     if name:

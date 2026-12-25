@@ -257,8 +257,11 @@ impl Workspace {
                     Ok(instances) => workspace.set_sheep_instances(instances, cx),
                     Err(error) => {
                         state.select_instance = None;
-                        state.creating = None;
-                        workspace.report_error(error, cx);
+                        if state.creating.is_some() {
+                            workspace.creation_refresh_failed(error, cx);
+                        } else {
+                            workspace.report_error(error, cx);
+                        }
                     }
                 }
             });
@@ -346,11 +349,11 @@ impl Workspace {
         };
         let logo = match self.creation_dialog() {
             Some(Dialog::Add { creation, .. })
-                if method == "instances.create"
-                    && params["provider"] == "modrinth"
-                    && params["icon"].is_null() =>
+                if method == "instances.create" && params["icon"].is_null() =>
             {
-                creation.modrinth_logo_key().map(str::to_owned)
+                creation
+                    .pack_logo_key()
+                    .map(|key| (creation.source, key.to_owned()))
             }
             _ => None,
         };
@@ -397,11 +400,11 @@ impl Workspace {
                 }.run(params, transfer, cx).await
             } else if interactive && params["provider"].is_string() {
                 let result = super::pack_prompt::run(&backend, method, params, workspace.clone(), Some(prompt_window), cx).await;
-                if let (Some(key), Ok(created)) = (logo, &result)
+                if let (Some((provider, key)), Ok(created)) = (logo, &result)
                     && created["updated"] != true
                     && let Some(id) = created["id"].as_str()
                 {
-                    super::creation::install_pack_icon(&backend, id, &key, cx).await;
+                    super::creation::install_pack_icon(&backend, id, provider, &key, cx).await;
                 }
                 result
             } else {
@@ -462,7 +465,7 @@ impl Workspace {
                             {
                                 pending.created_id = Some(id.to_owned());
                             } else {
-                                workspace.sheep.creating = None;
+                                workspace.restore_creation(Some("Sheep did not return an instance ID.".into()), cx);
                             }
                         } else if created {
                             workspace.sheep.select_instance = result["id"].as_str().map(str::to_owned);
@@ -816,7 +819,11 @@ impl Workspace {
                 state.account_error = None;
                 state.discovery += 1;
                 state.discovery_pending = false;
-                state.creating = None;
+                let created = state
+                    .creating
+                    .as_ref()
+                    .is_some_and(|pending| pending.created_id.is_some());
+
                 self.instances.clear();
                 self.groups.clear();
                 self.global_play_time = None;
@@ -835,7 +842,13 @@ impl Workspace {
                     self.finish_start(&key, Err(error.clone()), cx);
                 }
                 self.refresh(cx);
-                self.report_error(error, cx);
+                if created {
+                    self.creation_refresh_failed(error, cx);
+                } else if self.sheep.creating.is_some() {
+                    self.restore_creation(Some(error), cx);
+                } else {
+                    self.report_error(error, cx);
+                }
             }
         }
     }

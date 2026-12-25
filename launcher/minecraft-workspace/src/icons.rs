@@ -5,6 +5,7 @@ use gpui::{
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, path::PathBuf};
 
 mod instance_thumbnail;
+pub(crate) use instance_thumbnail::{pack_thumbnail, thumbnail as instance_thumbnail};
 mod kubai;
 mod registry;
 
@@ -242,7 +243,71 @@ pub(crate) fn monochrome_glyph(key: &'static str) -> Div {
     container.child(monochrome(key, None))
 }
 
+// Ruben Hume's Japanese-inspired sets I and II, with the original sRGB stops
+// interpolated vertically in OKLCH along the shorter hue arc, light end first.
+// https://x.com/rubenhume/status/2130761084772479164
+pub(crate) const GRADIENTS: &[(&str, &str, &[u8])] = &[
+    (
+        "sheep-gradient:benibana",
+        "Benibana",
+        include_bytes!("../resources/sheep-gradient-benibana.png"),
+    ),
+    (
+        "sheep-gradient:asagi",
+        "Asagi",
+        include_bytes!("../resources/sheep-gradient-asagi.png"),
+    ),
+    (
+        "sheep-gradient:seiji",
+        "Seiji",
+        include_bytes!("../resources/sheep-gradient-seiji.png"),
+    ),
+    (
+        "sheep-gradient:ayame",
+        "Ayame",
+        include_bytes!("../resources/sheep-gradient-ayame.png"),
+    ),
+    (
+        "sheep-gradient:kaki",
+        "Kaki",
+        include_bytes!("../resources/sheep-gradient-kaki.png"),
+    ),
+    (
+        "sheep-gradient:aotake",
+        "Aotake",
+        include_bytes!("../resources/sheep-gradient-aotake.png"),
+    ),
+    (
+        "sheep-gradient:sakura",
+        "Sakura",
+        include_bytes!("../resources/sheep-gradient-sakura.png"),
+    ),
+    (
+        "sheep-gradient:ruri",
+        "Ruri",
+        include_bytes!("../resources/sheep-gradient-ruri.png"),
+    ),
+    (
+        "sheep-gradient:yuzu",
+        "Yuzu",
+        include_bytes!("../resources/sheep-gradient-yuzu.png"),
+    ),
+    (
+        "sheep-gradient:gofun",
+        "Gofun",
+        include_bytes!("../resources/sheep-gradient-gofun.png"),
+    ),
+];
+
+pub(crate) fn gradient_label(key: &str) -> Option<&'static str> {
+    GRADIENTS
+        .iter()
+        .find(|(id, _, _)| *id == key)
+        .map(|(_, label, _)| *label)
+}
+
 const INSTANCE_GRASS: &str = "instances/grass";
+const DEFAULT_SHEEP_ARTWORK: &[u8] = include_bytes!("../resources/grass.png");
 pub(crate) const CONSOLE_TAB_ARTWORK: &str = "tabs/console.png";
 
 impl AssetSource for LauncherIcons {
@@ -261,9 +326,14 @@ impl AssetSource for LauncherIcons {
             return Ok(Some(Cow::Borrowed(registry::lookup(path).svg)));
         }
         let image: Option<&'static [u8]> = match path {
-            INSTANCE_GRASS => Some(include_bytes!("../resources/grass.png")),
+            INSTANCE_GRASS => Some(DEFAULT_SHEEP_ARTWORK),
             CONSOLE_TAB_ARTWORK => Some(include_bytes!("../resources/console-tab.png")),
-            _ => None,
+            _ => path.strip_prefix("instances/").and_then(|key| {
+                GRADIENTS
+                    .iter()
+                    .find(|(id, _, _)| *id == key)
+                    .map(|(_, _, bytes)| *bytes)
+            }),
         };
         Ok(image.map(Cow::Borrowed))
     }
@@ -271,8 +341,13 @@ impl AssetSource for LauncherIcons {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok([INSTANCE_GRASS, CONSOLE_TAB_ARTWORK]
             .into_iter()
-            .filter(|name| name.starts_with(path))
             .map(SharedString::from)
+            .chain(
+                GRADIENTS
+                    .iter()
+                    .map(|(key, _, _)| SharedString::from(format!("instances/{key}"))),
+            )
+            .filter(|name| name.starts_with(path))
             .collect())
     }
 }
@@ -302,8 +377,8 @@ pub(crate) fn resolve_artwork(
     }
 }
 
-pub fn library_icon(launcher: Option<&crate::client::WorkspaceStore>, key: &str) -> Img {
-    rounded_icon(library_icon_source(launcher, key), gpui::rems(0.375))
+pub fn library_icon(launcher: Option<&crate::client::WorkspaceStore>, key: &str) -> Div {
+    library_thumbnail(launcher, key, gpui::rems(0.375))
 }
 
 pub(crate) fn library_thumbnail(
@@ -335,6 +410,9 @@ pub(crate) fn library_icon_source(
         && path.symlink_metadata().is_ok_and(|info| info.is_file())
     {
         return path.as_path().into();
+    }
+    if gradient_label(key).is_some() {
+        return SharedString::from(format!("instances/{key}")).into();
     }
     themed_artwork("instances/grass")
         .and_then(Artwork::source)

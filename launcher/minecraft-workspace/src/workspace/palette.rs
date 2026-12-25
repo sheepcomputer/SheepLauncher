@@ -984,6 +984,15 @@ impl Workspace {
                             None => self.command_list(palette, window, cx),
                         }),
                 )
+                .when(
+                    self.creation_window.is_none() && palette.form.is_some(),
+                    |layer| {
+                        layer.children(
+                            self.creation_icon_dialog(window.viewport_size().height, cx)
+                                .map(gpui::deferred),
+                        )
+                    },
+                )
                 .into_any_element(),
         )
     }

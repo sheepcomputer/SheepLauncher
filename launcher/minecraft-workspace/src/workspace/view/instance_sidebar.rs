@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    creation_icon::{editable_icon_frame, editable_icon_hover},
+    *,
+};
 use crate::workspace::editor::Page;
 use crate::workspace::panes::{SidebarEdge, sidebar_seam_color};
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
@@ -422,14 +425,7 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join(" · ");
         let components = self.sidebar_components();
-        let icon = div()
-            .size(pane_units(50.))
-            .rounded(pane_units(number("sidebar.rowRadius")))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(self.instance_artwork(instance).size(pane_units(42.)));
+        let icon = editable_icon_frame(self.instance_artwork(instance), false);
         let icon = if let Some(index) = components
             .iter()
             .position(|component| *component == CHANGE_ICON)
@@ -614,6 +610,15 @@ impl Workspace {
             return disabled_control(button.opacity(theme::DISABLED_OPACITY));
         }
         let id = id.to_owned();
+        if action == ChangeIcon {
+            return workspace_button_action(
+                editable_icon_hover(button),
+                cx,
+                move |this, window, cx| {
+                    this.run_instance_action(&id, action, window, cx);
+                },
+            );
+        }
         let button = if action == Launch {
             theme::ButtonStyle::Primary.interactive(button)
         } else {

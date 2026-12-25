@@ -271,7 +271,7 @@ impl Workspace {
         } else if !has_game {
             Some(translate("Choose a Minecraft version."))
         } else {
-            state.message.clone().map(SharedString::from)
+            None
         };
         let mut notice = status.map(|label| {
             div()

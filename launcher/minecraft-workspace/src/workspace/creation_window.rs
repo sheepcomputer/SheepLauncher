@@ -1,6 +1,7 @@
 use super::{
     Dialog, TextInput, Workspace,
     creation::{CatalogState, archive_import, ftb_app},
+    notification::{self, Notification, Position},
     preferences::{shell, translate},
     theme,
 };
@@ -15,6 +16,8 @@ pub(super) struct Draft {
     pub(super) handle: Option<WindowHandle<CreationWindow>>,
     viewport: [f32; 2],
     pub error: Option<String>,
+    pub(super) position: Position,
+    pub(super) dismissed: Vec<Notification>,
     back: Vec<Page>,
     forward: Vec<Page>,
     navigating: bool,
@@ -139,6 +142,9 @@ impl Workspace {
     pub(super) fn clear_creation_error(&mut self) {
         if let Some(draft) = &mut self.creation_window {
             draft.error = None;
+            draft
+                .dismissed
+                .retain(|notice| notice.id != "creation-error");
         } else {
             self.dialog_error = None;
         }
@@ -188,6 +194,12 @@ impl Workspace {
             viewport,
             handle: None,
             error: None,
+            position: self
+                .workspace_store()
+                .and_then(|store| store.read_preferences().ok())
+                .and_then(|config| crate::client::setting(&config, notification::POSITION_KEY))
+                .map_or_else(Position::default, |value| Position::from_key(&value)),
+            dismissed: Vec::new(),
             back: Vec::new(),
             forward: Vec::new(),
             navigating: false,
@@ -268,16 +280,14 @@ impl CreationWindow {
         } else {
             window.remove_window();
         }
-        cx.on_release(|this, app| {
-            let name = this.name.clone();
+        let handle = window.window_handle();
+        cx.on_release(move |this, app| {
             let owner = this.owner.clone();
             app.defer(move |app| {
                 let _ = owner.update(app, |workspace, cx| {
-                    if workspace
-                        .creation_window
-                        .as_ref()
-                        .is_some_and(|draft| draft.dialog.input() == Some(&name))
-                    {
+                    if workspace.creation_window.as_ref().is_some_and(|draft| {
+                        draft.handle.map(gpui::AnyWindowHandle::from) == Some(handle)
+                    }) {
                         workspace.creation_window = None;
                         cx.notify();
                     }
@@ -339,7 +349,15 @@ impl Render for CreationWindow {
                 if let Some(draft) = &mut workspace.creation_window {
                     draft.viewport = [viewport.width.into(), viewport.height.into()];
                 }
-                workspace.creation_body(cx).into_any_element()
+                workspace
+                    .creation_body(cx)
+                    .children(
+                        workspace
+                            .creation_icon_dialog(viewport.height, cx)
+                            .map(gpui::deferred),
+                    )
+                    .children(workspace.creation_notifications(cx).map(gpui::deferred))
+                    .into_any_element()
             })
             .ok();
         shell::root(&self.focus)
@@ -353,11 +371,13 @@ impl Render for CreationWindow {
                         return;
                     }
                     let key = event.keystroke.key.as_str();
-                    if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
+                    if matches!(workspace.creation_dialog(), Some(Dialog::Add { creation, .. }) if creation.icon_picker.is_some()) {
+                        if key == "escape" {
+                            workspace.finish_creation_icon(false, window, cx);
+                        }
+                    } else if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
                         workspace.navigate_creation(key == "]", cx);
-                    } else if !(key == "escape"
-                        && (workspace.finish_creation_icon(false, cx)
-                            || workspace.dismiss_creation_menu(cx))
+                    } else if !(key == "escape" && workspace.dismiss_creation_menu(cx)
                         || workspace.creation_key(event, window, cx))
                     {
                         match key {
