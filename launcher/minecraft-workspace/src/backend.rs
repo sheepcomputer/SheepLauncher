@@ -576,6 +576,12 @@ pub struct CustomIcon {
 
 #[derive(Deserialize)]
 pub struct Library {
+    #[serde(default, rename = "systemMemoryMiB")]
+    pub system_memory_mib: u64,
+    #[serde(default, rename = "defaultMinMiB")]
+    pub default_min_mib: u64,
+    #[serde(default, rename = "defaultMaxMiB")]
+    pub default_max_mib: u64,
     #[serde(default, rename = "canUndoTrash")]
     pub can_undo_trash: bool,
     pub instances: Vec<InstanceRecord>,

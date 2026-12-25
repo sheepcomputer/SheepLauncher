@@ -8,6 +8,7 @@
 
 struct MinecraftLaunchOptions {
     bool headless = false;
+    bool useInstanceJoinTarget = true;
     QString javaPath;
     QStringList javaArguments;
     QMap<QString, QString> environment;

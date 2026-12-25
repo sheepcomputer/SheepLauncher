@@ -6,11 +6,20 @@ use std::{
 
 use gpui::{Bounds, Context, FocusHandle, Pixels, Window};
 
-use crate::{client::Instance, workspace::Workspace};
+use crate::{
+    client::Instance,
+    workspace::{Workspace, environments::Environment},
+};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum CardId {
+    Instance(String),
+    Environment(String),
+}
 
 #[derive(Clone)]
 pub(super) struct CardGeometry {
-    pub id: String,
+    pub id: CardId,
     pub bounds: Bounds<Pixels>,
 }
 
@@ -18,17 +27,22 @@ pub(super) type CardRows = Rc<RefCell<Vec<Vec<CardGeometry>>>>;
 
 #[derive(Default)]
 pub(in crate::workspace) struct LibraryKeyboard {
-    focus: HashMap<String, FocusHandle>,
-    pub(super) preferred_column: Option<(String, usize)>,
+    focus: HashMap<CardId, FocusHandle>,
+    pub(super) preferred_column: Option<(CardId, usize)>,
 }
 
 impl LibraryKeyboard {
-    pub(super) fn retain_cards(&mut self, instances: &[Instance]) {
+    pub(super) fn retain_cards(&mut self, instances: &[Instance], environments: &[Environment]) {
         let ids: HashSet<_> = instances
             .iter()
-            .map(|instance| instance.id.as_str())
+            .map(|instance| CardId::Instance(instance.id.clone()))
+            .chain(
+                environments
+                    .iter()
+                    .map(|env| CardId::Environment(env.id.clone())),
+            )
             .collect();
-        self.focus.retain(|id, _| ids.contains(id.as_str()));
+        self.focus.retain(|id, _| ids.contains(id));
     }
 }
 
@@ -36,7 +50,7 @@ impl Workspace {
     pub(super) fn library_card_focus(
         &self,
         pane: u64,
-        id: &str,
+        id: &CardId,
         cx: &Context<Self>,
     ) -> FocusHandle {
         self.library_keyboard
@@ -52,7 +66,7 @@ impl Workspace {
     pub(super) fn move_library_selection(
         &mut self,
         pane: u64,
-        current: &str,
+        current: &CardId,
         direction: &str,
         layout: &CardRows,
         window: &mut Window,
@@ -71,7 +85,7 @@ impl Workspace {
         let Some((row, column)) = rows.iter().enumerate().find_map(|(row, cards)| {
             cards
                 .iter()
-                .position(|card| card.id == current)
+                .position(|card| &card.id == current)
                 .map(|column| (row, column))
         }) else {
             return;
@@ -98,7 +112,9 @@ impl Workspace {
             _ => return,
         };
         let card = &rows[next_row][next_column];
-        if !self.select_library_instance(pane, &card.id, cx) {
+        if let CardId::Instance(id) = &card.id
+            && !self.select_library_instance(pane, id, cx)
+        {
             return;
         }
         if let Some(scroll) = self.library_scrolls.borrow().get(&pane) {

@@ -54,7 +54,10 @@ def menu_without_icons(ax, *, named=True):
     def item(label):
         return ax.get_by_role("AXMenuItem", label)
 
-    item("Add Instance").wait_until_actionable()
+    instance = ax.get_by_id("pane/0/group-context-menu/add", name="Add Instance").wait_until_actionable()
+    environment = ax.get_by_id("pane/0/group-context-menu/add-environment", name="Add Environment").wait_until_actionable()
+    if environment.frame()[1] <= instance.frame()[1]:
+        raise AssertionError("Expected Add Environment after Add Instance")
     if named:
         item("Rename Group").wait_until_actionable()
         item("Remove Group").wait_until_actionable()

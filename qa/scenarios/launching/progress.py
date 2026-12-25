@@ -227,7 +227,7 @@ def exercise(ui, app, mode):
                 guest_check(ui, base + 'test ! -e "$log"',
                             "A failed or cancelled preparation started the game.")
             if mode == "cancel":
-                expect_console_diagnostic(ax, "Aborted")
+                expect_console_diagnostic(ax, "Aborted", wool_source_ui=ui)
             elif mode != "success":
                 expect_console_diagnostic(ax, "Minecraft could not download all required files.")
             ui.stop(app, menu=False)

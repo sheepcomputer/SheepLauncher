@@ -1,14 +1,14 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ImageSource, Pixels, Point, Render, Role, Stateful,
-    WeakEntity, Window, div, prelude::*,
+    AnyElement, ClickEvent, Context, Div, FontWeight, ImageSource, Pixels, Point, Render, Role,
+    Stateful, WeakEntity, Window, div, prelude::*,
 };
 
 use super::{
     INSTANCE_ARTWORK_MAX_SIZE, INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, INSTANCE_TILE_WIDTH,
     disabled_control,
-    library_keyboard::{CardGeometry, CardRows},
+    library_keyboard::{CardGeometry, CardId, CardRows},
     pane_units, workspace_action,
 };
 use crate::{
@@ -18,23 +18,37 @@ use crate::{
     workspace::{
         Workspace,
         drag_preview::{DragWithGrab, Grab},
+        environments::Environment,
         preferences::translate,
         theme::{color, preset_color},
     },
 };
 
-struct InstanceDrag {
-    id: String,
+enum LibraryCard<'a> {
+    Instance(&'a Instance),
+    Environment(&'a Environment),
+    Creating(&'a PendingCreation),
 }
 
-struct InstancePreview {
+impl LibraryCard<'_> {
+    fn id(&self) -> Option<CardId> {
+        match self {
+            Self::Instance(instance) => Some(CardId::Instance(instance.id.clone())),
+            Self::Environment(env) => Some(CardId::Environment(env.id.clone())),
+            Self::Creating(_) => None,
+        }
+    }
+}
+
+struct CardPreview {
+    environment: bool,
     name: String,
     selected: bool,
     icon: ImageSource,
     grab: Grab,
 }
 
-impl Render for InstancePreview {
+impl Render for CardPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.grab.preview(
             div()
@@ -56,7 +70,7 @@ impl Render for InstancePreview {
                     .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 )
                 .child(
-                    Workspace::instance_title(self.name.clone().into())
+                    Workspace::card_title(self.name.clone().into(), self.environment)
                         .text_color(Workspace::instance_title_color(self.selected))
                         .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 ),
@@ -66,37 +80,29 @@ impl Render for InstancePreview {
 
 pub(super) fn draggable_tile(
     tile: Stateful<Div>,
-    instance: &Instance,
+    id: CardId,
+    name: String,
+    key: String,
     selected: bool,
     workspace: WeakEntity<Workspace>,
 ) -> Stateful<Div> {
-    let name = instance.name.clone();
-    let key = instance.icon_key.clone();
-    tile.on_grab_drag(
-        InstanceDrag {
-            id: instance.id.clone(),
-        },
-        move |_, grab, _, cx| {
-            let owner = workspace.upgrade();
-            let icon = library_icon_source(
-                owner
-                    .as_ref()
-                    .and_then(|owner| owner.read(cx).launcher.as_ref()),
-                &key,
-            );
-            cx.new(|_| InstancePreview {
-                name: name.clone(),
-                selected,
-                icon,
-                grab,
-            })
-        },
-    )
-}
-
-enum Card<'a> {
-    Instance(&'a Instance),
-    Creating(&'a PendingCreation),
+    let environment = matches!(id, CardId::Environment(_));
+    tile.on_grab_drag(id, move |_, grab, _, cx| {
+        let owner = workspace.upgrade();
+        let icon = library_icon_source(
+            owner
+                .as_ref()
+                .and_then(|owner| owner.read(cx).launcher.as_ref()),
+            &key,
+        );
+        cx.new(|_| CardPreview {
+            environment,
+            selected,
+            name: name.clone(),
+            icon,
+            grab,
+        })
+    })
 }
 
 struct LibraryGrid {
@@ -135,9 +141,9 @@ impl Workspace {
         if cx.is_some()
             && let Some(navigation) = self.library_keyboard.borrow_mut().get_mut(&pane)
         {
-            navigation.retain_cards(&self.instances);
+            navigation.retain_cards(&self.instances, &self.environment_cards);
         }
-        let mut sections: BTreeMap<&str, Vec<Card<'_>>> = self
+        let mut sections: BTreeMap<&str, Vec<LibraryCard<'_>>> = self
             .groups
             .keys()
             .map(|name| (name.as_str(), Vec::new()))
@@ -146,25 +152,28 @@ impl Workspace {
             sections
                 .entry(instance.group.as_deref().unwrap_or(""))
                 .or_default()
-                .push(Card::Instance(instance));
+                .push(LibraryCard::Instance(instance));
         }
         if let Some(pending) = &self.sheep.creating
             && pending.pane == pane
         {
             let cards = sections.entry(&pending.group).or_default();
-            cards.insert(pending.position.min(cards.len()), Card::Creating(pending));
+            cards.insert(
+                pending.position.min(cards.len()),
+                LibraryCard::Creating(pending),
+            );
         }
-        if sections.keys().all(|name| name.is_empty()) {
-            return sections
-                .remove("")
-                .map(|instances| {
-                    self.instance_grid(&instances, pane, ready, cx, &layout)
-                        .into_any_element()
-                })
-                .into_iter()
-                .collect();
+        for env in &self.environment_cards {
+            let group = env
+                .group
+                .as_deref()
+                .filter(|name| self.groups.contains_key(*name))
+                .unwrap_or("");
+            sections
+                .entry(group)
+                .or_default()
+                .push(LibraryCard::Environment(env));
         }
-
         sections.entry("").or_default();
         let mut sections: Vec<_> = sections.into_iter().collect();
         sections.sort_by_cached_key(|(name, _)| name.to_lowercase());
@@ -178,9 +187,141 @@ impl Workspace {
             .collect()
     }
 
-    fn instance_grid(
+    fn environment_tile(
         &self,
-        instances: &[Card<'_>],
+        env: &Environment,
+        pane: u64,
+        ready: bool,
+        cx: Option<&Context<Self>>,
+        keyboard_rows: &CardRows,
+    ) -> Stateful<Div> {
+        let icon = env
+            .players
+            .first()
+            .and_then(|player| {
+                self.instances
+                    .iter()
+                    .find(|instance| instance.uuid == player.instance_uuid)
+            })
+            .map_or("grass", |instance| self.displayed_icon_key(instance));
+        let id = format!("pane/{pane}/environment/{}", env.id);
+        let anchor = Rc::new(Cell::new(Point::default()));
+        let capture = anchor.clone();
+        let tile = self
+            .instance_card(
+                div().id(id.clone()),
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(icon) = bounds.first() {
+                            capture.set(icon.bottom_left());
+                        }
+                    })
+                    .child(
+                        crate::icons::library_thumbnail(
+                            self.launcher.as_ref(),
+                            icon,
+                            pane_units(INSTANCE_CORNER_RADIUS),
+                        )
+                        .size_full(),
+                    ),
+                Self::card_title(env.name.clone().into(), true),
+                false,
+                ready && cx.is_some(),
+            )
+            .when(cx.is_some(), |node| {
+                node.role(Role::Button)
+                    .aria_label(format!("{} {}", translate("Launch"), env.name))
+                    .accessibility_id(id)
+            });
+        let Some(cx) = cx.filter(|_| ready) else {
+            return tile.when(cx.is_some(), disabled_control);
+        };
+        let card_id = CardId::Environment(env.id.clone());
+        let tile = draggable_tile(
+            tile,
+            card_id.clone(),
+            env.name.clone(),
+            icon.to_owned(),
+            false,
+            cx.weak_entity(),
+        );
+        let tile = self.keyboard_card(tile, pane, card_id, keyboard_rows, cx);
+        self.environment_tile_actions(tile, pane, env, anchor, cx)
+    }
+
+    fn activate_environment_card(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(env) = self.environment_cards.iter().find(|e| e.id == id).cloned() {
+            self.launch_environment(env, w, cx);
+        }
+    }
+
+    fn environment_tile_actions(
+        &self,
+        tile: Stateful<Div>,
+        pane: u64,
+        env: &Environment,
+        anchor: Rc<Cell<Point<Pixels>>>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let keyboard_anchor = anchor.clone();
+        let owner = cx.weak_entity();
+        let menu_owner = owner.clone();
+        let id = env.id.clone();
+        let keyboard_id = id.clone();
+        let menu_id = id.clone();
+        let accessible = id.clone();
+        tile.cursor_pointer()
+            .focus(|s| s.text_color(color("window.accentText")))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if matches!(
+                    event,
+                    ClickEvent::Mouse(mouse)
+                        if mouse.down.modifiers.control || mouse.up.modifiers.control
+                ) {
+                    cx.stop_propagation();
+                    this.environment_menu(pane, &id, event.position(), w, cx);
+                } else if event.is_keyboard() || event.click_count() == 2 {
+                    this.activate_environment_card(&id, w, cx);
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if event.is_right_click() {
+                    cx.stop_propagation();
+                    this.environment_menu(pane, &menu_id, event.position(), w, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                if !event.is_held
+                    && key.key == "f10"
+                    && key.modifiers.shift
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    this.environment_menu(pane, &keyboard_id, keyboard_anchor.get(), w, cx);
+                }
+            }))
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.activate_environment_card(&accessible, w, cx)
+                });
+            })
+            .on_a11y_action(gpui::AccessibleAction::ShowContextMenu, {
+                let target = env.id.clone();
+                move |_, w, cx| {
+                    let _ = menu_owner.update(cx, |this, cx| {
+                        this.environment_menu(pane, &target, anchor.get(), w, cx)
+                    });
+                }
+            })
+    }
+
+    fn library_grid(
+        &self,
+        cards: &[LibraryCard<'_>],
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -195,13 +336,7 @@ impl Workspace {
             .flex_none()
             .gap(pane_units(CARD_GAP))
             .when(cx.is_some() && ready, |grid| {
-                let ids: Vec<_> = instances
-                    .iter()
-                    .map(|card| match card {
-                        Card::Instance(instance) => Some(instance.id.clone()),
-                        Card::Creating(_) => None,
-                    })
-                    .collect();
+                let ids: Vec<_> = cards.iter().map(LibraryCard::id).collect();
                 let rows = layout.keyboard_rows.clone();
                 grid.on_children_prepainted(move |bounds, _, _| {
                     let mut rows = rows.borrow_mut();
@@ -218,18 +353,21 @@ impl Workspace {
                     );
                 })
             })
-            .children(instances.iter().map(|card| match card {
-                Card::Instance(instance) => {
+            .children(cards.iter().map(|card| match card {
+                LibraryCard::Instance(instance) => {
                     self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
                 }
-                Card::Creating(pending) => self.creating_tile(pending, cx),
+                LibraryCard::Environment(env) => {
+                    self.environment_tile(env, pane, ready, cx, &layout.keyboard_rows)
+                }
+                LibraryCard::Creating(pending) => self.creating_tile(pending, cx),
             }))
     }
 
     fn library_group(
         &self,
         index: usize,
-        (name, instances): (&str, Vec<Card<'_>>),
+        (name, cards): (&str, Vec<LibraryCard<'_>>),
         pane: u64,
         ready: bool,
         cx: Option<&Context<Self>>,
@@ -240,9 +378,9 @@ impl Workspace {
         } else {
             name.to_owned().into()
         };
-        let has_pending = instances
+        let has_pending = cards
             .iter()
-            .any(|card| matches!(card, Card::Creating(_)));
+            .any(|card| matches!(card, LibraryCard::Creating(_)));
         let collapsed = !has_pending
             && if name.is_empty() {
                 self.ungrouped_collapsed
@@ -377,13 +515,18 @@ impl Workspace {
             .border_color(gpui::transparent_black())
             .when_some(cx.filter(|_| ready), |section, cx| {
                 section
-                    .drag_over::<InstanceDrag>(|style, _, _, _| {
+                    .drag_over::<CardId>(|style, _, _, _| {
                         style
                             .border_color(color("window.accent"))
                             .bg(color("window.hover"))
                     })
-                    .on_drop(cx.listener(move |this, drag: &InstanceDrag, _, cx| {
-                        this.move_to_group(&drag.id, &drop_name, cx);
+                    .on_drop(cx.listener(move |this, drag: &CardId, _, cx| match drag {
+                        CardId::Instance(id) => this.move_to_group(id, &drop_name, cx),
+                        CardId::Environment(id) => this.move_environment(
+                            id,
+                            (!drop_name.is_empty()).then(|| drop_name.clone()),
+                            cx,
+                        ),
                     }))
             })
             .child(
@@ -399,8 +542,8 @@ impl Workspace {
                     })
                     .child(header),
             )
-            .when(!collapsed && !instances.is_empty(), |section| {
-                section.child(self.instance_grid(&instances, pane, ready, cx, layout))
+            .when(!collapsed && !cards.is_empty(), |section| {
+                section.child(self.library_grid(&cards, pane, ready, cx, layout))
             })
     }
 

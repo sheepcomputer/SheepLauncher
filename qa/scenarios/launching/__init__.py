@@ -8,10 +8,15 @@ def expect_quiet_abort(ax):
         ax.get_by_id(identifier).expect_absent()
 
 
-def expect_console_diagnostic(ax, message):
+def expect_console_diagnostic(ax, message, *, wool_source_ui=None):
     ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
     expect_quiet_abort(ax)
-    ax.get_by_id("sidebar-logs").click()
+    if wool_source_ui is None:
+        ax.get_by_id("sidebar-logs").click()
+    else:
+        from .account import open_menu
+        open_menu(wool_source_ui, ax)
+        ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", name="View Logs").click()
     ax.get_by_id("console-search").fill("[Launcher] " + message)
     ax.get_by_id("console-next").click()
     ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()

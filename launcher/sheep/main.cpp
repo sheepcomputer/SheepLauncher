@@ -27,11 +27,13 @@
 #include <cstdio>
 #include <initializer_list>
 #include <span>
+#include <utility>
 
 #include "Accounts.h"
 #include "Application.h"
 #include "FileSystem.h"
 #include "GlobalSettings.h"
+#include "HardwareInfo.h"
 #include "InstanceContent.h"
 #include "InstanceIcons.h"
 #include "InstanceList.h"
@@ -426,7 +428,7 @@ class Server final : public QObject {
             reply(skins, failure);
             return;
         } else if (method == "metadata.clear") {
-            if (!m_active.isEmpty() || m_library.staging() || m_library.catalog.managingJava()) {
+            if (!m_sessions.isEmpty() || m_library.staging() || m_library.catalog.managingJava()) {
                 reply({}, tr("Finish active games, launches and installations before clearing metadata."));
             } else if (!APPLICATION->metacache()->clearMetadata()) {
                 reply({}, tr("Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions."));
@@ -444,7 +446,7 @@ class Server final : public QObject {
             }
             const auto changes = params.value("changes").toObject();
             const auto failure =
-                Sheep::updateGlobalSettings(changes, !m_active.isEmpty() || m_library.staging() || m_library.catalog.managingJava());
+                Sheep::updateGlobalSettings(changes, !m_sessions.isEmpty() || m_library.staging() || m_library.catalog.managingJava());
             if (failure.isEmpty() && !m_sessions.isEmpty()) {
                 publishResourceSettings();
             }
@@ -490,7 +492,7 @@ class Server final : public QObject {
             m_library.catalog.cancelJavaDownload(params.value("operationId").toString(), reply);
             return;
         } else if (method == "settings.java.download" || method == "settings.java.remove") {
-            if (!m_active.isEmpty() || m_library.catalog.managingJava()) {
+            if (!m_sessions.isEmpty() || m_library.catalog.managingJava()) {
                 error(id, -32002, "Finish active Java operations and stop instances first");
                 return;
             }
@@ -515,6 +517,9 @@ class Server final : public QObject {
                     result.insert("globalPlaytime", Time::prettifyDuration(seconds, withoutDays));
                 }
             }
+            result.insert("systemMemoryMiB", static_cast<double>(HardwareInfo::totalRamMiB()));
+            result.insert("defaultMinMiB", settings->get("MinMemAlloc").toInt());
+            result.insert("defaultMaxMiB", settings->get("MaxMemAlloc").toInt());
             result.insert("modsDirectory", QDir(settings->get("CentralModsDir").toString()).absolutePath());
             result.insert("skinsDirectory", QDir(settings->get("SkinsDir").toString()).absolutePath());
             result.insert("showModIssues", settings->get("ShowModIncompat").toBool() && !settings->get("ModMetadataDisabled").toBool());
@@ -781,33 +786,54 @@ class Server final : public QObject {
                 return;
             }
 
+            const bool player = params.contains("environmentId") || params.contains("playerId");
+            if (player) {
+                const auto environmentId = params.value("environmentId").toString();
+                const auto playerId = params.value("playerId").toString();
+                const auto profileId = params.value("profileId").toString().toLower();
+                for (const auto* active : std::as_const(m_sessions)) {
+                    const bool duplicateAccount = !profileId.isEmpty() && active->environmentProfile() == profileId &&
+                                                  (params.contains("quickPlay") || active->joinsServer());
+                    if (active->usesPlayer(environmentId, playerId) || duplicateAccount) {
+                        error(id, -32002, tr("This player or account is already active in an environment."));
+                        return;
+                    }
+                }
+            }
+
             QString lockError;
             auto lock = Sheep::Library::lockInstance(instanceId, lockError);
             if (!lock) {
                 error(id, -32002, lockError);
                 return;
             }
-            m_launchLocks[instanceId] = std::move(lock);
+            // A player needs the source lock only while creating or opening its independent snapshot.
+            if (!player) {
+                m_launchLocks[instanceId] = std::move(lock);
+                m_active.insert(instanceId);
+            }
 
+            const auto earlier = player ? m_sessions.values() : QList<Sheep::LaunchSession*>{};
             auto* session = new Sheep::LaunchSession(instance, m_accounts, params, this);
             m_sessions.insert(key, session);
-            m_active.insert(instanceId);
             connect(session, &Sheep::LaunchSession::launchEvent, this, [this, key](QJsonObject event) {
                 event.insert("launchId", key);
                 send({ { "method", "launch.event" }, { "params", event } });
             });
-            connect(session, &Sheep::LaunchSession::finished, this, [this, session, key, instanceId] {
+            const auto release = [this, session, key, instanceId, player] {
                 m_sessions.remove(key);
-                m_active.remove(instanceId);
-                m_launchLocks.remove(instanceId);
+                if (!player) {
+                    m_active.remove(instanceId);
+                    m_launchLocks.remove(instanceId);
+                }
                 session->deleteLater();
+            };
+            connect(session, &Sheep::LaunchSession::finished, this, [this, release] {
+                release();
                 quitIfIdle();
             });
-            if (const auto failure = session->start(publishResourceSettings()); !failure.isEmpty()) {
-                m_sessions.remove(key);
-                m_active.remove(instanceId);
-                m_launchLocks.remove(instanceId);
-                session->deleteLater();
+            if (const auto failure = session->start(publishResourceSettings(), earlier); !failure.isEmpty()) {
+                release();
                 error(id, -32003, failure);
                 return;
             }

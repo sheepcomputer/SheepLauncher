@@ -168,6 +168,12 @@ impl Workspace {
                 Workspace::open_add as fn(&mut Workspace, &mut Context<Workspace>),
             ),
             (
+                "new-environment",
+                "New Environment",
+                "workflow",
+                Workspace::new_environment,
+            ),
+            (
                 "new-group",
                 "New Group",
                 "new-tab",
@@ -187,9 +193,10 @@ impl Workspace {
             ),
         ];
         let has_undo = self.sheep.can_undo_trash;
+        let visible = actions.len() - usize::from(!has_undo);
         let items: Vec<_> = actions
             .into_iter()
-            .take(3 + usize::from(has_undo))
+            .take(visible)
             .filter(|(key, ..)| {
                 self.sheep.creating.is_none() || !matches!(*key, "new-instance" | "new-group")
             })
@@ -292,6 +299,84 @@ impl Workspace {
         );
     }
 
+    fn rename_environment_dialog(&mut self, id: String, title: String, cx: &mut Context<Self>) {
+        let (key, label) = ("environment-rename", "Environment name");
+        let name = cx.new(|cx| {
+            super::super::input::TextInput::new(title, label, cx)
+                .accessible_id(key)
+                .accessible_label(translate(label))
+        });
+        cx.observe(&name, |_, _, cx| cx.notify()).detach();
+        self.show_dialog(super::super::Dialog::RenameEnvironment { id, name }, cx);
+    }
+
+    pub(super) fn environment_menu(
+        &mut self,
+        pane: u64,
+        target: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open_library_menu() || self.dialog.is_some() || self.palette.is_some() {
+            return;
+        }
+        self.select_tab(Tab::Library(pane), cx);
+        let kind = ("environment-menu", "Environment actions");
+        let actions = [
+            ("launch", "Launch"),
+            ("edit", "Edit Environment"),
+            ("rename", "Rename"),
+            ("duplicate", "Duplicate"),
+            ("export", "Export"),
+            ("delete", "Delete"),
+        ];
+        let items = actions
+            .iter()
+            .map(|&(key, label)| {
+                let id = target.to_owned();
+                MenuItem {
+                    key: key.into(),
+                    label,
+                    icon: None,
+                    action: Rc::new(move |this, w, cx| {
+                        let Some(env) = this
+                            .environment_cards
+                            .iter()
+                            .find(|env| env.id == id)
+                            .cloned()
+                        else {
+                            return;
+                        };
+                        match key {
+                            "launch" => this.launch_environment(env, w, cx),
+                            "edit" => this.edit_environment(env, cx),
+                            "rename" => this.rename_environment_dialog(env.id, env.name, cx),
+                            "duplicate" => {
+                                if let Err(error) = this
+                                    .save_environment(&env.duplicate())
+                                    .and_then(|()| this.refresh_environment_cards(cx))
+                                {
+                                    this.report_error(error, cx);
+                                }
+                            }
+                            "export" => this.export_environment(env, cx),
+                            "delete" => this.show_dialog(
+                                super::super::Dialog::DeleteEnvironment {
+                                    id: env.id,
+                                    name: env.name,
+                                },
+                                cx,
+                            ),
+                            _ => unreachable!(),
+                        }
+                    }),
+                }
+            })
+            .collect();
+        self.open_context_menu(pane, position, kind, items, window, cx);
+    }
+
     pub(super) fn show_group_context_menu(
         &mut self,
         name: &str,
@@ -307,11 +392,12 @@ impl Workspace {
         }
         let items = [
             ("add", "Add Instance"),
+            ("add-environment", "Add Environment"),
             ("rename", "Rename Group"),
             ("remove", "Remove Group"),
         ]
         .into_iter()
-        .take(if name.is_empty() { 1 } else { 3 })
+        .take(if name.is_empty() { 2 } else { 4 })
         .map(|(key, label)| {
             let name = name.to_owned();
             MenuItem {
@@ -324,6 +410,8 @@ impl Workspace {
                     }
                     match key {
                         "add" => workspace.open_add_in_group(&name, cx),
+                        "add-environment" => workspace
+                            .new_environment_in_group((!name.is_empty()).then(|| name.clone()), cx),
                         "rename" => workspace.open_rename_group(&name, cx),
                         "remove" => workspace.open_remove_group(&name, cx),
                         _ => {}
