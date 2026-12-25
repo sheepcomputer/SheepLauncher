@@ -9,6 +9,7 @@ from . import expect_console_diagnostic
 from ..instance_management import shortcut_game as game
 from ..launcher_settings.profilers import guest
 from .stop import preserve_workspace
+from ..workspace import enable_sidebar_actions
 
 
 @contextmanager
@@ -100,6 +101,7 @@ def select_instance(ui, app):
 
 
 def choose(ax, choice, *, apply=False):
+    enable_sidebar_actions(ax, "profiler")
     ax.get_by_id("sidebar-profiler").click()
     dialog = ax.within("instance-profiler-dialog")
     option = dialog.get_by_id("instance-profiler-" + choice)

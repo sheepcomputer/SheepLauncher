@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     macos,
-    workspace::{editor, theme},
+    workspace::{editor, theme, view::context_menu},
 };
 use custom_theme::Kind as ThemeKind;
 
@@ -474,8 +474,7 @@ impl Preferences {
                                 has_custom || has_built_in,
                                 cx,
                             ))
-                            .child(self.theme_menu(
-                                ThemeKind::Colors,
+                            .child(self.color_theme_menu(
                                 vec![
                                     (ThemeAction::Duplicate, has_custom || has_built_in),
                                     (ThemeAction::Export, has_custom),
@@ -493,25 +492,150 @@ impl Preferences {
             .into_any_element()
     }
 
-    pub(in crate::workspace::preferences) fn icon_theme_menu(
-        &self,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let kind = ThemeKind::Icons;
-        let custom = self.icon_gallery.is_custom(&self.get(kind.key(), cx));
-        self.theme_menu(
-            kind,
-            vec![
-                (ThemeAction::Import, true),
-                (ThemeAction::OpenFolder, true),
-                (ThemeAction::OpenSelected, custom),
-                (ThemeAction::Export, custom),
-                (ThemeAction::Remove, custom),
-                (ThemeAction::Reload, custom),
-                (ThemeAction::ResetIcons, true),
-            ],
-            cx,
-        )
+    fn icon_theme_actions(&self, cx: &Context<Self>) -> [(&'static str, ThemeAction, bool); 7] {
+        let custom = self
+            .icon_gallery
+            .is_custom(&self.get(ThemeKind::Icons.key(), cx));
+        [
+            ("import", ThemeAction::Import, true),
+            ("folder", ThemeAction::OpenFolder, true),
+            ("viewfolder", ThemeAction::OpenSelected, custom),
+            ("export", ThemeAction::Export, custom),
+            ("delete", ThemeAction::Remove, custom),
+            ("refresh", ThemeAction::Reload, custom),
+            ("undo-2", ThemeAction::ResetIcons, true),
+        ]
+    }
+
+    fn close_icon_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.icon_menu_trigger, cx);
+        self.open_choice = None;
+        self.highlighted_choice = None;
+        cx.notify();
+    }
+
+    pub(in crate::workspace::preferences) fn icon_menu_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = self.icon_theme_actions(cx);
+        let enabled: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, action)| action.2.then_some(index))
+            .collect();
+        let current = enabled
+            .iter()
+            .position(|index| Some(*index) == self.highlighted_choice)
+            .unwrap_or(0);
+        let count = enabled.len();
+        let next = match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close_icon_menu(window, cx);
+                None
+            }
+            "enter" | "space" => {
+                self.close_icon_menu(window, cx);
+                self.theme_action(ThemeKind::Icons, actions[enabled[current]].1, window, cx);
+                None
+            }
+            "up" => Some((current + count - 1) % count),
+            "down" => Some((current + 1) % count),
+            "home" => Some(0),
+            "end" => Some(count - 1),
+            "tab" => {
+                self.close_icon_menu(window, cx);
+                return;
+            }
+            _ => return,
+        };
+        if let Some(index) = next {
+            window.focus(&self.icon_menu_rows[enabled[index]], cx);
+            self.highlighted_choice = Some(enabled[index]);
+            cx.notify();
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(in crate::workspace::preferences) fn icon_theme_menu(&self, cx: &Context<Self>) -> Div {
+        let id = "icon-theme-more";
+        let open = self.open_choice == Some(id);
+        let trigger = editor::button(id, "", true)
+            .aria_label(translate("More"))
+            .track_focus(&self.icon_menu_trigger)
+            .aria_expanded(open)
+            .size(px(29.))
+            .px_0()
+            .rounded_full()
+            .child(crate::icons::inherited_glyph("more").size(px(16.)));
+        let trigger = shell::action(trigger, id, true, cx, move |this, window, cx| {
+            window.focus(&this.icon_menu_rows[0], cx);
+            this.open_choice = Some(id);
+            this.highlighted_choice = Some(0);
+            cx.notify();
+        });
+        div().relative().child(trigger).when(open, |container| {
+            let mut popup = context_menu::surface(
+                "icon-theme-menu",
+                "icon-theme-menu",
+                translate("Icon Themes"),
+                228.,
+            )
+            .text_color(theme::color("window.text"))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_icon_menu(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }));
+            for (index, (symbol, action, enabled)) in
+                self.icon_theme_actions(cx).into_iter().enumerate()
+            {
+                let id = format!("icon-theme-menu/{symbol}");
+                let label = translate(action.label());
+                let row = context_menu::row(id.clone(), label.clone(), enabled)
+                    .track_focus(&self.icon_menu_rows[index])
+                    .tab_stop(false)
+                    .aria_selected(self.highlighted_choice == Some(index))
+                    .when(self.highlighted_choice == Some(index), |row| {
+                        row.bg(theme::color("controls.controlHover"))
+                    })
+                    .child(crate::icons::inherited_glyph(symbol).size(px(14.)))
+                    .child(div().flex_1().truncate().child(label))
+                    .when(enabled, |row| {
+                        row.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                            if *hovered && !window.last_input_was_keyboard() {
+                                window.focus(&this.icon_menu_rows[index], cx);
+                                this.highlighted_choice = Some(index);
+                                cx.notify();
+                            }
+                        }))
+                    });
+                popup = popup.child(shell::action(
+                    row,
+                    id,
+                    enabled,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_icon_menu(window, cx);
+                        this.theme_action(ThemeKind::Icons, action, window, cx);
+                    },
+                ));
+            }
+            container.child(
+                div().absolute().right_0().top(gpui::relative(1.)).child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .offset(gpui::point(px(0.), px(4.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(popup),
+                    )
+                    .with_priority(2),
+                ),
+            )
+        })
     }
 
     fn theme_button(
@@ -531,27 +655,13 @@ impl Preferences {
         )
     }
 
-    fn theme_menu(
+    fn color_theme_menu(
         &self,
-        kind: ThemeKind,
         actions: Vec<(ThemeAction, bool)>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let id = if kind == ThemeKind::Colors {
-            "theme-more"
-        } else {
-            "icon-theme-more"
-        };
-        let button = if kind == ThemeKind::Icons {
-            editor::button(id, "", true)
-                .aria_label(translate("More"))
-                .size(px(29.))
-                .px_0()
-                .rounded_full()
-                .child(crate::icons::inherited_glyph("more").size(px(16.)))
-        } else {
-            editor::button(id, "More", true)
-        };
+        let id = "theme-more";
+        let button = editor::button(id, "More", true);
         shell::action(button, id, true, cx, move |_, window, cx| {
             let labels = actions
                 .iter()
@@ -568,7 +678,7 @@ impl Preferences {
                         && let Some(&(action, true)) = actions.get(index)
                     {
                         let _ = weak.update_in(cx, |this, window, cx| {
-                            this.theme_action(kind, action, window, cx)
+                            this.theme_action(ThemeKind::Colors, action, window, cx)
                         });
                     }
                 })

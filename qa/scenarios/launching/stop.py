@@ -4,6 +4,7 @@ import time
 from contextlib import contextmanager
 from . import expect_quiet_abort
 from .restart import show_sidebar
+from ..workspace import enable_sidebar_actions
 from ..instance_management.copy import fixture
 from ..instance_management import shortcut_game as game
 
@@ -47,6 +48,7 @@ def exercise(ui, app, *, restart=False):
         ax = ui.ax(app)
         ax.get_by_id("instance/WoolSource").click(45)
         ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
+        enable_sidebar_actions(ax, "stop", "restart")
         game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch").click()
         print("Sheep client launch submitted", flush=True)

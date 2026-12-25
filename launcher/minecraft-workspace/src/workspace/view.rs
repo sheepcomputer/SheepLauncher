@@ -1057,7 +1057,7 @@ const LEFT_TOOLBAR_COLLAPSED_WIDTH: f32 = TRAFFIC_LIGHTS_SPACE
     + LEFT_TOOLBAR_END_PADDING;
 
 #[derive(Clone, Copy)]
-enum ToolbarAction {
+pub(super) enum ToolbarAction {
     Shortcut(&'static str, &'static str, &'static str, GameShortcut),
     RightSidebar,
 }
@@ -1413,22 +1413,28 @@ impl Workspace {
         dim: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let id = if right {
+            "right-toolbar-overflow"
+        } else {
+            "left-toolbar-overflow"
+        };
         let actions = actions.to_vec();
         let anchor = Rc::new(Cell::new(Point::default()));
         let bounds_anchor = anchor.clone();
         workspace_action(
             icon_button(
-                if right {
-                    "right-toolbar-overflow"
-                } else {
-                    "left-toolbar-overflow"
-                },
+                id,
                 super::preferences::translate("More"),
                 inherited_glyph("more").size(px(14.)),
                 IconLocation::TabBar,
                 cx,
             )
             .aria_label(super::preferences::translate("More Toolbar Actions"))
+            .aria_expanded(
+                self.toolbar_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.is_overflow(id)),
+            )
             .relative()
             .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
             .opacity(if dim { 0.64 } else { 1. })
@@ -1441,56 +1447,7 @@ impl Workspace {
                 .inset_0(),
             ),
             move |this, window, cx| {
-                let can_cycle = this.tabs.iter().nth(1).is_some();
-                let items: Vec<_> = actions
-                    .iter()
-                    .map(|action| match action {
-                        ToolbarAction::Shortcut(_, label, _, shortcut) => (
-                            *label,
-                            can_cycle
-                                || !matches!(
-                                    shortcut,
-                                    GameShortcut::PreviousTab | GameShortcut::NextTab
-                                ),
-                        ),
-                        ToolbarAction::RightSidebar => (
-                            if this.sidebar_width() > 0. {
-                                "Hide Instance Sidebar"
-                            } else {
-                                "Show Instance Sidebar"
-                            },
-                            true,
-                        ),
-                    })
-                    .collect();
-                let labels: Vec<_> = items
-                    .iter()
-                    .map(|(label, _)| super::preferences::translate(label))
-                    .collect();
-                let items: Vec<_> = labels
-                    .iter()
-                    .zip(items)
-                    .map(|(label, (_, enabled))| (label.as_ref(), enabled))
-                    .collect();
-                let Some(selection) = macos::show_context_menu(window, anchor.get(), &items) else {
-                    return;
-                };
-                let actions = actions.clone();
-                cx.spawn_in(window, async move |workspace, cx| {
-                    if let Ok(index) = selection.recv().await
-                        && let Some(action) = actions.get(index)
-                    {
-                        let _ = cx.update(|window, app| {
-                            workspace.update(app, |this, cx| match *action {
-                                ToolbarAction::Shortcut(_, _, _, shortcut) => {
-                                    this.handle_shortcut(shortcut, window, cx);
-                                }
-                                ToolbarAction::RightSidebar => this.toggle_instance_sidebar(cx),
-                            })
-                        });
-                    }
-                })
-                .detach();
+                this.show_side_toolbar_overflow(id, &actions, anchor.get(), window, cx);
             },
             cx,
         )

@@ -185,6 +185,8 @@ pub(super) struct Preferences {
     dock_icon_scroll: ScrollHandle,
     appearance_slider_drag: Option<&'static str>,
     appearance_slides: HashMap<&'static str, launcher::appearance::SelectionSlide>,
+    icon_menu_trigger: FocusHandle,
+    icon_menu_rows: [FocusHandle; 7],
     open_choice: Option<&'static str>,
     highlighted_choice: Option<usize>,
     font_choice_scroll: ScrollHandle,
@@ -460,6 +462,8 @@ impl Workspace {
                         dock_icon_scroll,
                         appearance_slider_drag: None,
                         appearance_slides: HashMap::new(),
+                        icon_menu_trigger: cx.focus_handle().tab_stop(true),
+                        icon_menu_rows: std::array::from_fn(|_| cx.focus_handle()),
                         open_choice: None,
                         highlighted_choice: None,
                         font_choice_scroll: ScrollHandle::new(),
@@ -1428,7 +1432,11 @@ impl Render for Preferences {
             self.search.clone(),
             Self::navigate_history,
         )
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            if this.open_choice == Some("icon-theme-more") {
+                this.icon_menu_key(event, window, cx);
+                return;
+            }
             if event.keystroke.key == "escape" && this.dismiss_instance_folder_add(cx) {
                 cx.stop_propagation();
                 return;

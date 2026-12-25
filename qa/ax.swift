@@ -110,6 +110,10 @@ func probe() -> String {
     if q.operation == "selected" { return attr(node,"AXSelected") as? Bool == true ? "ok" : "unselected" }
     if q.operation == "value" { return text(node,"AXValue") == q.value ? "ok" : "different" }
     if attr(node,"AXEnabled") as? Bool == false { return "disabled" }
+    if q.operation == "show-menu" {
+        guard actions(node).contains("AXShowMenu") else { return "unsupported" }
+        return AXUIElementPerformAction(node,"AXShowMenu" as CFString) == .success ? "ok" : "action-failed"
+    }
     if q.operation == "press" || q.operation == "actionable" {
         guard actions(node).contains("AXPress") else { return "unsupported" }
         if q.operation == "actionable" { return "ok" }

@@ -153,6 +153,15 @@ def exercise(ui, app, *, icons):
                 builtin = ax.within("icon-theme-options").get_by_id(f"icon-theme/{pack_id}", name=label)
                 builtin.click()
                 builtin.expect_selected()
+                ax.get_by_id("icon-theme-more", name="More").click()
+                for action in ("viewfolder", "export", "delete", "refresh"):
+                    ax.get_by_id("icon-theme-menu/" + action).expect_disabled()
+                ui.key("down")
+                ax.get_by_id("icon-theme-menu/folder").expect_selected()
+                ui.key("down")
+                ax.get_by_id("icon-theme-menu/undo-2").expect_selected()
+                ui.key("esc")
+                ax.get_by_id("icon-theme-menu").expect_absent()
                 ax.within("icon-theme-preview-grid").get_by_id(
                     "icon-preview/screenshots", name="Screenshots"
                 ).run("visible", role="AXImage")

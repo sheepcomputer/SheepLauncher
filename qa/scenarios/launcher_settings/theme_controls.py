@@ -90,7 +90,13 @@ def exercise(ui, app):
         rendered(ui, (0, 255, 85))
         header = ax.within("launcher-settings-page")
         press(header, "icon-theme-more", "More")
-        ui.click("Import Theme…", exact=True)
+        menu = ax.within("icon-theme-menu")
+        for key in ("folder", "viewfolder", "export", "delete", "refresh", "undo-2"):
+            menu.get_by_id("icon-theme-menu/" + key).wait_until_actionable()
+        item = menu.get_by_id("icon-theme-menu/import", name="Import Theme…")
+        if not {"AXMenuItem", "id", "AXPress"}.issubset(item.wait_until_actionable().inspect()):
+            raise AssertionError("Missing accessible icon theme import action")
+        item.click()
         cancel_native_import(ax)
         card.expect_selected()
         ax.get_by_id("import-icon-theme").expect_absent()
