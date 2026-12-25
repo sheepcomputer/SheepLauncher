@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::creation::{CustomPage, DEFAULT_LOADER_UID};
+use crate::workspace::creation::{CreationPage, DEFAULT_LOADER_UID};
 use crate::{
     backend::{Release, matches_version_filter},
     workspace::{preferences::translate, table},
@@ -63,7 +63,7 @@ impl Workspace {
             cx.notify();
             return true;
         }
-        if creation.custom_page == CustomPage::Loader
+        if creation.page == CreationPage::Loader
             && event.keystroke.key == "enter"
             && creation
                 .loader_search

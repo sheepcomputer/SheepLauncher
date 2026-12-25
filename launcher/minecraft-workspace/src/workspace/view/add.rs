@@ -438,9 +438,7 @@ impl Workspace {
             }
             return true;
         }
-        if creation.project.is_some()
-            || matches!(creation.source, "custom" | "import" | "curseforge")
-        {
+        if !creation.has_catalog() || creation.project.is_some() {
             return false;
         }
         if !input.read(cx).is_composing() {
@@ -548,7 +546,7 @@ impl Workspace {
             versions = versions.child(self.creation_choice_rows(state, rows, cx));
         }
         let status = if state.fetching {
-            Some("Loading…")
+            custom.then_some("Loading…")
         } else if custom && state.loader.is_none() {
             Some("No mod loader is selected.")
         } else if custom && !has_game {
