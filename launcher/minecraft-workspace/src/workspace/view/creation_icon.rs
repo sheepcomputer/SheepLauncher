@@ -1,9 +1,8 @@
-use super::*;
-use crate::workspace::{
-    creation::{Creation, CreationIconPicker, PackLogo},
-    preferences::{shell, translate},
-    scrollbar,
+use super::{
+    instance_icons::{icon_import_tile, icon_picker_row, reveal_initial_icon},
+    *,
 };
+use crate::workspace::creation::{Creation, CreationIconPicker, PackLogo};
 
 impl Workspace {
     pub(super) fn creation_source_artwork(&self, source: &str) -> Div {
@@ -52,7 +51,7 @@ impl Workspace {
             .aria_expanded(creation.icon_picker.is_some());
         let image = if enabled && creation.icon_picker.is_none() {
             let image = if palette {
-                editable_icon_hover(image)
+                editable_icon_hover(image, color("controls.buttonHover"))
             } else {
                 image.group(EDIT_ICON_GROUP)
             };
@@ -287,30 +286,7 @@ impl Workspace {
         } else {
             "Import Icon…"
         });
-        let tile = div()
-            .id("creation-icon-import")
-            .accessibility_id("creation-icon-import")
-            .role(Role::Button)
-            .aria_label(label)
-            .size(px(ICON_PICKER_TILE_SIZE))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .text_color(color("window.text"))
-            .child(
-                div()
-                    .size(px(ICON_PICKER_PREVIEW_SIZE))
-                    .rounded(px(8.))
-                    .bg(color("controls.card"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::icons::monochrome_glyph("new-tab").size(px(24.))),
-            );
+        let tile = icon_import_tile("creation-icon-import", label);
         if self.busy
             || picker.importing
             || self.sheep_backend().is_none()
@@ -401,43 +377,6 @@ impl Workspace {
     }
 }
 
-fn reveal_initial_icon(scroll: &ScrollHandle, index: usize) {
-    if scroll.bounds().size.width == px(0.) {
-        scroll.scroll_to_item(shell::PICKER_FIRST_ITEM + index);
-    }
-}
-
-fn icon_picker_row(
-    scroll: &ScrollHandle,
-    id: &'static str,
-    track: &'static str,
-    label: &'static str,
-    cards: Vec<Stateful<Div>>,
-    enabled: bool,
-) -> Div {
-    let region = scrollbar::Axis::Horizontal
-        .region(id, scroll)
-        .accessibility_id(id)
-        .role(Role::Group)
-        .aria_label(translate(label));
-    let count = cards.len();
-    shell::picker_panel(
-        scroll,
-        track,
-        region,
-        cards.into_iter().enumerate().map(|(index, tile)| {
-            icon_navigation(
-                tile,
-                scroll,
-                index,
-                count,
-                shell::PICKER_FIRST_ITEM,
-                enabled,
-            )
-        }),
-    )
-}
-
 const EDIT_ICON_GROUP: &str = "instance-edit-icon";
 
 pub(super) fn editable_icon_frame(preview: Div, compact: bool) -> Div {
@@ -454,30 +393,26 @@ pub(super) fn editable_icon_frame(preview: Div, compact: bool) -> Div {
                 .size_full()
                 .group_hover(EDIT_ICON_GROUP, |style| style.opacity(0.22)),
         )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(color("window.text"))
-                .opacity(0.)
-                .group_hover(EDIT_ICON_GROUP, |style| style.opacity(1.))
-                .child(
-                    crate::icons::monochrome_glyph("rename").size(px(if compact {
-                        16.
-                    } else {
-                        20.
-                    })),
-                ),
-        )
+        .child(editable_icon_marker(compact))
 }
 
-pub(super) fn editable_icon_hover(button: Stateful<Div>) -> Stateful<Div> {
+pub(super) fn editable_icon_marker(compact: bool) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(color("window.text"))
+        .opacity(0.)
+        .group_hover(EDIT_ICON_GROUP, |style| style.opacity(1.))
+        .child(crate::icons::monochrome_glyph("rename").size(px(if compact { 16. } else { 20. })))
+}
+
+pub(super) fn editable_icon_hover(button: Stateful<Div>, tint: gpui::Rgba) -> Stateful<Div> {
     button
         .group(EDIT_ICON_GROUP)
-        .hover(|style| style.bg(color("controls.buttonHover")))
+        .hover(move |style| style.bg(tint))
 }
 
 struct IconOptions {

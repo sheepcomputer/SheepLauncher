@@ -520,7 +520,8 @@ class Server final : public QObject {
             result.insert("showModIssues", settings->get("ShowModIncompat").toBool() && !settings->get("ModMetadataDisabled").toBool());
             result.insert("refreshAfterLaunch", settings->get("InstSortMode").toString() == "LastLaunch");
             result.insert("customIcons", customIcons);
-        } else if (method == "instances.icons.list" || method == "instances.icons.import" || method == "instances.icons.remove") {
+        } else if (method == "instances.icons.list" || method == "instances.icons.import" || method == "instances.icons.remove" ||
+                   method == "instances.icons.replace") {
             QString failure;
             const auto icons = Sheep::instanceIcons(method, params, failure);
             reply(icons, failure);

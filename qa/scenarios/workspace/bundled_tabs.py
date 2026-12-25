@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Reject formerly valid local tab cards without touching ordinary image icons."""
+"""Check that game tabs use instance artwork without a separate tab icon picker."""
 import base64
 from contextlib import contextmanager
 from io import BytesIO
@@ -94,41 +94,39 @@ def picker(ui, tag, external):
     else:
         ui.launch("sheep")
     ax = ui.ax("sheep")
-    ax.get_by_id("instance/Seed", name="WoolTest").click(45)
-    ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible()
+    ax.get_by_id("instance/WoolSource", name="WoolSource").click(45)
+    ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
     ax.get_by_id("sidebar-change-icon").click()
     ax.get_by_id("instance-icon-dialog").wait_until_visible()
     dialog = ax.within("instance-icon-dialog")
-    def tile(name):
-        return dialog.get_by_role("AXButton", name="Tab icon " + name)
+    dialog.get_by_id("tab-icon-strip").expect_absent(0)
+    dialog.get_by_id("tab-icon-automatic").expect_absent(0)
+    dialog.get_by_id("tab-icon-grass").expect_absent(0)
     for label in ("Wool Extra", "Wool Replacement", "Brick", "Forge", "Noir"):
-        tile(label).expect_absent()
-        tile(label + ", selected").expect_absent()
-    return tile
+        dialog.get_by_role("AXButton", name="Tab icon " + label).expect_absent(0)
+    return dialog
 
 
 def exercise(ui, app):
+    from ..instance_management.copy import fixture
     from ..instance_management.creation_icon import creation_fixture
-    with local_cards(ui) as (base, tag), creation_fixture(ui) as (_, _, key):
+
+    with local_cards(ui) as (base, tag), creation_fixture(ui) as (_, _, key), \
+            fixture(ui, app, "icon", unique=True):
         for external in (False, True):
-            ui.shell(base + r'''printf '{"tab_icons":{"Seed":"%s"}}\n' "$tag" > "$settings"''')
-            tile = picker(ui, tag, external)
-            tile("Automatic, selected").wait_until_visible()
-            tile("Sheep").click()
-            tile("Sheep, selected").wait_until_visible()
+            dialog = picker(ui, tag, external)
+            dialog.get_by_id("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
+            dialog.get_by_role("AXRadioButton", name=key).click()
+            dialog.get_by_role("AXRadioButton", name=key).expect_checked()
+            dialog.get_by_id("instance-icon-done").click()
+            ui.ax(app).get_by_id("instance-icon-dialog").expect_absent()
             ui.stop(app, menu=False)
-            ui.shell(base + 'test "$(plutil -extract tab_icons.Seed raw "$settings")" = grass')
-            tile = picker(ui, tag, external)
-            tile("Sheep, selected").wait_until_visible()
-            tile(key).click()
-            tile(key + ", selected").wait_until_visible()
+            ui.shell(base + f'grep -Fxq "iconKey={key}" sheep/instances/WoolSource/instance.cfg')
+            dialog = picker(ui, tag, external)
+            dialog.get_by_role("AXRadioButton", name=key).expect_checked()
+            dialog.get_by_id("instance-icon-built-in/grass", name="Sheep · Default").click()
+            dialog.get_by_id("instance-icon-done").click()
+            ui.ax(app).get_by_id("instance-icon-dialog").expect_absent()
             ui.stop(app, menu=False)
-            ui.shell(base + f'test "$(plutil -extract tab_icons.Seed raw "$settings")" = "custom/{key}"')
-            tile = picker(ui, tag, external)
-            tile(key + ", selected").wait_until_visible()
-            tile("Automatic").click()
-            tile("Automatic, selected").wait_until_visible()
-            ui.stop(app, menu=False)
-            ui.shell(base + r'''if plutil -extract tab_icons.Seed raw "$settings" >/dev/null 2>&1; then exit 76; fi''')
-            print("Icon bundled choice, stale fallback and ignored local cards verified",
-                  "override path" if external else "workspace path", flush=True)
+            ui.shell(base + 'grep -Fxq iconKey=grass sheep/instances/WoolSource/instance.cfg')
+            print("Verified instance icon selection without a separate tab icon picker", flush=True)

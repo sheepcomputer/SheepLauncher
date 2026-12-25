@@ -32,10 +32,6 @@ pub(super) struct TabLabel {
     pub(super) ghost: bool,
 }
 
-pub(super) fn card(source: ImageSource, scale: f32) -> Div {
-    render_card(source, scale, false)
-}
-
 fn render_card(source: ImageSource, scale: f32, grayscale: bool) -> Div {
     let side = SIDE as f32 * scale;
     div().relative().flex_none().size(px(side)).child(

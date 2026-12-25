@@ -192,6 +192,7 @@ fn rust_rpc_client_manages_a_local_library_and_shuts_down() {
         );
     }
     assert!(!data.join("accounts.json").exists());
+    verify_icon_replacement(&backend, &root);
 
     let library = complete(backend.instances()).unwrap();
     assert!(library.groups.is_empty());
@@ -314,6 +315,42 @@ fn rust_rpc_client_manages_a_local_library_and_shuts_down() {
     companion.verify_stopped();
     assert!(!lock.exists());
     assert!(!data.join("accounts.json").exists());
+}
+
+fn verify_icon_replacement(backend: &Backend, root: &Path) {
+    let original = root.join("sample.png");
+    let replacement = root.join("replacement.png");
+    let red = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+    let blue = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+    red.save(&original).unwrap();
+    blue.save(&replacement).unwrap();
+    let catalog = request(
+        backend,
+        "instances.icons.import",
+        json!({"paths": [original]}),
+    );
+    let installed = root.join("data/icons/sample.png");
+    assert_eq!(catalog["firstImported"], "sample");
+    assert_eq!(image::open(&installed).unwrap().into_rgba8(), red);
+
+    let replace = |path: &Path| {
+        complete(backend.request(
+            "instances.icons.replace",
+            json!({"icon": "sample", "paths": [path]}),
+        ))
+    };
+    assert!(replace(&root.join("missing.png")).is_err());
+    assert_eq!(image::open(&installed).unwrap().into_rgba8(), red);
+    assert!(
+        complete(backend.request(
+            "instances.icons.replace",
+            json!({"icon": "grass", "paths": [replacement]})
+        ))
+        .is_err()
+    );
+    assert_eq!(replace(&replacement).unwrap()["icons"], catalog["icons"]);
+    assert_eq!(image::open(&installed).unwrap().into_rgba8(), blue);
+    assert_eq!(image::open(&original).unwrap().into_rgba8(), red);
 }
 
 fn verify_local_mod_import(backend: &Backend, instance: &Path, downloads: &Path) {

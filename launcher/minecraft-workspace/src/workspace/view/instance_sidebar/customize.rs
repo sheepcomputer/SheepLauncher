@@ -8,11 +8,7 @@ pub(super) enum SidebarComponent {
     Divider,
 }
 
-pub(super) const CHANGE_ICON: SidebarComponent =
-    SidebarComponent::Action(ChangeIcon, "sidebar-change-icon");
-
 const DEFAULT_COMPONENTS: &[SidebarComponent] = &[
-    CHANGE_ICON,
     SidebarComponent::Action(Launch, "sidebar-launch"),
     SidebarComponent::Action(Edit, "sidebar-overview"),
     SidebarComponent::Action(Content, "sidebar-content"),
@@ -77,7 +73,6 @@ impl SidebarComponent {
             Self::Action(Launch | LaunchOffline | LaunchDemo | Profiler, _) => "play",
             Self::Action(Stop, _) => "pane-close",
             Self::Action(Restart, _) => "refresh",
-            Self::Action(ChangeIcon, _) => "icon-themes",
             Self::Action(Edit, _) => "edit-instance",
             Self::Action(Content, _) => "mods",
             Self::Action(Memory, _) => "memory",
@@ -97,7 +92,7 @@ impl SidebarComponent {
     }
 
     fn artwork(self, workspace: Option<&Workspace>, size: Pixels) -> Div {
-        if matches!(self, CHANGE_ICON | Self::Page(Page::Overview))
+        if self == Self::Page(Page::Overview)
             && let Some(workspace) = workspace
             && let Some(instance) = workspace.sidebar_instance()
         {
@@ -196,9 +191,7 @@ impl Workspace {
         let inside = self.sidebar_bounds.get().contains(&window.mouse_position());
         let mut components = self.sidebar_components();
         if let Some(index) = drag.index {
-            if components.get(index) != Some(&drag.component)
-                || (inside && drag.component == CHANGE_ICON)
-            {
+            if components.get(index) != Some(&drag.component) {
                 return;
             }
             components.remove(index);
@@ -223,6 +216,7 @@ impl Workspace {
         let Some(cx) = cx.filter(|_| self.customizing_sidebar) else {
             return row;
         };
+        let components = self.sidebar_components();
         row.cursor(gpui::CursorStyle::OpenHand)
             .on_grab_drag(
                 SidebarComponentDrag {
@@ -239,28 +233,21 @@ impl Workspace {
                     })
                 },
             )
-            .when(component != CHANGE_ICON, |row| {
-                let components = self.sidebar_components();
-                row.border_t(px(2.))
-                    .border_color(gpui::transparent_black())
-                    .drag_over::<SidebarComponentDrag>(move |style, drag, _, _| {
-                        if drag.component == CHANGE_ICON
-                            || drag.index == Some(index)
-                            || (drag.index.is_none()
-                                && drag.component != SidebarComponent::Divider
-                                && components.contains(&drag.component))
-                        {
-                            style
-                        } else {
-                            style.border_color(color("window.accent"))
-                        }
-                    })
+            .border_t(px(2.))
+            .border_color(gpui::transparent_black())
+            .drag_over::<SidebarComponentDrag>(move |style, drag, _, _| {
+                if drag.index == Some(index)
+                    || (drag.index.is_none()
+                        && drag.component != SidebarComponent::Divider
+                        && components.contains(&drag.component))
+                {
+                    style
+                } else {
+                    style.border_color(color("window.accent"))
+                }
             })
             .on_drop(
                 cx.listener(move |this, drag: &SidebarComponentDrag, _, cx| {
-                    if drag.component == CHANGE_ICON || component == CHANGE_ICON {
-                        return;
-                    }
                     let mut components = this.sidebar_components();
                     let mut target = index.min(components.len());
                     if let Some(source) = drag.index {
@@ -291,10 +278,9 @@ impl Workspace {
             .border_t(px(2.))
             .border_color(gpui::transparent_black())
             .drag_over::<SidebarComponentDrag>(move |style, drag, _, _| {
-                if (drag.index.is_some() && drag.component == CHANGE_ICON)
-                    || (drag.index.is_none()
-                        && drag.component != SidebarComponent::Divider
-                        && components.contains(&drag.component))
+                if drag.index.is_none()
+                    && drag.component != SidebarComponent::Divider
+                    && components.contains(&drag.component)
                 {
                     style
                 } else {
@@ -312,7 +298,7 @@ impl Workspace {
             .id(("sidebar-divider", index))
             .mx_2()
             .flex_none()
-            .h(pane_units(7.))
+            .h(pane_units(SIDEBAR_DIVIDER_HEIGHT))
             .flex()
             .items_center()
             .child(div().w_full().h(pane_units(1.)).bg(color("window.border")));

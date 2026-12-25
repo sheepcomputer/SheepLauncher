@@ -136,6 +136,8 @@ JSON
         if "AXGroup" not in status.inspect():
             raise AssertionError("The launch status is missing its accessible role.")
         focus_surface(ax, surface)
+        if surface == "sidebar":
+            ax.get_by_id("sidebar-session-status").expect_absent(0)
         for button in (restart, cancel):
             button.wait_until_actionable()
             if not {"AXButton", "AXPress", "id"}.issubset(button.inspect()):

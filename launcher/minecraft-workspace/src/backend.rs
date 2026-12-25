@@ -570,6 +570,8 @@ pub(crate) fn matches_version_filter(
 pub struct CustomIcon {
     pub key: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub replaceable: bool,
 }
 
 #[derive(Deserialize)]
