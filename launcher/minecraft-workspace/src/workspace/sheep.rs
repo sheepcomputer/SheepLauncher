@@ -435,6 +435,12 @@ impl Workspace {
                             cx.notify();
                             return;
                         }
+                        if method == "instances.icon"
+                            && let Some(super::Dialog::Icon(picker)) = &workspace.dialog
+                            && let Some(instance) = workspace.instances.iter_mut().find(|instance| instance.id == picker.instance.id)
+                        {
+                            instance.icon_key.clone_from(&picker.selected);
+                        }
                         if !creating_in_window {
                             workspace.close_dialog(cx);
                         }

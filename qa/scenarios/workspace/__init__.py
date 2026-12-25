@@ -366,18 +366,27 @@ def check_sidebar_details(ui, app):
     ax = ui.ax(app)
     selected(ax, "Seed", "WoolTest", click=True)
     sidebar = ax.within("instance-sidebar")
-    defaults = ("change-icon", "launch", "overview", "content", "screenshots", "minecraft-folder",
+    defaults = ("launch", "overview", "content", "screenshots", "minecraft-folder",
                 "instance-folder", "mods-folder", "rename", "copy", "export-instance", "delete")
-    positions = [sidebar.get_by_id("sidebar-" + key).wait_until_visible().frame()[1] for key in defaults]
+    artwork = sidebar.get_by_id("sidebar-change-icon", name="Change Icon").wait_until_actionable()
+    positions = [artwork.frame()[1]]
+    positions.extend(sidebar.get_by_id("sidebar-" + key).wait_until_visible().frame()[1] for key in defaults)
     if positions != sorted(positions):
         raise AssertionError("Unexpected default sidebar order")
     _, _, panel_width, _ = ax.get_by_id("instance-sidebar").frame()
     _, top, width, height = sidebar.get_by_id("sidebar-change-icon").frame()
-    _, launch_top, _, _ = sidebar.get_by_id("sidebar-launch").frame()
-    overlap = top + height - launch_top
-    if abs(width - height) > 2 or panel_width - width > 12 or abs(overlap - height * 0.10) > 2:
-        raise AssertionError("Sidebar artwork should fill the width and overlap Launch by 10% of its height")
+    _, launch_top, _, launch_height = sidebar.get_by_id("sidebar-launch").frame()
+    _, edit_top, _, _ = sidebar.get_by_id("sidebar-overview").frame()
+    _, screenshots_top, _, screenshots_height = sidebar.get_by_id("sidebar-screenshots").frame()
+    _, folder_top, _, _ = sidebar.get_by_id("sidebar-minecraft-folder").frame()
+    if abs((edit_top - launch_top - launch_height) - (folder_top - screenshots_top - screenshots_height)) > 1:
+        raise AssertionError("Launch should have the same spacing as the other sidebar groups")
+    if panel_width - width > 12 or abs(height - width * 0.90) > 2:
+        raise AssertionError("Change Icon should cover the visible 90% of the square artwork")
+    if abs(top + height - launch_top) > 1:
+        raise AssertionError("Change Icon should end at the top of Launch")
     open_sidebar_picker(ax)
+    ax.get_by_id("sidebar-component/sidebar-change-icon").expect_absent(0)
     for key in defaults:
         ax.get_by_id("sidebar-component/sidebar-" + key).expect_checked()
     for key in ("group", "config-folder", "create-shortcut", "stop", "restart", "profiler", "worlds"):
@@ -389,7 +398,7 @@ def check_sidebar_details(ui, app):
                 raise
         else:
             raise AssertionError("Unexpected enabled sidebar component: " + key)
-    first = ("sidebar-group", "sidebar-change-icon", "sidebar-config-folder", "page/console",
+    first = ("sidebar-group", "sidebar-config-folder", "page/console",
              "sidebar-copy", "sidebar-create-shortcut")
     positions = [ax.get_by_id("sidebar-component/" + key).frame() for key in first]
     if [(y, x) for x, y, _, _ in positions] != sorted((y, x) for x, y, _, _ in positions):
@@ -520,7 +529,7 @@ def check_sidebar_details(ui, app):
     ui.stop(app, menu=False)
     ui.launch(app)
     selected(ax, "Seed", "WoolTest")
-    for key in ("config-folder", "group", "create-shortcut"):
+    for key in ("change-icon", "config-folder", "group", "create-shortcut"):
         ax.get_by_id("sidebar-" + key).wait_until_actionable()
     if ui.instance_name(app) != "WoolTest":
         raise AssertionError("Canceled action changed the seed")

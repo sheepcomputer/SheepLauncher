@@ -64,7 +64,6 @@ use super::{
     TAB_BAR_HEIGHT, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
-    tab_icons::Selection as TabIconSelection,
     toolbar::{Behavior, Button as ToolbarButton, Layout},
     version_list,
 };
@@ -531,6 +530,9 @@ impl Render for Workspace {
                         this.change_export(cx, |export| export.format_open = false);
                         window.prevent_default();
                     }
+                    "escape" | "enter" if matches!(this.dialog, Some(Dialog::Icon(_))) => {
+                        window.prevent_default();
+                    }
                     "escape" => this.close_dialog(cx),
                     "enter"
                         if matches!(
@@ -763,6 +765,7 @@ impl Render for Workspace {
                     .filter(|_| !self.has_palette_form())
                     .map(|dialog| self.dialog(dialog, cx)),
             )
+            .children(self.custom_icon_menu(cx))
             .children(self.command_palette(window, cx))
             .children(self.standalone_local_import(cx))
             .children(tooltip)
@@ -2279,7 +2282,7 @@ impl Workspace {
     fn instance_artwork(&self, instance: &Instance) -> Div {
         library_thumbnail(
             self.launcher.as_ref(),
-            &instance.icon_key,
+            self.displayed_icon_key(instance),
             gpui::rems(0.375),
         )
     }
@@ -2292,20 +2295,6 @@ impl Workspace {
             .flex_none()
             .size(size)
             .child(rounded_icon(self.tab_artwork(pane), px(3.)).size_full())
-    }
-
-    fn selected_tab_icon(&self, instance: &Instance) -> TabIconSelection<'_> {
-        TabIconSelection::from_saved(
-            self.settings
-                .tab_icons
-                .get(&instance.id)
-                .map(String::as_str),
-            |key| {
-                self.launcher
-                    .as_ref()
-                    .is_some_and(|store| store.custom_icons.contains_key(key))
-            },
-        )
     }
 
     pub(super) fn tab_artwork(&self, pane: &Tab) -> ImageSource {
@@ -2324,11 +2313,7 @@ impl Workspace {
                 .iter()
                 .find(|instance| &instance.path == path)
         {
-            return library_icon_source(
-                self.launcher.as_ref(),
-                self.selected_tab_icon(instance)
-                    .icon_key(&instance.icon_key),
-            );
+            return library_icon_source(self.launcher.as_ref(), self.displayed_icon_key(instance));
         }
         library_icon_source(None, "grass")
     }
@@ -2577,7 +2562,7 @@ impl Workspace {
                 icon.child(
                     library_thumbnail(
                         self.launcher.as_ref(),
-                        &instance.icon_key,
+                        self.displayed_icon_key(instance),
                         pane_units(INSTANCE_CORNER_RADIUS),
                     )
                     .size_full(),
@@ -2721,133 +2706,6 @@ impl Workspace {
         self.show_instance_context_menu(pane, id, at, window, cx);
     }
 
-    fn tab_icon_strip(
-        &self,
-        instance: &Instance,
-        enabled: bool,
-        scroll: &ScrollHandle,
-        cx: &Context<Self>,
-    ) -> Div {
-        let selected = self.selected_tab_icon(instance);
-        let mut custom: Vec<_> = self
-            .launcher
-            .iter()
-            .flat_map(|store| store.custom_icons.keys().map(String::as_str))
-            .collect();
-        custom.sort_unstable();
-        let count = custom.len() + 2;
-        let choices = [
-            (TabIconSelection::Automatic, "Automatic"),
-            (TabIconSelection::Grass, "Sheep"),
-        ]
-        .into_iter()
-        .chain(
-            custom
-                .into_iter()
-                .map(|key| (TabIconSelection::Custom(key), key)),
-        );
-        let tiles = choices.enumerate().map(|(index, (choice, label))| {
-            let current = selected == choice;
-            if current && scroll.bounds().size.width == px(0.) {
-                scroll.scroll_to_item(index);
-            }
-            let source =
-                library_icon_source(self.launcher.as_ref(), choice.icon_key(&instance.icon_key));
-            let id = match choice {
-                TabIconSelection::Automatic => "tab-icon-automatic".to_owned(),
-                TabIconSelection::Grass => "tab-icon-grass".to_owned(),
-                TabIconSelection::Custom(_) => format!("tab-icon-custom/{index}"),
-            };
-            let button = div()
-                .id(id.clone())
-                .accessibility_id(id)
-                .role(Role::Button)
-                .aria_label(if current {
-                    format!("Tab icon {label}, selected")
-                } else {
-                    format!("Tab icon {label}")
-                })
-                .aria_selected(current)
-                .when(!enabled, |button| {
-                    button
-                        .opacity(theme::DISABLED_OPACITY)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .flex_none()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .w(px(88.))
-                .py_2()
-                .rounded(px(10.))
-                .border_2()
-                .border_color(if current {
-                    color("controls.link")
-                } else {
-                    gpui::transparent_black().into()
-                })
-                .child(tab_stack::card(source, 2.))
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_center()
-                        .text_size(px(11.))
-                        .child(label.to_owned()),
-                );
-            let instance_id = instance.id.clone();
-            let key = choice.saved_key();
-            let button = general_click(button, enabled, cx, move |this, _, cx| {
-                let mut choices = this.settings.tab_icons.clone();
-                if let Some(key) = &key {
-                    choices.insert(instance_id.clone(), key.clone());
-                } else {
-                    choices.remove(&instance_id);
-                }
-                let Some(store) = &this.launcher else { return };
-                if let Err(err) = store.save_tab_icons(&choices) {
-                    this.report_error(err.to_string(), cx);
-                    return;
-                }
-                this.settings.tab_icons = choices;
-                this.dialog_error = None;
-                cx.notify();
-            });
-            icon_navigation(button, scroll, index, count, 0, enabled)
-        });
-        general_group()
-            .child(super::scrollbar::horizontal_viewport(
-                scroll,
-                super::scrollbar::Axis::Horizontal
-                    .region("tab-icon-strip", scroll)
-                    .accessibility_id("tab-icon-strip")
-                    .role(Role::Group)
-                    .aria_label("Tab icons")
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .gap_1()
-                    .p_2()
-                    .children(tiles),
-            ))
-            .child(general_icon_scroll("tab", scroll, cx))
-    }
-
-    fn instance_icon_strip(&self, instance: &Instance, enabled: bool, cx: &Context<Self>) -> Div {
-        let id = instance.id.clone();
-        self.icon_strip(&instance.icon_key, enabled, cx, move |this, icon, cx| {
-            if !this.busy && this.session_for(&id).is_none() {
-                this.mutate_sheep(
-                    "instances.icon",
-                    serde_json::json!({"instanceId": id, "icon": icon}),
-                    false,
-                    cx,
-                );
-            }
-        })
-    }
-
     fn icon_strip(
         &self,
         current_icon: &str,
@@ -2875,6 +2733,58 @@ impl Workspace {
                     .iter()
                     .map(|(key, label, _)| (*key, SharedString::from(*label))),
             );
+        let tiles = choices.enumerate().map(|(index, (key, label))| {
+            if let Some(Dialog::Icon(picker)) = &self.dialog
+                && selected_key == key
+            {
+                instance_icons::reveal_initial_icon(&picker.built_in_scroll, index);
+            }
+            let id = format!("{prefix}/{key}");
+            let selected = selected_key == key;
+            let can_apply = enabled && current_icon != key;
+            let tile = div()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::Button)
+                .aria_label(if selected {
+                    format!("{label}, selected").into()
+                } else {
+                    label
+                })
+                .aria_selected(selected)
+                .flex_none()
+                .flex()
+                .size(px(ICON_PICKER_TILE_SIZE))
+                .items_center()
+                .justify_center()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if selected {
+                    color("window.accent")
+                } else {
+                    gpui::transparent_black().into()
+                })
+                .when(selected, |tile| tile.bg(color("sidebar.selection")))
+                .when(can_apply, |tile| {
+                    tile.hover(|style| style.bg(color("window.hover")))
+                })
+                .child(library_icon(None, key).size(px(ICON_PICKER_PREVIEW_SIZE)));
+            if !can_apply {
+                return disabled_control(tile);
+            }
+            let activate = activate.clone();
+            workspace_button_action(tile, cx, move |this, _, cx| activate(this, key, cx))
+        });
+        if let Some(Dialog::Icon(picker)) = &self.dialog {
+            return instance_icons::icon_picker_row(
+                &picker.built_in_scroll,
+                "general-instance-icon-strip",
+                "instance-icon-built-in-scrollbar",
+                "Default instance icons",
+                tiles.collect(),
+                enabled,
+            );
+        }
         general_group().child(
             div()
                 .id("general-instance-icon-strip")
@@ -2884,40 +2794,7 @@ impl Workspace {
                 .flex_wrap()
                 .gap_2()
                 .p_2()
-                .children(choices.map(|(key, label)| {
-                    let id = format!("{prefix}/{key}");
-                    let selected = selected_key == key;
-                    let can_apply = enabled && current_icon != key;
-                    let tile = div()
-                        .id(id.clone())
-                        .accessibility_id(id)
-                        .role(Role::Button)
-                        .aria_label(if selected {
-                            format!("{label}, selected").into()
-                        } else {
-                            label
-                        })
-                        .aria_selected(selected)
-                        .flex_none()
-                        .flex()
-                        .size(px(ICON_PICKER_TILE_SIZE))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(if selected {
-                            color("window.accent")
-                        } else {
-                            gpui::transparent_black().into()
-                        })
-                        .when(selected, |tile| tile.bg(color("sidebar.selection")))
-                        .child(library_icon(None, key).size(px(ICON_PICKER_PREVIEW_SIZE)));
-                    if !can_apply {
-                        return disabled_control(tile);
-                    }
-                    let activate = activate.clone();
-                    workspace_button_action(tile, cx, move |this, _, cx| activate(this, key, cx))
-                })),
+                .children(tiles),
         )
     }
 
@@ -2989,10 +2866,13 @@ impl Workspace {
                 "Change Icon",
                 form()
                     .child(section_title("Instance icon"))
-                    .child(self.instance_icon_strip(&picker.instance, ready && !picker.instance.locked && self.session_for(&picker.instance.id).is_none(), cx))
+                    .child(self.icon_strip(
+                        &picker.selected,
+                        ready && !picker.loading && !picker.instance.locked && self.session_for(&picker.instance.id).is_none(),
+                        cx,
+                        Self::select_instance_icon,
+                    ))
                     .child(self.custom_instance_icons(picker, cx))
-                    .child(section_title("Tab icon"))
-                    .child(self.tab_icon_strip(&picker.instance, ready && !picker.loading, &picker.tab_scroll, cx))
                     .into_any_element(),
                 None,
             ),
@@ -3331,9 +3211,10 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p_4()
-            .when(!flat_launch_dialog && !export_dialog, |layer| {
-                layer.bg(color("window.modalBackdrop"))
-            })
+            .when(
+                !flat_launch_dialog && !export_dialog && !icon_dialog,
+                |layer| layer.bg(color("window.modalBackdrop")),
+            )
             .occlude()
             .child(
                 div()
@@ -3428,9 +3309,10 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .when(!flat_launch_dialog && !export_dialog, |footer| {
-                                footer.border_t_1().border_color(color("window.border"))
-                            })
+                            .when(
+                                !flat_launch_dialog && !export_dialog && !icon_dialog,
+                                |footer| footer.border_t_1().border_color(color("window.border")),
+                            )
                             .when(!ready, |footer| {
                                 let status = match dialog {
                                     Dialog::Export(export) => export.status(),
@@ -3475,13 +3357,19 @@ impl Workspace {
                             })
                             .child({
                                 let label = if confirm.is_some() { "Cancel" } else { "Done" };
-                                let mut close = control(close_id, label, ready);
+                                let can_close = ready
+                                    && !matches!(dialog, Dialog::Icon(picker) if picker.loading);
+                                let mut close = control(close_id, label, can_close);
                                 if let Some(width) = footer_button_width
                                     && confirm.is_some()
                                 {
                                     close.element = close.element.w(width);
                                 }
-                                if use_accessible_actions {
+                                if icon_dialog {
+                                    close.on_workspace_action(cx, |this, _, cx| {
+                                        this.finish_instance_icons(cx)
+                                    })
+                                } else if use_accessible_actions {
                                     close.on_workspace_action(cx, |this, _, cx| {
                                         this.close_dialog(cx)
                                     })
@@ -3837,82 +3725,6 @@ fn icon_navigation(
     })
 }
 
-fn general_icon_scroll(kind: &'static str, scroll: &ScrollHandle, cx: &Context<Workspace>) -> Div {
-    let paint_scroll = scroll.clone();
-    let indicator = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let max = f32::from(paint_scroll.max_offset().x);
-            let viewport = f32::from(paint_scroll.bounds().size.width);
-            let width = f32::from(bounds.size.width);
-            if max <= 0.0 || viewport <= 0.0 || width <= 0.0 {
-                return;
-            }
-            let thumb = (width * viewport / (viewport + max)).clamp(width.min(22.0), width);
-            let fraction = (-f32::from(paint_scroll.offset().x) / max).clamp(0.0, 1.0);
-            window.paint_quad(gpui::fill(bounds, color("controls.field")).corner_radii(px(2.5)));
-            let bounds = gpui::Bounds::new(
-                point(
-                    bounds.origin.x + px((width - thumb) * fraction),
-                    bounds.origin.y,
-                ),
-                gpui::size(px(thumb), bounds.size.height),
-            );
-            window.paint_quad(
-                gpui::fill(bounds, color("controls.scrollbarThumb")).corner_radii(px(2.5)),
-            );
-        },
-    )
-    .flex_1()
-    .h(px(5.0));
-    let arrow = |id, icon_key: &'static str, label, direction| {
-        let scroll = scroll.clone();
-        workspace_action(
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .flex_none()
-                .w(px(24.0))
-                .h(px(18.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .hover(|button| button.bg(color("controls.field")))
-                .child(glyph(icon_key, color("controls.subdued").into()).size(px(12.))),
-            move |_, window, _| {
-                let start = scroll.offset();
-                let step = (scroll.bounds().size.width - px(72.0)).max(px(108.0));
-                let next = (start.x + step * direction).clamp(-scroll.max_offset().x, px(0.0));
-                scroll.set_offset(point(next, start.y));
-                window.refresh();
-            },
-            cx,
-        )
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .pb_2()
-        .child(arrow(
-            format!("{kind}-icons-left"),
-            "chevron-left",
-            format!("Scroll {kind} icons left"),
-            1.0_f32,
-        ))
-        .child(indicator)
-        .child(arrow(
-            format!("{kind}-icons-right"),
-            "chevron-right",
-            format!("Scroll {kind} icons right"),
-            -1.0_f32,
-        ))
-}
-
 fn general_group() -> Div {
     div()
         .w_full()
@@ -3921,26 +3733,6 @@ fn general_group() -> Div {
         .flex_col()
         .rounded(px(12.0))
         .bg(color("controls.card"))
-}
-
-fn general_click(
-    element: Stateful<Div>,
-    enabled: bool,
-    cx: &Context<Workspace>,
-    activate: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
-) -> Stateful<Div> {
-    if enabled {
-        workspace_action(
-            element
-                .cursor_pointer()
-                .hover(|element| element.bg(color("controls.fieldHover")))
-                .focus_visible(|element| element.border_color(color("controls.link"))),
-            activate,
-            cx,
-        )
-    } else {
-        element
-    }
 }
 
 fn section_title(label: impl Into<SharedString>) -> Div {

@@ -165,24 +165,17 @@ def details(ui, ax, duration, *, name="WoolSource", hidden=False):
     x, y = ui.wait(name, exact=True, leftmost=True)
     ui.screen.mouseMove(x, y)
     time.sleep(1.1)
-    visible = not hidden and duration != "0min 0s"
     ax.get_by_id("tooltip-playtime").expect_absent()
     ui.screen.mouseMove(3, 3)
     ax.get_by_id("instance/" + name).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
-    if visible:
-        status(ax, "sidebar-playtime", "Time played " + duration)
-        _, top, _, height = ax.get_by_id("sidebar-launch").frame()
-        if ax.get_by_id("sidebar-playtime").frame()[1] < top + height - 1:
-            raise AssertionError("Sidebar playtime should appear below Launch")
-    else:
-        ax.get_by_id("sidebar-playtime").expect_absent()
+    ax.get_by_id("sidebar-playtime").expect_absent(0)
     ax.get_by_id("sidebar-overview").click()
     # Edit opens Minecraft. The existing Overview navigation row lacks an AX action.
     ax.get_by_id("editor-nav-Minecraft").wait_until_visible()
     ui.click("Overview", exact=True, leftmost=True)
     status(ax, "overview-playtime", "Time played " + ("Hidden" if hidden else duration))
-    print("Verified no card tooltip and checked playtime in the sidebar and overview", flush=True)
+    print("Verified playtime in Overview and its absence from the card tooltip and sidebar", flush=True)
 
 
 def formatting(ui, app, *, hours=False):

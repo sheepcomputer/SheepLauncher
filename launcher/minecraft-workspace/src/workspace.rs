@@ -1679,10 +1679,6 @@ impl Workspace {
         self.discover_sheep(cx);
     }
 
-    fn play_time_label(&self, instance: &Instance) -> Option<String> {
-        (instance.show_time && instance.play_time > 0).then(|| instance.play_time_label.clone())
-    }
-
     fn session_for(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|session| session.id == id)
     }
@@ -2134,7 +2130,8 @@ impl Workspace {
                     self.open_library(cx);
                 }
             }
-            Some(Dialog::Icon(_) | Dialog::DownloadFailure(_)) => self.close_dialog(cx),
+            Some(Dialog::Icon(_)) => self.finish_instance_icons(cx),
+            Some(Dialog::DownloadFailure(_)) => self.close_dialog(cx),
             Some(Dialog::Profiler(_)) => self.submit_profiler(cx),
             None => {}
         }

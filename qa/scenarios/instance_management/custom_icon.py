@@ -3,6 +3,7 @@
 import time
 import uuid
 from .copy import fixture
+from ..workspace import pointer_scale
 
 
 def picker(ui, app):
@@ -21,7 +22,7 @@ def choose(ui, control, source, *, button="instance-icon-add"):
     time.sleep(1)
     if source is None:
         ui.key("esc")
-        control(button).wait_until_actionable()
+        control("instance-icon-add").wait_until_actionable()
         return
     ui.key("meta-shift-g")
     time.sleep(.4)
@@ -31,6 +32,18 @@ def choose(ui, control, source, *, button="instance-icon-add"):
     ui.key("enter")
     time.sleep(.8)
     ui.key("enter")
+
+
+def custom_menu(ui, control, custom):
+    x, y, width, height = custom.frame()
+    scale = pointer_scale(ui)
+    ui.screen.mouseMove(round((x + width / 2) * scale), round((y + height / 2) * scale))
+    ui.screen.mousePress(3)
+    control("instance-icon-menu").wait_until_visible()
+    for action in ("Replace", "Delete"):
+        item = control("instance-icon-" + action.lower(), name=action).wait_until_actionable()
+        if not {"AXMenuItem", "id", "AXPress"}.issubset(item.inspect()):
+            raise AssertionError("Missing accessible icon menu action: " + action)
 
 
 def exercise(ui, app, *, remove):
@@ -59,51 +72,61 @@ def exercise(ui, app, *, remove):
                     sed -i '' "s/^iconKey=grass$/iconKey=$key/" "$cfg"
                 ''')
             control = picker(ui, app)
-            custom = ui.ax(app).within("instance-icon-dialog").get_by_role("AXRadioButton", name=key)
+            window = ui.ax(app)
+            custom = window.within("instance-icon-dialog").get_by_role("AXRadioButton", name=key)
+            control("instance-icon-use").expect_absent(0)
+            control("instance-icon-remove").expect_absent(0)
             if remove:
-                control("instance-icon-remove").wait_until_actionable()
+                custom.wait_until_visible()
                 custom.expect_checked()
                 print("Icon selected for removal verified", flush=True)
                 ui.shell(base + r'''cmp -s "$dest" "WoolSource/src-$tag"''')
-                control("instance-icon-remove").click()
+                custom_menu(ui, window.get_by_id, custom)
+                choose(ui, window.get_by_id, None, button="instance-icon-replace")
+                ui.shell(base + r'''cmp -s "$dest" "WoolSource/src-$tag"''')
+                custom_menu(ui, window.get_by_id, custom)
+                window.get_by_id("instance-icon-delete").click()
                 control("instance-icon-status", name="Custom icon moved to the Trash.").wait_until_visible()
                 custom.expect_absent()
                 control("instance-icon-built-in/grass").wait_until_actionable()
-                control("instance-icon-remove").expect_disabled()
-                control("instance-icon-use").expect_disabled()
                 control("instance-icon-done").click()
                 ui.stop(app, menu=False)
                 ui.shell(base + r'''test ! -e "$dest" && cmp -s "$src" "WoolSource/src-$tag"''')
                 control = picker(ui, app)
                 control("instance-icon-add").wait_until_actionable()
                 custom.expect_absent()
-                control("instance-icon-remove").expect_disabled()
                 control("instance-icon-done").click()
             else:
                 control("instance-icon-add").wait_until_actionable()
-                control("instance-icon-remove").expect_disabled()
                 choose(ui, control, None)
                 print("Icon native chooser cancelled", flush=True)
                 ui.shell(base + r'''test ! -e "$dest" && grep -qx iconKey=grass "$cfg"''')
                 choose(ui, control, source)
                 control("instance-icon-status", name="Imported icons ready to use.").wait_until_visible(20)
-                custom.expect_checked()
-                print("Icon import and checked state verified", flush=True)
-                control("instance-icon-use").wait_until_actionable()
+                custom.wait_until_actionable()
+                control("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
+                upload = control("instance-icon-add").frame()
+                imported = custom.frame()
+                if upload[1] != imported[1] or upload[0] >= imported[0] or upload[2:] != imported[2:]:
+                    raise AssertionError("The upload tile must lead the custom icon row")
+                print("Icon import preserved the active built-in icon", flush=True)
                 ui.shell(base + r'''test -s "$dest" && cp "$dest" "WoolSource/installed-$tag"''')
                 choose(ui, control, source)
                 control("instance-icon-error", name="An icon with this name already exists. Rename the image and retry.").wait_until_visible(20)
-                custom.expect_checked()
+                control("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
                 print("Icon duplicate rejected", flush=True)
                 ui.shell(base + r'''cmp -s "$dest" "WoolSource/installed-$tag"''')
-                control("instance-icon-use").click()
+                custom.click()
+                custom.expect_checked()
+                control("instance-icon-built-in/grass", name="Sheep · Default").wait_until_visible()
+                ui.shell(base + 'grep -qx iconKey=grass "$cfg"')
+                control("instance-icon-done").click()
                 ui.ax(app).get_by_id("instance-icon-dialog").expect_absent()
                 ui.stop(app, menu=False)
                 ui.shell(base + r'''grep -Fxq "iconKey=$key" "$cfg" && cmp -s "$src" "WoolSource/src-$tag"''')
                 control = picker(ui, app)
-                control("instance-icon-use").wait_until_actionable()
                 custom.expect_checked()
-                control("instance-icon-remove").wait_until_actionable()
+                control("instance-icon-built-in/grass", name="Sheep · Default").wait_until_visible()
                 control("instance-icon-done").click()
             ui.stop(app, menu=False)
         finally:
