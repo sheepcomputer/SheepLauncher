@@ -137,7 +137,7 @@ impl Workspace {
                 .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx)),
             )
             .child(
-                button(
+                primary(
                     match state.source {
                         ARCHIVE_IMPORT => "creation-import-submit",
                         FTB_APP => "ftb-app-import",
@@ -149,7 +149,6 @@ impl Workspace {
                         "Create Instance"
                     },
                     !self.busy && state.ready(version.as_deref(), cx),
-                    Style::Primary,
                 )
                 .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx)),
             );

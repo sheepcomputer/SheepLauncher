@@ -320,6 +320,20 @@ fn radio(
         .aria_toggled(toggled(checked))
 }
 
+pub(super) fn control(id: &'static str, label: &'static str, enabled: bool) -> Button {
+    let element = super::super::editor::button(id, label, enabled)
+        .accessibility_id(id)
+        .when(!enabled, disabled_control);
+    Button::new(element, enabled)
+}
+
+pub(super) fn primary(id: &'static str, label: &'static str, enabled: bool) -> Button {
+    let element = super::super::editor::primary(id, label, enabled)
+        .accessibility_id(id)
+        .when(!enabled, disabled_control);
+    Button::new(element, enabled)
+}
+
 fn refresh_button(id: &'static str, loading: bool, enabled: bool) -> Button {
     use crate::workspace::preferences::translate;
 

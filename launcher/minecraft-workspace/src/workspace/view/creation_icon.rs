@@ -233,7 +233,7 @@ impl Workspace {
                     .justify_end()
                     .gap_2()
                     .child(
-                        control("creation-icon-cancel", "Cancel", enabled).on_workspace_action(
+                        add::control("creation-icon-cancel", "Cancel", enabled).on_workspace_action(
                             cx,
                             |this, window, cx| {
                                 this.finish_creation_icon(false, window, cx);
@@ -241,7 +241,7 @@ impl Workspace {
                         ),
                     )
                     .child(
-                        button("creation-icon-use", "Use Icon", enabled, Style::Primary)
+                        add::primary("creation-icon-use", "Use Icon", enabled)
                             .on_workspace_action(cx, |this, window, cx| {
                                 this.finish_creation_icon(true, window, cx);
                             }),
