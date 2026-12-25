@@ -394,7 +394,7 @@ pub(in crate::workspace) fn sidebar(
     )
 }
 
-pub(super) fn preferences_sidebar(
+pub(in crate::workspace) fn preferences_sidebar(
     search: Entity<TextInput>,
     scroll: &ScrollHandle,
     navigation: impl IntoElement,
@@ -459,7 +459,7 @@ pub(in crate::workspace) fn row(
     .focus_visible(|row| row.border_color(color("controls.focus")))
 }
 
-pub(super) fn preferences_row(
+pub(in crate::workspace) fn preferences_row(
     id: impl Into<ElementId>,
     label: SharedString,
     icon: &'static str,
@@ -636,7 +636,7 @@ pub(super) const PICKER_HEADING_HEIGHT: f32 = 23.;
 pub(super) const PICKER_PREVIEW_HEIGHT: f32 = 76.;
 pub(super) const PICKER_FIRST_ITEM: usize = 1;
 
-pub(super) fn picker_panel(
+pub(in crate::workspace) fn picker_panel(
     scroll: &ScrollHandle,
     track_id: &'static str,
     region: Stateful<Div>,
@@ -676,7 +676,7 @@ pub(super) fn picker_heading(label: SharedString) -> Div {
         .child(label)
 }
 
-pub(super) fn picker_preview(width: f32, ring: Rgba) -> Div {
+pub(in crate::workspace) fn picker_preview(width: f32, ring: Rgba) -> Div {
     div()
         .relative()
         .w(px(width))
@@ -697,7 +697,7 @@ pub(super) fn picker_divider() -> Div {
         .bg(color("window.text").opacity(0.26))
 }
 
-pub(super) fn picker_caption(label: impl Into<SharedString>, selected: bool) -> Div {
+pub(in crate::workspace) fn picker_caption(label: impl Into<SharedString>, selected: bool) -> Div {
     div()
         .truncate()
         .px_1()

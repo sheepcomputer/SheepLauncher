@@ -54,7 +54,7 @@ impl Workspace {
             if action == InstanceAction::Restart {
                 self.restart_game(launch_id, window.viewport_size(), cx);
             } else {
-                self.cancel_preparing_launch(launch_id, cx);
+                self.cancel_launch(launch_id, cx);
             }
             return;
         }
@@ -69,13 +69,13 @@ impl Workspace {
         );
     }
 
-    fn cancel_preparing_launch(&mut self, launch_id: String, cx: &mut Context<Self>) {
+    pub(super) fn cancel_launch(&mut self, launch_id: String, cx: &mut Context<Self>) {
         let Some(backend) = self.sheep_backend().cloned() else {
             return;
         };
         let Some(session) = self.sessions.iter_mut().find(|session| {
             session.backend_id == launch_id
-                && session.game.is_none()
+                && (session.game.is_none() || session.preparation.environment.is_some())
                 && !session.launch_stop_pending()
         }) else {
             return;
@@ -229,6 +229,7 @@ impl Workspace {
                         }
                     })
             }
+            Delete if self.sessions.iter().any(|s| s.id == instance.id) => false,
             LaunchDemo if !instance.supports_demo => false,
             Launch => self.sheep_backend().is_some() && (session || !instance.locked),
             ChangeIcon | Edit | Content | Notes | Logs | MinecraftFolder | ModsFolder

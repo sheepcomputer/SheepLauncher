@@ -325,3 +325,22 @@ pub(crate) fn library_icon_source(
         .and_then(Artwork::source)
         .unwrap_or_else(|| "instances/grass".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_workflow_is_available_in_every_bundled_theme() {
+        let default = registry::lookup("workflow");
+        assert_eq!(default.path, "lucide/workflow.svg");
+        for &theme in THEMES {
+            if theme == "workspace" {
+                continue;
+            }
+            let (path, data) = kubai::lookup(theme, "workflow").unwrap();
+            assert_eq!(path, format!("{theme}/workflow.svg"));
+            assert!(!data.is_empty());
+        }
+    }
+}

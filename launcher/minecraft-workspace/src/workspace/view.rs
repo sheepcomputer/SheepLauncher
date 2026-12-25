@@ -7,6 +7,7 @@ pub(in crate::workspace) mod context_menu;
 mod copy;
 mod creation_icon;
 mod download_failure;
+mod environment_runtime;
 mod export;
 mod groups;
 mod instance_icons;
@@ -263,6 +264,13 @@ impl Render for Workspace {
         if compact_bottom_bar && visible_toolbar {
             insets[3] += BELOW_TAB_BAR_OVERLAP;
         }
+        let strip = if game_only {
+            None
+        } else {
+            self.environment_strip(cx)
+        };
+        let strip_height = strip.as_ref().map_or(0., |(_, height)| *height);
+        insets[1] += strip_height;
         self.update_pane_size(window, fullscreen_inset, insets);
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
@@ -480,7 +488,8 @@ impl Render for Workspace {
                     && !key.modifiers.alt
                     && !key.modifiers.platform
                     && !key.modifiers.function
-                    && matches!(this.tabs.selected(), Tab::Library(_))
+                    && (matches!(this.tabs.selected(), Tab::Library(_))
+                        || this.selected_session().is_some_and(|session| session.preparation.environment.is_some()))
                     && this.dialog.is_none()
                     && this.can_open_library_menu()
                     && this.library_menu.is_none()
@@ -560,6 +569,7 @@ impl Render for Workspace {
                     cx,
                 ))
             })
+            .children(strip.map(|(strip, _)| strip))
             .child(
                 div()
                     .flex()
@@ -575,7 +585,7 @@ impl Render for Workspace {
                                 .top_0()
                                 .left(px(insets[0]))
                                 .right(px(insets[2]))
-                                .h(px(insets[1]))
+                                .h(px(insets[1] - strip_height))
                                 .bg(theme::launcher_color()),
                         )
                     })
@@ -586,7 +596,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(side_layout || below_layout, |row| row.mt(px(insets[1])))
+                            .when(side_layout || below_layout, |row| row.mt(px(insets[1] - strip_height)))
                             .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
@@ -2396,9 +2406,15 @@ impl Workspace {
         } else {
             format!("Waiting for {}’s game window…", session.name)
         };
-        let accessible_id = |base: &'static str| match pane_index {
-            Some(index) => format!("{base}/pane/{index}"),
-            None => base.to_owned(),
+        let accessible_id = |base: &'static str| {
+            if let Some(client) = &session.preparation.environment {
+                format!("{base}/environment/{}", client.player_id)
+            } else {
+                match pane_index {
+                    Some(index) => format!("{base}/pane/{index}"),
+                    None => base.to_owned(),
+                }
+            }
         };
         div()
             .size_full()
@@ -2433,11 +2449,32 @@ impl Workspace {
                 .map(|(action, key, label)| {
                     let id = session.id.clone();
                     let launch_id = session.backend_id.clone();
-                    let enabled = instance
-                        .is_some_and(|instance| self.instance_action_enabled(instance, action));
+                    let environment = session.preparation.environment.is_some();
+                    let enabled = if environment {
+                        !session.launch_stop_pending() && !self.busy && self.dialog.is_none()
+                    } else {
+                        instance
+                            .is_some_and(|instance| self.instance_action_enabled(instance, action))
+                    };
                     control(key, label, enabled)
                         .on_workspace_action(cx, move |workspace, window, cx| {
-                            if workspace.session_for(&id).is_some_and(|session| {
+                            if environment {
+                                if workspace
+                                    .sessions
+                                    .iter()
+                                    .any(|s| s.backend_id == launch_id && s.game.is_none())
+                                {
+                                    if action == InstanceAction::Restart {
+                                        workspace.restart_game(
+                                            launch_id.clone(),
+                                            window.viewport_size(),
+                                            cx,
+                                        );
+                                    } else {
+                                        workspace.cancel_launch(launch_id.clone(), cx);
+                                    }
+                                }
+                            } else if workspace.session_for(&id).is_some_and(|session| {
                                 session.backend_id == launch_id && session.game.is_none()
                             }) {
                                 workspace.request_game_stop(&id, action, window, cx);
@@ -2508,12 +2545,50 @@ impl Workspace {
             .child(name)
     }
 
+    fn card_title(name: SharedString, environment: bool) -> Div {
+        if !environment {
+            return Self::instance_title(name);
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap_1()
+            .child(
+                glyph("workflow", color("window.mutedText").into())
+                    .flex_none()
+                    .size(pane_units(14.))
+                    .mt(pane_units(2.)),
+            )
+            .child(Self::instance_title(name).flex_1())
+    }
+
     fn instance_card(
         &self,
         tile: Stateful<Div>,
         icon: Div,
         icon_key: &str,
         name: SharedString,
+        selected: bool,
+        ready: bool,
+    ) -> Stateful<Div> {
+        self.library_card(
+            tile,
+            icon,
+            icon_key,
+            Self::instance_title(name),
+            selected,
+            ready,
+        )
+    }
+
+    fn library_card(
+        &self,
+        tile: Stateful<Div>,
+        icon: Div,
+        icon_key: &str,
+        title: Div,
         selected: bool,
         ready: bool,
     ) -> Stateful<Div> {
@@ -2543,7 +2618,7 @@ impl Workspace {
                     ),
             )
             .child(
-                Self::instance_title(name)
+                title
                     .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
                     .flex_none()
                     .when(selected, |label| {
@@ -2628,14 +2703,17 @@ impl Workspace {
         let keyboard_anchor = anchor.clone();
         let a11y_id = id.clone();
         let workspace = cx.weak_entity();
-        let focus = self.library_card_focus(pane, &id, cx);
-        let keyboard_rows = keyboard_rows.clone();
-        groups::draggable_tile(tile, instance, workspace.clone())
-            .track_focus(&focus)
-            .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
+        let card_id = library_keyboard::CardId::Instance(id.clone());
+        let tile = groups::draggable_tile(
+            tile,
+            card_id.clone(),
+            instance.name.clone(),
+            instance.icon_key.clone(),
+            workspace.clone(),
+        );
+        self.keyboard_card(tile, pane, card_id, keyboard_rows, cx)
             .cursor_pointer()
             .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
-            .focus_visible(|tile| tile.underline().text_color(color("window.accentText")))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if matches!(
                     event,
@@ -2666,27 +2744,6 @@ impl Workspace {
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if !key.modifiers.modified()
-                    && matches!(
-                        key.key.as_str(),
-                        "left" | "right" | "up" | "down" | "home" | "end"
-                    )
-                    && this.dialog.is_none()
-                    && this.palette.is_none()
-                    && !this.busy
-                {
-                    this.move_library_selection(
-                        pane,
-                        &keyboard_id,
-                        &key.key,
-                        &keyboard_rows,
-                        window,
-                        cx,
-                    );
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
                 if !event.is_held
                     && key.key == "f10"
                     && key.modifiers.shift
@@ -2711,6 +2768,44 @@ impl Workspace {
                     this.show_instance_menu(pane, &a11y_id, anchor.get(), window, cx);
                 });
             })
+    }
+
+    fn keyboard_card(
+        &self,
+        tile: Stateful<Div>,
+        pane: u64,
+        card_id: library_keyboard::CardId,
+        keyboard_rows: &library_keyboard::CardRows,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = self.library_card_focus(pane, &card_id, cx);
+        let keyboard_rows = keyboard_rows.clone();
+        tile.track_focus(&focus)
+            .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
+            .focus_visible(|tile| tile.underline().text_color(color("window.accentText")))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if !key.modifiers.modified()
+                    && matches!(
+                        key.key.as_str(),
+                        "left" | "right" | "up" | "down" | "home" | "end"
+                    )
+                    && this.dialog.is_none()
+                    && this.palette.is_none()
+                    && !this.busy
+                {
+                    this.move_library_selection(
+                        pane,
+                        &card_id,
+                        &key.key,
+                        &keyboard_rows,
+                        window,
+                        cx,
+                    );
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
     }
 
     fn activate_instance(&mut self, pane: u64, id: &str, window: &Window, cx: &mut Context<Self>) {
@@ -3227,6 +3322,16 @@ impl Workspace {
                 form().child(field("Group name", name.clone())).into_any_element(),
                 Some(("Create Group", ready && !name.read(cx).value().trim().is_empty(), false)),
             ),
+            Dialog::RenameEnvironment { name, .. } => (
+                "Rename Environment",
+                form().child(field("Environment name", name.clone())).into_any_element(),
+                Some(("Rename", ready && !name.read(cx).value().trim().is_empty(), false)),
+            ),
+            Dialog::DeleteEnvironment{name,..}=>(
+                "Delete Environment",
+                form().child(format!("Delete “{name}”?")).child(super::preferences::translate("Player files will be kept.")).into_any_element(),
+                Some(("Delete",ready,true)),
+            ),
             Dialog::RenameGroup { name, .. } => (
                 "Rename Group",
                 form().child(field("Group name", name.clone())).into_any_element(),
@@ -3274,7 +3379,7 @@ impl Workspace {
                 "Remove Group",
                 form()
                     .child(format!("Remove the group “{name}”?"))
-                    .child(super::preferences::translate("Instances in this group will move to Ungrouped and keep their worlds, mods, and settings."))
+                    .child(super::preferences::translate("Instances and environments in this group will move to Ungrouped. Their files and settings will be kept."))
                     .into_any_element(),
                 Some(("Remove Group", ready, true)),
             ),
@@ -3301,6 +3406,12 @@ impl Workspace {
             (self.dialog_error.as_deref(), None)
         };
         let (close_id, submit_id) = match dialog {
+            Dialog::DeleteEnvironment { .. } => {
+                ("environment-delete-cancel", "environment-delete-confirm")
+            }
+            Dialog::RenameEnvironment { .. } => {
+                ("environment-rename-cancel", "environment-rename-confirm")
+            }
             Dialog::LauncherError { .. } => ("launcher-error-close", "refresh-library"),
             Dialog::CreateGroup { .. } => ("new-group-cancel", "new-group-submit"),
             Dialog::Shortcut(_) => ("shortcut-close", "shortcut-submit"),
@@ -3325,6 +3436,12 @@ impl Workspace {
             _ => ("close-dialog", "confirm-dialog"),
         };
         let accessible_dialog = match dialog {
+            Dialog::DeleteEnvironment { .. } => {
+                Some(("environment-delete-dialog", title.to_owned()))
+            }
+            Dialog::RenameEnvironment { .. } => {
+                Some(("environment-rename-dialog", title.to_owned()))
+            }
             Dialog::LauncherError { .. } => Some(("launcher-error-dialog", title.to_owned())),
             Dialog::CreateGroup { .. } => Some(("new-group-dialog", title.to_owned())),
             Dialog::Shortcut(_) => Some(("shortcut-dialog", title.to_owned())),

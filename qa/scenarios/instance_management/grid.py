@@ -148,11 +148,22 @@ def verify_selection(ui, app, root):
         if any(high > 8 for _, high in diff.getextrema()):
             raise AssertionError("Selecting the instance changed its icon outline")
     # Pressing and releasing must leave the hovered background and icon unchanged.
-    ui.screen.mouseMove(x + size // 2, y + size // 2)
-    time.sleep(0.25)
-    ui.words()
+    # Keep the delayed tooltip outside the artwork and background sample points.
+    ui.screen.mouseMove(x + size - 10, y + size - 10)
+    deadline = time.monotonic() + 4
+    previous = None
+    while True:
+        time.sleep(.25)
+        ui.words()
+        hovered = Image.open(BytesIO(ui.frame)).convert("RGB")
+        samples = [hovered.getpixel(point) for point in points]
+        if samples == previous and all(max(abs(c - d) for c, d in zip(pixel, image.getpixel(point))) > 2
+                                       for point, pixel in zip(points, samples)):
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("Selected tile did not settle into its hover state")
+        previous = samples
     region = (x + 12, y + 12, x + size - 12, y + size - 12)
-    hovered = Image.open(BytesIO(ui.frame)).convert("RGB")
     ui.screen.mouseDown(1)
     try:
         time.sleep(0.1)
@@ -160,7 +171,8 @@ def verify_selection(ui, app, root):
         pressed = Image.open(BytesIO(ui.frame)).convert("RGB")
         for point in points:
             if max(abs(c - d) for c, d in zip(hovered.getpixel(point), pressed.getpixel(point))) > 2:
-                raise AssertionError("Pressing the instance changed its hover background")
+                delta = [max(abs(c - d) for c, d in zip(hovered.getpixel(p), pressed.getpixel(p))) for p in points]
+                raise AssertionError(f"Pressing the instance changed its hover background: {delta}")
         diff = ImageChops.difference(hovered.crop(region), pressed.crop(region))
         if any(high > 8 for _, high in diff.getextrema()):
             raise AssertionError("Pressing the instance changed its icon appearance")

@@ -5,6 +5,9 @@ mod creation;
 mod creation_window;
 mod drag_preview;
 mod editor;
+mod environment_runtime;
+mod environment_window;
+mod environments;
 mod export;
 mod input;
 mod instance_actions;
@@ -46,6 +49,7 @@ enum QuickPlay {
 
 #[derive(Default)]
 struct LaunchOptions<'a> {
+    environment: Option<&'a environment_runtime::Client>,
     offline_name: Option<String>,
     demo_name: Option<String>,
     allow_invalid_username: bool,
@@ -106,6 +110,7 @@ enum Restart {
 
 #[derive(Clone)]
 struct LaunchPreparation {
+    environment: Option<environment_runtime::Client>,
     profile: Option<String>,
     target: Option<QuickPlay>,
 }
@@ -154,7 +159,8 @@ impl Session {
             uuid: self.uuid.clone(),
             key: self.key.clone(),
             viewport,
-            preparation: preparing.then(|| self.preparation.clone()),
+            preparation: (preparing || self.preparation.environment.is_some())
+                .then(|| self.preparation.clone()),
             replaced_tab: self.replaced_tab.clone(),
         }
     }
@@ -282,6 +288,14 @@ enum Dialog {
     CreateGroup {
         name: Entity<TextInput>,
     },
+    RenameEnvironment {
+        id: String,
+        name: Entity<TextInput>,
+    },
+    DeleteEnvironment {
+        id: String,
+        name: String,
+    },
     RenameGroup {
         old_name: String,
         name: Entity<TextInput>,
@@ -304,6 +318,7 @@ impl Dialog {
             | Self::Add { name, .. }
             | Self::RenameTab { name, .. }
             | Self::CreateGroup { name }
+            | Self::RenameEnvironment { name, .. }
             | Self::RenameGroup { name, .. }
             | Self::ChangeGroup {
                 choice: GroupChoice::New,
@@ -365,6 +380,8 @@ pub struct Workspace {
     game_only: Option<u32>,
     accounts_window: Option<WindowHandle<account_window::AccountsWindow>>,
     opening_accounts: bool,
+    add_player_window: Option<WindowHandle<environment_window::EnvironmentWindow>>,
+    opening_add_player: bool,
     creation_window: Option<creation_window::Draft>,
     pending_pack_drops: VecDeque<PathBuf>,
     pack_drop_errors: Vec<String>,
@@ -402,6 +419,8 @@ pub struct Workspace {
     focus_dialog: bool,
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
+    environment_runs: Vec<environment_runtime::Run>,
+    environment_menu: Option<String>,
     tabs: Tabs,
     restore_workspace: bool,
     workspace_restored: bool,
@@ -443,6 +462,7 @@ pub struct Workspace {
     sheep: sheep::Connection,
     instances: Vec<Instance>,
     groups: std::collections::BTreeMap<String, bool>,
+    environment_cards: Vec<environments::Environment>,
     ungrouped_collapsed: bool,
     global_play_time: Option<String>,
     edit_instance_on_double_click: bool,
@@ -646,6 +666,8 @@ impl Workspace {
             game_only: None,
             accounts_window: None,
             opening_accounts: false,
+            add_player_window: None,
+            opening_add_player: false,
             creation_window: None,
             pending_pack_drops: VecDeque::new(),
             pack_drop_errors: Vec::new(),
@@ -683,6 +705,8 @@ impl Workspace {
             focus_dialog: false,
             selection: TabSelection::new(),
             sessions: Vec::new(),
+            environment_runs: Vec::new(),
+            environment_menu: None,
             tabs: Tabs::new(),
             restore_workspace: true,
             workspace_restored: false,
@@ -724,6 +748,7 @@ impl Workspace {
             sheep: sheep::Connection::default(),
             instances: Vec::new(),
             groups: Default::default(),
+            environment_cards: Vec::new(),
             ungrouped_collapsed: false,
             global_play_time: None,
             edit_instance_on_double_click: false,
@@ -800,6 +825,7 @@ impl Workspace {
             cx.notify();
         }
         let mut exited = Vec::new();
+        let mut environment_exits = Vec::new();
         let mut restarts = Vec::new();
         let mut consoles = Vec::new();
         let mut quit_after_game_stop = false;
@@ -811,12 +837,8 @@ impl Workspace {
             if matches!(session.restart, Restart::Requesting) {
                 return true;
             }
-            if matches!(
-                session.restart,
-                Restart::Accepted {
-                    preparing: true,
-                    ..
-                }
+            if matches!(session.restart, Restart::Accepted { preparing, .. }
+                if preparing || session.preparation.environment.is_some()
             ) && restart_blocked
                 && self.tabs.tab_id(&Tab::Game(session.key.clone())).is_some()
             {
@@ -849,6 +871,11 @@ impl Workspace {
             } = session.restart
             {
                 restarts.push(session.restart_launch(viewport, preparing));
+            } else if let Some(client) = &session.preparation.environment {
+                environment_exits.push((
+                    client.clone(),
+                    (failed && !session.canceling_preparation).then_some(message),
+                ));
             } else {
                 consoles.push((session.id.clone(), session.console, failed));
                 quit_after_game_stop = session.quit_after_game_stop && !failed;
@@ -858,6 +885,9 @@ impl Workspace {
             }
             false
         });
+        for (client, error) in environment_exits {
+            self.environment_exit(&client, error);
+        }
         if exited.is_empty() && restarts.is_empty() {
             self.refresh_game_only(cx);
             return;
@@ -942,6 +972,17 @@ impl Workspace {
 
     fn relaunch(&mut self, restart: RestartLaunch, cx: &mut Context<Self>) {
         let tab = Tab::Game(restart.key.clone());
+        if let Some(preparation) = &restart.preparation
+            && let Some(client) = &preparation.environment
+        {
+            self.relaunch_environment_client(
+                client,
+                preparation.target.clone(),
+                restart.viewport,
+                cx,
+            );
+            return;
+        }
         if restart.preparation.is_some() && self.tabs.tab_id(&tab).is_none() {
             return;
         }
@@ -1271,6 +1312,9 @@ impl Workspace {
         session.replaced_tab = None;
         if session.game.is_none() && !session.launch_stop_pending() {
             let id = session.backend_id.clone();
+            if session.preparation.environment.is_some() {
+                session.canceling_preparation = true;
+            }
             self.cancel_sheep_launch(&id);
         }
     }
@@ -1558,6 +1602,7 @@ impl Workspace {
             restart: Restart::None,
             canceling_preparation: false,
             preparation: LaunchPreparation {
+                environment: None,
                 target: options.target.clone(),
                 profile,
             },
@@ -1647,7 +1692,12 @@ impl Workspace {
                     self.cancel_pane_resize();
                 }
                 self.tabs.launch_failed(&game_tab, session.replaced_tab);
-                if session.console.show_on_error {
+                if let Some(client) = &session.preparation.environment {
+                    self.environment_exit(
+                        client,
+                        (!session.canceling_preparation).then_some(error),
+                    );
+                } else if session.console.show_on_error {
                     self.open_instance_console(&session.id, cx);
                 }
             }
@@ -1683,7 +1733,9 @@ impl Workspace {
     }
 
     fn session_for(&self, id: &str) -> Option<&Session> {
-        self.sessions.iter().find(|session| session.id == id)
+        self.sessions
+            .iter()
+            .find(|session| session.id == id && session.preparation.environment.is_none())
     }
 
     fn show_dialog(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
@@ -2052,6 +2104,24 @@ impl Workspace {
                     cx,
                 );
             }
+            Some(Dialog::RenameEnvironment { id, name }) => {
+                let name = name.read(cx).value().trim().to_owned();
+                let id = id.clone();
+                match self.rename_environment_target(&id, name, cx) {
+                    Ok(()) => self.close_dialog(cx),
+                    Err(error) => self.report_error(error, cx),
+                }
+            }
+            Some(Dialog::DeleteEnvironment { id, .. }) => {
+                let id = id.clone();
+                match self
+                    .delete_environment(&id)
+                    .and_then(|()| self.refresh_environment_cards(cx))
+                {
+                    Ok(()) => self.close_dialog(cx),
+                    Err(error) => self.report_error(error, cx),
+                }
+            }
             Some(Dialog::RenameGroup { old_name, name }) => {
                 self.mutate_sheep(
                     "groups.rename",
@@ -2106,7 +2176,7 @@ impl Workspace {
                 permanent_token,
                 ..
             }) => {
-                if self.session_for(id).is_some() {
+                if self.sessions.iter().any(|s| s.id == *id) {
                     self.report_error("Stop the instance before removing it.".into(), cx);
                     return;
                 }

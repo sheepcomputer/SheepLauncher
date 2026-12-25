@@ -34,13 +34,30 @@ LaunchSession::LaunchSession(MinecraftInstance* instance, Accounts& accounts, QJ
     connect(&m_progressTimer, &QTimer::timeout, this, &LaunchSession::reportProgress);
 }
 
-QString LaunchSession::start(const QString& resourceSettings)
+QString LaunchSession::environmentProfile() const
+{
+    return m_options.contains("environmentId") ? m_options.value("profileId").toString().toLower() : QString{};
+}
+
+bool LaunchSession::usesPlayer(const QString& environmentId, const QString& playerId) const
+{
+    return m_options.value("environmentId") == environmentId && m_options.value("playerId") == playerId;
+}
+
+QString LaunchSession::start(const QString& resourceSettings, const QList<LaunchSession*>& earlier)
 {
     if (m_controller || m_finished) {
         return tr("This launch request has already started.");
     }
     if (!m_instance || !m_instance->canLaunch()) {
         return tr("The requested Minecraft instance is unavailable or already running.");
+    }
+
+    const bool player = m_options.contains("environmentId") || m_options.contains("playerId");
+    if (player && (environmentProfile().isEmpty() || m_options.contains("rememberAccount") || m_options.contains("chosenProfileId") ||
+                   m_options.contains("accountId") || m_options.contains("demoName") || m_options.contains("offlineName") ||
+                   m_options.contains("username"))) {
+        return tr("Choose a saved account for this player without changing the launcher default.");
     }
 
     const bool allowInvalid = m_options.value("allowInvalidUsername").toBool();
@@ -107,6 +124,9 @@ QString LaunchSession::start(const QString& resourceSettings)
                 return tr("The chosen Minecraft account is unavailable. Choose a signed-in account and retry.");
             }
             if (!account) {
+                if (player) {
+                    return tr("The player's account is unavailable. Choose another saved account.");
+                }
                 return shortcutAccount ? tr("The shortcut account is unavailable. Sign in to that account and retry.")
                                        : tr("The account selected for this instance is unavailable. Choose a saved account in instance "
                                             "settings or use the launcher account.");
@@ -133,6 +153,7 @@ QString LaunchSession::start(const QString& resourceSettings)
 
     MinecraftLaunchOptions options;
     options.headless = true;
+    options.useInstanceJoinTarget = !player;
 
     if (m_options.contains("javaPath")) {
         options.javaPath = m_options.value("javaPath").toString();
@@ -191,6 +212,15 @@ QString LaunchSession::start(const QString& resourceSettings)
     if (m_options.contains("agentPath")) {
         if (!resourceSettings.isEmpty()) {
             options.environment.insert("SHEEP_RESOURCE_SETTINGS", resourceSettings);
+            if (player) {
+                m_readyPath = resourceSettings + ".ready-" + QUuid::createUuid().toString(QUuid::Id128);
+                options.environment.insert("SHEEP_PLAYER_READY", m_readyPath);
+                for (auto* other : earlier) {
+                    if (other->m_options.value("environmentId") == m_options.value("environmentId") && !other->m_readyPath.isEmpty()) {
+                        m_earlierPlayers.append(other);
+                    }
+                }
+            }
         }
         options.environment.insert("MINECRAFT_WORKSPACE_BACKEND_PID", QString::number(QCoreApplication::applicationPid()));
     }
@@ -204,6 +234,17 @@ QString LaunchSession::start(const QString& resourceSettings)
             value.contains(QChar::Null)) {
             return tr("quickPlay requires a server address or a world name.");
         }
+        if (player && type != "server") {
+            return tr("Choose a multiplayer server or leave the server empty.");
+        }
+        if (player) {
+            static const QRegularExpression s_address(QStringLiteral(R"(\A(\[[0-9a-fA-F:.]+\]|[^\s:/\\@?#%\[\]]+)(?::([0-9]{1,5}))?\z)"));
+            const auto match = s_address.match(value);
+            const auto port = match.captured(2);
+            if (value.size() > 255 || !match.hasMatch() || (!port.isEmpty() && port.toUShort() == 0)) {
+                return tr("Enter a valid multiplayer server address.");
+            }
+        }
         if (type == "world") {
             const QFileInfo saves(m_instance->gameRoot() + "/saves");
             const QFileInfo world(saves.absoluteFilePath() + "/" + value);
@@ -214,6 +255,16 @@ QString LaunchSession::start(const QString& resourceSettings)
             }
         }
         quickPlay = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(value, type == "world"));
+    }
+
+    if (player) {
+        QString error;
+        m_player = Library::environmentPlayer(*m_instance, m_options.value("environmentId").toString(),
+                                              m_options.value("playerId").toString(), m_playerLock, error);
+        if (!m_player) {
+            return error;
+        }
+        m_instance = m_player.get();
     }
 
     auto owner = account;
@@ -269,20 +320,40 @@ QString LaunchSession::start(const QString& resourceSettings)
     connect(m_controller, &Task::finished, this, [this] { finish(m_controller->failReason()); });
 
     // Let the caller register the request and send its acknowledgement before any events.
-    QMetaObject::invokeMethod(
-        this,
-        [this] {
-            if (m_finished) {
-                return;
-            }
-            if (!m_instance || !m_instance->canLaunch()) {
-                finish(tr("The requested Minecraft instance is unavailable or already running."));
-                return;
-            }
-            m_controller->start();
-        },
-        Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, &LaunchSession::beginLaunch, Qt::QueuedConnection);
     return {};
+}
+
+void LaunchSession::beginLaunch()
+{
+    if (m_finished) {
+        return;
+    }
+    // Let each embedded window initialize before the next JVM competes for graphics resources.
+    // A delayed or unsupported game window must not block the rest of the environment indefinitely.
+    for (const auto& other : std::as_const(m_earlierPlayers)) {
+        if (other && !other->m_finished && (!other->m_startup.isValid() || other->m_startup.elapsed() < 60000) &&
+            !QFileInfo::exists(other->m_readyPath)) {
+            if (m_lastProgress.isEmpty()) {
+                m_lastProgress = {
+                    { "type", "progress" },
+                    { "message", tr("Waiting for the previous player’s window") },
+                    { "current", 0 },
+                    { "total", -1 },
+                };
+                emit launchEvent(m_lastProgress);
+            }
+            QTimer::singleShot(100, this, &LaunchSession::beginLaunch);
+            return;
+        }
+    }
+    m_earlierPlayers.clear();
+    if (!m_instance || !m_instance->canLaunch()) {
+        finish(tr("The requested Minecraft instance is unavailable or already running."));
+        return;
+    }
+    m_startup.start();
+    m_controller->start();
 }
 
 void LaunchSession::frontendDisconnected()

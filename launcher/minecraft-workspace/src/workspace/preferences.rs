@@ -23,6 +23,7 @@ use super::{
     Workspace,
     account_window::hint_below,
     editor,
+    environment_window::{EditorTarget, EnvironmentWindow},
     input::TextInput,
     notification::{self, Notification},
     pane_animation, pane_appearance, tab_icons,
@@ -125,9 +126,16 @@ impl Field {
     }
 }
 
+static ENVIRONMENTS_PAGE: PageSpec = PageSpec {
+    label: "Environments",
+    icon: "workflow",
+    sections: &[],
+};
+
 const PAGE_GROUPS: &[&[&PageSpec]] = &[
     &[
         &launcher::LAUNCHER_PAGE,
+        &ENVIRONMENTS_PAGE,
         &runtime::MINECRAFT_PAGE,
         &runtime::JAVA_PAGE,
     ],
@@ -164,6 +172,7 @@ pub(super) struct Preferences {
     profiler_checks: BTreeMap<&'static str, services::ProfilerCheck>,
     global: global::GlobalState,
     owner: WeakEntity<Workspace>,
+    environments: Option<Entity<EnvironmentWindow>>,
     launcher: WorkspaceStore,
     page: &'static PageSpec,
     back: Vec<&'static PageSpec>,
@@ -212,12 +221,31 @@ impl Workspace {
     }
 
     fn open_preferences_page(&mut self, target: Option<&'static PageSpec>, cx: &mut Context<Self>) {
+        self.open_settings(target, None, cx);
+    }
+
+    pub(super) fn open_environment_settings(
+        &mut self,
+        target: EditorTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(Some(&ENVIRONMENTS_PAGE), Some(target), cx);
+    }
+
+    fn open_settings(
+        &mut self,
+        target: Option<&'static PageSpec>,
+        environment: Option<EditorTarget>,
+        cx: &mut Context<Self>,
+    ) {
         if self.onboarding.is_some() || self.opening_preferences {
             return;
         }
         if let Some(handle) = self.preferences
-            && handle
-                .update(cx, |prefs, window, cx| {
+            && handle.read(cx).is_ok()
+        {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |prefs, window, cx| {
                     if let Some(page) = target {
                         window.focus(&prefs.focus, cx);
                         prefs
@@ -230,9 +258,11 @@ impl Workspace {
                     }
                     cx.activate(true);
                     window.activate_window();
-                })
-                .is_ok()
-        {
+                    if let Some(target) = environment {
+                        prefs.show_environment(target, window, cx);
+                    }
+                });
+            });
             return;
         }
         let Some(launcher) = self.workspace_store().cloned() else {
@@ -440,6 +470,7 @@ impl Workspace {
                         java_busy: false,
                         launcher,
                         owner,
+                        environments: None,
                         focus,
                         search,
                         scroll: editor::SectionScroll::default(),
@@ -469,7 +500,10 @@ impl Workspace {
                         _shortcut_interceptor: shortcut_interceptor,
                     };
                     prefs.load_global_settings(cx);
-                    prefs.prepare_java_page(cx);
+                    prefs.prepare_page(cx);
+                    if let Some(target) = environment {
+                        prefs.show_environment(target, window, cx);
+                    }
                     prefs
                 })
             },
@@ -734,7 +768,7 @@ impl Preferences {
     }
 
     pub(super) fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.runtime.installing_java() {
+        if self.runtime.installing_java() || !self.finish_environments(cx) {
             return false;
         }
         self.finish_java_pin_edit(cx);
@@ -771,7 +805,27 @@ impl Preferences {
         }
     }
 
+    fn finish_environments(&mut self, cx: &mut Context<Self>) -> bool {
+        self.environments
+            .as_ref()
+            .is_none_or(|editor| editor.update(cx, |editor, cx| editor.try_close(cx)))
+    }
+
+    fn show_environment(
+        &mut self,
+        target: EditorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &self.environments {
+            editor.update(cx, |editor, cx| editor.show(target, window, cx));
+        }
+    }
+
     fn select(&mut self, page: &'static PageSpec, section: Option<usize>, cx: &mut Context<Self>) {
+        if self.page.label != page.label && !self.finish_environments(cx) {
+            return;
+        }
         self.shortcut_recording = None;
         self.instance_folder_add = None;
         self.closing_shortcut_rows.clear();
@@ -786,7 +840,7 @@ impl Preferences {
         if self.page.label == launcher::APPEARANCE_PAGE {
             self.invalidate_theme_gallery();
         }
-        self.prepare_java_page(cx);
+        self.prepare_page(cx);
         self.scroll = editor::SectionScroll::default();
         if let Some(index) = section {
             self.scroll.jump_to(index);
@@ -794,7 +848,18 @@ impl Preferences {
         cx.notify();
     }
 
-    fn prepare_java_page(&mut self, cx: &mut Context<Self>) {
+    fn prepare_page(&mut self, cx: &mut Context<Self>) {
+        if self.page.label != ENVIRONMENTS_PAGE.label {
+            self.environments = None;
+        } else if self.environments.is_none() {
+            let editor = cx.new(|cx| {
+                let mut editor = EnvironmentWindow::new(self.owner.clone(), self.focus.clone(), cx);
+                editor.reload(cx);
+                editor
+            });
+            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            self.environments = Some(editor);
+        }
         if self.page.label == runtime::JAVA_PAGE.label {
             if self.java_runtimes.is_none() {
                 self.load_sheep_java(cx);
@@ -804,6 +869,15 @@ impl Preferences {
     }
 
     fn navigate_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.environments
+            && editor.read(cx).editing()
+        {
+            editor.update(cx, |editor, cx| editor.history(forward, window, cx));
+            return;
+        }
+        if !self.finish_environments(cx) {
+            return;
+        }
         self.finish_java_pin_edit(cx);
         let (from, to) = if forward {
             (&mut self.forward, &mut self.back)
@@ -816,7 +890,7 @@ impl Preferences {
             self.closing_shortcut_rows.clear();
             to.push(self.page);
             self.page = page;
-            self.prepare_java_page(cx);
+            self.prepare_page(cx);
             if self.page.label == launcher::APPEARANCE_PAGE {
                 self.invalidate_theme_gallery();
             }
@@ -883,6 +957,11 @@ impl Preferences {
             previous_group = Some(group);
             let row = shell::action(
                 shell::preferences_row(page.label, label, page.icon, active)
+                    .when(page.label == ENVIRONMENTS_PAGE.label, |row| {
+                        row.focusable()
+                            .tab_stop(true)
+                            .focus_visible(|row| row.border_color(color("controls.focus")))
+                    })
                     .when(starts_group, |row| row.mt_4())
                     .when(active && page.label == launcher::ICON_THEMES_PAGE, |row| {
                         row.aria_description(translate("Current page"))
@@ -1250,6 +1329,20 @@ impl Preferences {
 }
 
 impl Preferences {
+    fn settings_root(&self, search: Entity<TextInput>, cx: &Context<Self>) -> Div {
+        shell::shortcuts(
+            shell::root(&self.focus).relative().bg(theme::preset_color(
+                "settings.background",
+                "window.settingsBackground",
+            )),
+            cx,
+            search,
+            Self::navigate_history,
+        )
+        .on_action(cx.listener(|this, _: &super::CloseTab, w, cx| this.close(w, cx)))
+        .on_action(cx.listener(|this, _: &CloseAuxiliaryWindow, w, cx| this.close(w, cx)))
+    }
+
     fn settings_status(&mut self, cx: &Context<Self>) -> Vec<Notification> {
         let preferences_status = self
             .save_error
@@ -1339,6 +1432,41 @@ impl Render for Preferences {
         let download = self.java_download_view(cx);
         let background =
             super::theme::preset_color("settings.background", "window.settingsBackground");
+        if let Some(editor) = &self.environments {
+            let editing = editor.read(cx).editing();
+            let search = if editing {
+                editor.read(cx).search()
+            } else {
+                self.search.clone()
+            };
+            let history = editor::history_buttons(
+                !self.back.is_empty(),
+                !self.forward.is_empty(),
+                cx,
+                Self::navigate_history,
+            );
+            let root = self.settings_root(search, cx);
+            let (root, page) = editor.update(cx, |editor, cx| {
+                (
+                    EnvironmentWindow::bind_escape(root, cx),
+                    editor.page(window, history, cx),
+                )
+            });
+            return root
+                .when(!editing, |root| {
+                    root.child(theme::dim_inactive_chrome(
+                        self.sidebar(cx),
+                        window,
+                        theme::preset_color("settings.sidebar", "sidebar.background"),
+                        theme::number("sidebar.borderRadius"),
+                    ))
+                })
+                .child(page.flex_1().min_w_0())
+                .when(!status.is_empty(), |root| {
+                    root.child(self.status_popup(status, cx))
+                })
+                .into_any_element();
+        }
         let body = if let Some(download) = download {
             download.into_any_element()
         } else {
@@ -1422,12 +1550,7 @@ impl Render for Preferences {
             )
             .into_any_element()
         };
-        shell::shortcuts(
-            shell::root(&self.focus).relative().bg(background),
-            cx,
-            self.search.clone(),
-            Self::navigate_history,
-        )
+        self.settings_root(self.search.clone(), cx)
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
             if event.keystroke.key == "escape" && this.dismiss_instance_folder_add(cx) {
                 cx.stop_propagation();
@@ -1511,8 +1634,6 @@ impl Render for Preferences {
                 this.font_choice_scroll.scroll_to_item(index);
             }
         }))
-        .on_action(cx.listener(|this, _: &super::CloseTab, w, cx| this.close(w, cx)))
-        .on_action(cx.listener(|this, _: &CloseAuxiliaryWindow, w, cx| this.close(w, cx)))
         .when(self.page.label == launcher::APPEARANCE_PAGE, |view| {
             view.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.drop_theme(paths.paths(), cx)

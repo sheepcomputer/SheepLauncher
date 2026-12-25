@@ -34,6 +34,7 @@ macro_rules! registry {
 
 registry! {
     "Launcher" {
+        "workflow" => "Environment", "workflow";
         "java" => "Java", "java" in "workspace";
         "appearance" => "Appearance", "palette", ["settings"];
         "theme-auto" => "Auto theme", "monitor";

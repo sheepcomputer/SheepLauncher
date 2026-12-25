@@ -737,6 +737,135 @@ fn library_reports_loader_without_launching() {
     companion.verify_stopped();
 }
 
+fn check_environment_players(
+    backend: &Backend,
+    events: &Receiver<Event>,
+    data: &Path,
+    profile: &str,
+) {
+    const ENVIRONMENT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const FIRST: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const SECOND: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let library = complete(backend.instances()).unwrap();
+    let seed = instance(&library, "Seed");
+    let root = data.join(".environment-players").join(ENVIRONMENT);
+    let player_data = |id: &str| {
+        root.join(id)
+            .join(&seed.uuid)
+            .join(".minecraft/options.txt")
+    };
+    let original = data.join("instances/Seed/.minecraft/options.txt");
+    fs::write(&original, "original").unwrap();
+    let default = complete(backend.accounts("accounts.list", json!({}))).unwrap();
+    let player = |launch: &str, id: &str| {
+        json!({
+            "instanceId": "Seed", "instanceUuid": seed.uuid, "launchId": launch,
+            "environmentId": ENVIRONMENT, "playerId": id, "profileId": profile
+        })
+    };
+    for (field, value) in [
+        ("environmentId", json!("../outside")),
+        ("playerId", json!("../../outside")),
+        ("profileId", json!("")),
+        ("rememberAccount", json!(true)),
+        ("quickPlay", json!({"type": "world", "value": "World"})),
+        (
+            "quickPlay",
+            json!({"type": "server", "value": "example.invalid:65536"}),
+        ),
+    ] {
+        let mut params = player("invalid", FIRST);
+        params[field] = value;
+        assert!(complete(backend.request("launch.start", params)).is_err());
+    }
+
+    for (launch, id) in [("first", FIRST), ("second", SECOND), ("again", FIRST)] {
+        let mut params = player(launch, id);
+        if id == SECOND {
+            params["quickPlay"] = json!({"type": "server", "value": "example.invalid:25565"});
+        }
+        assert_eq!(
+            request(backend, "launch.start", params),
+            json!({"launchId": launch})
+        );
+        let Ok(Event::Launch(event)) = complete(events.recv()) else {
+            panic!("Expected account recovery");
+        };
+        assert_eq!(event.id, launch);
+        assert!(matches!(
+            event.state,
+            LaunchState::Exited {
+                account_recovery: Some(AccountRecovery::Reauthenticate { account_id }),
+                ..
+            } if account_id == profile
+        ));
+        let path = player_data(id);
+        let expected = if launch == "again" {
+            "first"
+        } else {
+            "original"
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        fs::write(path, launch).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&original).unwrap(), "original");
+    assert_eq!(fs::read_to_string(player_data(SECOND)).unwrap(), "second");
+    assert_eq!(
+        complete(backend.instances()).unwrap().instances.len(),
+        library.instances.len()
+    );
+    let saved = complete(backend.accounts("accounts.list", json!({}))).unwrap();
+    assert_eq!(saved.active().unwrap().id, default.active().unwrap().id);
+
+    let mut batch = Vec::new();
+    let mut replies = Vec::new();
+    for (method, params) in [
+        ("launch.start", player("alpha", FIRST)),
+        ("launch.start", player("beta", SECOND)),
+        ("launch.start", player("duplicate", FIRST)),
+        (
+            "settings.update",
+            json!({"changes": {"InstanceDir": "other"}}),
+        ),
+        ("launch.cancel", json!({"launchId": "alpha"})),
+        ("launch.cancel", json!({"launchId": "beta"})),
+    ] {
+        let id = backend.next_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = async_channel::bounded(1);
+        backend.pending.lock().unwrap().insert(id, sender);
+        replies.push(receiver);
+        serde_json::to_writer(
+            &mut batch,
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+        .unwrap();
+        batch.push(b'\n');
+    }
+    (&backend.stream).write_all(&batch).unwrap();
+    for (reply, allowed) in replies.iter().zip([true, true, false, false, true, true]) {
+        assert_eq!(complete(reply.recv()).unwrap().is_ok(), allowed);
+    }
+    for id in ["alpha", "beta"] {
+        let Ok(Event::Launch(event)) = complete(events.recv()) else {
+            panic!("Expected player cancellation");
+        };
+        assert_eq!(event.id, id);
+        assert!(
+            matches!(event.state, LaunchState::Exited { error: Some(error), .. } if error == "Aborted")
+        );
+    }
+
+    let directory = fs::File::open(root.join(FIRST).join(&seed.uuid)).unwrap();
+    directory.try_lock().unwrap();
+    let rejected = complete(backend.request("launch.start", player("locked", FIRST)));
+    assert!(matches!(rejected, Err(error) if error.contains("locked")));
+    drop(directory);
+
+    let linked = player_data(FIRST).with_file_name("outside");
+    std::os::unix::fs::symlink(&original, &linked).unwrap();
+    assert!(complete(backend.request("launch.start", player("linked", FIRST))).is_err());
+}
+
 #[test]
 fn rust_rpc_client_manages_accounts_and_fails_closed_on_launch() {
     let Some(executable) = env::var_os("SHEEP_TEST_BACKEND") else {
@@ -879,6 +1008,7 @@ fn rust_rpc_client_manages_accounts_and_fails_closed_on_launch() {
     assert_eq!(saved.active().unwrap().id, GUEST);
     assert!(complete(backend.accounts("accounts.refresh", json!({"accountId": GUEST}))).is_err());
     complete(backend.accounts("accounts.select", json!({"accountId": OWNER}))).unwrap();
+    check_environment_players(&backend, &events, &data, GUEST);
     for (id, expected_error) in [
         (json!(GUEST), "active Minecraft account has changed"),
         (json!(""), "active Minecraft account has changed"),

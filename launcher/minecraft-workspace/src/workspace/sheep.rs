@@ -21,6 +21,9 @@ pub(super) mod archive;
 
 #[derive(Default)]
 pub(super) struct Connection {
+    pub(super) system_memory_mib: u64,
+    pub(super) default_min_mib: u64,
+    pub(super) default_max_mib: u64,
     pub(super) archive_cancelled: bool,
     pub(super) archive_extraction: Option<archive::Extraction>,
     pub(super) packwiz_prompt: Option<archive::PackwizPrompt>,
@@ -139,6 +142,10 @@ impl Workspace {
         }
         self.ungrouped_collapsed = self.settings.collapsed_groups.contains("");
         self.launcher = Some(preferences);
+        match self.environments() {
+            Ok(cards) => self.environment_cards = cards,
+            Err(error) => self.report_error(error, cx),
+        }
         if let Some(data) = self.sheep.data_override.clone() {
             self.restore_workspace_from(&data, cx);
         }
@@ -351,6 +358,12 @@ impl Workspace {
             _ => None,
         };
         cx.spawn(async move |workspace, cx| {
+            let group_change = match method {
+                "groups.rename" | "groups.remove" => params["name"].as_str().map(|old| {
+                    (old.to_owned(), params["newName"].as_str().map(str::to_owned))
+                }),
+                _ => None,
+            };
             let renamed = renaming
                 .then(|| params["instanceId"].as_str().map(str::to_owned))
                 .flatten();
@@ -400,6 +413,9 @@ impl Workspace {
                             workspace.creation_window = None;
                         } else {
                             workspace.close_dialog(cx);
+                        }
+                        if let Some((old, new)) = group_change {
+                            workspace.regroup_environments(&old, new, cx);
                         }
                         if let Some(warning) = result["warning"].as_str().filter(|s| !s.is_empty()) {
                             workspace.report_error(warning.to_owned(), cx);
@@ -461,6 +477,9 @@ impl Workspace {
         &mut self,
         Library {
             instances: records,
+            system_memory_mib,
+            default_min_mib,
+            default_max_mib,
             global_playtime,
             can_undo_trash,
             groups,
@@ -479,6 +498,9 @@ impl Workspace {
             .workspace_store()
             .and_then(|launcher| launcher.read_preferences().ok())
             .unwrap_or_default();
+        self.sheep.system_memory_mib = system_memory_mib;
+        self.sheep.default_min_mib = default_min_mib;
+        self.sheep.default_max_mib = default_max_mib;
         self.sheep.can_undo_trash = can_undo_trash;
         self.sheep.mods_directory = mods_directory;
         self.sheep.skins_directory = skins_directory.filter(|path| {
@@ -557,6 +579,9 @@ impl Workspace {
         self.global_play_time = global_playtime;
         self.selected_instances.retain(|_, id| ids.contains(id));
         for session in &mut self.sessions {
+            if session.preparation.environment.is_some() {
+                continue;
+            }
             if let Some(instance) = self
                 .instances
                 .iter()
@@ -687,7 +712,14 @@ impl Workspace {
         if let Some(name) = options.demo_name {
             parameters["demoName"] = json!(name);
         } else {
-            parameters["accountId"] = json!(self.active_account().map_or("", |a| a.id.as_str()));
+            if let Some(client) = options.environment {
+                parameters["environmentId"] = json!(client.environment_id);
+                parameters["playerId"] = json!(client.player_id);
+                parameters["profileId"] = json!(client.profile);
+            } else {
+                parameters["accountId"] =
+                    json!(self.active_account().map_or("", |a| a.id.as_str()));
+            }
             if let Some(name) = options.offline_name {
                 parameters["offlineName"] = json!(name);
             }
@@ -782,6 +814,9 @@ impl Workspace {
                 state.prompts.clear();
                 let mut failed = Vec::new();
                 for session in &mut self.sessions {
+                    if session.preparation.environment.is_some() {
+                        session.restart = super::Restart::None;
+                    }
                     if let Some(game) = &mut session.game {
                         game.backend_exited(None, Some(error.clone()));
                     } else {
@@ -830,8 +865,10 @@ impl Workspace {
                 hide_launcher,
                 quit_after_game_stop,
             } if pid > 0 && session.game.is_none() => {
-                session.hide_launcher_pending = hide_launcher;
-                session.quit_after_game_stop = quit_after_game_stop;
+                session.hide_launcher_pending =
+                    hide_launcher && session.preparation.environment.is_none();
+                session.quit_after_game_stop =
+                    quit_after_game_stop && session.preparation.environment.is_none();
                 let key = session.key.clone();
                 self.finish_start(&key, Ok(RunningGame { pid, result: None }), cx);
             }
