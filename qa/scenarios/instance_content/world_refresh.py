@@ -192,9 +192,9 @@ def exercise(ui, app, *, edits_only=False):
             if error.reason != "disabled":
                 raise
             print("Refresh was disabled while the world list was loading.", flush=True)
-            loading = ax.get_by_id("instance-worlds-status", name="Loading…")
+            loading = ax.get_by_id("instance-worlds-status", name="Loading worlds…")
             try:
-                if "AXGroup" not in loading.inspect():
+                if "AXProgressIndicator" not in loading.inspect():
                     raise AssertionError("A loading refresh should expose an accessible status.")
             except AXError as error:
                 if error.reason != "missing":

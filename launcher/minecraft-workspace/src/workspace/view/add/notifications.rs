@@ -50,10 +50,8 @@ impl Workspace {
             }
             "curseforge" => {}
             _ => {
-                if let Some(error) = creation
-                    .message
-                    .as_ref()
-                    .filter(|message| *message != "No matching modpacks.")
+                if creation.project.is_some()
+                    && let Some(error) = &creation.message
                 {
                     messages.push(Notification::new("pack-status", error.clone()));
                 }

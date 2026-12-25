@@ -1869,25 +1869,28 @@ impl Editor {
         } else if let Some(profile) = &self.versions.profile {
             self.version_components(profile, cx)
         } else {
-            div()
+            table::card()
                 .mx_5()
                 .child(
-                    table::card().child(
-                        table::toolbar()
-                            .child(
-                                shell::search_field(self.versions.component_search.clone())
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(self.reload_components_button(cx))
-                            .child(table::padding_button("instance-components", cx)),
-                    ),
+                    table::toolbar()
+                        .child(
+                            shell::search_field(self.versions.component_search.clone())
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(self.reload_components_button(cx))
+                        .child(table::padding_button("instance-components", cx)),
                 )
-                .child(div().p_3().child(if self.versions.busy {
-                    "Loading components…"
-                } else {
-                    "No component data available."
-                }))
+                .when(self.versions.busy, |body| {
+                    body.child(crate::workspace::view::loading::centered_loading(
+                        "instance-components-loading",
+                        crate::workspace::preferences::translate("Loading components…"),
+                        cx,
+                    ))
+                })
+                .when(!self.versions.busy, |body| {
+                    body.child(div().p_3().child("No component data available."))
+                })
         };
         div()
             .flex_1()

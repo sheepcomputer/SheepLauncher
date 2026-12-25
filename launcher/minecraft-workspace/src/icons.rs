@@ -305,7 +305,7 @@ pub(crate) fn gradient_label(key: &str) -> Option<&'static str> {
         .map(|(_, label, _)| *label)
 }
 
-const INSTANCE_GRASS: &str = "instances/grass";
+pub(crate) const INSTANCE_GRASS: &str = "instances/grass";
 const DEFAULT_SHEEP_ARTWORK: &[u8] = include_bytes!("../resources/grass.png");
 pub(crate) const CONSOLE_TAB_ARTWORK: &str = "tabs/console.png";
 
