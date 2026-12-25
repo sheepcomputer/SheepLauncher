@@ -1426,7 +1426,8 @@ void Library::copy(const QString& id, const QJsonObject& params, Reply reply)
     const auto source = std::make_shared<CopySource>(path, gameRoot);
     const auto group = params.contains("group") ? params.value("group").toString().trimmed() : list->getInstanceGroup(id);
     const auto originalKey = currentInstanceIconKey(original->iconKey());
-    const auto iconKey = icon.toString(isBuiltInIcon(originalKey) || isCustomInstanceIcon(originalKey) ? originalKey : defaultInstanceIcon());
+    const auto iconKey =
+        icon.toString(isBuiltInIcon(originalKey) || isCustomInstanceIcon(originalKey) ? originalKey : defaultInstanceIcon());
     m_creating = true;
     stage(
         new InstanceCopyTask(source.get(), preferences), name, group,

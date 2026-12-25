@@ -78,8 +78,8 @@ QFileInfoList customFiles(const QDir& directory)
     for (const auto& file : files) {
         const auto key = file.completeBaseName();
         const auto folded = key.toCaseFolded();
-        if (validKey(key) && folded != "default" && folded != "grass" && counts.value(folded) == 1 && IconUtils::isIconSuffix(file.suffix()) &&
-            regularIcon(file)) {
+        if (validKey(key) && folded != "default" && folded != "grass" && counts.value(folded) == 1 &&
+            IconUtils::isIconSuffix(file.suffix()) && regularIcon(file)) {
             available.append(file);
         }
     }
