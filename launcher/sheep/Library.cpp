@@ -99,11 +99,6 @@ QString defaultInstanceIcon()
     return QStringLiteral("grass");
 }
 
-bool isBuiltInIcon(const QString& key)
-{
-    return key == defaultInstanceIcon();
-}
-
 QString ownedInstancePath(const MinecraftInstance& instance)
 {
     const QFileInfo folder(instance.instanceRoot());
@@ -463,6 +458,8 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
                 loaders.append(loader.toString());
             }
         }
+        const auto key = instance->iconKey();
+        const auto iconKey = isBuiltInIcon(key) || customIconKeys.contains(key) ? currentInstanceIconKey(key) : defaultInstanceIcon();
         result.append(QJsonObject{
             { "id", instance->id() },
             { "uuid", instance->uuid() },
@@ -475,7 +472,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "supportsDemo", instance->supportsDemo() },
             { "supportsResourcePacks", packSupport == PackSupport::Resource },
             { "supportsTexturePacks", packSupport == PackSupport::Texture },
-            { "icon", customIconKeys.contains(instance->iconKey()) ? instance->iconKey() : defaultInstanceIcon() },
+            { "icon", iconKey },
             { "loaders", loaders },
             { "instanceAccountId", pinnedAccount ? QJsonValue(*pinnedAccount) : QJsonValue(QJsonValue::Null) },
             { "showGameTime", settings->get("ShowGameTime").toBool() },
@@ -668,8 +665,11 @@ QJsonObject Library::shortcut(const QString& id, const QJsonObject& params, QStr
         error = tr("Choose a built-in or installed custom icon for the shortcut.");
         return {};
     }
-    const auto icon = loadCustomInstanceIcon(requestedIcon.toString(instance->iconKey()));
-    const QIcon artwork(icon.isNull() ? QIcon(QStringLiteral(":/icons/sheep/instances/grass.png")) : QIcon(QPixmap::fromImage(icon)));
+    auto icon = loadInstanceIcon(requestedIcon.toString(instance->iconKey()));
+    if (icon.isNull()) {
+        icon = loadInstanceIcon(defaultInstanceIcon());
+    }
+    const QIcon artwork(QPixmap::fromImage(icon));
     if (artwork.isNull()) {
         error = tr("Could not load the shortcut icon.");
         return {};
@@ -1539,7 +1539,9 @@ void Library::copy(const QString& id, const QJsonObject& params, Reply reply)
     // Hold an independent snapshot for the worker if the original is removed while the copy is in flight.
     const auto source = std::make_shared<CopySource>(path, gameRoot);
     const auto group = params.contains("group") ? params.value("group").toString().trimmed() : list->getInstanceGroup(id);
-    const auto iconKey = icon.toString(isCustomInstanceIcon(original->iconKey()) ? original->iconKey() : defaultInstanceIcon());
+    const auto originalKey = currentInstanceIconKey(original->iconKey());
+    const auto iconKey =
+        icon.toString(isBuiltInIcon(originalKey) || isCustomInstanceIcon(originalKey) ? originalKey : defaultInstanceIcon());
     m_creating = true;
     stage(
         new InstanceCopyTask(source.get(), preferences), name, group,
@@ -1580,7 +1582,7 @@ void Library::exportArchive(const QString& id, const QJsonObject& params, Reply 
     instance->saveNow();
     const auto path = params.value("path").toString();
     const auto name = instance->name();
-    const auto icon = isBuiltInIcon(instance->iconKey()) ? instance->iconKey() : QString("default");
+    const auto icon = isBuiltInIcon(instance->iconKey()) ? currentInstanceIconKey(instance->iconKey()) : QString("default");
     if (params.value("preview").toBool()) {
         ++m_pendingEdits;
         QtConcurrent::run([lock = std::move(lock), game = QFileInfo(gamePath).fileName(), options = *options] mutable {
@@ -2274,6 +2276,21 @@ QJsonObject Library::archiveOperation(const QString& operationId, bool cancel)
     };
 }
 
+int Library::creationPosition(const QString& name, const QString& group)
+{
+    const auto* list = APPLICATION->instances();
+    const auto mode = APPLICATION->settings()->get("InstSortMode").toString();
+    const InstanceSort sort;
+    int position = 0;
+    for (int i = 0; i < list->count(); ++i) {
+        const auto* instance = list->at(i);
+        if (list->getInstanceGroup(instance->id()) == group && sort.beforeNew(*instance, name, mode)) {
+            ++position;
+        }
+    }
+    return position;
+}
+
 void Library::create(const QJsonObject& params, bool importPack, const Reply& reply)
 {
     if (m_creating) {
@@ -2353,7 +2370,7 @@ void Library::create(const QJsonObject& params, bool importPack, const Reply& re
                             warning += '\n';
                         }
                         warning +=
-                            tr("The FTB App instance was imported with the default grass icon because its artwork could not be saved.");
+                            tr("The FTB App instance was imported with the default sheep icon because its artwork could not be saved.");
                         result.insert("warning", warning);
                     }
                 }

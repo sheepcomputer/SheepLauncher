@@ -106,7 +106,7 @@ Use **More → Export Theme** and import the ZIP from the corresponding Settings
 - New color themes use `sheep-theme-v2`. The [Midnight example](launcher/minecraft-workspace/examples/themes/Midnight/theme.json) is a complete four-color theme. Existing `sheep-theme-v1` themes retain their original editor and format. Earlier Sheep files with `"launcher": {"version": 1}` also load.
 - For an icon pack, put `sheep-icons.json` beside your artwork folders. For example, `{"name":"Meadow","directories":["scalable","instances"],"inherits":["workspace"]}` searches the listed folders in order for SVG or PNG files, then falls back to the built-in workspace icons. Use `scalable/settings.svg` for the settings icon and `instances/grass.png` for the grass instance icon.
 
-Instances and tabs share one built-in grass block. To use your own image, select an instance, click its icon in the sidebar and choose **Add Icon…**. Automatic tabs follow the instance artwork.
+Choose the default sheep, a gradient, or your own image by clicking the instance icon in the sidebar. Use the upload button to add an image. Automatic tabs follow the instance artwork.
 
 Sheep skips Prism widget themes and `index.theme` icon definitions. Existing files stay on disk.
 
@@ -267,6 +267,8 @@ Review sensitive material before pushing because Actions runs after commits reac
 New installations store game data under `~/Library/Application Support/SheepLauncher/`, with the default instance folder at `instances/` inside it. Existing installations using `~/Library/Application Support/Minecraft Workspace/Sheep/prism/` continue to use that library. GPUI preferences live under `~/Library/Application Support/Minecraft Workspace/Sheep/workspace/`. Set `SHEEP_DATA_DIR` to an absolute path dedicated to SheepLauncher to use a different game library.
 
 ## License and credits
+
+The instance gradients use sRGB stops from [Ruben Hume’s Japanese-inspired sets I and II](https://x.com/rubenhume/status/2130761084772479164). Sheep interpolates the stops in OKLCH with the light end at the top.
 
 The launcher code is licensed under [GPL-3.0-only](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream credits and third-party licenses, including work from Prism Launcher, PolyMC, and MultiMC. Prism Launcher’s logo and related assets are licensed under CC BY-SA 4.0.
 

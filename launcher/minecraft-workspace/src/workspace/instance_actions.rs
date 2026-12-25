@@ -16,7 +16,6 @@ pub(super) enum InstanceAction {
     Notes,
     Worlds,
     Screenshots,
-    Logs,
     ChangeIcon,
     Rename,
     ChangeGroup,
@@ -182,7 +181,6 @@ impl Workspace {
             Notes => "Notes",
             Worlds => "Worlds Folder",
             Screenshots => "Screenshots Folder",
-            Logs => "View Logs",
             ChangeIcon => "Change Icon",
             Rename => "Rename",
             ChangeGroup => "Change Group",
@@ -230,10 +228,11 @@ impl Workspace {
                     })
             }
             Delete if self.sessions.iter().any(|s| s.id == instance.id) => false,
+            Copy if self.sheep.creating.is_some() => false,
             LaunchDemo if !instance.supports_demo => false,
             Launch => self.sheep_backend().is_some() && (session || !instance.locked),
-            ChangeIcon | Edit | Content | Notes | Logs | MinecraftFolder | ModsFolder
-            | ConfigFolder | InstanceFolder | Worlds | Screenshots => true,
+            ChangeIcon | Edit | Content | Notes | MinecraftFolder | ModsFolder | ConfigFolder
+            | InstanceFolder | Worlds | Screenshots => true,
             _ => self.sheep_backend().is_some() && !instance.locked && !session,
         }
     }
@@ -264,10 +263,6 @@ impl Workspace {
             Memory => self.open_edit(instance.clone(), cx),
             Worlds => self.open_instance_folder(id, Some("saves"), cx),
             Screenshots => self.open_instance_folder(id, Some("screenshots"), cx),
-            Logs if self.console_as_pane() || self.session_for(id).is_some() => {
-                self.open_instance_console(id, cx);
-            }
-            Logs => self.open_editor(id, Some(Page::Logs), cx),
             ChangeIcon => self.open_instance_icons(instance.clone(), cx),
             ChangeGroup => self.open_group_picker(id, cx),
             MinecraftFolder => self.open_instance_folder(id, Some(""), cx),

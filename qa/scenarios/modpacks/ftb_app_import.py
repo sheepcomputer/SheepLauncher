@@ -342,9 +342,10 @@ def success(ui, form, ax, name, *, see_working=False, warning=None):
     if see_working:
         with held_fixture_backend(ui):
             submit(form).click()
-            identified(form.get_by_id("creation-working", name="Importing instance…"), "AXGroup")
-            form.get_by_id("ftb-app-import").expect_disabled()
-            form.get_by_id("ftb-app-cancel").expect_disabled()
+            ax.get_by_id("creation-dialog").expect_absent()
+            pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup")
+            if "AXPress" in pending.inspect():
+                raise AssertionError("Pending FTB instance can be activated")
     else:
         submit(form).click()
     ax.get_by_id("creation-dialog").expect_absent(30)
@@ -421,6 +422,12 @@ def run_import(ui, app):
         form = start_form(ax)
         enter_ftb(form)
         press_row(ax, CUSTOM)
+        form.get_by_id("creation-icon-open", name="Instance icon: FTB App artwork").click()
+        form.get_by_id("creation-icon-ftb-app").expect_checked()
+        form.get_by_id("creation-icon-default").click()
+        form.get_by_id("creation-icon-default").expect_checked()
+        form.get_by_id("creation-icon-ftb-app").click()
+        form.get_by_id("creation-icon-use").click()
         edit_identity(ax, form, tag + "saved", group=tag + "group")
         success(ui, form, ax, tag + "saved", see_working=True)
         form = start_form(ax)

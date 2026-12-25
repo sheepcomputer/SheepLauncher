@@ -7,7 +7,7 @@ from ax import AXError
 
 from . import expect_console_diagnostic, expect_quiet_abort
 from ..accounts.instance_profile import select_instance
-from ..instance_management.copy import fixture
+from ..workspace import enable_sidebar_actions
 from ..instance_settings.command_variables import guest_check
 from ..modpacks.archives import held_fixture_backend
 
@@ -29,7 +29,9 @@ def release_command(ui, base):
 
 @contextmanager
 def command_fixture(ui, app, script, *, extra_setup=""):
-    with fixture(ui, app, "shortcut_game") as root:
+    from .stop import preserve_workspace
+
+    with preserve_workspace(ui, app) as root:
         base = root + '''
             test ! -L WoolSource && test -f "WoolSource/$tag"
             cd WoolSource
@@ -115,6 +117,8 @@ exit 72
 JSON
     '''
     with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
+        if surface == "sidebar":
+            enable_sidebar_actions(ax, "restart", "stop")
         restart_id, cancel_id = {
             "pane": ("restart-launch", "cancel-launch"),
             "sidebar": ("sidebar-restart", "sidebar-stop"),
@@ -132,6 +136,8 @@ JSON
         if "AXGroup" not in status.inspect():
             raise AssertionError("The launch status is missing its accessible role.")
         focus_surface(ax, surface)
+        if surface == "sidebar":
+            ax.get_by_id("sidebar-session-status").expect_absent(0)
         for button in (restart, cancel):
             button.wait_until_actionable()
             if not {"AXButton", "AXPress", "id"}.issubset(button.inspect()):

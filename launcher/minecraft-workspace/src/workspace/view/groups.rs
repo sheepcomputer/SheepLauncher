@@ -12,7 +12,8 @@ use super::{
 };
 use crate::{
     client::Instance,
-    icons::{glyph, library_icon_source, rounded_icon},
+    icons::{glyph, instance_thumbnail, library_icon_source},
+    workspace::creation::feedback::PendingCreation,
     workspace::{
         Workspace,
         drag_preview::{DragWithGrab, Grab},
@@ -25,13 +26,15 @@ use crate::{
 enum LibraryCard<'a> {
     Instance(&'a Instance),
     Environment(&'a Environment),
+    Creating(&'a PendingCreation),
 }
 
 impl LibraryCard<'_> {
-    fn id(&self) -> CardId {
+    fn id(&self) -> Option<CardId> {
         match self {
-            Self::Instance(instance) => CardId::Instance(instance.id.clone()),
-            Self::Environment(env) => CardId::Environment(env.id.clone()),
+            Self::Instance(instance) => Some(CardId::Instance(instance.id.clone())),
+            Self::Environment(env) => Some(CardId::Environment(env.id.clone())),
+            Self::Creating(_) => None,
         }
     }
 }
@@ -39,6 +42,7 @@ impl LibraryCard<'_> {
 struct CardPreview {
     environment: bool,
     name: String,
+    selected: bool,
     icon: ImageSource,
     grab: Grab,
 }
@@ -55,15 +59,18 @@ impl Render for CardPreview {
                 .border_1()
                 .border_color(color("window.accent"))
                 .bg(preset_color("workspace.tile", "window.surface"))
-                .text_color(color("window.accentText"))
                 .p(pane_units(INSTANCE_TILE_PADDING))
                 .child(
-                    rounded_icon(self.icon.clone(), pane_units(INSTANCE_CORNER_RADIUS))
-                        .flex_none()
-                        .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                    instance_thumbnail(
+                        self.icon.clone(),
+                        pane_units(INSTANCE_CORNER_RADIUS).into(),
+                    )
+                    .flex_none()
+                    .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 )
                 .child(
                     Workspace::card_title(self.name.clone().into(), self.environment)
+                        .text_color(Workspace::instance_title_color(self.selected))
                         .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 ),
         )
@@ -75,6 +82,7 @@ pub(super) fn draggable_tile(
     id: CardId,
     name: String,
     key: String,
+    selected: bool,
     workspace: WeakEntity<Workspace>,
 ) -> Stateful<Div> {
     let environment = matches!(id, CardId::Environment(_));
@@ -88,6 +96,7 @@ pub(super) fn draggable_tile(
         );
         cx.new(|_| CardPreview {
             environment,
+            selected,
             name: name.clone(),
             icon,
             grab,
@@ -136,6 +145,15 @@ impl Workspace {
                 .or_default()
                 .push(LibraryCard::Instance(instance));
         }
+        if let Some(pending) = &self.sheep.creating
+            && pending.pane == pane
+        {
+            let cards = sections.entry(&pending.group).or_default();
+            cards.insert(
+                pending.position.min(cards.len()),
+                LibraryCard::Creating(pending),
+            );
+        }
         for env in &self.environment_cards {
             let group = env
                 .group
@@ -176,19 +194,27 @@ impl Workspace {
                     .iter()
                     .find(|instance| instance.uuid == player.instance_uuid)
             })
-            .map_or("grass", |instance| instance.icon_key.as_str());
+            .map_or("grass", |instance| self.displayed_icon_key(instance));
         let id = format!("pane/{pane}/environment/{}", env.id);
         let anchor = Rc::new(Cell::new(Point::default()));
         let capture = anchor.clone();
         let tile = self
-            .library_card(
+            .instance_card(
                 div().id(id.clone()),
-                div().on_children_prepainted(move |bounds, _, _| {
-                    if let Some(icon) = bounds.first() {
-                        capture.set(icon.bottom_left());
-                    }
-                }),
-                icon,
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(icon) = bounds.first() {
+                            capture.set(icon.bottom_left());
+                        }
+                    })
+                    .child(
+                        crate::icons::library_thumbnail(
+                            self.launcher.as_ref(),
+                            icon,
+                            pane_units(INSTANCE_CORNER_RADIUS),
+                        )
+                        .size_full(),
+                    ),
                 Self::card_title(env.name.clone().into(), true),
                 false,
                 ready && cx.is_some(),
@@ -207,6 +233,7 @@ impl Workspace {
             card_id.clone(),
             env.name.clone(),
             icon.to_owned(),
+            false,
             cx.weak_entity(),
         );
         let tile = self.keyboard_card(tile, pane, card_id, keyboard_rows, cx);
@@ -306,7 +333,7 @@ impl Workspace {
                         .iter()
                         .cloned()
                         .zip(bounds)
-                        .map(|(id, bounds)| CardGeometry { id, bounds })
+                        .filter_map(|(id, bounds)| id.map(|id| CardGeometry { id, bounds }))
                         .collect();
                     rows.extend(
                         cards
@@ -322,6 +349,7 @@ impl Workspace {
                 LibraryCard::Environment(env) => {
                     self.environment_tile(env, pane, ready, cx, &layout.keyboard_rows)
                 }
+                LibraryCard::Creating(pending) => self.creating_tile(pending, cx),
             }))
     }
 
@@ -339,11 +367,15 @@ impl Workspace {
         } else {
             name.to_owned().into()
         };
-        let collapsed = if name.is_empty() {
-            self.ungrouped_collapsed
-        } else {
-            self.groups.get(name).copied().unwrap_or(false)
-        };
+        let has_pending = cards
+            .iter()
+            .any(|card| matches!(card, LibraryCard::Creating(_)));
+        let collapsed = !has_pending
+            && if name.is_empty() {
+                self.ungrouped_collapsed
+            } else {
+                self.groups.get(name).copied().unwrap_or(false)
+            };
         let chevron = glyph(
             if collapsed {
                 "chevron-right"
@@ -382,31 +414,34 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(format!("Group options for {title}"))
                 .accessibility_id(format!("pane/{pane}/group-options/{index}"));
-            if ready {
-                let menu_name = name.to_owned();
-                (
-                    workspace_action(
-                        disclosure
-                            .cursor_pointer()
-                            .focus_visible(|row| row.underline()),
-                        move |this, _, cx| this.toggle_group(&toggle_name, cx),
-                        cx,
-                    ),
-                    workspace_action(
-                        options
-                            .cursor_pointer()
-                            .group_hover("group-name", |style| style.opacity(1.))
-                            .hover(|style| style.bg(color("window.hover")))
-                            .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
-                        move |this, window, cx| {
-                            this.group_menu(&menu_name, menu_anchor.get(), window, cx)
-                        },
-                        cx,
-                    ),
+            let disclosure = if ready && !has_pending {
+                workspace_action(
+                    disclosure
+                        .cursor_pointer()
+                        .focus_visible(|row| row.underline()),
+                    move |this, _, cx| this.toggle_group(&toggle_name, cx),
+                    cx,
                 )
             } else {
-                (disabled_control(disclosure), disabled_control(options))
-            }
+                disabled_control(disclosure)
+            };
+            let options = if ready && self.sheep.creating.is_none() {
+                let menu_name = name.to_owned();
+                workspace_action(
+                    options
+                        .cursor_pointer()
+                        .group_hover("group-name", |style| style.opacity(1.))
+                        .hover(|style| style.bg(color("window.hover")))
+                        .focus_visible(|style| style.opacity(1.).bg(color("window.hover"))),
+                    move |this, window, cx| {
+                        this.group_menu(&menu_name, menu_anchor.get(), window, cx)
+                    },
+                    cx,
+                )
+            } else {
+                disabled_control(options)
+            };
+            (disclosure, options)
         } else {
             (disclosure, options)
         };
@@ -428,7 +463,7 @@ impl Workspace {
                             .role(Role::Button)
                             .aria_label(format!("Toggle {title}"))
                             .aria_expanded(!collapsed);
-                        if ready {
+                        if ready && !has_pending {
                             workspace_action(
                                 button.cursor_pointer(),
                                 move |this, _, cx| this.toggle_group(&toggle_name, cx),
@@ -458,7 +493,6 @@ impl Workspace {
                     ),
             );
         let drop_name = name.to_owned();
-        let menu_name = name.to_owned();
         div()
             .id(format!("group-section/{name}"))
             .flex_none()
@@ -490,15 +524,10 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .when_some(cx, |row, cx| {
-                        row.on_aux_click(cx.listener(
-                            move |this, click: &ClickEvent, window, cx| {
-                                if click.is_right_click() {
-                                    cx.stop_propagation();
-                                    this.group_menu(&menu_name, click.position(), window, cx);
-                                }
-                            },
-                        ))
+                    .on_aux_click(|click, _, cx| {
+                        if click.is_right_click() {
+                            cx.stop_propagation();
+                        }
                     })
                     .child(header),
             )
@@ -507,7 +536,7 @@ impl Workspace {
             })
     }
 
-    fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.busy || self.dialog.is_some() || self.palette.is_some() {
             return;
         }

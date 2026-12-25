@@ -1,76 +1,11 @@
 use super::*;
 use crate::workspace::{
-    creation::{archive_import::SOURCE as ARCHIVE_IMPORT, ftb_app::SOURCE as FTB_APP},
+    creation::{CustomPage, archive_import::SOURCE as ARCHIVE_IMPORT, ftb_app::SOURCE as FTB_APP},
     editor,
-    preferences::translate,
+    preferences::{shell, translate},
 };
 
 impl Workspace {
-    fn creation_summary(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let Some(Dialog::Add {
-            creation: state,
-            version,
-            loading,
-            ..
-        }) = self.creation_dialog()
-        else {
-            return None;
-        };
-        let label = if state.icon_picker.is_some() {
-            translate("Choose an icon or cancel")
-        } else if state.choosing_group {
-            translate("Choose a group")
-        } else if state.choosing_root {
-            translate("Choose an instance folder")
-        } else if state.editing_group && state.new_group.read(cx).value().trim().is_empty() {
-            translate("Enter a group name")
-        } else if state.roots.as_ref().is_some_and(Vec::is_empty) {
-            translate("No instance folder available")
-        } else if state.roots.is_none()
-            || (!matches!(state.source, ARCHIVE_IMPORT | FTB_APP)
-                && matches!(state.template, Template::Loading))
-        {
-            translate("Checking instance folders…")
-        } else if state.source == ARCHIVE_IMPORT {
-            return None;
-        } else if state.source == FTB_APP {
-            if state.ftb_app.selected(cx).is_some() {
-                return None;
-            }
-            translate("Choose an FTB App instance")
-        } else if state.fetching {
-            translate("Loading…")
-        } else if state.source == "custom" {
-            match (version, &state.loader, state.choice()) {
-                (Some(_), None, _) | (Some(_), Some(_), Some(_)) => return None,
-                (None, _, _) if *loading => translate("Loading Minecraft versions…"),
-                (None, _, _) => translate("Choose a Minecraft version"),
-                _ => translate("Choose a loader version"),
-            }
-        } else {
-            match (&state.project, state.choice()) {
-                (Some(project), Some(choice)) => {
-                    format!("{} · {}", project.name, choice.label()).into()
-                }
-                (Some(_), _) => translate("Choose a pack version"),
-                _ => translate("Choose a modpack"),
-            }
-        };
-        Some(
-            div()
-                .id("creation-summary")
-                .accessibility_id("creation-summary")
-                .role(Role::Status)
-                .aria_label(label.clone())
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .text_color(color("window.mutedText"))
-                .truncate()
-                .child(label),
-        )
-    }
-
     pub(in crate::workspace) fn creation_body(&self, cx: &Context<Self>) -> Stateful<Div> {
         let title = translate("Create Instance");
         let root = div()
@@ -89,51 +24,45 @@ impl Workspace {
             return root;
         };
         let root = root.child(self.creation_navigation(state, cx));
-        let draft = self.creation_window.as_ref().expect("creation window");
         if state.source == "curseforge" {
-            return root.child(
+            return root.child(shell::page(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
+                    .h(px(48.))
                     .px_4()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.creation_history(cx))
                     .child(
                         div()
-                            .h(px(48.))
-                            .flex()
-                            .items_center()
-                            .child(self.creation_history(cx))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .flex_1()
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.start_window_move()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
+                            .h_full()
                             .flex_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .pb(px(48.))
-                            .id("creation-curseforge-notice")
-                            .accessibility_id("creation-curseforge-notice")
-                            .role(Role::Status)
-                            .aria_label(CURSEFORGE_NOTICE)
-                            .child(CURSEFORGE_NOTICE),
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move()
+                            }),
                     ),
-            );
+                div()
+                    .px_4()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pb(px(48.))
+                    .id("creation-curseforge-notice")
+                    .accessibility_id("creation-curseforge-notice")
+                    .role(Role::Status)
+                    .aria_label(CURSEFORGE_NOTICE)
+                    .child(CURSEFORGE_NOTICE),
+            ));
         }
         let custom = state.source == "custom";
         let ftb_app = state.source == FTB_APP;
         let archive = state.source == ARCHIVE_IMPORT;
-        let title = match state.source {
-            ARCHIVE_IMPORT => translate("Import Instance"),
-            FTB_APP => translate("Import from FTB App"),
+        let title = match (state.source, state.custom_page) {
+            (ARCHIVE_IMPORT, _) => translate("Import Instance"),
+            (FTB_APP, _) => translate("Import from FTB App"),
+            (_, CustomPage::Minecraft) => translate("Minecraft Version"),
+            (_, CustomPage::Loader) => translate("Mod Loader"),
             _ => title,
         };
         let content = div()
@@ -146,8 +75,10 @@ impl Workspace {
             .px(px(20.))
             .pt(px(11.))
             .pb(px(20.))
-            .child(
-                div()
+            .child(match state.custom_page {
+                CustomPage::Minecraft => self.creation_versions_panel(cx),
+                CustomPage::Loader => self.creation_loaders_panel(state, cx),
+                CustomPage::Summary => div()
                     .flex()
                     .flex_col()
                     .gap(px(20.))
@@ -157,20 +88,88 @@ impl Workspace {
                     .child(section("Instance", self.creation_identity(cx)))
                     .child(section(
                         "Instance Folder",
-                        card()
-                            .child(self.creation_root_control(state, cx))
+                        shell::card()
+                            .child(
+                                shell::card_row(false).child(self.creation_root_control(state, cx)),
+                            )
                             .when(!ftb_app && !archive, |card| {
-                                card.child(self.creation_template_control(state, cx))
+                                card.child(
+                                    shell::card_row(true)
+                                        .child(self.creation_template_control(state, cx)),
+                                )
                             }),
                     ))
                     .when(custom, |body| {
-                        body.child(self.creation_versions_panel(cx))
-                            .child(self.creation_loaders_panel(state, cx))
+                        let game = version
+                            .as_deref()
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| translate("None"));
+                        let loader = state
+                            .loader
+                            .as_ref()
+                            .map(|loader| match state.choice() {
+                                Some(choice) => {
+                                    format!("{} {}", loader.name, choice.label()).into()
+                                }
+                                None => loader.name.clone().into(),
+                            })
+                            .unwrap_or_else(|| translate("None"));
+                        body.child(section(
+                            "Version and Loader",
+                            shell::card()
+                                .px_0()
+                                .child(
+                                    self.custom_page_row(
+                                        "creation-minecraft-version",
+                                        "Minecraft Version",
+                                        game,
+                                        CustomPage::Minecraft,
+                                        cx,
+                                    )
+                                    .rounded_t(px(10.)),
+                                )
+                                .child(div().mx_3().h(px(1.)).bg(color("controls.divider")))
+                                .child(
+                                    self.custom_page_row(
+                                        "creation-mod-loader",
+                                        "Mod Loader",
+                                        loader,
+                                        CustomPage::Loader,
+                                        cx,
+                                    )
+                                    .rounded_b(px(10.)),
+                                ),
+                        ))
                     })
                     .when(!custom && !archive, |body| {
                         body.child(self.creation_picker(state, false, cx))
                     }),
-            );
+            });
+        let (action_id, action_label, enabled) = match state.custom_page {
+            CustomPage::Minecraft => (
+                "creation-save-version",
+                "Save Version",
+                state.can_save_selection(version.as_deref()),
+            ),
+            CustomPage::Loader => (
+                "creation-save-loader",
+                "Save Loader",
+                state.can_save_selection(version.as_deref()),
+            ),
+            CustomPage::Summary => (
+                match state.source {
+                    ARCHIVE_IMPORT => "creation-import-submit",
+                    FTB_APP => "ftb-app-import",
+                    _ => "confirm-dialog",
+                },
+                if ftb_app || archive {
+                    "Import Instance"
+                } else {
+                    "Create Instance"
+                },
+                state.ready(version.as_deref(), cx),
+            ),
+        };
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -195,25 +194,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px_2()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                    .children(if draft.submitting && !archive {
-                        let label = translate(if ftb_app {
-                            "Importing instance…"
-                        } else {
-                            "Creating instance…"
-                        });
-                        Some(
-                            div()
-                                .id("creation-working")
-                                .accessibility_id("creation-working")
-                                .role(Role::Status)
-                                .aria_label(label.clone())
-                                .flex_1()
-                                .child(label),
-                        )
-                    } else {
-                        self.creation_summary(cx)
-                    }),
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .child(
                 control(
@@ -223,54 +204,62 @@ impl Workspace {
                         _ => "close-dialog",
                     },
                     "Cancel",
-                    !draft.submitting
-                        || (archive
-                            && (self.sheep.archive_download.is_some()
-                                || self.archive_can_cancel_extraction())),
+                    true,
                 )
                 .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx)),
             )
             .child(
-                button(
-                    match state.source {
-                        ARCHIVE_IMPORT => "creation-import-submit",
-                        FTB_APP => "ftb-app-import",
-                        _ => "confirm-dialog",
-                    },
-                    if ftb_app || archive {
-                        "Import Instance"
-                    } else {
-                        "Create Instance"
-                    },
-                    !self.busy && state.ready(version.as_deref(), cx),
-                    Style::Primary,
-                )
-                .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx)),
+                primary(action_id, action_label, !self.busy && enabled)
+                    .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx)),
             );
-        root.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(header)
-                .child(
-                    with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
-                        .when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
-                )
-                .when_some(draft.error.as_ref(), |body, error| {
-                    body.child(
-                        error_box(error)
-                            .id("creation-error")
-                            .accessibility_id("creation-error")
-                            .role(Role::Alert)
-                            .aria_label(error.clone())
-                            .a11y_synthetic_children(|tree| {
-                                tree.parent_node().set_live(accesskit::Live::Assertive);
-                            }),
-                    )
-                }),
+        root.child(shell::page(
+            header,
+            with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
+                .when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
+        ))
+    }
+
+    fn custom_page_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: SharedString,
+        page: CustomPage,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = translate(label);
+        let row = shell::setting_row()
+            .id(id)
+            .accessibility_id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_description(value.clone())
+            .px_3()
+            .min_h(px(45.))
+            .child(label)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .text_color(color("window.mutedText"))
+                    .child(value),
+            )
+            .child(
+                crate::icons::inherited_glyph("chevron-right")
+                    .size(px(16.))
+                    .flex_none(),
+            );
+        if self.busy {
+            return disabled_control(row);
+        }
+        workspace_button_action(
+            row.hover(|row| row.bg(color("window.hover")))
+                .active(|row| row.opacity(0.55))
+                .focus_visible(|row| row.underline()),
+            cx,
+            move |this, _, cx| this.open_custom_page(page, cx),
         )
     }
 
@@ -405,7 +394,9 @@ impl Workspace {
             return disabled_control(button);
         }
         workspace_button_action(button, cx, move |this, window, cx| {
-            if !active {
+            if active && id == "custom" {
+                this.open_custom_page(CustomPage::Summary, cx);
+            } else if !active {
                 this.record_creation_navigation(cx);
                 this.set_source(id, cx);
                 if id == ARCHIVE_IMPORT

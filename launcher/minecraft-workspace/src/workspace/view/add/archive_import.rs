@@ -44,11 +44,7 @@ impl Workspace {
             Self::archive_locked_text(INPUT_ID, INPUT_LABEL, translate("Pack archive"))
                 .into_any_element()
         };
-        let submitting = self
-            .creation_window
-            .as_ref()
-            .map_or(self.busy, |draft| draft.submitting);
-        let message = if submitting {
+        let message = if self.busy {
             Some(self.archive_import_status())
         } else if archive.browsing {
             Some(translate("Choosing an archive…"))
@@ -57,13 +53,7 @@ impl Workspace {
         } else {
             None
         };
-        let error = match archive.picker_error {
-            Some(error) => Some(error),
-            None => archive
-                .selection
-                .as_ref()
-                .and_then(|source| source.as_ref().err().map(String::as_str)),
-        };
+        let error = archive.error().filter(|_| self.creation_window.is_none());
         let contents = card()
             .child(translate(
                 "Choose a .zip or .mrpack file, or paste a direct HTTPS link.",

@@ -11,6 +11,7 @@ from . import custom_icon, grid, group_icon, restore_selection, shortcut_game, u
 from .copy import destination, fixture
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
+from ..workspace import enable_sidebar_actions
 
 FOLDERS = {
     "instance": ("instance-folder", "."),
@@ -35,13 +36,15 @@ def cases(scenario):
 
 
 def reveal(ui, app, button, directory):
-    with fixture(ui, app, "finder", unique=True) as root:
+    with preserve_workspace(ui, app, playable=False) as root:
         ax = select_instance(ui, app)
         target = root + f'dir="WoolSource/{directory}"\n' + r'''
             test -f "WoolSource/$tag" && test -d "$dir" && test ! -L "$dir" || exit 71
             marker="$dir/Maple Orchard"
         '''
         ui.shell(target + 'test ! -e "$marker" && test ! -L "$marker"')
+        if button in ("config-folder", "worlds"):
+            enable_sidebar_actions(ax, button)
         ax.get_by_id("sidebar-" + button).click()
         deadline = time.monotonic() + 15
         while ui.shell("""osascript -l JavaScript -e '
@@ -75,6 +78,31 @@ def select(ui, app):
         grid.verify_selection(ui, app, root)
 
 
+def check_instance_menu(ax):
+    menu = "pane/0/instance-context-menu"
+    ax.get_by_id(menu).wait_until_visible()
+    scope = ax.within(menu)
+    actions = (
+        ("launch", "Launch"),
+        ("rename", "Rename"),
+        ("edit", "Edit Instance"),
+        ("change-icon", "Change Icon"),
+        ("change-group", "Change Group"),
+        ("delete", "Delete"),
+    )
+    if sum(",AXMenuItem," in row for row in scope.tree()) != len(actions):
+        raise AssertionError("Unexpected number of instance menu actions")
+    positions = []
+    for key, label in actions:
+        item = scope.get_by_id(f"{menu}/{key}", name=label).wait_until_actionable()
+        if not {"AXMenuItem", "AXPress", "id"}.issubset(item.inspect()):
+            raise AssertionError(f"Missing menu action semantics for {label}")
+        positions.append(item.frame()[1])
+    if any(top >= bottom for top, bottom in zip(positions, positions[1:])):
+        raise AssertionError("Instance actions are out of order")
+    return scope
+
+
 def context_menu(ui, app):
     """Control-click a different card, open its rename dialog and cancel."""
     with fixture(ui, app, "context", unique=True) as root:
@@ -100,9 +128,7 @@ def context_menu(ui, app):
             time.sleep(.3)
         finally:
             ui.screen.keyUp("ctrl")
-        menu = "pane/0/instance-context-menu"
-        ax.get_by_id(menu).wait_until_visible()
-        ax.within(menu).get_by_role("AXMenuItem", name="Rename").click()
+        check_instance_menu(ax).get_by_role("AXMenuItem", name="Rename").click()
         ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
         ui.key("esc")
         selected.wait_until_visible()
@@ -341,19 +367,35 @@ def change_icon(ui, app):
         cfg = "WoolSource/instance.cfg"
         ui.shell(root + f"sed -i '' 's/^iconKey=grass$/iconKey=stone/' {cfg}")
         control = custom_icon.picker(ui, app)
-        control("instance-icon-built-in/grass", name="Grass · Default, selected").wait_until_visible()
+        control("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
         control("instance-icon-built-in/stone").expect_absent()
+        row = control("general-instance-icon-strip").frame()
+        first = control("instance-icon-built-in/grass").frame()
+        last = control("instance-icon-built-in/sheep-gradient:gofun").frame()
+        if first[1] != last[1] or last[0] + last[2] <= row[0] + row[2]:
+            raise AssertionError("Built-in artwork must occupy one horizontally scrolling row")
         control("instance-icon-done").click()
         ui.stop(app, menu=False)
         ui.shell(root + f"grep -qx iconKey=stone {cfg} && sed -i '' 's/^iconKey=stone$/iconKey={key}/' {cfg}")
         control = custom_icon.picker(ui, app)
         ui.ax(app).get_by_role("AXRadioButton", name=key).expect_checked()
-        control("instance-icon-built-in/grass", name="Grass · Default").click()
+        control("instance-icon-built-in/sheep-gradient:asagi", name="Asagi").click()
+        control("instance-icon-built-in/sheep-gradient:asagi", name="Asagi, selected").wait_until_visible()
+        ui.shell(root + f'grep -Fxq "iconKey={key}" {cfg}')
+        control("instance-icon-done").click()
+        ui.ax(app).get_by_id("instance-icon-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(root + f'grep -qx iconKey=sheep-gradient:asagi {cfg}')
+        control = custom_icon.picker(ui, app)
+        control("instance-icon-built-in/sheep-gradient:asagi", name="Asagi, selected").wait_until_visible()
+        control("instance-icon-built-in/grass", name="Sheep · Default").click()
+        control("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
+        control("instance-icon-done").click()
         ui.ax(app).get_by_id("instance-icon-dialog").expect_absent()
         ui.stop(app, menu=False)
         ui.shell(root + f'grep -qx iconKey=grass {cfg}')
         control = custom_icon.picker(ui, app)
-        control("instance-icon-built-in/grass", name="Grass · Default, selected").wait_until_visible()
+        control("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
         control("instance-icon-done").click()
         ui.stop(app, menu=False)
 
@@ -401,6 +443,7 @@ def protect_running(ui, app):
         ax = select_instance(ui, app)
         delete = ax.get_by_id("sidebar-delete")
         delete.wait_until_actionable()
+        enable_sidebar_actions(ax, "stop")
         shortcut_game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch").click()
         shortcut_game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&

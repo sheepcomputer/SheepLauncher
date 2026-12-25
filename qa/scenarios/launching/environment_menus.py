@@ -25,8 +25,8 @@ def rows(ax, menu, actions):
 def group_action(ax, action, group="WoolGroup"):
     ax.get_by_role("AXButton", "Group options for " + group).click()
     rows(ax, "group-context-menu", (
-        ("add", "Add Instance…"), ("add-environment", "Add Environment…"),
-        ("rename", "Rename Group…"), ("remove", "Remove Group…"),
+        ("add", "Add Instance"), ("add-environment", "Add Environment"),
+        ("rename", "Rename Group"), ("remove", "Remove Group"),
     ))[action].click()
 
 

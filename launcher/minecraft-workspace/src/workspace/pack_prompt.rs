@@ -2,9 +2,9 @@ use std::{sync::Arc, time::Duration};
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-    AccessibleAction, AnyWindowHandle, AsyncApp, Bounds, Context, Div, Entity, FocusHandle,
-    FontWeight, Global, Render, Role, ScrollHandle, SharedString, Stateful, Toggled, WeakEntity,
-    Window, WindowHandle, WindowKind, div, prelude::*, px, size,
+    AccessibleAction, AnyWindowHandle, AsyncApp, Bounds, Context, Div, Entity, FocusHandle, Global,
+    Render, Role, ScrollHandle, SharedString, Stateful, Toggled, WeakEntity, Window, WindowHandle,
+    WindowKind, div, prelude::*, px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -735,25 +735,7 @@ impl Render for PromptWindow {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(
-                div()
-                    .id(id)
-                    .accessibility_id(id)
-                    .role(Role::Dialog)
-                    .aria_label(title.clone())
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(body),
-            )
+            .child(shell::titled_dialog(id, title, body))
     }
 }
 

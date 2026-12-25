@@ -856,7 +856,7 @@ impl Render for Editor {
                 0.,
             ),
             {
-                let body = match self.page {
+                match self.page {
                     Page::Overview => self.overview(cx),
                     Page::PackVersions => self.pack_versions_page(cx),
                     Page::Notes => self.notes_panel(cx),
@@ -881,11 +881,6 @@ impl Render for Editor {
                     ),
                     Page::Logs | Page::ArchivedLog(_) => self.log_panel(window, cx),
                     Page::JavaDownload => self.instance_java_download_view(cx),
-                };
-                if matches!(self.page, Page::Settings(_)) {
-                    body
-                } else {
-                    shell::with_header_fade(body, color("window.settingsBackground"))
                 }
             },
         ))

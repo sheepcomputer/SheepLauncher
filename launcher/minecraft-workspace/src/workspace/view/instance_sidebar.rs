@@ -1,24 +1,32 @@
-use super::*;
+use super::{
+    creation_icon::{editable_icon_hover, editable_icon_marker},
+    *,
+};
 use crate::workspace::editor::Page;
 use crate::workspace::panes::{SidebarEdge, sidebar_seam_color};
 use crate::workspace::{instance_actions::InstanceAction, preferences::translate, theme};
 use InstanceAction::*;
-use gpui::Rgba;
+use gpui::{Rgba, linear_color_stop, linear_gradient, relative};
 
 mod customize;
+use customize::SidebarComponent;
 pub(super) use customize::SidebarComponentDrag;
-use customize::{CHANGE_ICON, SidebarComponent};
 
 const MIN_INSTANCE_SIDEBAR_WIDTH: f32 = 196.;
+const LAUNCH_ARTWORK_OVERLAP: f32 = 0.10;
+const SIDEBAR_ROW_GAP: f32 = 1.;
+const SIDEBAR_DIVIDER_HEIGHT: f32 = 7.;
+
+fn sidebar_background() -> Rgba {
+    theme::preset_color("workspace.sidebar", "sidebar.background").alpha(1.)
+}
 
 fn library_sidebar_panel(compact: bool, seam: Option<Rgba>) -> Div {
     instance_panel()
         .when(compact, |panel| {
             panel.rounded_none().border_0().border_t(pane_units(1.))
         })
-        .bg(theme::workspace_panel_color(
-            theme::preset_color("workspace.sidebar", "sidebar.background").alpha(1.),
-        ))
+        .bg(theme::workspace_panel_color(sidebar_background()))
         .border_color(if compact {
             seam.unwrap_or(gpui::rgba(0))
         } else {
@@ -109,6 +117,11 @@ impl Workspace {
         {
             return false;
         }
+        if let Some(pending) = &mut self.sheep.creating
+            && pending.pane == pane
+        {
+            pending.auto_select = false;
+        }
         if self.library_selection(pane) != Some(id) {
             self.sidebar_scroll.set_offset(Point::default());
         }
@@ -146,7 +159,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn toggle_instance_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn toggle_instance_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.dialog.is_some()
             || self.palette.is_some()
             || !self.instance_sidebar_fits(self.pane_size[0])
@@ -169,7 +182,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(in crate::workspace) fn sidebar_toggle_info(&self) -> (&'static str, &'static str, bool) {
         let open = self.sidebar_width() > 0.;
         let fits = self.instance_sidebar_fits(self.pane_size[0]);
         let label = if !fits {
@@ -184,6 +197,12 @@ impl Workspace {
         } else {
             "sidebar-toggle"
         };
+        (label, icon, fits)
+    }
+
+    pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let (label, icon, fits) = self.sidebar_toggle_info();
+        let open = self.sidebar_width() > 0.;
         let button = icon_button(
             "toggle-instance-sidebar",
             translate(label),
@@ -409,140 +428,78 @@ impl Workspace {
 
     fn sidebar_contents(&self, instance: &Instance, cx: Option<&Context<Self>>) -> Div {
         let id = instance.id.as_str();
-        let info = instance
-            .version
-            .as_deref()
-            .into_iter()
-            .chain(instance.group.as_deref())
-            .collect::<Vec<_>>()
-            .join(" · ");
         let components = self.sidebar_components();
-        let icon = div()
-            .size(pane_units(50.))
-            .rounded(pane_units(number("sidebar.rowRadius")))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(self.instance_artwork(instance).size(pane_units(42.)));
-        let icon = if let Some(index) = components
-            .iter()
-            .position(|component| *component == CHANGE_ICON)
-        {
-            self.sidebar_component_drag(
-                self.sidebar_action(instance, ChangeIcon, "sidebar-change-icon", icon, cx),
-                CHANGE_ICON,
-                index,
-                cx,
-            )
-            .into_any_element()
-        } else {
-            icon.into_any_element()
-        };
+        let radius =
+            if self.pane_appearance.style == crate::workspace::pane_appearance::Style::Compact {
+                0.
+            } else {
+                (number("sidebar.borderRadius") - 1.).max(0.)
+            };
+        let artwork = crate::icons::sidebar_artwork(
+            library_icon_source(self.launcher.as_ref(), self.displayed_icon_key(instance)),
+            pane_units(radius).into(),
+        );
+        let session_status = self.session_for(id).and_then(|session| {
+            if !matches!(session.restart, crate::workspace::Restart::None) {
+                Some("Restarting…")
+            } else if session.canceling_preparation {
+                Some("Canceling…")
+            } else {
+                session.game.as_ref().map(|_| "Running")
+            }
+        });
+        let mut status = session_status.map(|label| {
+            let label = translate(label);
+            div()
+                .id("sidebar-session-status")
+                .when(cx.is_some(), |row| {
+                    row.accessibility_id("sidebar-session-status")
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                })
+                .text_xs()
+                .text_color(color("window.accent"))
+                .child(label)
+        });
         let mut body = instance_panel_content()
+            .pt_0()
+            .flex_none()
             .flex()
             .flex_col()
             .text_size(pane_units(13.))
-            .gap(pane_units(1.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap_2()
-                    .items_center()
-                    .py_1()
-                    .child(icon)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(pane_units(2.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(pane_units(15.))
-                                    .line_clamp(2)
-                                    .child(instance.name.clone()),
-                            )
-                            .when(!info.is_empty(), |column| {
-                                column.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(
-                                            theme::override_color("sidebar.mutedText")
-                                                .unwrap_or_else(|| color("window.mutedText")),
-                                        )
-                                        .truncate()
-                                        .child(info),
-                                )
-                            })
-                            .when_some(self.session_for(id), |column, session| {
-                                let label = translate(
-                                    if !matches!(session.restart, crate::workspace::Restart::None) {
-                                        "Restarting…"
-                                    } else if session.canceling_preparation {
-                                        "Canceling…"
-                                    } else if session.game.is_some() {
-                                        "Running"
-                                    } else {
-                                        "Starting…"
-                                    },
-                                );
-                                column.child(
-                                    div()
-                                        .id("sidebar-session-status")
-                                        .when(cx.is_some(), |row| {
-                                            row.accessibility_id("sidebar-session-status")
-                                                .role(Role::Status)
-                                                .aria_label(label.clone())
-                                        })
-                                        .text_xs()
-                                        .text_color(color("window.accent"))
-                                        .child(label),
-                                )
-                            })
-                            .when_some(self.play_time_label(instance), |column, play_time| {
-                                let label = format!("{} {play_time}", translate("Time played"));
-                                column.child(
-                                    div()
-                                        .id("sidebar-playtime")
-                                        .when(cx.is_some(), |row| {
-                                            row.accessibility_id("sidebar-playtime")
-                                                .role(Role::Status)
-                                                .aria_label(label.clone())
-                                        })
-                                        .text_xs()
-                                        .text_color(color("window.mutedText"))
-                                        .child(label),
-                                )
-                            }),
-                    ),
-            );
+            .gap(pane_units(SIDEBAR_ROW_GAP));
+        let mut previous = None;
+        let mut overlap = 0.;
         for (index, component) in components.iter().copied().enumerate() {
+            let space_after_launch = |row: Stateful<Div>| {
+                row.when(
+                    matches!(previous, Some(SidebarComponent::Action(Launch, _))),
+                    |row| row.mt(pane_units(SIDEBAR_DIVIDER_HEIGHT + SIDEBAR_ROW_GAP)),
+                )
+            };
             if component == SidebarComponent::Divider {
                 if self.settings.instance_sidebar_components.is_some()
                     || self.customizing_sidebar
                     || matches!(components.get(index + 1), Some(SidebarComponent::Action(action, _))
                         if self.instance_action_available(instance, *action))
                 {
+                    previous = Some(component);
                     body = body.child(self.sidebar_divider(index, cx));
                 }
                 continue;
             }
             if let SidebarComponent::Page(page) = component {
                 if page.settings_page_available(instance) {
-                    body = body.child(self.sidebar_page(instance, page, index, cx));
+                    body = body.child(space_after_launch(
+                        self.sidebar_page(instance, page, index, cx),
+                    ));
+                    previous = Some(component);
                 }
                 continue;
             }
             let SidebarComponent::Action(action, key) = component else {
                 continue;
             };
-            if action == ChangeIcon {
-                continue;
-            }
             if !self.instance_action_available(instance, action)
                 && !(matches!(action, Stop | Restart)
                     && self.session_for(id).is_some_and(|session| {
@@ -561,6 +518,9 @@ impl Workspace {
                 .h(pane_units(27.))
                 .px_2()
                 .rounded(pane_units(number("sidebar.rowRadius")));
+            if previous.is_none() && action == Launch {
+                overlap = LAUNCH_ARTWORK_OVERLAP;
+            }
             let row = match action {
                 Launch => row
                     .h(pane_units(33.))
@@ -577,11 +537,74 @@ impl Workspace {
             });
             let row = row.child(div().min_w_0().truncate().child(label));
             let row = self.sidebar_action(instance, action, key, row, cx);
-            body = body.child(self.sidebar_component_drag(row, component, index, cx));
+            let row = self.sidebar_component_drag(row, component, index, cx);
+            body = body.child(space_after_launch(row));
+            previous = Some(component);
+            if action == Launch
+                && let Some(status) = status.take()
+            {
+                body = body.child(status);
+            }
         }
-        body.when(self.customizing_sidebar && cx.is_some(), |body| {
-            body.child(self.sidebar_end_placement())
-        })
+        let hit_area = div()
+            .absolute()
+            .inset_0()
+            .bottom(relative(overlap))
+            .rounded_t(pane_units(radius))
+            .child(editable_icon_marker(false));
+        let icon = self.sidebar_action(instance, ChangeIcon, "sidebar-change-icon", hit_area, cx);
+        let background = sidebar_background();
+        let header = div()
+            .relative()
+            .w_full()
+            .aspect_square()
+            .mb(relative(-overlap))
+            .flex_none()
+            .child(artwork.absolute().inset_0())
+            .child(icon)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(relative(0.55))
+                    .bottom_0()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(background.opacity(0.), 0.),
+                        linear_color_stop(background, 1.),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(relative(overlap))
+                    .h(relative(0.20))
+                    .min_h(pane_units(36.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(pane_units(15.))
+                            .line_height(pane_units(19.))
+                            .truncate()
+                            .child(instance.name.clone()),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when_some(status, |panel, status| panel.child(status.px_3()))
+            .child(body.when(self.customizing_sidebar && cx.is_some(), |body| {
+                body.child(self.sidebar_end_placement())
+            }))
     }
 
     fn sidebar_action(
@@ -609,6 +632,15 @@ impl Workspace {
             return disabled_control(button.opacity(theme::DISABLED_OPACITY));
         }
         let id = id.to_owned();
+        if action == ChangeIcon {
+            return workspace_button_action(
+                editable_icon_hover(button, sidebar_background().opacity(0.42)),
+                cx,
+                move |this, window, cx| {
+                    this.run_instance_action(&id, action, window, cx);
+                },
+            );
+        }
         let button = if action == Launch {
             theme::ButtonStyle::Primary.interactive(button)
         } else {
@@ -652,7 +684,6 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
         Content => "mods",
         Worlds => "viewfolder",
         Screenshots => "screenshots",
-        Logs => "logs",
         Export => {
             return Some(
                 inherited_glyph("export")

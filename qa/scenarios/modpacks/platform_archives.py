@@ -498,8 +498,9 @@ def direct(ui, app, *, after_import=None):
             dialog = enter_url(ax, key)
             set_source(dialog, f"https://127.0.0.1:{port}/held.zip")
             submit(dialog).click()
-            busy(dialog, "Downloading archive…", can_cancel=True)
-            dialog.get_by_id("creation-import-source").expect_disabled()
+            busy(ax, "Downloading archive…", can_cancel=True)
+            ax.get_by_id("creation-import-cancel").click()
+            dialog.get_by_id("creation-import-submit").wait_until_actionable()
             cancel(ax, dialog)
             if server.wait(timeout=12) or server.stdout.readline().strip() != "closed":
                 raise AssertionError("Canceled request did not close the pending socket")
@@ -520,7 +521,7 @@ def direct(ui, app, *, after_import=None):
 def verify_download(ui, app, ax, base, key, dialog):
     with held_fixture_backend(ui):
         submit(dialog).click()
-        busy(dialog, "Importing instance…")
+        busy(ax, "Importing instance…")
     wait_done(ui, ax, "instance/"+key, "creation-error", "QA direct import", 450, optional_provider="modrinth")
     ax.get_by_id("creation-dialog").expect_absent()
     ax.get_by_id("instance/"+key,name=key).wait_until_visible(30)

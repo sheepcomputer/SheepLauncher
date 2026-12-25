@@ -6,7 +6,7 @@ import time
 
 from ax import AXError
 from . import group_icon
-from ..workspace import library_menu
+from ..workspace import enable_sidebar_actions, library_menu
 
 
 ACTIONS = {
@@ -32,7 +32,7 @@ def cases(scenario):
 
 def menu(ui, ax, label):
     group_icon.options(ax).click()
-    item = ax.get_by_role("AXMenuItem", label + "…")
+    item = ax.get_by_role("AXMenuItem", label)
     try:
         item.wait_until_actionable(1)
     except AXError as error:
@@ -129,6 +129,9 @@ def edit_menu(ui, ax):
     if any(high - low > 20 for low, high in blank.getextrema()):
         raise AssertionError("Unexpected group count or visible control after the title")
     ui.screen.mouseMove(x - 8, y)
+    ui.screen.mousePress(3)
+    ax.get_by_id("pane/0/group-context-menu").expect_absent()
+    ax.get_by_id("pane/0/library-menu").expect_absent()
     deadline = time.monotonic() + 5
     text = changes(area())
     while not text.getbbox() and time.monotonic() < deadline:
@@ -168,7 +171,7 @@ def edit_menu(ui, ax):
     ui.screen.mousePress(1)
     group_icon.menu_without_icons(ax)
     ui.key("esc")
-    ax.get_by_role("AXMenuItem", "Add Instance…").expect_absent()
+    ax.get_by_role("AXMenuItem", "Add Instance").expect_absent()
     ax.get_by_id("instance/Seed").wait_until_visible()
     ui.screen.mouseMove(x + 240, y)
     if changes(area()).getbbox():
@@ -208,7 +211,7 @@ def edit_menu(ui, ax):
     ui.key("enter")
     group_icon.menu_without_icons(ax)
     ui.key("esc")
-    ax.get_by_role("AXMenuItem", "Add Instance…").expect_absent()
+    ax.get_by_role("AXMenuItem", "Add Instance").expect_absent()
 
 
 def drag_with_preview(ui, start, source_origin, target, scale):
@@ -315,6 +318,7 @@ def exercise(ui, app, action):
                 other.click()
         elif action in ("create", "assign", "unassign"):
             source.click()
+            enable_sidebar_actions(ax, "group")
             by_id("sidebar-group").click()
             radio = partial(ax.get_by_role, "AXRadioButton")
             radio("WoolGroup").expect_checked()

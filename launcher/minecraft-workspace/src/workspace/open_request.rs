@@ -135,6 +135,7 @@ impl Workspace {
             || self.dialog.is_some()
             || self.palette.is_some()
             || self.creation_window.is_some()
+            || self.sheep.creating.is_some()
             || self.sheep_backend().is_none()
         {
             return;

@@ -2,7 +2,8 @@
 """Create actual app bundles on the guest desktop. Never copy launcher data out."""
 import subprocess
 import uuid
-from .copy import SOURCE, fixture
+from .copy import SOURCE
+from ..workspace import enable_sidebar_actions
 from . import shortcut_delete, shortcut_game
 
 
@@ -10,6 +11,7 @@ def create_sheep(ui, mode, row, name=None):
     ax = ui.ax("sheep")
     ax.get_by_id("instance/WoolSource").click(timeout=45)
     ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
+    enable_sidebar_actions(ax, "create-shortcut")
     ax.get_by_id("sidebar-create-shortcut").click()
     ax.get_by_id("shortcut-dialog").wait_until_visible()
     dialog = ax.within("shortcut-dialog")
@@ -17,7 +19,7 @@ def create_sheep(ui, mode, row, name=None):
     control("shortcut-desktop").expect_checked()
     if mode == "desktop":
         control("shortcut-icon").click()
-        control("shortcut-icon-built-in/grass", name="Grass · Default, selected").wait_until_visible()
+        control("shortcut-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
         control("shortcut-icon-built-in/stone").expect_absent()
         control("shortcut-icon").click()
     if name:
@@ -45,7 +47,9 @@ def create_sheep(ui, mode, row, name=None):
 
 def exercise(ui, app, mode):
     game = mode in ("world", "launch", "secondary")
-    with fixture(ui, app, "shortcut_game" if game else "shortcut") as root:
+    from ..launching.stop import preserve_workspace
+
+    with preserve_workspace(ui, app, playable=game) as root:
         ident = uuid.uuid4().hex
         name = SOURCE + (" - Server example.invalid" if mode == "target" else "")
         if mode == "delete":

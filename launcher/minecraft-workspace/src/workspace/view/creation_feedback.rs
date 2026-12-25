@@ -1,0 +1,396 @@
+use std::{cell::OnceCell, rc::Rc, sync::Arc, time::Duration};
+
+use image::{Frame, GrayImage, Rgba, RgbaImage};
+
+use gpui::{
+    Animation, AnimationExt, Context, Corners, Div, ImageSource, RenderImage, Role, SharedString,
+    Stateful, canvas, div, prelude::*, px, relative,
+};
+
+use super::{INSTANCE_CORNER_RADIUS, Workspace, color, control, pane_units};
+use crate::workspace::{creation::feedback::PendingCreation, preferences::translate};
+
+impl Workspace {
+    pub(super) fn creating_tile(
+        &self,
+        pending: &PendingCreation,
+        cx: Option<&Context<Self>>,
+    ) -> Stateful<Div> {
+        let animated = !pending.refresh_failed && cx.is_some_and(|cx| !cx.reduce_motion());
+        let status = if pending.refresh_failed {
+            translate("Instance created. Refresh the library to see it.")
+        } else if pending.created_id.is_some() {
+            translate("Refreshing library…")
+        } else if pending.archive {
+            self.archive_import_status()
+        } else {
+            translate("Creating instance…")
+        };
+        let id = format!("pane/{}/creating-instance", pending.pane);
+        let icon = div()
+            .relative()
+            .overflow_hidden()
+            .child(
+                crate::icons::instance_thumbnail(
+                    pending.artwork.clone(),
+                    pane_units(INSTANCE_CORNER_RADIUS).into(),
+                )
+                .size_full()
+                .opacity(0.56),
+            )
+            .when(animated, |icon| {
+                icon.child(artwork_shine(
+                    pending.artwork.clone(),
+                    pending.shine.clone(),
+                ))
+            });
+        let title = Self::instance_title(pending.name.clone())
+            .relative()
+            .text_color(color("window.accentText").opacity(0.65))
+            .when(animated, |title| {
+                title.child(title_shine(pending.name.clone()))
+            });
+        let scroll = self.library_scrolls.borrow().get(&pending.pane).cloned();
+        let reveal = pending.reveal.clone();
+        let icon = icon.when_some(scroll.filter(|_| cx.is_some()), |icon, scroll| {
+            icon.on_children_prepainted(move |children, window, _| {
+                if !reveal.replace(false) {
+                    return;
+                }
+                let Some(icon) = children.first() else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let mut offset = scroll.offset();
+                if icon.top() < viewport.top() {
+                    offset.y += viewport.top() - icon.top() + px(8.);
+                } else if icon.bottom() + px(48.) > viewport.bottom() {
+                    offset.y -= icon.bottom() + px(48.) - viewport.bottom();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.request_animation_frame();
+            })
+        });
+        let tile = self.instance_card(
+            div()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::Status)
+                .aria_label(format!("{} · {status}", pending.name))
+                .aria_description(status.clone()),
+            icon,
+            title,
+            false,
+            false,
+        );
+        let tile = tile.when_some(cx.filter(|_| pending.refresh_failed), |tile, cx| {
+            tile.child(div().text_xs().child(status.clone()))
+                .child(
+                    control(
+                        "creation-retry-refresh",
+                        "Refresh Library",
+                        self.sheep_backend().is_some(),
+                    )
+                    .on_workspace_action(cx, |this, _, cx| this.retry_creation_refresh(cx)),
+                )
+                .child(
+                    control("creation-dismiss-refresh", "Dismiss", true).on_workspace_action(
+                        cx,
+                        |this, _, cx| {
+                            if this
+                                .sheep
+                                .creating
+                                .as_ref()
+                                .is_some_and(|pending| pending.refresh_failed)
+                            {
+                                this.sheep.creating = None;
+                                cx.notify();
+                            }
+                        },
+                    ),
+                )
+        });
+        tile.when_some(
+            cx.filter(|_| pending.archive && !pending.refresh_failed),
+            |tile, cx| {
+                tile.child(
+                    div()
+                        .id("creation-import-status")
+                        .accessibility_id("creation-import-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .text_xs()
+                        .text_color(color("window.mutedText"))
+                        .child(status),
+                )
+                .children(self.archive_progress("creation-import-progress"))
+                .map(|tile| {
+                    let can_cancel = self.sheep.archive_download.is_some()
+                        || self.archive_can_cancel_extraction();
+                    tile.child(
+                        control("creation-import-cancel", "Cancel", can_cancel)
+                            .on_workspace_action(cx, |this, _, cx| {
+                                if this.cancel_archive_download() {
+                                    this.restore_creation(None, cx);
+                                } else {
+                                    this.cancel_archive_extraction(cx);
+                                }
+                            }),
+                    )
+                })
+            },
+        )
+    }
+}
+const SHINE_MS: u32 = 2000;
+const SHINE_FRAMES: usize = 120;
+const PEAK_OPACITY: f32 = 0.38;
+const HALF_WIDTH: f32 = 0.2;
+const SWEEP_MARGIN: f32 = 0.34;
+
+fn sweep(phase: f32) -> f32 {
+    let eased = phase * 0.6 + (1. - (std::f32::consts::PI * phase).cos()) * 0.2;
+    eased * (1. + 2. * SWEEP_MARGIN) - SWEEP_MARGIN
+}
+
+fn highlight(distance: f32) -> f32 {
+    let fade = ((HALF_WIDTH - distance.abs()) / (HALF_WIDTH * 0.8)).clamp(0., 1.);
+    fade * fade * (3. - 2. * fade)
+}
+
+fn shine_animation() -> Animation {
+    Animation::new(Duration::from_millis(u64::from(SHINE_MS))).repeat()
+}
+
+fn artwork_shine(source: ImageSource, shine: Rc<IconShine>) -> impl IntoElement {
+    div().absolute().inset_0().with_animation(
+        "creation-icon-shine",
+        shine_animation(),
+        move |overlay, phase| {
+            let source = source.clone();
+            let shine = shine.clone();
+            overlay.child(
+                canvas(
+                    move |_, window, cx| {
+                        if shine.alpha.get().is_none() {
+                            let image = crate::icons::resolve_artwork(&source, window, cx)?;
+                            let _ = shine.alpha.set(icon_alpha(&image)?);
+                        }
+                        shine.frame(phase)
+                    },
+                    move |bounds, frame, window, _| {
+                        if let Some(frame) = frame {
+                            let radius =
+                                pane_units(INSTANCE_CORNER_RADIUS).to_pixels(window.rem_size());
+                            let _ = window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::all(radius),
+                                frame,
+                                0,
+                                false,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        },
+    )
+}
+
+fn title_shine(name: SharedString) -> impl IntoElement {
+    const STRIPS: usize = 16;
+    const WIDTH: f32 = 2. * HALF_WIDTH / STRIPS as f32;
+    div().absolute().inset_0().overflow_hidden().with_animation(
+        "creation-title-shine",
+        shine_animation(),
+        move |overlay, phase| {
+            let center = sweep(phase);
+            overlay.children((0..STRIPS).filter_map(|i| {
+                let x = center - HALF_WIDTH + i as f32 * WIDTH;
+                if x >= 1. || x + WIDTH <= 0. {
+                    return None;
+                }
+                let strength = highlight(x + WIDTH / 2. - center);
+                Some(
+                    div()
+                        .absolute()
+                        .left(relative(x))
+                        .w(relative(WIDTH))
+                        .h_full()
+                        .overflow_hidden()
+                        .child(
+                            Workspace::instance_title(name.clone())
+                                .absolute()
+                                .left(relative(-x / WIDTH))
+                                .w(relative(1. / WIDTH))
+                                .text_color(color("window.text"))
+                                .opacity(0.85 * strength),
+                        ),
+                )
+            }))
+        },
+    )
+}
+
+pub(in crate::workspace) struct IconShine {
+    alpha: OnceCell<GrayImage>,
+    frames: [OnceCell<Arc<RenderImage>>; SHINE_FRAMES],
+}
+
+impl Default for IconShine {
+    fn default() -> Self {
+        Self {
+            alpha: OnceCell::new(),
+            frames: std::array::from_fn(|_| OnceCell::new()),
+        }
+    }
+}
+
+impl IconShine {
+    fn frame(&self, phase: f32) -> Option<Arc<RenderImage>> {
+        let alpha = self.alpha.get()?;
+        let index = (phase * SHINE_FRAMES as f32).round() as usize % SHINE_FRAMES;
+        let frame = self.frames[index].get_or_init(|| {
+            let center = sweep(index as f32 / SHINE_FRAMES as f32);
+            let side = alpha.width();
+            let falloff = |distance: f32, spread: f32| (-0.5 * (distance / spread).powi(2)).exp();
+            let columns = (0..side)
+                .map(|x| falloff((x as f32 + 0.5) / side as f32 - center, 0.11))
+                .collect::<Vec<_>>();
+            let rows = (0..side)
+                .map(|y| falloff((y as f32 + 0.5) / side as f32 - 0.5, 0.4))
+                .collect::<Vec<_>>();
+            let pixels = RgbaImage::from_fn(side, side, |x, y| {
+                let strength = columns[x as usize] * rows[y as usize] * PEAK_OPACITY;
+                let opacity = (f32::from(alpha.get_pixel(x, y)[0]) * strength).round() as u8;
+                Rgba([255, 255, 255, opacity])
+            });
+            Arc::new(RenderImage::new([Frame::new(pixels)]))
+        });
+        Some(frame.clone())
+    }
+}
+
+fn icon_alpha(image: &RenderImage) -> Option<GrayImage> {
+    let size = image.size(0);
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let bytes = image.as_bytes(0)?;
+    let crop = width.min(height);
+    let side = crop.min(120);
+    if side == 0 {
+        return None;
+    }
+    let sample = |index: u32, length: u32| {
+        let offset = (length - crop) as f32 / 2.;
+        let position = offset + (index as f32 + 0.5) * crop as f32 / side as f32 - 0.5;
+        let start = position.floor() as usize;
+        (
+            start,
+            (start + 1).min(length as usize - 1),
+            position.fract(),
+        )
+    };
+    let opacity = |x: usize, y: usize| f32::from(bytes[(y * width as usize + x) * 4 + 3]);
+    Some(GrayImage::from_fn(side, side, |x, y| {
+        let (left, right, dx) = sample(x, width);
+        let (top, bottom, dy) = sample(y, height);
+        let upper = opacity(left, top) * (1. - dx) + opacity(right, top) * dx;
+        let lower = opacity(left, bottom) * (1. - dx) + opacity(right, bottom) * dx;
+        image::Luma([(upper * (1. - dy) + lower * dy).round() as u8])
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_shine(pixels: RgbaImage) -> IconShine {
+        let image = RenderImage::new([Frame::new(pixels)]);
+        let shine = IconShine::default();
+        shine.alpha.set(icon_alpha(&image).unwrap()).unwrap();
+        shine
+    }
+
+    #[test]
+    fn shine_enters_from_the_left_without_a_center_flash() {
+        let shine = sample_shine(RgbaImage::from_pixel(32, 32, Rgba([255; 4])));
+        let animation = shine_animation();
+        let first_phase = (animation.easing)(0.);
+        let first = shine.frame(first_phase).unwrap();
+        assert!(sweep(first_phase) + HALF_WIDTH <= 0.);
+        assert!(
+            first
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] <= 1)
+        );
+
+        let entering = shine.frame((animation.easing)(0.2)).unwrap();
+        let row = &entering.as_bytes(0).unwrap().as_chunks::<4>().0[16 * 32..17 * 32];
+        assert!(row[0][3] > 20);
+        assert_eq!(row[16][3], 0);
+    }
+
+    #[test]
+    fn highlight_moves_right_with_soft_edges_and_no_tilt() {
+        let shine = sample_shine(RgbaImage::from_pixel(33, 33, Rgba([255; 4])));
+        let center = shine.frame(0.5).unwrap();
+        let bytes = center.as_bytes(0).unwrap();
+        let opacity = |x: usize, y: usize| bytes[(y * 33 + x) * 4 + 3];
+        assert!(sweep(0.3) < sweep(0.5) && sweep(0.5) < sweep(0.7));
+        for y in 0..33 {
+            assert!(opacity(16, y) > opacity(15, y));
+            assert_eq!(opacity(15, y), opacity(17, y));
+        }
+        assert!(opacity(16, 16) > opacity(16, 0));
+        assert!(opacity(16, 16) > opacity(12, 16) && opacity(12, 16) > opacity(8, 16));
+    }
+
+    #[test]
+    fn shine_centers_odd_rectangular_crops() {
+        let pixels = RgbaImage::from_fn(4, 3, |x, _| Rgba([0, 0, 0, [0, 255, 255, 0][x as usize]]));
+        let shine = sample_shine(pixels);
+        let peak = |offset: usize| {
+            (0..SHINE_FRAMES)
+                .map(|i| {
+                    shine
+                        .frame(i as f32 / SHINE_FRAMES as f32)
+                        .unwrap()
+                        .as_bytes(0)
+                        .unwrap()[offset]
+                })
+                .max()
+                .unwrap()
+        };
+        assert_eq!(peak(19), 97);
+        assert_eq!(peak(15), 49);
+        assert_eq!(peak(23), 49);
+    }
+
+    #[test]
+    fn shine_preserves_transparent_holes_and_soft_edges() {
+        let pixels = RgbaImage::from_fn(5, 3, |_, y| Rgba([12, 34, 56, [255, 0, 128][y as usize]]));
+        let shine = sample_shine(pixels);
+        for index in 0..SHINE_FRAMES {
+            let frame = shine.frame(index as f32 / SHINE_FRAMES as f32).unwrap();
+            let bytes = frame.as_bytes(0).unwrap();
+            for column in 0..3 {
+                let alpha = |row: usize| bytes[(row * 3 + column) * 4 + 3];
+                assert_eq!(alpha(1), 0);
+                assert!(alpha(0) <= 97);
+                assert!(alpha(2) <= 49);
+            }
+        }
+        let frame = shine.frame(0.5).unwrap();
+        let middle = frame.as_bytes(0).unwrap();
+        assert!(middle[7] > middle[3] && middle[3] == middle[11]);
+        assert!(middle[31] > 0);
+    }
+}

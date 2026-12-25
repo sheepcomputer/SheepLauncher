@@ -571,7 +571,6 @@ impl EnvironmentWindow {
         cx.notify();
     }
 
-    // Closing can skip an invalid draft, but must preserve edits if writing fails.
     fn autosave(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(draft) = &self.draft else {
             return true;

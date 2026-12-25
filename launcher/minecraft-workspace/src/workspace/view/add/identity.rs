@@ -1,7 +1,6 @@
 use super::*;
 use crate::workspace::{
-    creation::{archive_import::SOURCE as ARCHIVE_IMPORT, ftb_app::SOURCE as FTB_APP},
-    preferences::translate,
+    creation::archive_import::SOURCE as ARCHIVE_IMPORT, preferences::translate,
 };
 
 const GROUP_WIDTH: f32 = 225.;
@@ -89,14 +88,7 @@ impl Workspace {
             .flex()
             .items_end()
             .gap_3()
-            .when(creation.source == FTB_APP, |row| {
-                row.child(
-                    self.ftb_app_artwork(creation.ftb_app.selected(cx))
-                        .size(px(45.))
-                        .flex_none(),
-                )
-            })
-            .when(!archive && creation.source != FTB_APP, |row| {
+            .when(!archive, |row| {
                 row.child(self.creation_icon_control(creation, cx))
             })
             .child(field("Name", name))

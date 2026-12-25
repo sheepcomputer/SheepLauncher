@@ -194,6 +194,8 @@ pub(super) struct Preferences {
     dock_icon_scroll: ScrollHandle,
     appearance_slider_drag: Option<&'static str>,
     appearance_slides: HashMap<&'static str, launcher::appearance::SelectionSlide>,
+    icon_menu_trigger: FocusHandle,
+    icon_menu_rows: [FocusHandle; 7],
     open_choice: Option<&'static str>,
     highlighted_choice: Option<usize>,
     font_choice_scroll: ScrollHandle,
@@ -491,6 +493,8 @@ impl Workspace {
                         dock_icon_scroll,
                         appearance_slider_drag: None,
                         appearance_slides: HashMap::new(),
+                        icon_menu_trigger: cx.focus_handle().tab_stop(true),
+                        icon_menu_rows: std::array::from_fn(|_| cx.focus_handle()),
                         open_choice: None,
                         highlighted_choice: None,
                         font_choice_scroll: ScrollHandle::new(),
@@ -1546,132 +1550,141 @@ impl Render for Preferences {
             super::scrollbar::with_scrollbar(
                 "launcher-preferences-scrollbar",
                 &self.scroll.handle,
-                shell::with_header_fade(body, background),
+                body,
             )
             .into_any_element()
         };
         self.settings_root(self.search.clone(), cx)
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" && this.dismiss_instance_folder_add(cx) {
-                cx.stop_propagation();
-                return;
-            }
-            let Some(key) = this.open_choice else {
-                return;
-            };
-            let Some(options) = this.page.sections.iter().find_map(|group| {
-                group.fields.iter().find_map(|field| match field {
-                    Field::Choice(field_key, _, _, options) if *field_key == key => Some(*options),
-                    _ => None,
-                })
-            }) else {
-                return;
-            };
-            let options = Self::choice_options(key, options, cx);
-            if options.is_empty() {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    this.open_choice = None;
-                    this.highlighted_choice = None;
-                    cx.notify();
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.open_choice == Some("icon-theme-more") {
+                    this.icon_menu_key(event, window, cx);
+                    return;
                 }
-                "up" => {
-                    let next = match this.highlighted_choice {
-                        Some(0) | None => options.len() - 1,
-                        Some(i) => i - 1,
-                    };
-                    this.highlighted_choice = Some(next);
-                    cx.notify();
+                if event.keystroke.key == "escape" && this.dismiss_instance_folder_add(cx) {
                     cx.stop_propagation();
+                    return;
                 }
-                "down" => {
-                    let next = match this.highlighted_choice {
-                        Some(i) if i + 1 < options.len() => i + 1,
-                        _ => 0,
-                    };
-                    this.highlighted_choice = Some(next);
-                    cx.notify();
-                    cx.stop_propagation();
+                let Some(key) = this.open_choice else {
+                    return;
+                };
+                let Some(options) = this.page.sections.iter().find_map(|group| {
+                    group.fields.iter().find_map(|field| match field {
+                        Field::Choice(field_key, _, _, options) if *field_key == key => {
+                            Some(*options)
+                        }
+                        _ => None,
+                    })
+                }) else {
+                    return;
+                };
+                let options = Self::choice_options(key, options, cx);
+                if options.is_empty() {
+                    return;
                 }
-                "enter" | "return" | "space" if key != "ConsoleFont" => {
-                    if let Some((value, _)) = this.highlighted_choice.and_then(|i| options.get(i)) {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
                         this.open_choice = None;
                         this.highlighted_choice = None;
-                        this.set(key, value, cx);
-                    } else {
-                        this.open_choice = None;
-                        this.highlighted_choice = None;
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }
-                typed
-                    if !event.keystroke.modifiers.platform
-                        && !event.keystroke.modifiers.control =>
-                {
-                    if let Some(ch) = typed.chars().next()
-                        && typed.chars().count() == 1
-                        && let Some(idx) = options.iter().position(|(_, label)| {
-                            label
-                                .chars()
-                                .next()
-                                .is_some_and(|c| c.eq_ignore_ascii_case(&ch))
-                        })
-                    {
-                        this.highlighted_choice = Some(idx);
                         cx.notify();
                         cx.stop_propagation();
                     }
+                    "up" => {
+                        let next = match this.highlighted_choice {
+                            Some(0) | None => options.len() - 1,
+                            Some(i) => i - 1,
+                        };
+                        this.highlighted_choice = Some(next);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        let next = match this.highlighted_choice {
+                            Some(i) if i + 1 < options.len() => i + 1,
+                            _ => 0,
+                        };
+                        this.highlighted_choice = Some(next);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" | "return" | "space" if key != "ConsoleFont" => {
+                        if let Some((value, _)) =
+                            this.highlighted_choice.and_then(|i| options.get(i))
+                        {
+                            this.open_choice = None;
+                            this.highlighted_choice = None;
+                            this.set(key, value, cx);
+                        } else {
+                            this.open_choice = None;
+                            this.highlighted_choice = None;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
+                    typed
+                        if !event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.control =>
+                    {
+                        if let Some(ch) = typed.chars().next()
+                            && typed.chars().count() == 1
+                            && let Some(idx) = options.iter().position(|(_, label)| {
+                                label
+                                    .chars()
+                                    .next()
+                                    .is_some_and(|c| c.eq_ignore_ascii_case(&ch))
+                            })
+                        {
+                            this.highlighted_choice = Some(idx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            if key == "ConsoleFont"
-                && let Some(index) = this.highlighted_choice
-            {
-                this.font_choice_scroll.scroll_to_item(index);
-            }
-        }))
-        .when(self.page.label == launcher::APPEARANCE_PAGE, |view| {
-            view.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                this.drop_theme(paths.paths(), cx)
+                if key == "ConsoleFont"
+                    && let Some(index) = this.highlighted_choice
+                {
+                    this.font_choice_scroll.scroll_to_item(index);
+                }
             }))
-        })
-        .child(theme::dim_inactive_chrome(
-            self.sidebar(cx),
-            window,
-            theme::preset_color("settings.sidebar", "sidebar.background"),
-            theme::number("sidebar.borderRadius"),
-        ))
-        .child(shell::page(
-            theme::dim_inactive_chrome(
-                shell::header(
-                    translate(self.page.label),
-                    editor::history_buttons(
-                        !self.back.is_empty(),
-                        !self.forward.is_empty(),
-                        cx,
-                        Self::navigate_history,
-                    ),
-                )
-                .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
-                    header.child(self.icon_theme_menu(cx))
-                })
-                .id("launcher-settings-page")
-                .accessibility_id("launcher-settings-page")
-                .role(gpui::Role::Group)
-                .aria_label(translate(self.page.label)),
+            .when(self.page.label == launcher::APPEARANCE_PAGE, |view| {
+                view.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                    this.drop_theme(paths.paths(), cx)
+                }))
+            })
+            .child(theme::dim_inactive_chrome(
+                self.sidebar(cx),
                 window,
+                theme::preset_color("settings.sidebar", "sidebar.background"),
+                theme::number("sidebar.borderRadius"),
+            ))
+            .child(shell::page_with_background(
+                theme::dim_inactive_chrome(
+                    shell::header(
+                        translate(self.page.label),
+                        editor::history_buttons(
+                            !self.back.is_empty(),
+                            !self.forward.is_empty(),
+                            cx,
+                            Self::navigate_history,
+                        ),
+                    )
+                    .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
+                        header.child(self.icon_theme_menu(cx))
+                    })
+                    .id("launcher-settings-page")
+                    .accessibility_id("launcher-settings-page")
+                    .role(gpui::Role::Group)
+                    .aria_label(translate(self.page.label)),
+                    window,
+                    background,
+                    0.,
+                ),
+                body,
                 background,
-                0.,
-            ),
-            body,
-        ))
-        .when(!status.is_empty(), |root| {
-            root.child(self.status_popup(status, cx))
-        })
-        .into_any_element()
+            ))
+            .when(!status.is_empty(), |root| {
+                root.child(self.status_popup(status, cx))
+            })
+            .into_any_element()
     }
 }

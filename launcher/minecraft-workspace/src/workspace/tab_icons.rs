@@ -73,45 +73,4 @@ pub(super) fn is_key(key: &str) -> bool {
     key == COUNT.key || key == COLOR_KEY
 }
 
-const CUSTOM_PREFIX: &str = "custom/";
-
 pub(super) const SIDE: u32 = 18;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Selection<'a> {
-    Automatic,
-    Grass,
-    Custom(&'a str),
-}
-
-impl<'a> Selection<'a> {
-    pub(super) fn from_saved(
-        saved: Option<&'a str>,
-        custom_exists: impl FnOnce(&str) -> bool,
-    ) -> Self {
-        match saved {
-            Some("grass") => Self::Grass,
-            Some(value) => value
-                .strip_prefix(CUSTOM_PREFIX)
-                .filter(|key| custom_exists(key))
-                .map_or(Self::Automatic, Self::Custom),
-            None => Self::Automatic,
-        }
-    }
-
-    pub(super) fn saved_key(self) -> Option<String> {
-        match self {
-            Self::Automatic => None,
-            Self::Grass => Some("grass".to_owned()),
-            Self::Custom(key) => Some(format!("{CUSTOM_PREFIX}{key}")),
-        }
-    }
-
-    pub(super) fn icon_key(self, instance_icon: &'a str) -> &'a str {
-        match self {
-            Self::Automatic => instance_icon,
-            Self::Grass => "grass",
-            Self::Custom(key) => key,
-        }
-    }
-}

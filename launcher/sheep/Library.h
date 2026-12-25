@@ -59,6 +59,7 @@ class Library : public QObject {
     void packLogo(const QString& key, const Reply& reply);
     void ftbAppList(const QJsonObject& params, const Reply& reply);
     static QJsonObject creationRoots();
+    static int creationPosition(const QString& name, const QString& group);
     void create(const QJsonObject& params, bool importPack, const Reply& reply);
     QJsonObject archiveOperation(const QString& operationId, bool cancel);
     static QString templateRevision();

@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::{Tab, Workspace, color, context_menu, glyph, workspace_action};
-use crate::workspace::preferences::translate;
+use crate::workspace::{instance_actions::InstanceAction, preferences::translate};
 
 const MENU_WIDTH: f32 = 216.;
 type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -197,6 +197,9 @@ impl Workspace {
         let items: Vec<_> = actions
             .into_iter()
             .take(visible)
+            .filter(|(key, ..)| {
+                self.sheep.creating.is_none() || !matches!(*key, "new-instance" | "new-group")
+            })
             .map(|(key, label, icon, run)| MenuItem {
                 key: key.into(),
                 label,
@@ -259,32 +262,33 @@ impl Workspace {
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        actions: &[super::super::instance_actions::InstanceAction],
     ) {
+        use InstanceAction::*;
         let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
             return;
         };
-        let items = actions
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, action)| self.instance_action_enabled(instance, *action))
-            .map(|(index, action)| {
-                let target = id.to_owned();
-                MenuItem {
-                    key: if action == super::super::instance_actions::InstanceAction::LaunchDemo {
-                        "launch-demo".into()
-                    } else {
-                        format!("action-{index}")
-                    },
-                    label: self.instance_action_label(id, action),
-                    icon: None,
-                    action: Rc::new(move |workspace, window, cx| {
-                        workspace.run_instance_action(&target, action, window, cx)
-                    }),
-                }
-            })
-            .collect();
+        let items = [
+            ("launch", Launch),
+            ("rename", Rename),
+            ("edit", Edit),
+            ("change-icon", ChangeIcon),
+            ("change-group", ChangeGroup),
+            ("delete", Delete),
+        ]
+        .into_iter()
+        .filter(|(_, action)| self.instance_action_enabled(instance, *action))
+        .map(|(key, action)| {
+            let target = id.to_owned();
+            MenuItem {
+                key: key.into(),
+                label: self.instance_action_label(id, action),
+                icon: None,
+                action: Rc::new(move |workspace, window, cx| {
+                    workspace.run_instance_action(&target, action, window, cx)
+                }),
+            }
+        })
+        .collect();
         self.open_context_menu(
             pane,
             position,
@@ -383,11 +387,14 @@ impl Workspace {
         let Tab::Library(pane) = *self.tabs.selected() else {
             return;
         };
+        if self.sheep.creating.is_some() {
+            return;
+        }
         let items = [
-            ("add", "Add Instance…"),
-            ("add-environment", "Add Environment…"),
-            ("rename", "Rename Group…"),
-            ("remove", "Remove Group…"),
+            ("add", "Add Instance"),
+            ("add-environment", "Add Environment"),
+            ("rename", "Rename Group"),
+            ("remove", "Remove Group"),
         ]
         .into_iter()
         .take(if name.is_empty() { 2 } else { 4 })

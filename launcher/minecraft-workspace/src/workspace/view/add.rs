@@ -4,48 +4,73 @@ mod custom;
 mod ftb_app;
 mod identity;
 mod layout;
+mod notifications;
 use super::*;
 use crate::icons::monochrome_glyph;
 use crate::workspace::creation::{
-    CURSEFORGE_NOTICE, Creation, FILTERS, Project, SOURCES, Template, pack_sorts,
+    CURSEFORGE_NOTICE, Creation, CreationRoot, FILTERS, Project, SOURCES, Template, pack_sorts,
 };
+use crate::workspace::preferences::{shell, translate};
+
+const ROOT_MENU_WIDTH: f32 = 500.;
+
+fn folder_label(root: &CreationRoot) -> SharedString {
+    let name = if root.primary {
+        translate("Default")
+    } else {
+        std::path::Path::new(&root.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&root.path)
+            .to_owned()
+            .into()
+    };
+    format!("{name} ({})", root.path).into()
+}
+
+fn folder_content(label: SharedString) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            crate::icons::inherited_glyph("folder")
+                .size(px(16.))
+                .flex_none(),
+        )
+        .child(div().min_w_0().child(label))
+}
 
 impl Workspace {
     pub(in crate::workspace) fn creation_template_control(
         &self,
         state: &Creation,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let id = "creation-use-template";
-        let label = "Use instance template";
+        let label = translate("Use instance template");
         let checked = matches!(state.template, Template::Ready(true));
         let enabled = matches!(state.template, Template::Ready(_)) && !self.busy;
-        let mut checkbox = toggle(id, label, checked, enabled);
-        checkbox.element = checkbox
-            .element
-            .accessibility_id(id)
-            .role(Role::CheckBox)
-            .aria_label(super::super::preferences::translate(label))
-            .aria_toggled(toggled(checked))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(gpui::transparent_black());
-        if !enabled {
+        let toggle =
+            shell::launcher_toggle(id, label.clone(), checked, enabled).accessibility_id(id);
+        let toggle = if enabled {
+            workspace_button_action(toggle, cx, |workspace, _, cx| {
+                if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut()
+                    && let Template::Ready(checked) = &mut creation.template
+                {
+                    *checked = !*checked;
+                    cx.notify();
+                }
+            })
+        } else {
             let reason = match state.template {
                 Template::Loading => "Checking the configured template…",
                 Template::Unavailable => "The configured template is unavailable.",
                 Template::Ready(_) => "Creating instance…",
             };
-            return disabled_control(checkbox.visual().aria_description(reason));
-        }
-        checkbox.on_workspace_action(cx, |workspace, _, cx| {
-            if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut()
-                && let Template::Ready(checked) = &mut creation.template
-            {
-                *checked = !*checked;
-                cx.notify();
-            }
-        })
+            disabled_control(toggle.aria_description(translate(reason)))
+        };
+        shell::setting_row().child(label).child(toggle)
     }
 
     pub(in crate::workspace) fn creation_root_control(
@@ -53,20 +78,12 @@ impl Workspace {
         state: &Creation,
         cx: &Context<Self>,
     ) -> Div {
-        use crate::workspace::preferences::translate;
         let title = translate("Instance Folder");
         let roots = state.roots.as_deref().unwrap_or_default();
-        let labels = roots
-            .iter()
-            .map(|root| {
-                if root.primary {
-                    format!("{} ({})", translate("Default"), root.path)
-                } else {
-                    root.path.clone()
-                }
-            })
-            .collect::<Vec<_>>();
-        let Some(label) = labels.get(state.selected_root) else {
+        let Some(root) = roots.get(state.selected_root) else {
+            if self.creation_window.is_some() && state.roots.is_some() {
+                return div();
+            }
             let message = translate(if state.roots.is_some() {
                 "No configured instance folder is available."
             } else {
@@ -81,13 +98,14 @@ impl Workspace {
                     .child(message),
             );
         };
-        let trigger = dropdown_trigger(
+        let label = folder_label(root);
+        let trigger = dropdown_trigger_content(
             "creation-root",
-            title,
-            label.clone().into(),
+            title.clone(),
+            label.clone(),
             state.choosing_root,
-        )
-        .text_color(color("window.mutedText"));
+            folder_content(label),
+        );
         let trigger = if self.busy {
             disabled_control(trigger.opacity(crate::workspace::theme::DISABLED_OPACITY))
         } else {
@@ -101,13 +119,16 @@ impl Workspace {
             })
         };
         let menu = state.choosing_root.then(|| {
-            let rows = labels.into_iter().enumerate().map(|(index, label)| {
-                let row = menu_choice(
+            let rows = roots.iter().enumerate().map(|(index, root)| {
+                let label = folder_label(root);
+                let row = menu_choice_content(
                     format!("creation-root/{index}"),
-                    label.into(),
+                    label.clone(),
                     index == state.selected_root,
+                    folder_content(label),
                 )
-                .text_color(color("window.mutedText"));
+                .min_h(px(30.))
+                .py_0();
                 workspace_button_action(row, cx, move |this, _, cx| {
                     if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut() {
                         creation.selected_root = index;
@@ -124,24 +145,26 @@ impl Workspace {
                 .aria_label(translate("Instance Folder"))
                 .flex()
                 .flex_col()
-                .pr_3()
+                .gap_1()
+                .when(
+                    roots.len() > 2 || state.root_scroll.max_offset().y > px(0.),
+                    |list| list.pr_3(),
+                )
                 .max_h(px(220.))
                 .overflow_y_scroll()
                 .track_scroll(&state.root_scroll)
                 .children(rows);
             with_scrollbar("creation-root-scrollbar", &state.root_scroll, choices).flex_none()
         });
-        let width = if self.creation_window.is_some() {
-            self.creation_size()[0] - 280.
-        } else {
-            410.
-        };
-        dropdown_menu(trigger, menu, width, cx, |this, cx| {
+        let dropdown = dropdown_menu(trigger, menu, ROOT_MENU_WIDTH, cx, |this, cx| {
             if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut() {
                 creation.choosing_root = false;
                 cx.notify();
             }
-        })
+        });
+        shell::setting_row()
+            .child(title)
+            .child(dropdown.w(px(ROOT_MENU_WIDTH)))
     }
 }
 
@@ -193,7 +216,7 @@ pub(in crate::workspace) fn menu_choice(
     label: SharedString,
     selected: bool,
 ) -> Stateful<Div> {
-    menu_choice_content(id, label.clone(), selected, label)
+    menu_choice_content(id, label.clone(), selected, div().truncate().child(label))
 }
 
 pub(in crate::workspace) fn menu_choice_content(
@@ -223,7 +246,7 @@ pub(in crate::workspace) fn menu_choice_content(
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!selected, |s| s.hover(|s| s.bg(color("window.hover"))))
-        .child(div().flex_1().min_w_0().truncate().child(contents))
+        .child(div().flex_1().min_w_0().child(contents))
         .child(div().size(px(14.)).flex_none().when(selected, |d| {
             d.child(glyph("check", color("window.text").into()).size_full())
         }))
@@ -241,24 +264,7 @@ pub(in crate::workspace) fn dropdown_menu<V: 'static>(
         .min_w_0()
         .child(trigger)
         .when_some(menu, |container, menu| {
-            let popup = div()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .p_1()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(color("window.border"))
-                .bg(color("window.surface"))
-                .text_color(color("window.text"))
-                .when(theme::shadows(), |d| d.shadow_lg())
-                .occlude()
-                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
-                    dismiss(this, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
-                .child(menu);
+            let popup = popup_card(menu, width, cx, move |this, _, cx| dismiss(this, cx));
             container.child(
                 div().absolute().left_0().top(gpui::relative(1.)).child(
                     gpui::deferred(
@@ -271,6 +277,32 @@ pub(in crate::workspace) fn dropdown_menu<V: 'static>(
                 ),
             )
         })
+}
+
+pub(super) fn popup_card<V: 'static>(
+    menu: impl IntoElement,
+    width: f32,
+    cx: &Context<V>,
+    dismiss: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Div {
+    div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .p_1()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(color("window.border"))
+        .bg(color("window.surface"))
+        .text_color(color("window.text"))
+        .when(theme::shadows(), |d| d.shadow_lg())
+        .occlude()
+        .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+            dismiss(this, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
+        .child(menu)
 }
 
 fn card() -> Div {
@@ -305,6 +337,20 @@ fn radio(
         .accessibility_id(id)
         .role(Role::RadioButton)
         .aria_toggled(toggled(checked))
+}
+
+pub(super) fn control(id: &'static str, label: &'static str, enabled: bool) -> Button {
+    let element = super::super::editor::button(id, label, enabled)
+        .accessibility_id(id)
+        .when(!enabled, disabled_control);
+    Button::new(element, enabled)
+}
+
+pub(super) fn primary(id: &'static str, label: &'static str, enabled: bool) -> Button {
+    let element = super::super::editor::primary(id, label, enabled)
+        .accessibility_id(id)
+        .when(!enabled, disabled_control);
+    Button::new(element, enabled)
 }
 
 fn refresh_button(id: &'static str, loading: bool, enabled: bool) -> Button {
@@ -503,8 +549,10 @@ impl Workspace {
             Some("No mod loader is selected.")
         } else if custom && !has_game {
             Some("Choose a Minecraft version.")
-        } else {
+        } else if self.creation_window.is_none() {
             state.message.as_deref()
+        } else {
+            None
         };
         versions = versions.when_some(status, |panel, msg| {
             let id = if custom {
@@ -582,6 +630,7 @@ impl Workspace {
             && index < creation.choices.len()
         {
             creation.selected = Some(index);
+            creation.automatic_loader = false;
             self.clear_creation_error();
             cx.notify();
         }

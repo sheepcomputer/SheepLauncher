@@ -1,6 +1,7 @@
 use super::{
     Dialog, TextInput, Workspace,
-    creation::{CatalogState, archive_import, ftb_app},
+    creation::{CatalogState, CustomPage, archive_import, ftb_app},
+    notification::{self, Notification, Position},
     preferences::{shell, translate},
     theme,
 };
@@ -11,11 +12,12 @@ use gpui::{
 };
 
 pub(super) struct Draft {
-    dialog: Dialog,
+    pub(super) dialog: Dialog,
     pub(super) handle: Option<WindowHandle<CreationWindow>>,
     viewport: [f32; 2],
     pub error: Option<String>,
-    pub submitting: bool,
+    pub(super) position: Position,
+    pub(super) dismissed: Vec<Notification>,
     back: Vec<Page>,
     forward: Vec<Page>,
     navigating: bool,
@@ -23,9 +25,11 @@ pub(super) struct Draft {
 
 struct Page {
     source: &'static str,
+    custom_page: CustomPage,
     project_id: Option<String>,
     catalog: Option<CatalogState>,
     loader: Option<crate::backend::Loader>,
+    automatic_loader: bool,
 }
 
 impl Draft {
@@ -35,6 +39,7 @@ impl Draft {
         };
         Page {
             source: creation.source,
+            custom_page: creation.custom_page,
             project_id: creation.project.as_ref().map(|project| project.id.clone()),
             catalog: (!matches!(
                 creation.source,
@@ -42,16 +47,16 @@ impl Draft {
             ))
             .then(|| creation.catalog_state(cx)),
             loader: creation.loader.clone(),
+            automatic_loader: creation.automatic_loader,
         }
     }
 
     pub(super) fn can_navigate(&self, forward: bool) -> bool {
-        !self.submitting
-            && if forward {
-                !self.forward.is_empty()
-            } else {
-                !self.back.is_empty()
-            }
+        if forward {
+            !self.forward.is_empty()
+        } else {
+            !self.back.is_empty()
+        }
     }
 }
 
@@ -80,7 +85,9 @@ impl Workspace {
         {
             let current = draft.page(cx);
             if draft.back.last().is_some_and(|last| {
-                last.source == current.source && last.project_id == current.project_id
+                last.source == current.source
+                    && last.custom_page == current.custom_page
+                    && last.project_id == current.project_id
             }) {
                 draft.back.pop();
             }
@@ -89,6 +96,33 @@ impl Workspace {
             }
             draft.back.push(current);
             draft.forward.clear();
+        }
+    }
+
+    pub(super) fn open_custom_page(&mut self, page: CustomPage, cx: &mut Context<Self>) {
+        if self.busy
+            || !matches!(self.creation_dialog(), Some(Dialog::Add { creation, .. })
+            if creation.source == "custom" && creation.custom_page != page)
+        {
+            return;
+        }
+        if page == CustomPage::Summary
+            && self
+                .creation_window
+                .as_ref()
+                .and_then(|draft| draft.back.last())
+                .is_some_and(|previous| previous.source == "custom" && previous.custom_page == page)
+        {
+            self.navigate_creation(false, cx);
+            return;
+        }
+        self.record_creation_navigation(cx);
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.custom_page = page;
+            creation.choosing_group = false;
+            creation.choosing_root = false;
+            creation.body_scroll.set_offset(Default::default());
+            cx.notify();
         }
     }
 
@@ -113,10 +147,23 @@ impl Workspace {
             creation.choosing_group = false;
             creation.choosing_root = false;
             creation.dismiss_pack_menu();
+            if creation.source == "custom" && next.source == "custom" {
+                creation.custom_page = next.custom_page;
+                creation.body_scroll.set_offset(Default::default());
+                draft.navigating = false;
+                cx.notify();
+                return;
+            }
         }
         self.restore_source(next.source, next.catalog, cx);
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.custom_page = next.custom_page;
+        }
         if next.source == "custom" && next.loader.is_some() {
             self.set_loader(next.loader, cx);
+        }
+        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
+            creation.automatic_loader = next.automatic_loader;
         }
         if let Some(draft) = &mut self.creation_window {
             draft.navigating = false;
@@ -141,6 +188,9 @@ impl Workspace {
     pub(super) fn clear_creation_error(&mut self) {
         if let Some(draft) = &mut self.creation_window {
             draft.error = None;
+            draft
+                .dismissed
+                .retain(|notice| notice.id != "creation-error");
         } else {
             self.dialog_error = None;
         }
@@ -149,7 +199,6 @@ impl Workspace {
     pub(super) fn creation_error(&mut self, error: String, cx: &mut Context<Self>) {
         if let Some(draft) = &mut self.creation_window {
             draft.error = Some(error);
-            draft.submitting = false;
             cx.notify();
         } else {
             self.report_error(error, cx);
@@ -180,7 +229,10 @@ impl Workspace {
         false
     }
 
-    pub(super) fn present_creation_window(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+    pub(super) fn present_creation_window(&mut self, mut dialog: Dialog, cx: &mut Context<Self>) {
+        if let Dialog::Add { creation, .. } = &mut dialog {
+            creation.automatic_loader = true;
+        }
         let name = dialog.input().expect("creation name").clone();
         let owner = cx.weak_entity();
         let viewport = [1040., 720.];
@@ -191,7 +243,12 @@ impl Workspace {
             viewport,
             handle: None,
             error: None,
-            submitting: false,
+            position: self
+                .workspace_store()
+                .and_then(|store| store.read_preferences().ok())
+                .and_then(|config| crate::client::setting(&config, notification::POSITION_KEY))
+                .map_or_else(Position::default, |value| Position::from_key(&value)),
+            dismissed: Vec::new(),
             back: Vec::new(),
             forward: Vec::new(),
             navigating: false,
@@ -230,13 +287,6 @@ impl Workspace {
     }
 
     pub(super) fn cancel_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = &self.creation_window else {
-            return;
-        };
-        if draft.submitting && !self.cancel_archive_download() {
-            self.cancel_archive_extraction(cx);
-            return;
-        }
         self.creation_window = None;
         window.remove_window();
         cx.notify();
@@ -252,20 +302,19 @@ impl CreationWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         if let Some(workspace) = owner.upgrade() {
-            let mut page = ("custom", false, false);
+            let mut page = ("custom", false, CustomPage::Summary);
             cx.observe_in(&workspace, window, move |this, workspace, window, cx| {
                 let workspace = workspace.read(cx);
                 if this.current(workspace) {
                     if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog() {
-                        let importing = creation.source == archive_import::SOURCE
-                            && workspace
-                                .creation_window
-                                .as_ref()
-                                .is_some_and(|draft| draft.submitting);
-                        let next = (creation.source, creation.project.is_some(), importing);
+                        let next = (
+                            creation.source,
+                            creation.project.is_some(),
+                            creation.custom_page,
+                        );
                         if page != next {
                             page = next;
-                            let focus = if creation.source == archive_import::SOURCE && !importing {
+                            let focus = if creation.source == archive_import::SOURCE {
                                 creation.archive_import.input.read(cx).focus_handle()
                             } else {
                                 this.focus.clone()
@@ -284,36 +333,14 @@ impl CreationWindow {
         } else {
             window.remove_window();
         }
-        let weak = owner.clone();
-        let close_name = name.clone();
-        window.on_window_should_close(cx, move |_, app| {
-            weak.update(app, |workspace, cx| {
-                let submitting = workspace.creation_window.as_ref().is_some_and(|draft| {
-                    draft.dialog.input() == Some(&close_name) && draft.submitting
-                });
-                if !submitting {
-                    return true;
-                }
-                let cancelled = workspace.cancel_archive_download();
-                if cancelled {
-                    cx.notify();
-                } else {
-                    workspace.cancel_archive_extraction(cx);
-                }
-                cancelled
-            })
-            .unwrap_or(true)
-        });
-        cx.on_release(|this, app| {
-            let name = this.name.clone();
+        let handle = window.window_handle();
+        cx.on_release(move |this, app| {
             let owner = this.owner.clone();
             app.defer(move |app| {
                 let _ = owner.update(app, |workspace, cx| {
-                    if workspace
-                        .creation_window
-                        .as_ref()
-                        .is_some_and(|draft| draft.dialog.input() == Some(&name))
-                    {
+                    if workspace.creation_window.as_ref().is_some_and(|draft| {
+                        draft.handle.map(gpui::AnyWindowHandle::from) == Some(handle)
+                    }) {
                         workspace.creation_window = None;
                         cx.notify();
                     }
@@ -375,11 +402,15 @@ impl Render for CreationWindow {
                 if let Some(draft) = &mut workspace.creation_window {
                     draft.viewport = [viewport.width.into(), viewport.height.into()];
                 }
-                if let Some(prompt) = workspace.packwiz_warning(true, cx) {
-                    prompt.into_any_element()
-                } else {
-                    workspace.creation_body(cx).into_any_element()
-                }
+                workspace
+                    .creation_body(cx)
+                    .children(
+                        workspace
+                            .creation_icon_dialog(viewport.height, cx)
+                            .map(gpui::deferred),
+                    )
+                    .children(workspace.creation_notifications(cx).map(gpui::deferred))
+                    .into_any_element()
             })
             .ok();
         shell::root(&self.focus)
@@ -393,14 +424,18 @@ impl Render for CreationWindow {
                         return;
                     }
                     let key = event.keystroke.key.as_str();
-                    if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
+                    if matches!(workspace.creation_dialog(), Some(Dialog::Add { creation, .. }) if creation.icon_picker.is_some()) {
+                        if key == "escape" {
+                            workspace.finish_creation_icon(false, window, cx);
+                        }
+                    } else if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
                         workspace.navigate_creation(key == "]", cx);
-                    } else if !(key == "escape"
-                        && (workspace.finish_creation_icon(false, cx)
-                            || workspace.dismiss_creation_menu(cx))
+                    } else if !(key == "escape" && workspace.dismiss_creation_menu(cx)
                         || workspace.creation_key(event, window, cx))
                     {
                         match key {
+                            "escape" if matches!(workspace.creation_dialog(), Some(Dialog::Add { creation, .. })
+                                if creation.custom_page != CustomPage::Summary) => workspace.navigate_creation(false, cx),
                             "escape" => workspace.cancel_creation(window, cx),
                             "enter" if workspace.pack_search_enter(window, cx) => {}
                             "enter" if !event.is_held && !workspace.busy => {
