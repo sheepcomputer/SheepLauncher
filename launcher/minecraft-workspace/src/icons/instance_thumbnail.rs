@@ -228,7 +228,7 @@ fn thumbnail_with_fit(source: ImageSource, radius: AbsoluteLength, fit: ObjectFi
     let dimensions = Arc::new(Mutex::new((0, 0)));
     let paint_dimensions = dimensions.clone();
     let fallback = source;
-    let source = ImageSource::Custom(Arc::new(move |window, cx| {
+    let source = ImageSource::from(move |window: &mut gpui::Window, cx: &mut App| {
         let (width, height) = *paint_dimensions.lock().expect("thumbnail dimensions");
         if (1..=MAX_THUMBNAIL_SIDE).contains(&width) && (1..=MAX_THUMBNAIL_SIDE).contains(&height) {
             let key = ThumbnailKey {
@@ -248,7 +248,7 @@ fn thumbnail_with_fit(source: ImageSource, radius: AbsoluteLength, fit: ObjectFi
             ImageSource::Resource(resource) => window.use_asset::<ImgResourceLoader>(resource, cx),
             _ => None,
         }
-    }));
+    });
 
     div()
         .on_children_prepainted(move |bounds, window, _| {

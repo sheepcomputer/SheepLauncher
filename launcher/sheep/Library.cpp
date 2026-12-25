@@ -344,6 +344,8 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
                 loaders.append(loader.toString());
             }
         }
+        const auto key = instance->iconKey();
+        const auto iconKey = isBuiltInIcon(key) || customIconKeys.contains(key) ? currentInstanceIconKey(key) : defaultInstanceIcon();
         result.append(QJsonObject{
             { "id", instance->id() },
             { "uuid", instance->uuid() },
@@ -356,9 +358,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "supportsDemo", instance->supportsDemo() },
             { "supportsResourcePacks", packSupport == PackSupport::Resource },
             { "supportsTexturePacks", packSupport == PackSupport::Texture },
-            { "icon", isBuiltInIcon(instance->iconKey()) || customIconKeys.contains(instance->iconKey())
-                          ? currentInstanceIconKey(instance->iconKey())
-                          : defaultInstanceIcon() },
+            { "icon", iconKey },
             { "loaders", loaders },
             { "instanceAccountId", pinnedAccount ? QJsonValue(*pinnedAccount) : QJsonValue(QJsonValue::Null) },
             { "showGameTime", settings->get("ShowGameTime").toBool() },

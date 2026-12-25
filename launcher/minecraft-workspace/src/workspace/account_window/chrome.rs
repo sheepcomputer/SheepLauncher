@@ -54,9 +54,15 @@ enum HintPlacement {
     Below,
 }
 
+struct HintTarget {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    motion: HintMotion,
+    placement: HintPlacement,
+}
+
 struct Hint {
     label: SharedString,
-    target: Option<(Rc<Cell<Bounds<Pixels>>>, HintMotion, HintPlacement)>,
+    target: Option<HintTarget>,
 }
 
 impl Render for Hint {
@@ -74,8 +80,12 @@ impl Render for Hint {
             .text_color(color("controls.text"))
             .child(self.label.clone());
         match &mut self.target {
-            Some((target, motion, placement)) => {
-                let bounds = target.get();
+            Some(HintTarget {
+                bounds,
+                motion,
+                placement,
+            }) => {
+                let bounds = bounds.get();
                 let opacity = motion.opacity(bounds.contains(&window.mouse_position()), window, cx);
                 let (edge, anchor, direction) = match placement {
                     HintPlacement::Above => (Anchor::TopCenter, Anchor::BottomCenter, -1.),
@@ -141,15 +151,15 @@ fn anchored_hint(
         .hoverable_tooltip(move |_, app| {
             app.new(|_| Hint {
                 label: label.clone(),
-                target: Some((
-                    bounds.clone(),
-                    HintMotion {
+                target: Some(HintTarget {
+                    bounds: bounds.clone(),
+                    motion: HintMotion {
                         progress: 0.,
                         hovered: true,
                         updated: Instant::now(),
                     },
                     placement,
-                )),
+                }),
             })
             .into()
         })
