@@ -24,7 +24,6 @@ def grid_icon(ui):
     probes = ((0, 40), (79, 40), (40, 0), (40, 79),
               (36, 38), (42, 38), (40, 44), (40, 32))
     candidates = []
-    # A full-width tile starts at 116 points minus padding and group borders.
     for size in range(97, min(226, baseline - 2, image.width + 1)):
         template = original.resize((size, size), Image.Resampling.LANCZOS)
         pixels = template.convert("L").load()

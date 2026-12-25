@@ -6,7 +6,8 @@ use gpui::{
 };
 
 use super::{
-    INSTANCE_ARTWORK_MAX_SIZE, INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, disabled_control,
+    INSTANCE_ARTWORK_MAX_SIZE, INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, INSTANCE_TILE_WIDTH,
+    disabled_control,
     library_keyboard::{CardGeometry, CardRows},
     pane_units, workspace_action,
 };
@@ -103,14 +104,22 @@ struct LibraryGrid {
     keyboard_rows: CardRows,
 }
 
+const CARD_GAP: f32 = 8.;
+
 impl LibraryGrid {
     fn new(pane_width: f32) -> Self {
-        let available = pane_width - 2. - 20.;
-        let columns = ((available + 8.) / (116. + 8.)).floor().max(1.) as u16;
+        let available = pane_width - 2. - crate::workspace::scrollbar::TRACK_WIDTH;
+        let columns = ((available + CARD_GAP) / (INSTANCE_TILE_WIDTH + CARD_GAP))
+            .floor()
+            .max(1.) as u16;
         Self {
             columns,
             keyboard_rows: CardRows::default(),
         }
+    }
+
+    fn width(&self) -> f32 {
+        f32::from(self.columns) * (INSTANCE_TILE_WIDTH + CARD_GAP) - CARD_GAP
     }
 }
 
@@ -181,8 +190,10 @@ impl Workspace {
             .grid()
             .grid_cols(layout.columns)
             .w_full()
+            .max_w(pane_units(layout.width()))
+            .self_start()
             .flex_none()
-            .gap_2()
+            .gap(pane_units(CARD_GAP))
             .when(cx.is_some() && ready, |grid| {
                 let ids: Vec<_> = instances
                     .iter()

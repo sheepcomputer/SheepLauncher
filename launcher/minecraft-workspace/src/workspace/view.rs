@@ -90,6 +90,7 @@ const ICON_PICKER_TILE_SIZE: f32 = 88.;
 const ICON_PICKER_PREVIEW_SIZE: f32 = 64.;
 const INSTANCE_TILE_PADDING: f32 = 8.;
 const INSTANCE_ARTWORK_MAX_SIZE: f32 = 120.;
+const INSTANCE_TILE_WIDTH: f32 = INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING;
 
 fn instance_hover_background() -> impl IntoElement {
     canvas(
@@ -2496,9 +2497,7 @@ impl Workspace {
         ready: bool,
     ) -> Stateful<Div> {
         tile.w_full()
-            .max_w(pane_units(
-                INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING,
-            ))
+            .max_w(pane_units(INSTANCE_TILE_WIDTH))
             .self_start()
             .min_w_0()
             .flex_none()
