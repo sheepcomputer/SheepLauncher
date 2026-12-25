@@ -8,7 +8,10 @@ use gpui::{
 };
 
 use super::{INSTANCE_CORNER_RADIUS, Workspace, color, control, pane_units};
-use crate::workspace::{creation::feedback::PendingCreation, preferences::translate};
+use crate::workspace::{
+    creation::feedback::{CreationPreview, PendingCreation},
+    preferences::translate,
+};
 
 impl Workspace {
     pub(super) fn creating_tile(
@@ -26,65 +29,8 @@ impl Workspace {
         } else {
             translate("Creating instance…")
         };
-        let id = format!("pane/{}/creating-instance", pending.pane);
-        let icon = div()
-            .relative()
-            .overflow_hidden()
-            .child(
-                crate::icons::instance_thumbnail(
-                    pending.artwork.clone(),
-                    pane_units(INSTANCE_CORNER_RADIUS).into(),
-                )
-                .size_full()
-                .opacity(0.56),
-            )
-            .when(animated, |icon| {
-                icon.child(artwork_shine(
-                    pending.artwork.clone(),
-                    pending.shine.clone(),
-                ))
-            });
-        let title = Self::instance_title(pending.name.clone())
-            .relative()
-            .text_color(color("window.accentText").opacity(0.65))
-            .when(animated, |title| {
-                title.child(title_shine(pending.name.clone()))
-            });
-        let scroll = self.library_scrolls.borrow().get(&pending.pane).cloned();
-        let reveal = pending.reveal.clone();
-        let icon = icon.when_some(scroll.filter(|_| cx.is_some()), |icon, scroll| {
-            icon.on_children_prepainted(move |children, window, _| {
-                if !reveal.replace(false) {
-                    return;
-                }
-                let Some(icon) = children.first() else {
-                    return;
-                };
-                let viewport = scroll.bounds();
-                let mut offset = scroll.offset();
-                if icon.top() < viewport.top() {
-                    offset.y += viewport.top() - icon.top() + px(8.);
-                } else if icon.bottom() + px(48.) > viewport.bottom() {
-                    offset.y -= icon.bottom() + px(48.) - viewport.bottom();
-                } else {
-                    return;
-                }
-                scroll.set_offset(offset);
-                window.request_animation_frame();
-            })
-        });
-        let tile = self.instance_card(
-            div()
-                .id(id.clone())
-                .accessibility_id(id)
-                .role(Role::Status)
-                .aria_label(format!("{} · {status}", pending.name))
-                .aria_description(status.clone()),
-            icon,
-            title,
-            false,
-            false,
-        );
+        let id = format!("pane/{}/creating-instance", pending.preview.pane);
+        let tile = self.creation_preview_tile(&pending.preview, id, status.clone(), animated, cx);
         let tile = tile.when_some(cx.filter(|_| pending.refresh_failed), |tile, cx| {
             tile.child(div().text_xs().child(status.clone()))
                 .child(
@@ -141,6 +87,73 @@ impl Workspace {
                     )
                 })
             },
+        )
+    }
+    pub(super) fn creation_preview_tile(
+        &self,
+        preview: &CreationPreview,
+        id: String,
+        status: SharedString,
+        animated: bool,
+        cx: Option<&Context<Self>>,
+    ) -> Stateful<Div> {
+        let icon = div()
+            .relative()
+            .overflow_hidden()
+            .child(
+                crate::icons::instance_thumbnail(
+                    preview.artwork.clone(),
+                    pane_units(INSTANCE_CORNER_RADIUS).into(),
+                )
+                .size_full()
+                .opacity(0.56),
+            )
+            .when(animated, |icon| {
+                icon.child(artwork_shine(
+                    preview.artwork.clone(),
+                    preview.shine.clone(),
+                ))
+            });
+        let title = Self::instance_title(preview.name.clone())
+            .relative()
+            .text_color(color("window.accentText").opacity(0.65))
+            .when(animated, |title| {
+                title.child(title_shine(preview.name.clone()))
+            });
+        let scroll = self.library_scrolls.borrow().get(&preview.pane).cloned();
+        let reveal = preview.reveal.clone();
+        let icon = icon.when_some(scroll.filter(|_| cx.is_some()), |icon, scroll| {
+            icon.on_children_prepainted(move |children, window, _| {
+                if !reveal.replace(false) {
+                    return;
+                }
+                let Some(icon) = children.first() else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let mut offset = scroll.offset();
+                if icon.top() < viewport.top() {
+                    offset.y += viewport.top() - icon.top() + px(8.);
+                } else if icon.bottom() + px(48.) > viewport.bottom() {
+                    offset.y -= icon.bottom() + px(48.) - viewport.bottom();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.request_animation_frame();
+            })
+        });
+        self.instance_card(
+            div()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::Status)
+                .aria_label(format!("{} · {status}", preview.name))
+                .aria_description(status.clone()),
+            icon,
+            title,
+            false,
+            false,
         )
     }
 }

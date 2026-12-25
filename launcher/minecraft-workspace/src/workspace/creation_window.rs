@@ -18,6 +18,7 @@ pub(super) struct Draft {
     pub error: Option<String>,
     pub(super) position: Position,
     pub(super) dismissed: Vec<Notification>,
+    pub(super) dismissals: notification::Dismissals,
     back: Vec<Page>,
     forward: Vec<Page>,
     navigating: bool,
@@ -122,6 +123,7 @@ impl Workspace {
             creation.choosing_group = false;
             creation.choosing_root = false;
             creation.body_scroll.set_offset(Default::default());
+            self.update_creation_name(cx);
             cx.notify();
         }
     }
@@ -151,6 +153,7 @@ impl Workspace {
                 creation.custom_page = next.custom_page;
                 creation.body_scroll.set_offset(Default::default());
                 draft.navigating = false;
+                self.update_creation_name(cx);
                 cx.notify();
                 return;
             }
@@ -159,12 +162,13 @@ impl Workspace {
         if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
             creation.custom_page = next.custom_page;
         }
-        if next.source == "custom" && next.loader.is_some() {
+        if next.source == "custom" && !next.automatic_loader && next.loader.is_some() {
             self.set_loader(next.loader, cx);
         }
         if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
             creation.automatic_loader = next.automatic_loader;
         }
+        self.update_creation_name(cx);
         if let Some(draft) = &mut self.creation_window {
             draft.navigating = false;
         }
@@ -249,6 +253,7 @@ impl Workspace {
                 .and_then(|config| crate::client::setting(&config, notification::POSITION_KEY))
                 .map_or_else(Position::default, |value| Position::from_key(&value)),
             dismissed: Vec::new(),
+            dismissals: Default::default(),
             back: Vec::new(),
             forward: Vec::new(),
             navigating: false,

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read-only account avatar presentation and optional synthetic pixel probe."""
-from .launch_account import menu, stop
+from .launch_account import stop
 from . import verify_profiles
 
 
@@ -56,7 +56,7 @@ def exercise(ui, app):
             button = ax.get_by_id('account-manager', name=description).wait_until_actionable(45)
             assert 'AXButton' in button.inspect(), "Account control must remain a button"
             button.click()
-            menu(ui, 'Manage Accounts')
+            ax.get_by_id('account-manager/manage', name='Manage Accounts').click()
             ax.get_by_role('AXButton', 'Signed In, Default Account').wait_until_actionable(20)
             ax.get_by_id('account-profile/0').wait_until_actionable()
         finally:

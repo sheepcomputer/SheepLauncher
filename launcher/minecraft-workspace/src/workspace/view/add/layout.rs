@@ -167,7 +167,7 @@ impl Workspace {
                 } else {
                     "Create Instance"
                 },
-                state.ready(version.as_deref(), cx),
+                !state.editing_group && state.ready(version.as_deref(), cx),
             ),
         };
         let header = div()
@@ -410,7 +410,10 @@ impl Workspace {
     }
 }
 
-pub(super) fn section(title: impl Into<SharedString>, content: impl IntoElement) -> Div {
+pub(in crate::workspace) fn section(
+    title: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> Div {
     div()
         .flex_none()
         .flex()

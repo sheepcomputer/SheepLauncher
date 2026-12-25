@@ -2,17 +2,20 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 
 #include "Accounts.h"
 #include "LaunchController.h"
+#include "Library.h"
 #include "launch/LaunchTask.h"
 #include "minecraft/MinecraftInstance.h"
 #include "tasks/Task.h"
@@ -25,7 +28,10 @@ class LaunchSession : public QObject {
    public:
     explicit LaunchSession(MinecraftInstance* instance, Accounts& accounts, QJsonObject options, QObject* parent = nullptr);
 
-    QString start(const QString& resourceSettings);
+    QString start(const QString& resourceSettings, const QList<LaunchSession*>& earlier);
+    QString environmentProfile() const;
+    bool joinsServer() const { return m_options.value("quickPlay").toObject().value("type") == "server"; }
+    bool usesPlayer(const QString& environmentId, const QString& playerId) const;
     bool cancel();
     void frontendDisconnected();
     bool respond(const QString& promptId, const QJsonValue& response);
@@ -35,6 +41,7 @@ class LaunchSession : public QObject {
     void finished();
 
    private:
+    void beginLaunch();
     void observeLaunch(LaunchTask* launch);
     void observeStep(Task* step);
     void reportStarted(qint64 pid);
@@ -43,6 +50,8 @@ class LaunchSession : public QObject {
     QString progressText(QString text) const;
     void finish(const QString& error = {});
 
+    std::shared_ptr<InstanceLock> m_playerLock;
+    std::unique_ptr<MinecraftInstance> m_player;
     QPointer<MinecraftInstance> m_instance;
     Accounts& m_accounts;
     QJsonObject m_options;
@@ -52,6 +61,9 @@ class LaunchSession : public QObject {
     QPointer<Task> m_currentStep;
     QList<TaskStepProgress> m_subtasks;
     std::optional<std::pair<qint64, qint64>> m_stepProgress;
+    QList<QPointer<LaunchSession>> m_earlierPlayers;
+    QString m_readyPath;
+    QElapsedTimer m_startup;
     QTimer m_progressTimer;
     QJsonObject m_lastProgress;
     bool m_processStarted = false;

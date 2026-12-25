@@ -1173,7 +1173,7 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         process->appendStep(makeShared<CreateGameFolders>(pptr));
     }
 
-    if (!targetToJoin && settings()->get("JoinServerOnLaunch").toBool()) {
+    if (!targetToJoin && options.useInstanceJoinTarget && settings()->get("JoinServerOnLaunch").toBool()) {
         const auto validTarget = [&options](const QString& value) {
             return !value.isEmpty() &&
                    (!options.headless || (!value.contains(u'\r') && !value.contains(u'\n') && !value.contains(QChar::Null)));

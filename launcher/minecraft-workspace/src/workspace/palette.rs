@@ -18,7 +18,7 @@ use crate::{
     macos::GameShortcut,
 };
 
-use super::{Dialog, Workspace, input::TextInput};
+use super::{Dialog, Workspace, environment_runtime::EnvironmentAction, input::TextInput};
 
 gpui::actions!(
     launcher,
@@ -62,6 +62,7 @@ enum PaletteItem {
     Onboarding,
     Command(TabCommand),
     InstanceCommand(InstanceCommand),
+    Environment(EnvironmentAction, String),
     Target(PickerTarget),
     CreateOption(CreateOption),
 }
@@ -75,6 +76,7 @@ impl PaletteItem {
             Self::Onboarding => "Get Started with Sheep Launcher",
             Self::Command(command) => command.label(),
             Self::InstanceCommand(command) => command.label(),
+            Self::Environment(action, _) => action.command().1,
         }
     }
 
@@ -83,6 +85,7 @@ impl PaletteItem {
             Self::Target(target) => return target.id(),
             Self::CreateOption(option) => return option.id(),
             Self::InstanceCommand(command) => command.id(),
+            Self::Environment(action, _) => action.command().0,
             Self::ChangeShortcut => "palette-change-shortcut",
             Self::Onboarding => "palette-onboarding",
             Self::Command(command) => match command {
@@ -108,6 +111,7 @@ impl PaletteItem {
             Self::ChangeShortcut
             | Self::Onboarding
             | Self::InstanceCommand(_)
+            | Self::Environment(..)
             | Self::Target(_)
             | Self::CreateOption(_) => None,
             Self::Command(command) => Some(*command),
@@ -132,6 +136,7 @@ impl PaletteItem {
             Self::Target(target) => return target.matches(query),
             Self::CreateOption(_) => "",
             Self::InstanceCommand(command) => command.keywords(),
+            Self::Environment(..) => "environment actions multiplayer",
             Self::Command(TabCommand::Group(action)) => match action {
                 GroupAction::Create => "new add folder folders groups",
                 GroupAction::Rename => "edit name folder folders groups",
@@ -185,6 +190,7 @@ impl PaletteItem {
             Self::Command(TabCommand::Pane(_)) => "Panes",
             Self::Command(TabCommand::Group(_)) => "Groups",
             Self::Command(TabCommand::Instance(_)) | Self::InstanceCommand(_) => "Instances",
+            Self::Environment(..) => "Environments",
             Self::Target(target) => target.section(),
             Self::CreateOption(_) => "Options",
             _ if !shortcuts => "Commands",
@@ -326,6 +332,14 @@ impl Workspace {
         match &search.page {
             Page::Commands => {
                 let mut commands = results(false, &search.query);
+                if let Some(run) = self.environment_for_controls() {
+                    let actions = EnvironmentAction::ALL
+                        .into_iter()
+                        .filter(|action| self.environment_action_available(run, *action))
+                        .map(|action| PaletteItem::Environment(action, run.env.id.clone()))
+                        .filter(|item| item.matches(&search.query));
+                    commands.splice(0..0, actions);
+                }
                 if self.sheep.creating.is_some() {
                     commands.retain(|item| {
                         !matches!(
@@ -505,7 +519,7 @@ impl Workspace {
         let mut form = PaletteForm::default();
         if let Some(input) = dialog.input().cloned() {
             let label = match dialog {
-                Dialog::Add { .. } | Dialog::Rename { .. } | Dialog::Copy(_) => "Instance name",
+                Dialog::Add { .. } | Dialog::Copy(_) => "Instance name",
                 Dialog::Shortcut(_) => "Shortcut name",
                 Dialog::RenameTab { .. } => "Tab title",
                 Dialog::Edit { .. } => "Minimum memory (MiB)",
@@ -604,6 +618,10 @@ impl Workspace {
             return;
         };
         match item {
+            PaletteItem::Environment(action, id) => {
+                self.dismiss_command_palette(window, cx);
+                self.run_environment_action(&id, action, window, cx);
+            }
             PaletteItem::Onboarding => {
                 self.take_command_palette(window, cx);
                 self.open_onboarding(window, cx);
@@ -910,7 +928,6 @@ impl Workspace {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .bg(color("commandPalette.backdrop"))
                         .occlude()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.dismiss_command_palette(window, cx);
@@ -1033,6 +1050,11 @@ impl Workspace {
                 .and_then(|command| self.settings.keybindings.display(command))
                 .or_else(|| shortcuts.then(|| "None".to_owned()))
                 .or_else(|| match &item {
+                    PaletteItem::Environment(_, id) => self
+                        .environment_runs
+                        .iter()
+                        .find(|run| run.env.id == *id)
+                        .map(|run| run.env.name.clone()),
                     PaletteItem::Target(target) => target.detail().map(str::to_owned),
                     PaletteItem::CreateOption(option) => option.detail(),
                     _ => None,

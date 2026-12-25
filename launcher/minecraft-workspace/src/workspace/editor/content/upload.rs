@@ -345,7 +345,7 @@ impl Editor {
         &self,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        use crate::workspace::notification::{self, Notification};
+        use crate::workspace::notification::Notification;
 
         if self.page != Page::Files(Screenshots) {
             return None;
@@ -362,20 +362,28 @@ impl Editor {
             Upload::Failed(Screenshots, error) => Notification::new(id, error.clone()),
             _ => return None,
         };
-        Some(notification::popup(
-            "screenshot-upload-notification",
+        let dialog = "screenshot-upload-notification";
+        let messages = vec![notification];
+        let close = self.dismissals.close(
+            dialog,
+            &messages,
+            self.notification_duration(cx),
+            |editor: &mut Self, cx| {
+                editor.content.upload = Upload::Idle;
+                cx.notify();
+            },
+        );
+        Some(self.dismissals.popup(
+            dialog,
             translate("Screenshots notification"),
             self.notification_position(cx),
-            vec![notification],
+            messages,
             self.resource_button(
                 "screenshot-upload-dismiss".into(),
                 "Close".into(),
                 true,
                 cx,
-                |editor, _, cx| {
-                    editor.content.upload = Upload::Idle;
-                    cx.notify();
-                },
+                move |editor, _, cx| close(editor, cx),
             ),
         ))
     }

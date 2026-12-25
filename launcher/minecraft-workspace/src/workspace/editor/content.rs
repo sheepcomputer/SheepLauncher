@@ -1369,7 +1369,7 @@ impl Editor {
     }
 
     pub(super) fn mod_status_notification(&self, cx: &Context<Self>) -> Option<Div> {
-        use super::super::notification::{self, Notification};
+        use super::super::notification::Notification;
 
         let mut messages = self.download_notification_messages();
         let section = self.content.section;
@@ -1445,6 +1445,32 @@ impl Editor {
             |notice| notice.title,
         );
         let dismissed = messages.clone();
+        let id = "mods-status-notification";
+        let close = self.dismissals.close(
+            id,
+            &messages,
+            self.notification_duration(cx),
+            move |editor: &mut Self, cx| {
+                for message in &dismissed {
+                    if message.id.as_ref() == "download-status" {
+                        editor.downloads.notice = None;
+                    } else if message.id.as_ref() == "world-tools-unconfigured" {
+                        editor.content.no_world_tools = false;
+                    } else if (installed_mods || installed_packs)
+                        && message.id == section.resource_accessibility_id("error")
+                    {
+                        editor.content.notice = None;
+                    } else if installed_mods
+                        && message.id == section.resource_accessibility_id("reset-status")
+                    {
+                        editor.content.metadata_removed = None;
+                    } else if !editor.dismissed_mod_status.contains(message) {
+                        editor.dismissed_mod_status.push(message.clone());
+                    }
+                }
+                cx.notify();
+            },
+        );
         let actions = div()
             .flex()
             .gap_2()
@@ -1462,29 +1488,10 @@ impl Editor {
                 "Close".into(),
                 true,
                 cx,
-                move |editor, _, cx| {
-                    for message in &dismissed {
-                        if message.id.as_ref() == "download-status" {
-                            editor.downloads.notice = None;
-                        } else if message.id.as_ref() == "world-tools-unconfigured" {
-                            editor.content.no_world_tools = false;
-                        } else if (installed_mods || installed_packs)
-                            && message.id == section.resource_accessibility_id("error")
-                        {
-                            editor.content.notice = None;
-                        } else if installed_mods
-                            && message.id == section.resource_accessibility_id("reset-status")
-                        {
-                            editor.content.metadata_removed = None;
-                        } else if !editor.dismissed_mod_status.contains(message) {
-                            editor.dismissed_mod_status.push(message.clone());
-                        }
-                    }
-                    cx.notify();
-                },
+                move |editor, _, cx| close(editor, cx),
             ));
-        Some(notification::popup(
-            "mods-status-notification",
+        Some(self.dismissals.popup(
+            id,
             translate(label),
             self.notification_position(cx),
             messages,
@@ -1493,7 +1500,7 @@ impl Editor {
     }
 
     pub(super) fn metadata_reset_notification(&self, cx: &Context<Self>) -> Option<Div> {
-        use super::super::notification::{self, Notification};
+        use super::super::notification::Notification;
 
         let section = self.content.section;
         if section.is_mod() || self.page != Page::Files(section) {
@@ -1505,23 +1512,31 @@ impl Editor {
         } else {
             "Update metadata reset."
         };
-        Some(notification::popup(
-            "resource-metadata-reset-notification",
+        let id = "resource-metadata-reset-notification";
+        let messages = vec![Notification::status(
+            section.resource_accessibility_id("reset-status"),
+            translate(message),
+        )];
+        let close = self.dismissals.close(
+            id,
+            &messages,
+            self.notification_duration(cx),
+            |editor: &mut Self, cx| {
+                editor.content.metadata_removed = None;
+                cx.notify();
+            },
+        );
+        Some(self.dismissals.popup(
+            id,
             translate("Settings notification"),
             self.notification_position(cx),
-            vec![Notification::status(
-                section.resource_accessibility_id("reset-status"),
-                translate(message),
-            )],
+            messages,
             self.resource_button(
                 "resource-metadata-reset-dismiss".into(),
                 "Close".into(),
                 true,
                 cx,
-                |editor, _, cx| {
-                    editor.content.metadata_removed = None;
-                    cx.notify();
-                },
+                move |editor, _, cx| close(editor, cx),
             ),
         ))
     }

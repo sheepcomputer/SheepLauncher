@@ -1,6 +1,6 @@
 use gpui::{
     AccessibleAction, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, PromptLevel,
-    Role, SharedString, Stateful, Toggled, Window, div, img, prelude::*, px,
+    Role, SharedString, Stateful, Window, div, img, prelude::*, px,
 };
 
 use super::{
@@ -113,7 +113,6 @@ impl AccountsWindow {
     }
 
     pub(super) fn account_sidebar(&self, cx: &Context<Self>) -> Div {
-        let hover_fill = color("controls.rowHover");
         let list = div()
             .id("account-list")
             .flex()
@@ -140,8 +139,8 @@ impl AccountsWindow {
                         self.reorderable_row(row, index, profile, cx)
                     }),
             );
-        let add_label = translate("Add Account");
         let add_enabled = self.session.can_sign_in();
+        let offline_enabled = self.session.can_navigate() && self.session.accounts.is_some();
         theme::settings_sidebar()
             .child(
                 div()
@@ -158,64 +157,35 @@ impl AccountsWindow {
                 div()
                     .mx(px(10.))
                     .pb(px(22.))
-                    .pt(px(4.))
+                    .pt_2()
                     .flex_none()
                     .border_t_1()
                     .border_color(color("window.border"))
-                    .child(self.ask_each_time(cx))
-                    .child(self.offline_action(
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(control(
+                        sidebar_add_button(
+                            "add-offline-account",
+                            "Add Offline Profile",
+                            offline_enabled,
+                            false,
+                        ),
                         "add-offline-account",
-                        "Add Offline Profile",
-                        self.session.can_navigate() && self.session.accounts.is_some(),
-                        false,
+                        offline_enabled,
                         cx,
                         |this, window, cx| {
                             this.open_page(Page::Offline, cx);
                             window.focus(&this.offline_name.read(cx).focus_handle(), cx);
                         },
                     ))
-                    .child(
-                        div()
-                            .id("add-account")
-                            .accessibility_id("add-account")
-                            .role(Role::Button)
-                            .aria_label(add_label.clone())
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .h(px(36.))
-                            .px(px(11.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(add_enabled, |add| {
-                                let view = cx.weak_entity();
-                                add.focusable()
-                                    .tab_stop(true)
-                                    .cursor_pointer()
-                                    .hover(move |add| add.bg(hover_fill))
-                                    .focus_visible(|add| add.border_color(color("window.accent")))
-                                    .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx)))
-                                    .on_a11y_action(
-                                        gpui::AccessibleAction::Click,
-                                        move |_, _, cx| {
-                                            let _ =
-                                                view.update(cx, |this, cx| this.start_sign_in(cx));
-                                        },
-                                    )
-                            })
-                            .when(!add_enabled, |add| {
-                                crate::workspace::view::disabled_control(
-                                    add.opacity(crate::workspace::theme::DISABLED_OPACITY),
-                                )
-                            })
-                            .child(
-                                glyph("add-account", color("controls.text").into()).size(px(14.)),
-                            )
-                            .child(add_label),
-                    ),
+                    .child(control(
+                        sidebar_add_button("add-account", "Add Account", add_enabled, true),
+                        "add-account",
+                        add_enabled,
+                        cx,
+                        |this, _, cx| this.start_sign_in(cx),
+                    )),
             )
     }
 
@@ -413,34 +383,6 @@ impl AccountsWindow {
         } else {
             main.child(self.sign_in_start(cx))
         }
-    }
-
-    fn ask_each_time(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let id = "account-default-mode-ask";
-        let checked = self
-            .session
-            .accounts
-            .as_ref()
-            .is_some_and(|accounts| accounts.active_id.is_empty());
-        let enabled = self.session.accounts.is_some()
-            && !self.session.busy
-            && self.session.sign_in.is_none()
-            && !checked;
-        control(
-            button(id, "Ask Each Time", enabled)
-                .w_full()
-                .role(Role::RadioButton)
-                .aria_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .when(checked, |row| row.border_color(color("window.accent"))),
-            id,
-            enabled,
-            cx,
-            |this, _, cx| this.select_no_default(cx),
-        )
     }
 
     fn selected_profile(&self) -> Option<&Account> {
@@ -683,11 +625,31 @@ pub(super) fn account_button(
     enabled: bool,
     accent: bool,
 ) -> gpui::Stateful<Div> {
-    let label = translate(label);
+    account_button_frame(id, label, enabled, accent).child(translate(label))
+}
+
+fn sidebar_add_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    accent: bool,
+) -> Stateful<Div> {
+    account_button_frame(id, label, enabled, accent)
+        .gap_2()
+        .child(crate::icons::inherited_glyph("add-account").size(px(14.)))
+        .child(translate(label))
+}
+
+fn account_button_frame(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    accent: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(translate(label))
         .h(px(32.))
         .px_3()
         .flex_none()
@@ -719,5 +681,4 @@ pub(super) fn account_button(
         .when(!enabled, |button| {
             button.opacity(crate::workspace::theme::DISABLED_OPACITY)
         })
-        .child(label)
 }

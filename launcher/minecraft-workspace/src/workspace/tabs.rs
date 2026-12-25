@@ -1,5 +1,6 @@
 pub(super) mod restoration;
 
+use super::environments::Layout;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -1148,6 +1149,72 @@ impl Tabs {
         self.record_focus();
     }
 
+    pub(super) fn arrange_environment(&mut self, games: &[Tab], layout: Layout) {
+        let Some(primary) = games.first() else { return };
+        let focus = if games.contains(self.selected()) {
+            self.selected().clone()
+        } else {
+            primary.clone()
+        };
+        for game in games {
+            self.detach(game);
+        }
+        if layout == Layout::Tabs {
+            for game in games {
+                self.add_entry(game.clone());
+            }
+        } else {
+            let root = match layout {
+                Layout::SideBySide => self.environment_row(games, Axis::Horizontal),
+                Layout::Stacked => self.environment_row(games, Axis::Vertical),
+                Layout::PrimaryWithSidebar if games.len() > 1 => {
+                    let sidebar = self.environment_row(&games[1..], Axis::Vertical);
+                    self.environment_split(
+                        Pane::Leaf(primary.clone()),
+                        sidebar,
+                        Axis::Horizontal,
+                        Layout::PRIMARY_WIDTH,
+                    )
+                }
+                _ => {
+                    let panes = Layout::grid_rows(games)
+                        .map(|row| self.environment_row(row, Axis::Horizontal))
+                        .collect();
+                    self.environment_panes(panes, Axis::Vertical)
+                }
+            };
+            self.add_entry(primary.clone());
+            self.entries.last_mut().expect("new environment tab").root = root;
+        }
+        self.select(focus);
+    }
+
+    fn environment_row(&mut self, games: &[Tab], axis: Axis) -> Pane {
+        self.environment_panes(games.iter().cloned().map(Pane::Leaf).collect(), axis)
+    }
+
+    fn environment_panes(&mut self, panes: Vec<Pane>, axis: Axis) -> Pane {
+        let mut panes = panes.into_iter();
+        let mut root = panes.next().expect("a row contains at least one game");
+        for (index, pane) in panes.enumerate() {
+            root =
+                self.environment_split(root, pane, axis, (index + 1) as f32 / (index + 2) as f32);
+        }
+        root
+    }
+
+    fn environment_split(&mut self, first: Pane, second: Pane, axis: Axis, ratio: f32) -> Pane {
+        let id = self.next_divider;
+        self.next_divider += 1;
+        Pane::Split {
+            id,
+            axis,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
     pub(super) fn open_game(&mut self, game: Tab, source_pane: Option<u64>) -> Option<Tab> {
         let current = self.selected().clone();
         let replace_split_library = self.has_split() && matches!(current, Tab::Library(_));
@@ -1286,6 +1353,43 @@ mod floating_tests {
     use super::*;
 
     const SIZE: [f32; 2] = [800., 600.];
+
+    #[test]
+    fn environment_presets_keep_games_and_unrelated_panes() {
+        let mut tabs = Tabs::new();
+        let library = tabs.selected().clone();
+        let games: Vec<_> = (0..4).map(|n| Tab::Game(n.to_string().into())).collect();
+        for layout in [
+            Layout::Grid,
+            Layout::PrimaryWithSidebar,
+            Layout::SideBySide,
+            Layout::Stacked,
+            Layout::Tabs,
+        ] {
+            tabs.arrange_environment(&games, layout);
+            assert!(tabs.tab_id(&library).is_some());
+            assert_eq!(
+                tabs.iter().count(),
+                if layout == Layout::Tabs { 5 } else { 2 }
+            );
+            let visible = tabs.layout(1200., 800.);
+            assert_eq!(
+                visible.panes.len(),
+                if layout == Layout::Tabs { 1 } else { 4 }
+            );
+            for game in &games {
+                assert!(tabs.tab_id(game).is_some());
+            }
+            let primary = visible.rect(&games[0]).unwrap();
+            match layout {
+                Layout::Grid => assert!(primary.width < 0.5 && primary.height < 0.5),
+                Layout::PrimaryWithSidebar => assert!(primary.width > 0.6 && primary.height == 1.),
+                Layout::SideBySide => assert!(primary.width < 0.25 && primary.height == 1.),
+                Layout::Stacked => assert!(primary.height < 0.25 && primary.width == 1.),
+                Layout::Tabs => assert_eq!(primary, PaneRect::FULL),
+            }
+        }
+    }
 
     fn assert_layout_matches_tree(tabs: &Tabs, id: u64, [width, height]: [f32; 2]) {
         let entry = &tabs.entries[tabs.entry_index(id).unwrap()];

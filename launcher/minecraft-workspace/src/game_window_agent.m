@@ -1276,6 +1276,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         gameParentPID = (pid_t)value;
     }
     NSString *resourcePath = NSProcessInfo.processInfo.environment[@"SHEEP_RESOURCE_SETTINGS"];
+    NSString *playerReady = NSProcessInfo.processInfo.environment[@"SHEEP_PLAYER_READY"];
     NSString *selectionPath = [NSString stringWithUTF8String:path];
     NSString *geometryPath = [selectionPath stringByAppendingString:@".geometry"];
     NSString *keybindingsPath = [selectionPath stringByAppendingString:@".keybindings"];
@@ -1532,6 +1533,9 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 [liveCapture stop];
                 liveCapture = nil;
                 registerPreviewWindow(game, livePath, thumbnailPath);
+                if (playerReady) {
+                    [NSData.data writeToFile:playerReady options:NSDataWritingWithoutOverwriting error:NULL];
+                }
                 thumbnailRefreshAt = 0;
                 parkedToken = 0;
                 visibility = MWPaneHidden;

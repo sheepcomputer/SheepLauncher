@@ -4,7 +4,7 @@ use crate::workspace::{
     preferences::{shell, translate},
 };
 
-pub(super) fn icon_upload_hint(button: Stateful<Div>) -> Stateful<Div> {
+pub(in crate::workspace) fn icon_upload_hint(button: Stateful<Div>) -> Stateful<Div> {
     let hint = translate("Upload icon. Recomended 120x120.");
     crate::workspace::account_window::hint_above(button.aria_description(hint.clone()), hint)
 }
@@ -46,7 +46,10 @@ pub(super) fn icon_picker_row(
     )
 }
 
-pub(super) fn icon_import_tile(id: &'static str, label: SharedString) -> Stateful<Div> {
+pub(in crate::workspace) fn icon_import_tile(
+    id: &'static str,
+    label: SharedString,
+) -> Stateful<Div> {
     div()
         .id(id)
         .accessibility_id(id)

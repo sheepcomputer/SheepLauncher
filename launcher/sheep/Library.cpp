@@ -21,6 +21,8 @@
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <utility>
 #include "Application.h"
 #include "BuildConfig.h"
@@ -270,6 +272,135 @@ bool containsSymlink(const QString& path)
 
 }  // namespace
 
+QJsonObject Library::instanceQuickPlay(MinecraftInstance& instance)
+{
+    auto* const settings = instance.settings();
+    if (!settings->get("JoinServerOnLaunch").toBool()) {
+        return {};
+    }
+    const auto address = settings->get("JoinServerOnLaunchAddress").toString();
+    if (!address.isEmpty()) {
+        return { { "type", "server" }, { "value", address } };
+    }
+    const auto world = settings->get("JoinWorldOnLaunch").toString();
+    if (!world.isEmpty()) {
+        return { { "type", "world" }, { "value", world } };
+    }
+    return {};
+}
+
+std::unique_ptr<MinecraftInstance> Library::environmentPlayer(const MinecraftInstance& source,
+                                                              const QString& environmentId,
+                                                              const QString& playerId,
+                                                              std::shared_ptr<InstanceLock>& lock,
+                                                              QString& error)
+{
+    const auto validId = [](const QString& id) {
+        const QUuid uuid(id);
+        return !uuid.isNull() && uuid.toString(QUuid::WithoutBraces) == id;
+    };
+    static const QRegularExpression s_sourceId(QStringLiteral("\\A[0-9a-fA-F]{32}\\z"));
+    if (!validId(environmentId) || !validId(playerId) || !s_sourceId.match(source.uuid()).hasMatch()) {
+        error = tr("Choose a valid environment, player and Minecraft instance.");
+        return {};
+    }
+
+    const auto* list = APPLICATION->instances();
+    for (int index = 0; index < list->count(); ++index) {
+        const auto* other = list->at(index);
+        if (other != &source && other->uuid().compare(source.uuid(), Qt::CaseInsensitive) == 0) {
+            error = tr("More than one instance has this ID.");
+            return {};
+        }
+    }
+
+    // Keep player data outside the scanned library. A rename preserves the source UUID.
+    QDir parent(QDir::current().canonicalPath());
+    for (const auto& component : QStringList{ ".environment-players", environmentId, playerId }) {
+        const QFileInfo entry(parent.filePath(component));
+        if (entry.isSymLink() || (!entry.exists() && !parent.mkdir(component)) || !parent.cd(component)) {
+            error = tr("Cannot access the player data directory.");
+            return {};
+        }
+    }
+    const auto name = source.uuid().toLower();
+    const QFileInfo destination(parent.filePath(name));
+    const bool create = !destination.exists();
+    if (destination.isSymLink() || (!create && !destination.isDir())) {
+        error = tr("Cannot access the player instance.");
+        return {};
+    }
+
+    // Publish the first snapshot only after every file has been copied successfully.
+    // Subsequent launches preserve player changes, including saves and settings.
+    const QDir root(create ? source.instanceRoot() : destination.filePath());
+    std::unique_ptr<QTemporaryDir> staging;
+    if (create) {
+        staging = std::make_unique<QTemporaryDir>(parent.filePath(".snapshot-XXXXXX"));
+        if (!staging->isValid()) {
+            error = tr("Cannot create the player instance.");
+            return {};
+        }
+    }
+    const auto writable = create ? staging->path() : destination.filePath();
+    lock = std::make_shared<InstanceLock>(writable);
+    if (!lock->acquired()) {
+        error = tr("This player instance is locked or unavailable.");
+        return {};
+    }
+
+    const bool clone = create && FS::canClone(root.path(), writable);
+    std::error_code traversalError;
+    for (std::filesystem::recursive_directory_iterator entries(root.filesystemPath(), traversalError), end;
+         !traversalError && entries != end; entries.increment(traversalError)) {
+        const QFileInfo info(entries->path());
+        const auto path = info.filePath();
+        struct stat status = {};
+        if (info.isSymLink() || (!info.isDir() && !info.isFile()) ||
+            (!create && info.isFile() && (::lstat(QFile::encodeName(path).constData(), &status) != 0 || status.st_nlink != 1))) {
+            error = tr("Player instances require independent files and directories without links.");
+            return {};
+        }
+        if (!create) {
+            continue;
+        }
+        const auto target = QDir(writable).filePath(root.relativeFilePath(path));
+        std::error_code cloneError;
+        const bool copied =
+            info.isDir() ? QDir().mkdir(target) : (clone && FS::clone_file(path, target, cloneError)) || QFile::copy(path, target);
+        if (!copied) {
+            error = tr("Cannot copy the Minecraft instance for this player.");
+            return {};
+        }
+    }
+    if (traversalError) {
+        error = tr("Cannot read every file in the player instance.");
+        return {};
+    }
+    const QFileInfo stagedConfig(QDir(writable).filePath("instance.cfg"));
+    if (!stagedConfig.isFile() || !stagedConfig.isReadable()) {
+        error = tr("The player instance is missing a readable configuration.");
+        return {};
+    }
+    if (create) {
+        if (!parent.rename(staging->path(), name)) {
+            error = tr("Cannot save the player instance.");
+            return {};
+        }
+        staging->setAutoRemove(false);
+    }
+
+    const auto config = QDir(destination.filePath()).filePath("instance.cfg");
+    auto instance =
+        std::make_unique<MinecraftInstance>(APPLICATION->settings(), std::make_unique<INISettingsObject>(config), destination.filePath());
+    if (create) {
+        instance->regenerateUuid();
+        instance->settings()->reset("shortcuts");
+        instance->settings()->reset("linkedInstances");
+    }
+    return instance;
+}
+
 std::shared_ptr<InstanceLock> Library::lockInstance(const QString& id, QString& error)
 {
     const auto* instance = APPLICATION->instances()->getInstanceById(id);
@@ -324,6 +455,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
         const auto version = profile->storedComponentVersion("net.minecraft");
         const auto packSupport = instancePackSupport(*instance, version);
         const auto pinnedAccount = instanceAccountId(*instance);
+        const auto quickPlay = instanceQuickPlay(*instance);
         const auto playtime = qMax<qint64>(0, instance->totalTimePlayed());
         const bool launchMaximized = settings->get("LaunchMaximized").toBool();
         QJsonValue windowSize(QJsonValue::Null);
@@ -360,6 +492,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "supportsTexturePacks", packSupport == PackSupport::Texture },
             { "icon", iconKey },
             { "loaders", loaders },
+            { "quickPlay", quickPlay.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(quickPlay) },
             { "instanceAccountId", pinnedAccount ? QJsonValue(*pinnedAccount) : QJsonValue(QJsonValue::Null) },
             { "showGameTime", settings->get("ShowGameTime").toBool() },
             { "countGameTime", settings->get("CountGameTime").toBool() },
@@ -1204,6 +1337,10 @@ QJsonObject Library::rename(const QString& id, const QJsonObject& params, QStrin
     }
     auto* list = APPLICATION->instances();
     auto* instance = list->getInstanceById(id);
+    if (params.contains("instanceUuid") && params.value("instanceUuid").toString() != instance->uuid()) {
+        error = tr("The requested instance has changed.");
+        return {};
+    }
     const auto oldName = instance->name();
     const auto name = label.toString().trimmed();
     const auto basename = FS::RemoveInvalidFilenameChars(name, '-');

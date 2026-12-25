@@ -25,6 +25,21 @@ Right-click an empty area of the instance pane and choose **New Instance** to cr
 
 You can group and copy instances, set memory limits, edit notes, open saved worlds, and watch the live console. Use the instance editor to manage installed mods and screenshots. Browse Modrinth, ATLauncher, FTB and Technic packs from Create Instance.
 
+## Testing with multiple players
+
+Open **Launcher Settings → Environments** to manage or import environments. To create one in a specific group, open the group’s three-dot menu and choose **Add Environment**. **New Environment** on the Library background creates one in Ungrouped.
+
+Use **General** to accept or edit the suggested name, choose or create a group, pick an icon and select a layout. Use **Accounts** to choose instances and preview each enabled account’s pane. Player names label panes in Sheep. The game uses the name on the selected account. Choose **Create Environment** to return to the Library with the new card selected. Sheep expands its group if needed. Choose **Cancel** to discard the draft. Valid edits to saved environments save automatically.
+
+Look for the workflow icon before the environment name in the Library. Double-click to launch the enabled players together, or drag the card to another group. Right-click to launch, edit, rename, duplicate, export, or delete it. **Edit Environment** opens **Overview** in Launcher Settings, where you can review the layout, account assignments and each player’s Quick Play destination, launch the environment or return to running games.
+
+- Configure each player’s destination under **Edit Instance → Minecraft → Quick Play**. Launches and restarts read the source instance’s current settings. Choose distinct eligible accounts for simultaneous server connections. Other players can share a profile with the server player when they use a local world or leave Quick Play off. A local world must exist in the player’s private copy.
+- Open the **Command Palette** and search for **environment** to restore the layout, add a temporary player, retry failed clients, restart all clients, or stop the environment. Save game progress before confirming a stop or restart.
+
+On first launch, each player gets a private copy of the selected instance under `.environment-players` in the Sheep data directory. Later runs reuse that copy. Changes to the original game files do not update existing copies. Large instances can take time and disk space to copy. Instances with symbolic links are unsupported. Deleting a definition keeps the player files.
+
+**Export** saves the definition as JSON without account choices, game files or credentials. It includes player labels. Review them before sharing. Older definitions still open, and Sheep ignores their server overrides. **Import** opens an editable copy with new player identifiers. Check the local instances and accounts. Choose **Import** to keep the unchanged copy, or edit it to save automatically.
+
 ## Opening Sheep from the command line
 
 Opening Sheep again brings the existing window forward. Each data directory has its own launcher, and you can still play multiple games in one window. Use `--dir PATH` to select a different Sheep data directory.

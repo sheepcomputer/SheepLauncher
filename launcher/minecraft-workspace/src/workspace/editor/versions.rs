@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Editor, Page, button, color, primary, with_scrollbar};
 use crate::workspace::drag_preview::{DragWithGrab, Grab};
-use crate::workspace::notification::{self, Notification};
+use crate::workspace::notification::Notification;
 use crate::workspace::{input::TextInput, preferences::shell, scrollbar, table, version_list};
 
 #[derive(Clone)]
@@ -1804,6 +1804,26 @@ impl Editor {
                 "instance-version-notification-close",
             )
         };
+        let close = self.dismissals.close(
+            dialog_id,
+            &messages,
+            self.notification_duration(cx),
+            |editor: &mut Self, cx| {
+                let versions = &mut editor.versions;
+                if matches!(
+                    versions.reload_state,
+                    Some(ReloadState::Complete | ReloadState::Failed(_))
+                ) {
+                    versions.reload_state = None;
+                }
+                if !matches!(versions.download, Some(DownloadState::Running { .. })) {
+                    versions.download = None;
+                }
+                versions.folder_error = None;
+                versions.notice = None;
+                cx.notify();
+            },
+        );
         let actions = div()
             .flex()
             .gap_2()
@@ -1824,22 +1844,8 @@ impl Editor {
             })
             .when(dismissible, |actions| {
                 actions.child(
-                    self.version_action_button(dismiss_id, "Close", true, cx, |editor, cx| {
-                        let versions = &mut editor.versions;
-                        if matches!(
-                            versions.reload_state,
-                            Some(ReloadState::Complete | ReloadState::Failed(_))
-                        ) {
-                            versions.reload_state = None;
-                        }
-                        if !matches!(versions.download, Some(DownloadState::Running { .. })) {
-                            versions.download = None;
-                        }
-                        versions.folder_error = None;
-                        versions.notice = None;
-                        cx.notify();
-                    })
-                    .aria_label(super::translate("Dismiss status")),
+                    self.version_action_button(dismiss_id, "Close", true, cx, close)
+                        .aria_label(super::translate("Dismiss status")),
                 )
             });
         let position = self.notification_position(cx);
@@ -1848,7 +1854,7 @@ impl Editor {
         } else {
             "Settings notification"
         };
-        Some(notification::popup(
+        Some(self.dismissals.popup(
             dialog_id,
             super::translate(label),
             position,

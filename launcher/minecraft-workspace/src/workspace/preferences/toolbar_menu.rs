@@ -18,8 +18,10 @@ use gpui::{
     deferred, div, prelude::*, px,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Command {
+    Account(String),
+    ManageAccounts,
     Overflow(ToolbarAction),
     NewTab,
     Theme,
@@ -29,6 +31,7 @@ enum Command {
 
 pub(in crate::workspace) struct ToolbarMenu {
     position: Point<Pixels>,
+    was_active: bool,
     previous: FocusHandle,
     focus: Vec<FocusHandle>,
     menu: Menu,
@@ -41,6 +44,7 @@ struct MenuItem {
     label: SharedString,
     id: String,
     symbol: &'static str,
+    face: Option<std::sync::Arc<gpui::RenderImage>>,
     parent: Option<usize>,
     checked: bool,
     enabled: bool,
@@ -64,7 +68,7 @@ impl Menu {
         checked: bool,
     ) -> usize {
         let index = self.rows.len();
-        let id = match command {
+        let id = match &command {
             Some(Command::Theme) => "change-theme".into(),
             Some(Command::Set("TintWithTheme", _)) => "TintWithTheme".into(),
             Some(Command::Set(key, value)) => format!("{key}/{value}"),
@@ -79,6 +83,7 @@ impl Menu {
             },
             id: format!("toolbar-menu/{id}"),
             symbol,
+            face: None,
             parent,
             enabled: true,
             shortcut: false,
@@ -268,6 +273,62 @@ impl Workspace {
         self.present_toolbar_menu(at, menu, window, cx);
     }
 
+    pub(in crate::workspace) fn show_account_menu(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toolbar_menu_blocked() || self.tab_drag.is_some() {
+            return;
+        }
+        if !window.is_window_active() {
+            window.activate_window();
+        }
+        let mut menu = Menu {
+            overflow: Some("account-manager"),
+            ..Menu::default()
+        };
+        let enabled = self.can_select_toolbar_account("");
+        let active = self.active_account();
+        for profile in self
+            .profiles()
+            .iter()
+            .filter(|p| p.owns_minecraft || p.offline)
+        {
+            let index = menu.add(
+                None,
+                "",
+                "",
+                Some(Command::Account(profile.id.clone())),
+                enabled && active.is_some_and(|a| a.id == profile.id),
+            );
+            let row = &mut menu.rows[index];
+            row.id = format!("account-manager/profile/{index}");
+            row.label = profile.name.clone().into();
+            row.face = profile.face();
+            row.enabled = self.can_select_toolbar_account(&profile.id);
+        }
+        let ask = menu.add(
+            None,
+            "Ask Each Time",
+            "accounts",
+            Some(Command::Account(String::new())),
+            enabled && active.is_none(),
+        );
+        menu.rows[ask].id = "account-manager/ask".into();
+        menu.rows[ask].enabled = enabled;
+        let manage = menu.add(
+            None,
+            "Manage Accounts",
+            "settings",
+            Some(Command::ManageAccounts),
+            false,
+        );
+        menu.rows[manage].id = "account-manager/manage".into();
+        self.present_toolbar_menu(at, menu, window, cx);
+    }
+
     pub(in crate::workspace) fn show_side_toolbar_overflow(
         &mut self,
         id: &'static str,
@@ -322,6 +383,7 @@ impl Workspace {
         window.focus(&focus[first], cx);
         self.toolbar_menu = Some(ToolbarMenu {
             position: at,
+            was_active: window.is_window_active() || menu.overflow != Some("account-manager"),
             previous,
             focus,
             menu,
@@ -355,7 +417,7 @@ impl Workspace {
         if !state.menu.rows[index].enabled {
             return;
         }
-        let Some(command) = state.menu.rows[index].command else {
+        let Some(command) = state.menu.rows[index].command.clone() else {
             state.open(index);
             if let Some(first) = state.children(Some(index)).next() {
                 state.reveal(first);
@@ -366,6 +428,8 @@ impl Workspace {
         };
         self.dismiss_toolbar_menu(window, cx);
         match command {
+            Command::Account(id) => self.select_toolbar_account(id, cx),
+            Command::ManageAccounts => self.open_accounts(cx),
             Command::Overflow(ToolbarAction::Shortcut(_, _, _, shortcut)) => {
                 self.handle_shortcut(shortcut, window, cx)
             }
@@ -446,6 +510,14 @@ impl Workspace {
 }
 
 impl ToolbarMenu {
+    pub(in crate::workspace) fn lost_activation(&mut self, window: &Window) -> bool {
+        if window.is_window_active() {
+            self.was_active = true;
+            return false;
+        }
+        self.was_active
+    }
+
     pub(in crate::workspace) fn is_overflow(&self, id: &str) -> bool {
         self.menu.overflow == Some(id)
     }
@@ -552,6 +624,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.toolbar_menu.as_ref()?;
+        let accounts = state.is_overflow("account-manager");
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
@@ -575,7 +648,9 @@ impl Workspace {
         {
             let label = parent.map_or_else(
                 || {
-                    translate(if state.menu.overflow.is_some() {
+                    translate(if accounts {
+                        "Minecraft Accounts"
+                    } else if state.menu.overflow.is_some() {
                         "More Toolbar Actions"
                     } else {
                         "Toolbar"
@@ -598,7 +673,9 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| r.parent == parent);
-            let w = if depth < 2 && state.menu.overflow.is_none() {
+            let w = if accounts {
+                228.
+            } else if depth < 2 && state.menu.overflow.is_none() {
                 192.0_f32
             } else {
                 226.0_f32
@@ -615,9 +692,16 @@ impl Workspace {
                         }
                     })
                     .sum::<f32>();
+            if accounts {
+                x -= w;
+                if self.toolbar.layout != toolbar::Layout::Above {
+                    y -= h;
+                }
+            }
             x = x.clamp(8., (width - w - 8.).max(8.));
             y = y.clamp(8., (height - h - 8.).max(8.));
             let mut popup = context_menu::surface(id.clone(), id, label, w)
+                .text_color(color("window.text"))
                 .absolute()
                 .left(px(x))
                 .top(px(y))
@@ -666,9 +750,35 @@ impl Workspace {
                                 )
                         },
                     )
-                    .when(expanded, |r| r.bg(color("controls.controlHover")))
-                    .when(!row.symbol.is_empty(), |r| r.child(icon(row.symbol)))
+                    .when(matches!(row.command, Some(Command::Account(_))), |r| {
+                        let avatar = row.face.clone().map_or_else(
+                            || {
+                                icon(if row.symbol.is_empty() {
+                                    "noaccount"
+                                } else {
+                                    row.symbol
+                                })
+                            },
+                            |face| div().overflow_hidden().child(gpui::img(face).size_full()),
+                        );
+                        r.role(Role::MenuItemRadio)
+                            .aria_toggled(if row.checked {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
+                            .child(avatar.size(px(14.)).rounded(px(3.)).flex_none())
+                    })
+                    .when(
+                        expanded || (accounts && state.focus[index].is_focused(window)),
+                        |r| r.bg(color("controls.controlHover")),
+                    )
+                    .when(
+                        !row.symbol.is_empty() && !matches!(row.command, Some(Command::Account(_))),
+                        |r| r.child(icon(row.symbol)),
+                    )
                     .child(div().flex_1().truncate().child(row.label.clone()))
+                    .when(accounts && row.checked, |r| r.child(icon("check")))
                     .when(row.command.is_none(), |r| r.child(icon("chevron-right")))
                     .when(row.shortcut, |r| r.child("⌘T"))
                     .when(!row.enabled, disabled_control);

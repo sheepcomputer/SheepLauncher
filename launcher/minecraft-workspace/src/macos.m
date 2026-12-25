@@ -834,36 +834,6 @@ static NSPoint prewarmPointer;
 
 static void publishOverviewGeometry(void);
 
-void mw_minimize_fullscreen_window(void) {
-    NSWindow *window = geometryWindow ?: overviewWindow();
-    if (!(window.styleMask & NSWindowStyleMaskFullScreen)) {
-        [window miniaturize:nil];
-        return;
-    }
-
-    static __weak NSWindow *pendingWindow;
-    static id exitObserver;
-    if (pendingWindow == window) {
-        return;
-    }
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    if (exitObserver) {
-        [center removeObserver:exitObserver];
-    }
-    pendingWindow = window;
-    exitObserver = [center addObserverForName:NSWindowDidExitFullScreenNotification
-        object:window queue:nil usingBlock:^(NSNotification *note) {
-            [NSNotificationCenter.defaultCenter removeObserver:exitObserver];
-            exitObserver = nil;
-            pendingWindow = nil;
-            __weak NSWindow *exited = note.object;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [exited miniaturize:nil];
-            });
-        }];
-    [window toggleFullScreen:nil];
-}
-
 static BOOL (*nativeKeyAppearance)(NSWindow *, SEL);
 
 static BOOL workspaceKeyAppearance(NSWindow *window, SEL selector) {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{macos, workspace::preferences::translate};
+use crate::workspace::preferences::translate;
 use gpui::img;
 
 impl Workspace {
@@ -20,6 +20,7 @@ impl Workspace {
             || icon("noaccount"),
             |face| div().overflow_hidden().child(img(face).size_full()),
         );
+        let above = self.toolbar.layout == Layout::Above;
         let anchor = Rc::new(Cell::new(Point::default()));
         let button = icon_button(
             "account-manager",
@@ -28,12 +29,24 @@ impl Workspace {
             IconLocation::TabBar,
             cx,
         )
-        .aria_description(description);
+        .aria_description(description)
+        .aria_expanded(
+            self.toolbar_menu
+                .as_ref()
+                .is_some_and(|menu| menu.is_overflow("account-manager")),
+        );
         div()
             .flex_none()
             .on_children_prepainted({
                 let anchor = anchor.clone();
-                move |bounds, _, _| anchor.set(point(bounds[0].left(), bounds[0].bottom()))
+                move |bounds, _, _| {
+                    let button = bounds[0];
+                    anchor.set(if above {
+                        button.bottom_right()
+                    } else {
+                        button.top_right()
+                    });
+                }
             })
             .child(workspace_action(
                 button,
@@ -42,67 +55,29 @@ impl Workspace {
             ))
     }
 
-    fn show_account_menu(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.palette.is_some() {
+    pub(in crate::workspace) fn can_select_toolbar_account(&self, id: &str) -> bool {
+        self.sheep_backend().is_some()
+            && self.sheep.account_error.is_none()
+            && (id.is_empty()
+                || self.profiles().iter().any(|p| {
+                    p.id == id
+                        && (p.owns_minecraft || p.offline)
+                        && (!p.offline || p.launch_eligible)
+                }))
+    }
+
+    pub(in crate::workspace) fn select_toolbar_account(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.sheep_backend().cloned() else {
+            return;
+        };
+        if !self.can_select_toolbar_account(&id) {
             return;
         }
-        let profiles = self
-            .profiles()
-            .iter()
-            .filter(|a| a.owns_minecraft || a.offline)
-            .collect::<Vec<_>>();
-        let ids = profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        let ask = translate("Ask Each Time");
-        let manage = translate("Manage Accounts");
-        let backend = self.sheep_backend().cloned();
-        let can_select = backend.is_some() && self.sheep.account_error.is_none();
-        let names = profiles
-            .iter()
-            .map(|p| p.display_name())
-            .collect::<Vec<_>>();
-        let mut items = profiles
-            .iter()
-            .zip(&names)
-            .map(|(p, name)| {
-                (
-                    name.as_str(),
-                    can_select && (!p.offline || p.launch_eligible),
-                )
-            })
-            .collect::<Vec<_>>();
-        let ask_index = items.len();
-        items.push((ask.as_ref(), can_select));
-        items.push(("", false));
-        let manage_index = items.len();
-        items.push((manage.as_ref(), true));
-        let checked = if !can_select {
-            None
-        } else if let Some(account) = self.active_account() {
-            ids.iter().position(|id| id == &account.id)
-        } else {
-            Some(ask_index)
-        };
-        let Some(selection) = macos::show_checked_context_menu(window, at, &items, checked) else {
-            return;
-        };
         cx.spawn(async move |workspace, cx| {
-            let Ok(index) = selection.recv().await else {
-                return;
-            };
-            if index == manage_index {
-                let _ = workspace.update(cx, |this, cx| this.open_accounts(cx));
-                return;
-            }
-            let Some(backend) = backend.filter(|_| can_select) else {
-                return;
-            };
-            let id = if index == ask_index {
-                ""
-            } else if let Some(id) = ids.get(index) {
-                id.as_str()
-            } else {
-                return;
-            };
             let result = backend
                 .accounts("accounts.select", serde_json::json!({"accountId": id}))
                 .await;

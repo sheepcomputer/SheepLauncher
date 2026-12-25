@@ -3,6 +3,10 @@ mod catalog;
 mod custom;
 mod ftb_app;
 mod identity;
+pub(in crate::workspace) use identity::{
+    GroupEdit, GroupPicker, GroupPickerKind, identity_card, overview_identity_card,
+};
+pub(in crate::workspace) use layout::section;
 mod layout;
 mod notifications;
 use super::*;
@@ -279,7 +283,7 @@ pub(in crate::workspace) fn dropdown_menu<V: 'static>(
         })
 }
 
-pub(super) fn popup_card<V: 'static>(
+pub(in crate::workspace) fn popup_card<V: 'static>(
     menu: impl IntoElement,
     width: f32,
     cx: &Context<V>,

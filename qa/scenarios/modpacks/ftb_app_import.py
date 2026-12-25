@@ -324,8 +324,9 @@ def edit_identity(ax, form, name, *, group=None):
     field.fill(name)
     if group is not None:
         form.get_by_id("add-instance-group").click()
-        identified(ax.within("creation-group-choices").get_by_id("creation-group/new", name="New Group…"), "AXRadioButton", press=True).click()
+        identified(ax.get_by_id("creation-group/new", name="New Group…"), "AXButton", press=True).click()
         identified(form.get_by_id("creation-new-group-name"), "AXTextField").fill(group)
+        identified(form.get_by_id("creation-new-group-create", name="Create"), "AXButton", press=True).click()
 
 
 def import_error(ui, base, form, *, before, after, message):

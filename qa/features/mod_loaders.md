@@ -2,7 +2,7 @@
 
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
-| mod_loaders.picker | Default to Fabric and show Fabric, Forge and Quilt in the new instance loader picker | `ui/pages/modplatform/CustomPage.cpp` | `gpui/workspace/view/add/custom.rs`, `gpui/workspace/view/add/layout.rs`, `gpui/workspace/creation_window.rs` | Present | Not run |
+| mod_loaders.picker | Start with None on the new instance form and preselect Fabric in the loader picker alongside Forge and Quilt | `ui/pages/modplatform/CustomPage.cpp` | `gpui/workspace/view/add/custom.rs`, `gpui/workspace/view/add/layout.rs`, `gpui/workspace/creation_window.rs` | Present | Not run |
 | mod_loaders.open_version_page | Open Version with the current on-disk component profile and surface malformed data | `ui/pages/instance/VersionPage.cpp`, `minecraft/PackProfile.cpp` | `gpui/workspace/editor.rs`, `gpui/workspace/editor/navigation.rs`, `gpui/workspace/editor/versions.rs`, `sheep/InstanceVersions.cpp`, `minecraft/PackProfile.cpp` Sheep reads the local profile on open. Explicit Reload resolves online. | Different | Passed 2026-12-19 |
 | mod_loaders.list_components | List installed component names, IDs, versions and state | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` | Present | Not run |
 | mod_loaders.filter_components | Search installed components | `ui/pages/instance/VersionPage.cpp` | `gpui/workspace/editor/versions.rs` Also matches displayed UID and status. | Present | Passed 2026-12-19 |

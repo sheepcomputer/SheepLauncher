@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise saved Quick Play targets on a signed-in synthetic instance."""
 
+import time
+
 from ..accounts.instance_profile import select_instance
 from ..instance_content.server_refresh import servers_dat
 from ..instance_management import shortcut_game as game
 from ..launching.stop import preserve_workspace
 from .window_layout_guards import fixture_paths, launch, quit_game
-from .window_size import guest_check, save
+from .window_size import guest_check
 
 
 ENABLE = "instance-quick-play-enable"
@@ -17,7 +19,6 @@ CHOOSE_WORLD = "instance-quick-play-choose-world"
 LIST = "instance-quick-play-destination-list"
 STATUS = "instance-quick-play-destination-status"
 SAVED = "instance-quick-play-selected-world"
-ERROR = "Choose a saved world or enter a server address for Quick Play."
 TARGET = "New World"
 EXAMPLE = "example.invalid"
 
@@ -74,7 +75,12 @@ def check_settings(ui, base, target):
             ! grep -q '^JoinWorldOnLaunch=.' "$cfg" &&
             ! grep -q '^JoinServerOnLaunchAddress=.' "$cfg"
         '''
-    guest_check(ui, base + condition, "Saved Quick Play settings did not match the selected target")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if ui.shell(base + "\nif " + condition + "then echo ready; fi") == "ready":
+            return
+        time.sleep(.25)
+    raise AssertionError("Saved Quick Play settings did not match the selected target")
 
 
 def exercise(ui, app):
@@ -106,6 +112,13 @@ def exercise(ui, app):
         enable.click()
         enable.expect_checked()
         ax.get_by_id(SERVER, name="Server").expect_checked()
+        ax.get_by_id("instance-quick-play-choose-server", name="Choose Server").click()
+        ax.within("instance-settings-notification").get_by_id(
+            "settings-feedback", name="No saved servers in this instance."
+        ).wait_until_visible()
+        ax.get_by_id(STATUS).expect_absent()
+        ax.get_by_id("instance-settings-dismiss", name="Close").click()
+        ax.get_by_id("settings-feedback").expect_absent()
         mode = ax.get_by_id(WORLD, name="World")
         mode.wait_until_actionable()
         if not {"AXRadioButton", "id", "AXPress"}.issubset(mode.inspect()):
@@ -114,9 +127,12 @@ def exercise(ui, app):
         mode.expect_checked()
         choose = ax.get_by_id(CHOOSE_WORLD, name="Choose World")
         choose.click()
-        ax.get_by_id(STATUS, name="No saved worlds in this instance.").wait_until_visible()
-        ax.get_by_id("save-settings").click()
-        ax.get_by_id("settings-feedback", name=ERROR).wait_until_visible()
+        ax.within("instance-settings-notification").get_by_id(
+            "settings-feedback", name="No saved worlds in this instance."
+        ).wait_until_visible()
+        ax.get_by_id(STATUS).expect_absent()
+        ax.get_by_id("instance-settings-dismiss", name="Close").click()
+        ax.get_by_id("settings-feedback").expect_absent()
         check_settings(ui, base, None)
 
         guest_check(ui, base + 'test -d "$spare" && test ! -e "$world" && mv "$spare" "$world"',
@@ -127,7 +143,6 @@ def exercise(ui, app):
                     "Could not make the picker selection stale")
         print("Quick QA choose world", flush=True)
         confirm_choice(ax, 0, TARGET)
-        ax.get_by_id("save-settings").click()
         ax.get_by_id("settings-feedback", name="The Quick Play world is no longer available. Choose a saved world.").wait_until_visible()
         check_settings(ui, base, None)
 
@@ -137,17 +152,14 @@ def exercise(ui, app):
         ax.within(LIST).get_by_id("instance-quick-play-destination-0", name=TARGET).expect_selected()
         print("Quick QA choose world", flush=True)
         confirm_choice(ax, 0, TARGET)
-        save(ax)
         check_settings(ui, base, "world")
 
         ax.get_by_id(SERVER, name="Server").click()
         ax.get_by_id(SERVER).expect_checked()
         ax.get_by_id(CHOOSE_WORLD).expect_absent()
-        ax.get_by_id(ADDRESS).fill(EXAMPLE)
-        ax.get_by_id("revert-settings", name="Revert").click()
-        mode.expect_checked()
+        ax.get_by_id(ADDRESS).fill("")
+        ui.key("alt-w")
         ax.get_by_id(ADDRESS).expect_absent()
-        ax.get_by_id("save-settings").expect_disabled()
         ui.stop(app, menu=False)
         check_settings(ui, base, "world")
 
@@ -189,14 +201,12 @@ def exercise(ui, app):
         confirm_choice(ax, 0, "Fixture Grove · 127.0.0.1:25565")
         print("Quick QA server choice", flush=True)
         ax.get_by_id(ADDRESS).fill(EXAMPLE)
-        save(ax)
         print("Quick QA verify server", flush=True)
         check_settings(ui, base, "server")
         enable.click()
         ax.get_by_id(ADDRESS).expect_absent()
-        save(ax)
-        ui.stop(app, menu=False)
         check_settings(ui, base, None)
+        ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
             test ! -e WoolSource/patches && test ! -L WoolSource/patches
@@ -212,7 +222,7 @@ def exercise(ui, app):
         print("Quick QA verify unsupported", flush=True)
         ax.get_by_id(WORLD).expect_absent()
         ax.get_by_id(CHOOSE_WORLD).expect_absent()
-        ax.get_by_id("revert-settings", name="Revert").click()
+        ui.key("alt-w")
         ax.get_by_id(ADDRESS).expect_absent()
         ui.stop(app, menu=False)
         check_settings(ui, base, None)

@@ -90,12 +90,12 @@ def expect(ui, tag, order, ax=None):
         for index in (0, 1):
             status = "Signed In, Default Account" if index == active else "Signed In"
             read_state(ax.get_by_id(f"account-profile/{index}", name=status).wait_until_actionable)
-        read_state(ax.get_by_id("account-default-mode-ask").wait_until_visible)
+        read_state(ax.get_by_id("add-offline-account").wait_until_visible)
 
 
 def centers(ax):
     rows = []
-    for identifier in ("account-profile/0", "account-profile/1", "account-default-mode-ask"):
+    for identifier in ("account-profile/0", "account-profile/1", "add-offline-account"):
         x, y, width, height = read_state(ax.get_by_id(identifier).frame)
         rows.append((x + width // 2, y + height // 2))
     return rows
@@ -204,7 +204,7 @@ def exercise(ui, app, *, direction):
         expect(ui, tag, "original", ax)
         drag(ui, rows, source, destination, cancel=True)
         expect(ui, tag, "original", ax)
-        print("Sheep ignored the Ask Each Time drop target and canceled drag", flush=True)
+        print("Sheep ignored the Add Offline Profile drop target and canceled drag", flush=True)
         point(ui, rows[source])
         ui.screen.mousePress(1)
         point(ui, (rows[2][0] + 160, rows[2][1]))

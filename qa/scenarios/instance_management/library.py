@@ -129,8 +129,8 @@ def context_menu(ui, app):
         finally:
             ui.screen.keyUp("ctrl")
         check_instance_menu(ax).get_by_role("AXMenuItem", name="Rename").click()
-        ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
-        ui.key("esc")
+        ax.get_by_id("rename-instance-name", name="Name").wait_until_visible()
+        ui.key("alt-w")
         selected.wait_until_visible()
         ui.stop(app, menu=False)
         ui.shell(root + 'test -f "WoolSource/$tag" && grep -qx "name=Amber Vale" WoolSource/instance.cfg')
@@ -141,6 +141,7 @@ def edit(ui, app):
     with fixture(ui, app, "edit", unique=True):
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
+        ax.get_by_id("rename-instance-name").wait_until_visible()
         ax.get_by_id("editor-nav-Minecraft").wait_until_visible()
         ax.get_by_id("editor-nav-Version").wait_until_actionable()
         ui.wait("WoolSource")
@@ -326,16 +327,27 @@ def rename_folder(ui, app, *, physical=True):
         ui.shell(base + r'''grep '^uuid=.' "$source/instance.cfg" > "$guard/uuid"''')
         for cancel in (True, False):
             ax.get_by_id("sidebar-rename").click()
-            ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
-            ui.key("end")
-            for _ in "WoolSource":
-                ui.screen.keyPress("bsp")
-            ui.type(name)
-            ui.wait("woollink")
+            ax.get_by_id("confirm-dialog").expect_absent()
+            field = ax.get_by_id("rename-instance-name", name="Name").wait_until_actionable()
+            field.run("value", value="WoolSource")
+            checkbox = ax.get_by_id("rename-instance-folder", name="Rename instance folder")
+            if physical:
+                checkbox.expect_checked()
+            else:
+                from .creation_flow import expect_unchecked
+                expect_unchecked(checkbox)
+            field.fill(name)
+            ax.get_by_id("rename-instance-submit").expect_absent()
+            ax.get_by_id("rename-instance-cancel").expect_absent()
             ui.key("esc" if cancel else "enter")
-            print("Rename checking dismissal after", "cancel" if cancel else "submit", flush=True)
-            ax.get_by_id("confirm-dialog").expect_absent(15)
             if cancel:
+                field.run("value", value="WoolSource")
+            else:
+                field.run("value", value=name)
+            ui.key("alt-w")
+            field.expect_absent(15)
+            if cancel:
+                ax.get_by_id("instance/" + source, name="WoolSource").wait_until_visible()
                 ui.shell(base + 'test -f "$source/$tag" && test ! -e "$target"')
         expected_id = name if physical else source
         old_id = source if physical else name

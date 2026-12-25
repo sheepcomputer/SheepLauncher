@@ -12,6 +12,13 @@ use crate::keybindings::TabKeybindings;
 const CONFIG: &str = "launcher.cfg";
 const SETTINGS: &str = "launcher-settings.json";
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "lowercase")]
+pub enum QuickPlay {
+    World(String),
+    Server(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
     pub uuid: String,
@@ -21,6 +28,7 @@ pub struct Instance {
     pub path: PathBuf,
     pub game_root: PathBuf,
     pub instance_account_id: Option<String>,
+    pub quick_play: Option<QuickPlay>,
     pub window_size: Option<[u32; 2]>,
     pub launch_maximized: bool,
     pub global_data_packs_enabled: bool,

@@ -413,8 +413,8 @@ def check_sidebar_details(ui, app):
         toggle.expect_checked()
     ax.get_by_id("instance-sidebar-customize-done").click()
     rows = (
-        ("rename", "Rename", "confirm-dialog", "Rename"),
-        ("group", "Change Group", "confirm-dialog", "Ungroup Instance"),
+        ("rename", "Rename", "rename-instance-name", "Name"),
+        ("group", "Change Group", "instance-overview-group", "Change group"),
         ("copy", "Copy Instance", "confirm-dialog", "Copy Instance"),
         ("export-instance", "Export Instance…", "export-instance-dialog", "Export Instance: WoolTest"),
         ("create-shortcut", "Create Shortcut", "shortcut-dialog", None),
@@ -515,7 +515,9 @@ def check_sidebar_details(ui, app):
             print("Glyph group picker confirmed ungrouped Seed", flush=True)
         dialog = ax.get_by_id(target, name=name).wait_until_visible()
         print("Glyph confirmed dialog", key, flush=True)
-        if key == "delete":
+        if key in ("group", "rename"):
+            ui.key("alt-w")
+        elif key == "delete":
             ax.get_by_id("delete-instance-cancel").click()
         elif key == "export-instance":
             ax.get_by_id("export-instance-cancel", name="Cancel").click()

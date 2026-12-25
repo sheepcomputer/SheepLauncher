@@ -2645,6 +2645,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+ "uuid",
  "zip",
 ]
 

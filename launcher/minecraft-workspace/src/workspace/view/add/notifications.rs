@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::{
     creation::{CATALOG_FEEDBACK_ID, CATALOG_REFRESHED, archive_import, ftb_app},
-    notification::{self, Notification},
+    notification::Notification,
     preferences::translate,
 };
 
@@ -87,20 +87,27 @@ impl Workspace {
             translate("Instance creation notification")
         };
         let dismissed = messages.clone();
-        Some(notification::popup(
-            "creation-notification",
-            label,
-            draft.position,
-            messages,
-            control("creation-notification-close", "Close", true).on_workspace_action(
-                cx,
-                move |workspace, _, cx| {
-                    if let Some(draft) = &mut workspace.creation_window {
-                        draft.dismissed.extend(dismissed.clone());
-                        cx.notify();
-                    }
-                },
+        let id = "creation-notification";
+        let close = draft.dismissals.close(
+            id,
+            &messages,
+            self.pane_motion.duration(),
+            move |workspace: &mut Self, cx| {
+                if let Some(draft) = &mut workspace.creation_window {
+                    draft.dismissed.extend(dismissed.clone());
+                    cx.notify();
+                }
+            },
+        );
+        Some(
+            draft.dismissals.popup(
+                id,
+                label,
+                draft.position,
+                messages,
+                control("creation-notification-close", "Close", true)
+                    .on_workspace_action(cx, move |workspace, _, cx| close(workspace, cx)),
             ),
-        ))
+        )
     }
 }

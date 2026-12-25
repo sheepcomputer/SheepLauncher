@@ -6,11 +6,12 @@ mod backdrop;
 pub(in crate::workspace) mod context_menu;
 mod copy;
 pub(super) mod creation_feedback;
-mod creation_icon;
+pub(super) mod creation_icon;
 mod download_failure;
+mod environment_runtime;
 mod export;
 mod groups;
-mod instance_icons;
+pub(super) mod instance_icons;
 mod instance_sidebar;
 use instance_sidebar::SidebarComponentDrag;
 mod launch_account;
@@ -60,8 +61,8 @@ use crate::{
 };
 
 use super::{
-    CloseTab, Dialog, FocusTabBar, GroupChoice, NewTab, OpenCommandPalette, RenameFolder,
-    TAB_BAR_HEIGHT, TAB_REVEAL_EDGE, Tab, WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
+    CloseTab, Dialog, FocusTabBar, NewTab, OpenCommandPalette, TAB_BAR_HEIGHT, TAB_REVEAL_EDGE,
+    Tab, WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
     toolbar::{Behavior, Button as ToolbarButton, Layout},
@@ -90,6 +91,7 @@ const ICON_PICKER_TILE_SIZE: f32 = 88.;
 const ICON_PICKER_PREVIEW_SIZE: f32 = 64.;
 const INSTANCE_TILE_PADDING: f32 = 8.;
 const INSTANCE_ARTWORK_MAX_SIZE: f32 = 120.;
+const INSTANCE_TILE_WIDTH: f32 = INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING;
 
 fn instance_hover_background() -> impl IntoElement {
     canvas(
@@ -145,11 +147,9 @@ impl Render for Workspace {
             return self.render_onboarding(window, cx);
         }
         self.dismiss_unavailable_library_menu(window, cx);
-        if self.toolbar_menu.as_ref().is_some_and(|menu| {
-            !menu.focused(window)
-                || !window.is_window_active()
-                || self.toolbar_menu_blocked()
-                || self.tab_drag.is_some()
+        let menu_blocked = self.toolbar_menu_blocked() || self.tab_drag.is_some();
+        if self.toolbar_menu.as_mut().is_some_and(|menu| {
+            !menu.focused(window) || menu.lost_activation(window) || menu_blocked
         }) {
             self.dismiss_toolbar_menu(window, cx);
         }
@@ -266,7 +266,15 @@ impl Render for Workspace {
         if compact_bottom_bar && visible_toolbar {
             insets[3] += BELOW_TAB_BAR_OVERLAP;
         }
+        let strip = if game_only {
+            None
+        } else {
+            self.environment_strip(cx)
+        };
+        let strip_height = strip.as_ref().map_or(0., |(_, height)| *height);
+        insets[1] += strip_height;
         self.update_pane_size(window, fullscreen_inset, insets);
+        self.advance_sidebar(window);
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
         }
@@ -291,6 +299,9 @@ impl Render for Workspace {
             [0., 0.]
         };
         self.selected_instances
+            .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
+        self.library_keyboard
+            .get_mut()
             .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
@@ -483,7 +494,8 @@ impl Render for Workspace {
                     && !key.modifiers.alt
                     && !key.modifiers.platform
                     && !key.modifiers.function
-                    && matches!(this.tabs.selected(), Tab::Library(_))
+                    && (matches!(this.tabs.selected(), Tab::Library(_))
+                        || this.selected_session().is_some_and(|session| session.preparation.environment.is_some()))
                     && this.dialog.is_none()
                     && this.can_open_library_menu()
                     && this.library_menu.is_none()
@@ -580,6 +592,7 @@ impl Render for Workspace {
                     cx,
                 ))
             })
+            .children(strip.map(|(strip, _)| strip))
             .child(
                 div()
                     .flex()
@@ -595,7 +608,7 @@ impl Render for Workspace {
                                 .top_0()
                                 .left(px(insets[0]))
                                 .right(px(insets[2]))
-                                .h(px(insets[1]))
+                                .h(px(insets[1] - strip_height))
                                 .bg(theme::launcher_color()),
                         )
                     })
@@ -606,7 +619,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(side_layout || below_layout, |row| row.mt(px(insets[1])))
+                            .when(side_layout || below_layout, |row| row.mt(px(insets[1] - strip_height)))
                             .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
@@ -783,7 +796,7 @@ impl FullscreenControl {
     fn run(self, window: &mut Window) {
         match self {
             Self::Close => window.remove_window(),
-            Self::Minimize => macos::minimize_fullscreen_window(),
+            Self::Minimize => (),
             Self::ExitFullscreen => window.toggle_fullscreen(),
         }
     }
@@ -791,22 +804,26 @@ impl FullscreenControl {
     fn button(self) -> Stateful<Div> {
         let (id, label, fill) = match self {
             Self::Close => ("fullscreen-close", "Close Window", 0xff5f57),
-            Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0xfebc2e),
+            Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0x777780),
             Self::ExitFullscreen => ("fullscreen-exit", "Exit Full Screen", 0x28c840),
         };
-        div()
+        let button = div()
             .id(id)
             .role(Role::Button)
             .accessibility_id(id)
             .aria_label(label)
-            .focusable()
-            .tab_stop(true)
             .flex()
             .items_center()
             .justify_center()
             .size(px(14.0))
             .rounded_full()
-            .bg(gpui::rgb(fill))
+            .bg(gpui::rgb(fill));
+        if matches!(self, Self::Minimize) {
+            return disabled_control(button.opacity(theme::DISABLED_OPACITY));
+        }
+        button
+            .focusable()
+            .tab_stop(true)
             .active(|style| style.opacity(0.8))
             .focus_visible(|style| style.border_1().border_color(color("window.text")))
             .child(
@@ -836,10 +853,7 @@ impl FullscreenControl {
                         path.move_to(at(6.5, 1.5));
                         path.line_to(at(1.5, 6.5));
                     }
-                    Self::Minimize => {
-                        path.move_to(at(1.0, 4.0));
-                        path.line_to(at(7.0, 4.0));
-                    }
+                    Self::Minimize => return,
                     Self::ExitFullscreen => {
                         path.move_to(at(1.0, 1.0));
                         path.line_to(at(3.0, 3.0));
@@ -1167,7 +1181,8 @@ impl Workspace {
     }
 
     fn pane_headers_fit(&self, pane_size: [f32; 2], [leading, trailing]: [f32; 2]) -> bool {
-        let [width, height] = self.content_size_for(pane_size);
+        let [width, height] =
+            self.content_size_for(pane_size, self.sidebar_width_for(pane_size[0]));
         let heading_width = f32::from(PANE_BUTTON_SIZE)
             * self.toolbar_buttons.pane_count(self.tabs.is_zoomed()) as f32
             + 48.;
@@ -1758,6 +1773,26 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
+                .when(!vertical, |tabs| {
+                    let scroll = self.tab_scroll_handle.clone();
+                    tabs.on_scroll(move |event, window, cx| {
+                        if event.delta.precise() {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.x != px(0.) || delta.y == px(0.) {
+                            return;
+                        }
+                        let mut offset = scroll.offset();
+                        let next = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
+                        if next != offset.x {
+                            offset.x = next;
+                            scroll.set_offset(offset);
+                            window.refresh();
+                            cx.stop_propagation();
+                        }
+                    })
+                })
                 .on_drag_move(cx.listener(
                     |this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
                         this.track_tab_drag(event.event.position, window, cx);
@@ -1826,16 +1861,7 @@ impl Workspace {
                         };
                     viewport.child(div().h_0().w(reserved))
                 })
-                .child(
-                    div().absolute().left_1().right_1().bottom_0().child(
-                        scrollbar::horizontal_track(
-                            "workspace-tab-scrollbar",
-                            &self.tab_scroll_handle,
-                        )
-                        .h(px(7.))
-                        .opacity(controls_opacity),
-                    ),
-                )
+                .child(tab_motion::overflow_edges(&self.tab_scroll_handle))
         };
         div()
             .relative()
@@ -2296,13 +2322,20 @@ impl Workspace {
                 Some(Ok(macos::dock_icon::trimmed_preview(side)))
             }));
         }
-        if let Tab::Game(path) = pane
-            && let Some(instance) = self
-                .instances
-                .iter()
-                .find(|instance| &instance.path == path)
-        {
-            return library_icon_source(self.launcher.as_ref(), self.displayed_icon_key(instance));
+        if let Tab::Game(path) = pane {
+            let player = self
+                .pane_session(pane)
+                .filter(|session| session.preparation.environment.is_some());
+            let instance = self.instances.iter().find(|instance| match player {
+                Some(session) => instance.uuid == session.uuid,
+                None => &instance.path == path,
+            });
+            if let Some(instance) = instance {
+                return library_icon_source(
+                    self.launcher.as_ref(),
+                    self.displayed_icon_key(instance),
+                );
+            }
         }
         library_icon_source(None, "grass")
     }
@@ -2356,9 +2389,15 @@ impl Workspace {
         } else {
             format!("Waiting for {}’s game window…", session.name)
         };
-        let accessible_id = |base: &'static str| match pane_index {
-            Some(index) => format!("{base}/pane/{index}"),
-            None => base.to_owned(),
+        let accessible_id = |base: &'static str| {
+            if let Some(client) = &session.preparation.environment {
+                format!("{base}/environment/{}", client.player_id)
+            } else {
+                match pane_index {
+                    Some(index) => format!("{base}/pane/{index}"),
+                    None => base.to_owned(),
+                }
+            }
         };
         div()
             .size_full()
@@ -2393,11 +2432,32 @@ impl Workspace {
                 .map(|(action, key, label)| {
                     let id = session.id.clone();
                     let launch_id = session.backend_id.clone();
-                    let enabled = instance
-                        .is_some_and(|instance| self.instance_action_enabled(instance, action));
+                    let environment = session.preparation.environment.is_some();
+                    let enabled = if environment {
+                        !session.launch_stop_pending() && !self.busy && self.dialog.is_none()
+                    } else {
+                        instance
+                            .is_some_and(|instance| self.instance_action_enabled(instance, action))
+                    };
                     control(key, label, enabled)
                         .on_workspace_action(cx, move |workspace, window, cx| {
-                            if workspace.session_for(&id).is_some_and(|session| {
+                            if environment {
+                                if workspace
+                                    .sessions
+                                    .iter()
+                                    .any(|s| s.backend_id == launch_id && s.game.is_none())
+                                {
+                                    if action == InstanceAction::Restart {
+                                        workspace.restart_game(
+                                            launch_id.clone(),
+                                            window.viewport_size(),
+                                            cx,
+                                        );
+                                    } else {
+                                        workspace.cancel_launch(launch_id.clone(), cx);
+                                    }
+                                }
+                            } else if workspace.session_for(&id).is_some_and(|session| {
                                 session.backend_id == launch_id && session.game.is_none()
                             }) {
                                 workspace.request_game_stop(&id, action, window, cx);
@@ -2476,6 +2536,29 @@ impl Workspace {
             .child(name)
     }
 
+    fn card_title(name: SharedString, environment: bool) -> Div {
+        if !environment {
+            return Self::instance_title(name);
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap_1()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(pane_units(24.))
+                    .child(
+                        glyph("workflow", color("window.mutedText").into()).size(pane_units(14.)),
+                    ),
+            )
+            .child(Self::instance_title(name).flex_1())
+    }
+
     fn instance_card(
         &self,
         tile: Stateful<Div>,
@@ -2485,9 +2568,7 @@ impl Workspace {
         ready: bool,
     ) -> Stateful<Div> {
         tile.w_full()
-            .max_w(pane_units(
-                INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING,
-            ))
+            .max_w(pane_units(INSTANCE_TILE_WIDTH))
             .self_start()
             .min_w_0()
             .flex_none()
@@ -2529,7 +2610,7 @@ impl Workspace {
         } else {
             format!("instance/{id}")
         };
-        let name = SharedString::from(instance.name.clone());
+        let name = SharedString::from(self.displayed_instance_name(instance).to_owned());
         let status = self.session_for(&id).map(|session| {
             if session.game.is_some() {
                 "Running"
@@ -2587,14 +2668,18 @@ impl Workspace {
         let keyboard_anchor = anchor.clone();
         let a11y_id = id.clone();
         let workspace = cx.weak_entity();
-        let focus = self.library_card_focus(pane, &id, cx);
-        let keyboard_rows = keyboard_rows.clone();
-        groups::draggable_tile(tile, instance, selected, workspace.clone())
-            .track_focus(&focus)
-            .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
+        let card_id = library_keyboard::CardId::Instance(id.clone());
+        let tile = groups::draggable_tile(
+            tile,
+            card_id.clone(),
+            name.to_string(),
+            self.displayed_icon_key(instance).to_owned(),
+            selected,
+            workspace.clone(),
+        );
+        self.keyboard_card(tile, pane, card_id, keyboard_rows, cx)
             .cursor_pointer()
             .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
-            .focus_visible(|tile| tile.underline().text_color(color("window.accentText")))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if matches!(
                     event,
@@ -2625,27 +2710,6 @@ impl Workspace {
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if !key.modifiers.modified()
-                    && matches!(
-                        key.key.as_str(),
-                        "left" | "right" | "up" | "down" | "home" | "end"
-                    )
-                    && this.dialog.is_none()
-                    && this.palette.is_none()
-                    && !this.busy
-                {
-                    this.move_library_selection(
-                        pane,
-                        &keyboard_id,
-                        &key.key,
-                        &keyboard_rows,
-                        window,
-                        cx,
-                    );
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
                 if !event.is_held
                     && key.key == "f10"
                     && key.modifiers.shift
@@ -2670,6 +2734,44 @@ impl Workspace {
                     this.show_instance_menu(pane, &a11y_id, anchor.get(), window, cx);
                 });
             })
+    }
+
+    fn keyboard_card(
+        &self,
+        tile: Stateful<Div>,
+        pane: u64,
+        card_id: library_keyboard::CardId,
+        keyboard_rows: &library_keyboard::CardRows,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = self.library_card_focus(pane, &card_id, cx);
+        let keyboard_rows = keyboard_rows.clone();
+        tile.track_focus(&focus)
+            .aria_keyshortcuts("ArrowLeft ArrowRight ArrowUp ArrowDown Home End Shift+F10")
+            .focus_visible(|tile| tile.underline().text_color(color("window.accentText")))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if !key.modifiers.modified()
+                    && matches!(
+                        key.key.as_str(),
+                        "left" | "right" | "up" | "down" | "home" | "end"
+                    )
+                    && this.dialog.is_none()
+                    && this.palette.is_none()
+                    && !this.busy
+                {
+                    this.move_library_selection(
+                        pane,
+                        &card_id,
+                        &key.key,
+                        &keyboard_rows,
+                        window,
+                        cx,
+                    );
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
     }
 
     fn activate_instance(&mut self, pane: u64, id: &str, window: &Window, cx: &mut Context<Self>) {
@@ -2823,6 +2925,10 @@ impl Workspace {
         );
         let icon_dialog = matches!(dialog, Dialog::Icon(_));
         let export_dialog = matches!(dialog, Dialog::Export(_));
+        let show_backdrop_and_footer_border = !flat_launch_dialog
+            && !export_dialog
+            && !icon_dialog
+            && !matches!(dialog, Dialog::RemoveGroup { .. });
         let use_accessible_actions = matches!(
             dialog,
             Dialog::CreateGroup { .. } | Dialog::LauncherError { .. }
@@ -2974,26 +3080,6 @@ impl Workspace {
                 (!target.installed && !matches!(target.result, Some(Err(_))))
                     .then(|| ("Import", ready && target.chosen(cx).is_some(), false)),
             ),
-            Dialog::Rename { value, rename_folder, .. } => (
-                "Rename Instance",
-                form()
-                    .child(field("Name", value.clone()))
-                    .when_some(match rename_folder {
-                        RenameFolder::Ask(checked) => Some(*checked),
-                        _ => None,
-                    }, |form, checked| form.child(
-                        toggle("rename-instance-folder", "Rename the instance folder too", checked, ready)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(Dialog::Rename { rename_folder: RenameFolder::Ask(checked), .. }) = &mut this.dialog {
-                                    *checked = !*checked;
-                                    this.dialog_error = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ))
-                    .into_any_element(),
-                Some(("Rename", ready, false)),
-            ),
             Dialog::Profiler(profiler) => (
                 "Launch Profiler",
                 self.profiler_choice_body(profiler, cx).into_any_element(),
@@ -3030,54 +3116,26 @@ impl Workspace {
                 form().child(field("Group name", name.clone())).into_any_element(),
                 Some(("Create Group", ready && !name.read(cx).value().trim().is_empty(), false)),
             ),
+            Dialog::RenameEnvironment { name, .. } => (
+                "Rename Environment",
+                form().child(field("Environment name", name.clone())).into_any_element(),
+                Some(("Rename", ready && !name.read(cx).value().trim().is_empty(), false)),
+            ),
+            Dialog::DeleteEnvironment{name,..}=>(
+                "Delete Environment",
+                form().child(format!("Delete “{name}”?")).child(super::preferences::translate("Player files will be kept.")).into_any_element(),
+                Some(("Delete",ready,true)),
+            ),
             Dialog::RenameGroup { name, .. } => (
                 "Rename Group",
                 form().child(field("Group name", name.clone())).into_any_element(),
                 Some(("Rename Group", ready, false)),
             ),
-            Dialog::ChangeGroup { choice, name, .. } => (
-                "Change Group",
-                form()
-                    .child(
-                        div()
-                            .id("group-choices")
-                            .max_h(px(168.0))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .border_1()
-                            .border_color(color("window.border"))
-                            .rounded(px(5.0))
-                            .child(group_choice(
-                                "ungrouped-choice", super::preferences::translate("Ungrouped"),
-                                GroupChoice::Ungrouped, choice, ready, cx,
-                            ))
-                            .children(self.groups.keys().map(|group| {
-                                group_choice(
-                                    format!("group-choice/{group}"), group.clone().into(),
-                                    GroupChoice::Existing(group.clone()), choice, ready, cx,
-                                )
-                            })),
-                    )
-                    .child(group_choice(
-                        "new-group-choice", super::preferences::translate("New Group…"),
-                        GroupChoice::New, choice, ready, cx,
-                    ))
-                    .when(*choice == GroupChoice::New, |form| {
-                        form.child(field("Group name", name.clone()))
-                    })
-                    .into_any_element(),
-                Some((match choice {
-                    GroupChoice::Ungrouped => "Ungroup Instance",
-                    GroupChoice::Existing(_) => "Move Instance",
-                    GroupChoice::New => "Create Group and Move",
-                }, ready, false)),
-            ),
             Dialog::RemoveGroup { name } => (
                 "Remove Group",
                 form()
                     .child(format!("Remove the group “{name}”?"))
-                    .child(super::preferences::translate("Instances in this group will move to Ungrouped and keep their worlds, mods, and settings."))
+                    .child(super::preferences::translate("Instances and environments in this group will move to Ungrouped. Their files and settings will be kept."))
                     .into_any_element(),
                 Some(("Remove Group", ready, true)),
             ),
@@ -3104,6 +3162,12 @@ impl Workspace {
             (self.dialog_error.as_deref(), None)
         };
         let (close_id, submit_id) = match dialog {
+            Dialog::DeleteEnvironment { .. } => {
+                ("environment-delete-cancel", "environment-delete-confirm")
+            }
+            Dialog::RenameEnvironment { .. } => {
+                ("environment-rename-cancel", "environment-rename-confirm")
+            }
             Dialog::LauncherError { .. } => ("launcher-error-close", "refresh-library"),
             Dialog::CreateGroup { .. } => ("new-group-cancel", "new-group-submit"),
             Dialog::Shortcut(_) => ("shortcut-close", "shortcut-submit"),
@@ -3128,6 +3192,12 @@ impl Workspace {
             _ => ("close-dialog", "confirm-dialog"),
         };
         let accessible_dialog = match dialog {
+            Dialog::DeleteEnvironment { .. } => {
+                Some(("environment-delete-dialog", title.to_owned()))
+            }
+            Dialog::RenameEnvironment { .. } => {
+                Some(("environment-rename-dialog", title.to_owned()))
+            }
             Dialog::LauncherError { .. } => Some(("launcher-error-dialog", title.to_owned())),
             Dialog::CreateGroup { .. } => Some(("new-group-dialog", title.to_owned())),
             Dialog::Shortcut(_) => Some(("shortcut-dialog", title.to_owned())),
@@ -3200,10 +3270,9 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p_4()
-            .when(
-                !flat_launch_dialog && !export_dialog && !icon_dialog,
-                |layer| layer.bg(color("window.modalBackdrop")),
-            )
+            .when(show_backdrop_and_footer_border, |layer| {
+                layer.bg(color("window.modalBackdrop"))
+            })
             .occlude()
             .child(
                 div()
@@ -3298,10 +3367,9 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .when(
-                                !flat_launch_dialog && !export_dialog && !icon_dialog,
-                                |footer| footer.border_t_1().border_color(color("window.border")),
-                            )
+                            .when(show_backdrop_and_footer_border, |footer| {
+                                footer.border_t_1().border_color(color("window.border"))
+                            })
                             .when(!ready, |footer| {
                                 let status = match dialog {
                                     Dialog::Export(export) => export.status(),
@@ -3615,63 +3683,8 @@ pub(super) fn workspace_button_action(
     )
 }
 
-pub(super) fn disabled_control(element: Stateful<Div>) -> Stateful<Div> {
+pub(in crate::workspace) fn disabled_control(element: Stateful<Div>) -> Stateful<Div> {
     element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-}
-
-fn group_choice(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    choice: GroupChoice,
-    current: &GroupChoice,
-    enabled: bool,
-    cx: &Context<Workspace>,
-) -> Stateful<Div> {
-    let selected = &choice == current;
-    let row = div()
-        .id(id)
-        .role(Role::RadioButton)
-        .aria_label(label.clone())
-        .aria_toggled(if selected {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .rounded(px(5.0))
-        .bg(color(if selected {
-            "window.selection"
-        } else {
-            "window.surface"
-        }))
-        .child(div().size(px(14.0)).flex_none().when(selected, |mark| {
-            mark.child(glyph("check", color("window.accent").into()).size_full())
-        }))
-        .child(div().min_w_0().truncate().child(label));
-    if !enabled {
-        return row.opacity(crate::workspace::theme::DISABLED_OPACITY);
-    }
-    let keyboard_choice = choice.clone();
-    workspace_action(
-        row.cursor_pointer()
-            .hover(|row| row.bg(color("window.hover")))
-            .focus_visible(|row| row.border_color(color("window.accent")))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                    this.select_group_choice(keyboard_choice.clone(), cx);
-                    cx.stop_propagation();
-                }
-            })),
-        move |this, _, cx| this.select_group_choice(choice.clone(), cx),
-        cx,
-    )
 }
 
 fn icon_navigation(

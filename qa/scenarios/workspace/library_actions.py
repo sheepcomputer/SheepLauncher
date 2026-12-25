@@ -17,13 +17,23 @@ def exercise(ui, app):
         ax.get_by_id("pane/0/library", name="Installed instances").wait_until_visible()
         # WoolSource is the only card in its group. Click the empty grid beside it.
         scale = pointer_scale(ui)
-        x, y = ui.wait("WoolSource", exact=True, leftmost=True)
-        ui.screen.mouseMove(x + 180 * scale, y)
+        ax.get_by_id("pane/0/group/", name="Ungrouped").click()
+        time.sleep(.5)
+        x, y, width, height = ax.get_by_id("instance/WoolSource").frame()
+        left, top, pane_width, pane_height = ax.get_by_id("pane/0/library").frame()
+        target = (x + width + 40, y + height // 2)
+        if not (left < target[0] < left + pane_width and top < target[1] < top + pane_height):
+            raise AssertionError("Blank grid point must be inside the Library")
+        ui.screen.mouseMove(target[0] * scale, target[1] * scale)
         time.sleep(.2)
         ui.screen.mousePress(3)
         menu.wait_until_visible()
-        ax.get_by_id("pane/0/library-menu/new-instance", name="New Instance").wait_until_actionable()
-        ax.get_by_id("pane/0/library-menu/new-group", name="New Group").wait_until_actionable()
+        rows = [ax.get_by_id("pane/0/library-menu/" + key, name=label).wait_until_actionable()
+                for key, label in (("new-instance", "New Instance"), ("new-environment", "New Environment"),
+                                   ("new-group", "New Group"))]
+        ax.get_by_id("pane/0/library-menu/manage-environments").expect_absent()
+        if any(a.frame()[1] >= b.frame()[1] for a, b in zip(rows, rows[1:])):
+            raise AssertionError("Expected New Instance, New Environment, New Group")
         ui.key("esc")
         menu.expect_absent()
 

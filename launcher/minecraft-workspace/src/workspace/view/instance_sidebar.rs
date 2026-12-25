@@ -50,7 +50,28 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sidebar_width(&self) -> f32 {
-        self.sidebar_width_for(self.pane_size[0])
+        self.pane_motion
+            .sidebar_width()
+            .unwrap_or_else(|| self.sidebar_width_for(self.pane_size[0]))
+    }
+
+    pub(super) fn advance_sidebar(&mut self, window: &Window) {
+        let Some(previous) = self.pane_motion.sidebar_width() else {
+            return;
+        };
+        let target = self.sidebar_width_for(self.pane_size[0]);
+        let tab_id = self.tabs.tab_id(self.tabs.selected());
+        self.pane_motion.advance_sidebar(
+            tab_id,
+            target,
+            !self.instance_sidebar_fits(self.pane_size[0]) || macos::reduce_motion(),
+        );
+        if self.pane_motion.sidebar_width().is_some() {
+            window.request_animation_frame();
+        }
+        if self.sidebar_width() != previous && self.has_game_tab() {
+            self.update_game_placement();
+        }
     }
 
     pub(in crate::workspace) fn instance_sidebar_on_left(&self) -> bool {
@@ -78,24 +99,42 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn content_size(&self) -> [f32; 2] {
-        self.content_size_for(self.pane_size)
+        self.content_size_for(self.pane_size, self.sidebar_width())
     }
 
-    pub(super) fn content_size_for(&self, [width, height]: [f32; 2]) -> [f32; 2] {
-        crate::workspace::panes::layout_size(
-            [width - self.sidebar_width_for(width), height],
-            self.pane_appearance,
-        )
+    pub(super) fn content_size_for(&self, [width, height]: [f32; 2], sidebar: f32) -> [f32; 2] {
+        crate::workspace::panes::layout_size([width - sidebar, height], self.pane_appearance)
+    }
+
+    fn environment_selected(&self, pane: u64) -> bool {
+        self.library_keyboard
+            .borrow()
+            .get(&pane)
+            .is_some_and(|state| state.selected_environment.is_some())
     }
 
     pub(super) fn library_selection(&self, pane: u64) -> Option<&str> {
+        if self.environment_selected(pane) {
+            return None;
+        }
         self.selected_instances
             .get(&pane)
             .map(String::as_str)
             .or_else(|| self.instances.first().map(|instance| instance.id.as_str()))
     }
 
+    fn sidebar_player(&self) -> Option<&crate::workspace::Session> {
+        self.selected_session()
+            .filter(|session| session.preparation.environment.is_some())
+    }
+
     pub(in crate::workspace) fn sidebar_instance(&self) -> Option<&Instance> {
+        if let Some(player) = self.sidebar_player() {
+            return self
+                .instances
+                .iter()
+                .find(|instance| instance.uuid == player.uuid);
+        }
         let id = match self.tabs.selected() {
             Tab::Library(pane) => self.library_selection(*pane)?,
             game => &self.pane_session(game)?.id,
@@ -118,7 +157,7 @@ impl Workspace {
             return false;
         }
         if let Some(pending) = &mut self.sheep.creating
-            && pending.pane == pane
+            && pending.preview.pane == pane
         {
             pending.auto_select = false;
         }
@@ -127,6 +166,8 @@ impl Workspace {
         }
         if let Some(navigation) = self.library_keyboard.borrow_mut().get_mut(&pane) {
             navigation.preferred_column = None;
+            navigation.selected_environment = None;
+            navigation.reveal_environment = None;
         }
         self.selected_instances.insert(pane, id.to_owned());
         self.remember_instance(Some(id), cx);
@@ -167,6 +208,11 @@ impl Workspace {
             return;
         }
         self.dismiss_sidebar_customization(cx);
+        if self.pane_motion.enabled(macos::reduce_motion())
+            && let Some(tab_id) = self.tabs.tab_id(self.tabs.selected())
+        {
+            self.pane_motion.begin_sidebar(tab_id, self.sidebar_width());
+        }
         if self.has_game_tab() {
             self.game_sidebar_open = !self.game_sidebar_open;
             self.publish_game_layout(false);
@@ -183,7 +229,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sidebar_toggle_info(&self) -> (&'static str, &'static str, bool) {
-        let open = self.sidebar_width() > 0.;
+        let open = self.sidebar_width_for(self.pane_size[0]) > 0.;
         let fits = self.instance_sidebar_fits(self.pane_size[0]);
         let label = if !fits {
             "Instance Sidebar Needs More Space"
@@ -202,7 +248,7 @@ impl Workspace {
 
     pub(super) fn sidebar_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
         let (label, icon, fits) = self.sidebar_toggle_info();
-        let open = self.sidebar_width() > 0.;
+        let open = self.sidebar_width_for(self.pane_size[0]) > 0.;
         let button = icon_button(
             "toggle-instance-sidebar",
             translate(label),
@@ -262,6 +308,7 @@ impl Workspace {
                 .bg(color)
         };
         let extension = self.compact_frame_extension();
+        let sliding = self.pane_motion.sidebar_width().is_some();
         let panel = library_sidebar_panel(compact, None)
             .map(|panel| {
                 let inset = pane_units(edge);
@@ -287,7 +334,14 @@ impl Workspace {
         let owner = cx.weak_entity();
         let label = self.sidebar_instance().map_or_else(
             || translate("Instance Sidebar"),
-            |instance| format!("{} {}", translate("Selected instance:"), instance.name).into(),
+            |instance| {
+                let name = self
+                    .sidebar_player()
+                    .map_or(self.displayed_instance_name(instance), |player| {
+                        player.name.as_str()
+                    });
+                format!("{} {}", translate("Selected instance:"), name).into()
+            },
         );
         Some(
             div()
@@ -296,6 +350,12 @@ impl Workspace {
                 .flex_none()
                 .h_full()
                 .w(px(width))
+                .when(sliding, |slot| {
+                    slot.overflow_hidden()
+                        .mt(px(-extension))
+                        .pt(px(extension))
+                        .when(sidebar_on_left, |slot| slot.items_end())
+                })
                 .child(
                     div()
                         .id("instance-sidebar")
@@ -326,6 +386,9 @@ impl Workspace {
                             }),
                         )
                         .size_full()
+                        .when(sliding, |sidebar| {
+                            sidebar.w(px(Self::sidebar_extent(self.pane_size[0])))
+                        })
                         .relative()
                         .flex()
                         .flex_col()
@@ -393,6 +456,7 @@ impl Workspace {
                 ))
             }
         } else {
+            let show_subtitle = !matches!(self.tabs.selected(), Tab::Library(pane) if self.environment_selected(*pane));
             panel.child(
                 div()
                     .size_full()
@@ -413,15 +477,17 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(translate("No instance selected")),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(
-                                theme::override_color("sidebar.mutedText")
-                                    .unwrap_or_else(|| color("window.mutedText")),
-                            )
-                            .child(translate("Select an instance to manage it here.")),
-                    ),
+                    .when(show_subtitle, |panel| {
+                        panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(
+                                    theme::override_color("sidebar.mutedText")
+                                        .unwrap_or_else(|| color("window.mutedText")),
+                                )
+                                .child(translate("Select an instance to manage it here.")),
+                        )
+                    }),
             )
         }
     }
@@ -439,7 +505,9 @@ impl Workspace {
             library_icon_source(self.launcher.as_ref(), self.displayed_icon_key(instance)),
             pane_units(radius).into(),
         );
-        let session_status = self.session_for(id).and_then(|session| {
+        let player = self.sidebar_player();
+        let session = player.or_else(|| self.session_for(id));
+        let session_status = session.and_then(|session| {
             if !matches!(session.restart, crate::workspace::Restart::None) {
                 Some("Restarting…")
             } else if session.canceling_preparation {
@@ -500,16 +568,20 @@ impl Workspace {
             let SidebarComponent::Action(action, key) = component else {
                 continue;
             };
-            if !self.instance_action_available(instance, action)
+            if player.is_some() && matches!(action, Profiler | LaunchOffline | LaunchDemo) {
+                continue;
+            }
+            if !(player.is_some() && matches!(action, Launch | Stop | Restart))
+                && !self.instance_action_available(instance, action)
                 && !(matches!(action, Stop | Restart)
-                    && self.session_for(id).is_some_and(|session| {
+                    && session.is_some_and(|session| {
                         session.launch_stop_pending()
                             && (action == Stop || !session.temporary_player_name)
                     }))
             {
                 continue;
             }
-            let label = translate(self.instance_action_label(id, action));
+            let label = translate(Self::session_action_label(session, action));
             let row = div()
                 .flex()
                 .flex_none()
@@ -594,7 +666,13 @@ impl Workspace {
                             .text_size(pane_units(15.))
                             .line_height(pane_units(19.))
                             .truncate()
-                            .child(instance.name.clone()),
+                            .child(
+                                player
+                                    .map_or(self.displayed_instance_name(instance), |player| {
+                                        player.name.as_str()
+                                    })
+                                    .to_owned(),
+                            ),
                     ),
             );
         div()
@@ -619,12 +697,25 @@ impl Workspace {
             return content.id(key);
         };
         let id = &instance.id;
-        let enabled = self.instance_action_enabled(instance, action);
+        let player = self
+            .sidebar_player()
+            .filter(|_| matches!(action, Launch | Stop | Restart));
+        let enabled = if let Some(player) = player {
+            !self.busy
+                && self.palette.is_none()
+                && self.sheep_backend().is_some()
+                && player.can_control(action)
+        } else {
+            self.instance_action_enabled(instance, action)
+        };
         let button = content
             .id(key)
             .accessibility_id(key)
             .role(Role::Button)
-            .aria_label(translate(self.instance_action_label(id, action)));
+            .aria_label(translate(Self::session_action_label(
+                player.or_else(|| self.session_for(id)),
+                action,
+            )));
         if self.customizing_sidebar || self.dialog.is_some() {
             return disabled_control(button);
         }
@@ -641,6 +732,7 @@ impl Workspace {
                 },
             );
         }
+        let launch_id = player.map(|player| player.backend_id.clone());
         let button = if action == Launch {
             theme::ButtonStyle::Primary.interactive(button)
         } else {
@@ -663,7 +755,24 @@ impl Workspace {
                             .unwrap_or_else(|| color("window.text"))
                     })
             }),
-            move |this, window, cx| this.run_instance_action(&id, action, window, cx),
+            move |this, window, cx| {
+                if let Some(launch_id) = &launch_id {
+                    if !this.sidebar_player().is_some_and(|player| {
+                        player.backend_id == *launch_id && player.can_control(action)
+                    }) {
+                        return;
+                    }
+                    if action == Launch {
+                        this.publish_selection();
+                    } else {
+                        this.request_session_stop(launch_id.clone(), action, window, cx);
+                    }
+                } else if this.sidebar_player().is_none()
+                    || !matches!(action, Launch | Stop | Restart)
+                {
+                    this.run_instance_action(&id, action, window, cx);
+                }
+            },
             cx,
         )
     }

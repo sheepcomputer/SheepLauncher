@@ -59,8 +59,10 @@ impl AccountsWindow {
         let name = self.offline_name.read(cx).value();
         let error = offline_name_error(self.session.profiles(), name);
         let can_create = error.is_none() && !self.session.busy;
-        let hint = translate(error.unwrap_or("Your default account will stay the same."));
-        panel("Add Offline Profile", "Use this name for offline play.")
+        panel(
+            "Add Offline Profile",
+            "Offline profiles require a signed in Microsoft accountt that owns Minecraft: Java Edition",
+        )
             .child(
                 div()
                     .w(px(300.))
@@ -80,19 +82,18 @@ impl AccountsWindow {
                         cx.stop_propagation();
                     })),
             )
-            .child(
-                div()
-                    .id("offline-name-status")
-                    .accessibility_id("offline-name-status")
-                    .role(Role::Status)
-                    .aria_label(hint.clone())
-                    .text_color(color(if error.is_some() && !name.is_empty() {
-                        "window.danger"
-                    } else {
-                        "window.mutedText"
-                    }))
-                    .child(hint),
-            )
+            .when_some(error.filter(|_| !name.is_empty()), |form, error| {
+                let message = translate(error);
+                form.child(
+                    div()
+                        .id("offline-name-status")
+                        .accessibility_id("offline-name-status")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .text_color(color("window.danger"))
+                        .child(message),
+                )
+            })
             .child(
                 div()
                     .flex()

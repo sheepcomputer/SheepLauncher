@@ -12,6 +12,7 @@ from .launching import console_upload, console_lifecycle, runtime_arguments, leg
 from . import settings_scroll
 from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
+from .launching import environments, environment_menus, environment_sharing
 from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, platform_archives, real_archive_import
 from .accounts import avatar, offline, skins
 from .accounts import instance_profile, launch_account, order
@@ -96,6 +97,18 @@ REAL_ARCHIVES = Scenario("modpacks.real_archive_import", "Import public archives
 ARCHIVE_CLIENTS = tuple(archive_clients.cases(Scenario))
 CASES = (
     SESSION,
+    Scenario("launching.environment_menus", "Manage saved environments and their group from the Library menus",
+             environment_menus.exercise, manages_app=True),
+    Scenario("launching.environment_library", "Create, disclose and launch an environment from Library",
+             environments.library, manages_app=True, game=True),
+    Scenario("launching.environment_remote", "Verify instance Quick Play targets an unbound guest loopback port on environment launch and restart",
+             environments.remote, manages_app=True, game=True),
+    Scenario("launching.environment_players", "Launch two isolated players from one instance in a shared tab and stop both",
+             environments.pair, manages_app=True, game=True),
+    Scenario("launching.environment_sharing", "Export without account choices and accept or edit independent imported drafts",
+             environment_sharing.exercise, manages_app=True),
+    Scenario("launching.environment_definitions", "Preview enabled Accounts in each layout, autosave, reopen, duplicate and delete an environment",
+             environments.definitions, manages_app=True),
     Scenario("workspace.quit", "Quit with Launcher Settings open, relaunch, and repeat after closing and reopening Settings",
              workspace.quit_with_settings, manages_app=True),
     Scenario("workspace.caret_blink", "Check shared caret blinking, editing resets and focus transitions", caret_blink.exercise, manages_app=True),

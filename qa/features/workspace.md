@@ -3,7 +3,7 @@
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
 | workspace.main_window | Open the main library window and navigate to launcher settings | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/keybindings.rs` · Open Settings with ⌘, | Present | Not run |
-| workspace.library_background_menu | Open New Instance or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · The library pane keeps its appearance when Shift+F10 becomes available through keyboard focus. | Different | Blocked 2026-12-21 |
+| workspace.library_background_menu | Open New Instance, New Environment or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · The library pane keeps its appearance when Shift+F10 becomes available through keyboard focus. | Different | Passed 2026-12-24 |
 | workspace.close_window | Close the current launcher or auxiliary window | `Application.cpp` | `gpui/main.rs` | Present | Not run |
 | workspace.quit | Quit with Settings open and reopen the launcher | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/macos.m` | Present | Not run |
 | workspace.window_drag | Drag the launcher from the top edge, empty toolbar space and top pane headers | — Native window chrome | `gpui/workspace/view.rs`, `gpui/workspace/panes/header.rs` · Pane titles keep their pane movement gesture. | Different | Not run |
@@ -79,7 +79,7 @@
 | workspace.focus_tab_bar | Focus the tab bar from the launcher or the game with the configured shortcut. Space and arrow keys leave the strip border clear. | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.inactive_window_appearance | Dim sidebars and headers on window deactivation and restore them on activation | — | `gpui/workspace/theme.rs`, `gpui/workspace/view.rs`, `gpui/workspace/preferences.rs` Tab labels, pill surfaces, and tab bar controls dim when the launcher loses focus. Tab artwork retains its original opacity, and the tab bar background and pane headers retain their colors. | Different | Not run |
 | workspace.caret_blink | Fit the insertion caret to the text, fade it in and out across fields, restart on edits and hide for selection and blur | `ui/instanceview/InstanceDelegate.cpp`, `ui/pages/instance/NotesPage.cpp` Qt manages the caret. | `gpui/workspace/input.rs`, `gpui/workspace/input/caret.rs` Sheep uses the active theme’s accent text color, shares fade timing across its text fields and keeps the caret steady with reduced motion. | Different | Not run |
-| workspace.command_palette | Open the searchable command palette and run a command | — | `gpui/workspace/palette.rs` | Different | Not run |
+| workspace.command_palette | Open the searchable command palette without dimming the launcher and run a command | — | `gpui/workspace/palette.rs` | Different | Not run |
 | workspace.shortcut_record | Record or replace a workspace shortcut | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.shortcut_reset | Reset a workspace shortcut to its default | — | `gpui/workspace.rs` | Different | Not run |
 | workspace.split_left | Split the focused pane and open a library pane on the left | — | `gpui/workspace/panes.rs` | Different | Not run |
@@ -108,9 +108,9 @@
 | workspace.pane_overlay_games | Float a game, verify click routing over its sibling and dock back. Cross both games with a hover header. Verify controls remain clickable, game focus stays unchanged on hover and both surfaces return on exit. | — | `gpui/workspace/panes.rs`, `gpui/game_window_agent.m` | Different | Blocked 2026-12-23 |
 | workspace.pane_layout_recovery | Resize nested splits, zoom and restore, toggle compact style and constrain the window. Compare restored proportions, focus and native frames with the original layout. | — | `gpui/workspace/tabs.rs` | Different | Not run |
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |
-| workspace.game_sidebar | Toggle the sidebar alongside a game pane | — | `gpui/workspace/view/instance_sidebar.rs` | Different | Not run |
+| workspace.game_sidebar | Toggle the sidebar alongside a game pane and check that the game follows the sidebar during the transition and that player controls target the selected environment session | — | `gpui/workspace/view/instance_sidebar.rs`, `gpui/workspace/instance_actions.rs`, `gpui/workspace/pane_animation.rs`, `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.concurrent_game_panes | Display multiple running game panes in the same workspace | — | `gpui/workspace/panes.rs` | Different | Not run |
-| workspace.fullscreen | Use the macOS full-screen window controls | `ui/MainWindow.cpp` | `gpui/workspace/view.rs` | Present | Not run |
+| workspace.fullscreen | Use the macOS full-screen window controls and confirm Minimize is disabled in windowed and full-screen mode | `ui/MainWindow.cpp` · Sheep disables Minimize. | `gpui/main.rs`, `gpui/workspace/view.rs`, `gpui/workspace/preferences/shell.rs` | Different | Not run |
 | workspace.fullscreen_tab_bar | Reveal the workspace tabs and controls while in full screen | — | `gpui/workspace/view.rs` | Different | Not run |
 | workspace.macos_only | Run the launcher on Windows or Linux | `Application.cpp` | `gpui/main.rs` · Sheep workspace requires macOS | Unavailable | Not run |
 | workspace.open_workspace_folder | Open the Sheep workspace folder from Settings | — | `gpui/workspace/preferences/launcher.rs` | Different | Not run |

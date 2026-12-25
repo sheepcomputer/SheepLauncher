@@ -1,4 +1,6 @@
-use gpui::{Div, Role, SharedString, div, prelude::*, px};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+
+use gpui::{Animation, AnimationExt, Context, Div, Role, SharedString, div, prelude::*, px};
 
 use super::{preferences::translate, theme::color};
 
@@ -103,15 +105,78 @@ impl Notification {
     }
 }
 
-pub(super) fn popup(
-    id: &'static str,
-    label: SharedString,
-    position: Position,
+#[derive(Default, Clone)]
+pub(super) struct Dismissals(Rc<RefCell<HashMap<&'static str, Closing>>>);
+
+struct Closing {
     messages: Vec<Notification>,
-    actions: impl IntoElement,
-) -> Div {
-    position.anchor().child(
-        div()
+    duration: Duration,
+    token: Rc<()>,
+}
+
+impl Dismissals {
+    pub(super) fn close<T: 'static>(
+        &self,
+        id: &'static str,
+        messages: &[Notification],
+        duration: Option<Duration>,
+        dismiss: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
+    ) -> impl Fn(&mut T, &mut Context<T>) + Clone + 'static {
+        let pending = self.clone();
+        let messages = messages.to_vec();
+        move |owner, cx| {
+            let Some(duration) = duration.filter(|_| !crate::macos::reduce_motion()) else {
+                dismiss(owner, cx);
+                return;
+            };
+            if pending.0.borrow().contains_key(id) {
+                return;
+            }
+            let token = Rc::new(());
+            pending.0.borrow_mut().insert(
+                id,
+                Closing {
+                    messages: messages.clone(),
+                    duration,
+                    token: token.clone(),
+                },
+            );
+            cx.notify();
+            let pending = pending.clone();
+            let dismiss = dismiss.clone();
+            cx.spawn(async move |owner, cx| {
+                cx.background_executor().timer(duration).await;
+                let mut closing = pending.0.borrow_mut();
+                if closing
+                    .get(id)
+                    .is_some_and(|current| Rc::ptr_eq(&current.token, &token))
+                {
+                    closing.remove(id);
+                    drop(closing);
+                    let _ = owner.update(cx, |owner, cx| dismiss(owner, cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn popup(
+        &self,
+        id: &'static str,
+        label: SharedString,
+        position: Position,
+        messages: Vec<Notification>,
+        actions: impl IntoElement,
+    ) -> Div {
+        let mut pending = self.0.borrow_mut();
+        let closing = pending
+            .get(id)
+            .filter(|closing| closing.messages == messages)
+            .map(|closing| closing.duration);
+        if closing.is_none() {
+            pending.remove(id);
+        }
+        let card = div()
             .id(id)
             .accessibility_id(id)
             .role(Role::Dialog)
@@ -157,6 +222,16 @@ pub(super) fn popup(
                             .child(message.text)
                     })),
             )
-            .child(div().flex().justify_end().child(actions)),
-    )
+            .child(div().flex().justify_end().child(actions));
+        let anchor = position.anchor();
+        if let Some(duration) = closing {
+            anchor.child(card.with_animation(
+                format!("{id}/closing"),
+                Animation::new(duration),
+                |card, t| card.opacity((1. - t).powi(2)),
+            ))
+        } else {
+            anchor.child(card)
+        }
+    }
 }
