@@ -79,7 +79,6 @@ impl SidebarComponent {
             Self::Action(Notes, _) => "notes",
             Self::Action(Worlds, _) => "viewfolder",
             Self::Action(Screenshots, _) => "screenshots",
-            Self::Action(Logs, _) => "logs",
             Self::Action(Rename, _) => "rename",
             Self::Action(ChangeGroup, _) => "change-group",
             Self::Action(Copy, _) => "copy",

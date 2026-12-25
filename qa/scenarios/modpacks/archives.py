@@ -420,23 +420,11 @@ def export(ui, app, *, selection):
                     raise
                 ui.click("WoolSource", leftmost=True)
             ui.key("shift-f10")
-            item = ax.get_by_role("AXMenuItem", "Export Instance…")
-            try:
-                item.wait_until_actionable(2)
-            except AXError as error:
-                if error.reason not in ("window", "missing", "unsupported"):
-                    raise
-                print("Export native menu uses visual confirmation and keyboard input", flush=True)
-                ui.wait("Copy Instance", exact=True)
-                ui.type("export")
-                ui.key("enter")
-            else:
-                item.click()
-            ax.get_by_id("export-instance-dialog", name="Export Instance: WoolSource").wait_until_visible()
-            ax.get_by_id("export-instance-cancel", name="Cancel").click()
-            ax.get_by_id("export-instance-dialog").expect_absent()
+            menu = ax.get_by_id("pane/0/instance-context-menu").wait_until_visible()
+            ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", "Export Instance…").expect_absent()
+            ui.key("esc")
+            menu.expect_absent()
             unchanged(ui, base)
-            print("Export context menu cancellation verified", flush=True)
             dialog = open_export(ax)
         names = ("asm", "bin", "config", "datapacks", "fancymenu_data", "mods",
                  "resourcepacks", "resources", "shaderpacks", "options.txt", "saves")

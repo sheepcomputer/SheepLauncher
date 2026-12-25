@@ -5,12 +5,12 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyView, App, Bounds, Context, Div, Empty, Pixels, Point, SharedString, Subscription,
-    WeakEntity, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyView, App, Bounds, Context, Empty, Pixels, SharedString, Subscription, WeakEntity,
+    Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::{IconLocation, Workspace, color, tab_motion::PILL_HEIGHT, theme};
-use crate::{macos, workspace::theme::role_color};
+use crate::macos;
 
 const FADE: Duration = Duration::from_millis(110);
 
@@ -24,7 +24,6 @@ pub(in crate::workspace) struct Tooltip {
 enum Content {
     TabBar(SharedString, Bounds<Pixels>),
     Pane(SharedString, Bounds<Pixels>),
-    Instance(InstanceTooltip, Point<Pixels>),
 }
 
 pub(super) fn control_tooltip(
@@ -40,30 +39,6 @@ pub(super) fn control_tooltip(
             _ => Content::TabBar(label.clone(), bounds.get()),
         };
         show(&owner, content, cx)
-    }
-}
-
-pub(super) fn instance_tooltip(
-    name: SharedString,
-    details: String,
-    id: String,
-    cx: &Context<Workspace>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
-    let owner = cx.weak_entity();
-    move |window, cx| {
-        let play_time = owner
-            .read_with(cx, |workspace, _| {
-                let instance = workspace.instances.iter().find(|item| item.id == id)?;
-                workspace.play_time_label(instance)
-            })
-            .ok()
-            .flatten();
-        let info = InstanceTooltip {
-            name: name.clone(),
-            details: details.clone(),
-            play_time,
-        };
-        show(&owner, Content::Instance(info, window.mouse_position()), cx)
     }
 }
 
@@ -97,13 +72,7 @@ impl Drop for Tooltip {
 
 impl Workspace {
     pub(in crate::workspace) fn dismiss_control_tooltip(&mut self) {
-        if self
-            .tooltip
-            .as_ref()
-            .is_some_and(|t| matches!(t.content, Content::TabBar(..) | Content::Pane(..)))
-        {
-            self.tooltip = None;
-        }
+        self.tooltip = None;
     }
 
     pub(super) fn render_tooltip(
@@ -116,10 +85,9 @@ impl Workspace {
         let tooltip = self.tooltip.as_mut()?;
         let now = Instant::now();
         let anchor = match &tooltip.content {
-            Content::TabBar(_, bounds) | Content::Pane(_, bounds) => Some(*bounds),
-            Content::Instance(..) => None,
+            Content::TabBar(_, bounds) | Content::Pane(_, bounds) => *bounds,
         };
-        if anchor.is_some_and(|bounds| !bounds.contains(&window.mouse_position())) {
+        if !anchor.contains(&window.mouse_position()) {
             tooltip.closing.get_or_insert(now);
         }
         let elapsed = tooltip
@@ -162,81 +130,28 @@ impl Workspace {
             }
             macos::hide_pane_hint();
         }
-        let (anchor, bubble) = match &tooltip.content {
-            Content::TabBar(label, bounds) | Content::Pane(label, bounds) => (
-                anchored()
-                    .position(bounds.center())
-                    .anchor(Anchor::TopCenter)
-                    .offset(point(px(0.), px(PILL_HEIGHT / 2. + 4.))),
-                div()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color("window.border"))
-                    .when(theme::shadows(), |bubble| bubble.shadow_md())
-                    .bg(color("tabs.background"))
-                    .text_color(color("tabs.inactiveText"))
-                    .text_size(px(11.))
-                    .child(label.clone()),
-            ),
-            Content::Instance(info, pointer) => (
-                anchored().position(*pointer).offset(point(px(1.), px(1.))),
-                info.render(),
-            ),
+        let label = match &tooltip.content {
+            Content::TabBar(label, _) | Content::Pane(label, _) => label,
         };
-        let bubble = bubble
-            .relative()
-            .top(px(-3.) * (1. - opacity))
-            .opacity(opacity);
-        Some(deferred(anchor.child(bubble)))
-    }
-}
-
-struct InstanceTooltip {
-    play_time: Option<String>,
-    name: SharedString,
-    details: String,
-}
-
-impl InstanceTooltip {
-    fn render(&self) -> Div {
-        div()
-            .max_w(px(280.0))
+        let anchor = anchored()
+            .position(anchor.center())
+            .anchor(Anchor::TopCenter)
+            .offset(point(px(0.), px(PILL_HEIGHT / 2. + 4.)));
+        let bubble = div()
             .px_2()
             .py_1()
             .rounded_md()
             .border_1()
             .border_color(color("window.border"))
-            .bg(role_color("ToolTipBase").unwrap_or_else(|| color("window.surface")))
             .when(theme::shadows(), |bubble| bubble.shadow_md())
-            .text_sm()
-            .text_color(role_color("ToolTipText").unwrap_or_else(|| color("window.text")))
-            .child(self.name.clone())
-            .when(!self.details.is_empty(), |tooltip| {
-                tooltip.child(
-                    div()
-                        .text_xs()
-                        .text_color(
-                            role_color("ToolTipText").unwrap_or_else(|| color("window.mutedText")),
-                        )
-                        .child(self.details.clone()),
-                )
-            })
-            .when_some(self.play_time.as_ref(), |tooltip, duration| {
-                let label = format!("{duration} played");
-                tooltip.child(
-                    div()
-                        .id("tooltip-playtime")
-                        .accessibility_id("tooltip-playtime")
-                        .role(gpui::Role::Status)
-                        .aria_label(label.clone())
-                        .text_xs()
-                        .text_color(
-                            role_color("ToolTipText").unwrap_or_else(|| color("window.mutedText")),
-                        )
-                        .child(label),
-                )
-            })
+            .bg(color("tabs.background"))
+            .text_color(color("tabs.inactiveText"))
+            .text_size(px(11.))
+            .child(label.clone());
+        let bubble = bubble
+            .relative()
+            .top(px(-3.) * (1. - opacity))
+            .opacity(opacity);
+        Some(deferred(anchor.child(bubble)))
     }
 }
