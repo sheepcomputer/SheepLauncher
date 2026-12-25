@@ -45,7 +45,7 @@ bool validKey(const QString& key)
 
 const QHash<QString, QString>& builtInArtwork()
 {
-    static const auto artwork = [] {
+    static const auto s_artwork = [] {
         const QDir directory(":/icons/sheep/instances");
         QHash<QString, QString> result{ { "grass", directory.filePath("grass.png") } };
         // Colons are forbidden in custom icon keys, including existing uploads.
@@ -55,7 +55,7 @@ const QHash<QString, QString>& builtInArtwork()
         }
         return result;
     }();
-    return artwork;
+    return s_artwork;
 }
 
 bool regularIcon(const QFileInfo& file)
@@ -232,12 +232,12 @@ QFileInfo installedCustomIcon(const QString& key)
 QString currentInstanceIconKey(const QString& key)
 {
     // Keep existing selections in the same slot when a bundled palette is replaced.
-    static const QHash<QString, QString> replacements{
+    static const QHash<QString, QString> s_replacements{
         { "sheep-gradient:yunagi", "sheep-gradient:benibana" },
         { "sheep-gradient:tetsusabi", "sheep-gradient:ruri" },
         { "sheep-gradient:urushi", "sheep-gradient:seiji" },
     };
-    return replacements.value(key, key);
+    return s_replacements.value(key, key);
 }
 
 bool isBuiltInIcon(const QString& key)
