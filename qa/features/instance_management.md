@@ -2,7 +2,7 @@
 
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
-| instance_management.create | Open the new instance workflow | `ui/dialogs/NewInstanceDialog.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `gpui/workspace/view/add/notifications.rs` | Present | Not run |
+| instance_management.create | Open the new instance workflow | `ui/dialogs/NewInstanceDialog.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `gpui/workspace/view/add/notifications.rs`, `gpui/workspace/view/add/layout.rs`, `gpui/workspace/preferences/shell.rs` | Present | Not run |
 | instance_management.create_vanilla | Create an instance with a chosen Minecraft version and name | `minecraft/VanillaInstanceCreationTask.cpp` | `sheep/Library.cpp`, `gpui/workspace/creation/feedback.rs`, `gpui/workspace/view/add/notifications.rs` | Present | Not run |
 | instance_management.name_default | Suggest a name for a new instance | `ui/dialogs/NewInstanceDialog.cpp` | `gpui/workspace/creation.rs` | Present | Not run |
 | instance_management.select_creation_group | Choose an existing group or create a new group as part of instance creation | `ui/dialogs/NewInstanceDialog.cpp` | `gpui/workspace/view/add/identity.rs`, `gpui/workspace/creation.rs`, `sheep/Library.cpp`, `gpui/workspace/creation/feedback.rs` · Main Add starts ungrouped. The group menu preselects its own group. | Present | Not run |

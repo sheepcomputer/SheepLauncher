@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Render, Role, ScrollHandle,
-    SharedString, Stateful, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowKind, div,
-    point, prelude::*, px, size,
+    Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, ScrollHandle, SharedString,
+    Stateful, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowKind, div, point,
+    prelude::*, px, size,
 };
 use serde_json::json;
 
@@ -373,23 +373,15 @@ impl Render for JavaDetectionWindow {
                     cx.stop_propagation();
                 }
             }))
-            .child(
+            .child(shell::titled_dialog(
+                "java-detection",
+                title,
                 div()
-                    .id("java-detection")
-                    .accessibility_id("java-detection")
-                    .role(Role::Dialog)
-                    .aria_label(title.clone())
-                    .size_full()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h_0()
                     .gap_3()
-                    .p_4()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
                     .children(status)
                     .child(
                         with_scrollbar("java-detection-scroll", &self.scroll, list)
@@ -435,6 +427,6 @@ impl Render for JavaDetectionWindow {
                                 Self::apply,
                             )),
                     ),
-            )
+            ))
     }
 }

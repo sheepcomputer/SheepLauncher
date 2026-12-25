@@ -2,7 +2,7 @@ use super::*;
 use crate::workspace::{
     creation::{archive_import::SOURCE as ARCHIVE_IMPORT, ftb_app::SOURCE as FTB_APP},
     editor,
-    preferences::translate,
+    preferences::{shell, translate},
 };
 
 impl Workspace {
@@ -25,42 +25,35 @@ impl Workspace {
         };
         let root = root.child(self.creation_navigation(state, cx));
         if state.source == "curseforge" {
-            return root.child(
+            return root.child(shell::page(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
+                    .h(px(48.))
                     .px_4()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.creation_history(cx))
                     .child(
                         div()
-                            .h(px(48.))
-                            .flex()
-                            .items_center()
-                            .child(self.creation_history(cx))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .flex_1()
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.start_window_move()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
+                            .h_full()
                             .flex_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .pb(px(48.))
-                            .id("creation-curseforge-notice")
-                            .accessibility_id("creation-curseforge-notice")
-                            .role(Role::Status)
-                            .aria_label(CURSEFORGE_NOTICE)
-                            .child(CURSEFORGE_NOTICE),
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move()
+                            }),
                     ),
-            );
+                div()
+                    .px_4()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pb(px(48.))
+                    .id("creation-curseforge-notice")
+                    .accessibility_id("creation-curseforge-notice")
+                    .role(Role::Status)
+                    .aria_label(CURSEFORGE_NOTICE)
+                    .child(CURSEFORGE_NOTICE),
+            ));
         }
         let custom = state.source == "custom";
         let ftb_app = state.source == FTB_APP;
@@ -160,19 +153,11 @@ impl Workspace {
                 )
                 .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx)),
             );
-        root.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(header)
-                .child(
-                    with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
-                        .when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
-                ),
-        )
+        root.child(shell::page(
+            header,
+            with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
+                .when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
+        ))
     }
 
     fn creation_history(&self, cx: &Context<Self>) -> Div {

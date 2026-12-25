@@ -4160,17 +4160,13 @@ fn button_with_hover(
         Style::Control => (
             color("window.control"),
             color("window.text"),
-            color("window.border"),
+            Some(color("window.border")),
         ),
-        Style::Primary => (
-            color("window.accent"),
-            color("controls.primaryText"),
-            color("window.accent"),
-        ),
+        Style::Primary => (color("window.accent"), color("controls.primaryText"), None),
         Style::Danger => (
             color("controls.dangerButton"),
             color("window.danger"),
-            color("controls.dangerBorder"),
+            Some(color("controls.dangerBorder")),
         ),
     };
     let label = super::preferences::translate(label);
@@ -4189,11 +4185,7 @@ fn button_with_hover(
         .items_center()
         .justify_center()
         .h(pane_units(30.))
-        .px_2()
         .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(fill)
         .text_color(text)
         .when(matches!(style, Style::Control), |b| {
             b.when_some(super::theme::role_color("ButtonText"), |b, color| {
@@ -4203,7 +4195,34 @@ fn button_with_hover(
         .when(!matches!(style, Style::Control), |button| {
             button.font_weight(FontWeight::SEMIBOLD)
         })
-        .when(enabled && interactive, |button| style.interactive(button))
-        .child(label);
+        .when_some(border, |button, border| {
+            button
+                .border_1()
+                .border_color(border)
+                .bg(fill)
+                .px_2()
+                .when(enabled && interactive, |button| style.interactive(button))
+                .child(label.clone())
+        })
+        .when(border.is_none(), |button| {
+            // Match the one-point inset of bordered controls without drawing a dark rim.
+            const GROUP: &str = "primary-button";
+            button.group(GROUP).p(px(1.)).child(
+                div()
+                    .id("primary-button-face")
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_2()
+                    .rounded_full()
+                    .bg(fill)
+                    .when(enabled && interactive, |face| {
+                        face.group_hover(GROUP, |style| style.bg(color("controls.primaryHover")))
+                            .group_active(GROUP, |style| style.bg(color("controls.primaryPressed")))
+                    })
+                    .child(label),
+            )
+        });
     Button::new(element, enabled)
 }
