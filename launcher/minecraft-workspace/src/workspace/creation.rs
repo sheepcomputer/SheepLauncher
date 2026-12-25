@@ -1586,7 +1586,6 @@ impl Workspace {
                             && creation.automatic_loader
                             && results.versions.is_empty()
                         {
-                            // Older Minecraft releases may have no compatible Fabric build.
                             creation.loader = None;
                             this.update_creation_name(cx);
                             cx.notify();

@@ -4205,7 +4205,6 @@ fn button_with_hover(
                 .child(label.clone())
         })
         .when(border.is_none(), |button| {
-            // Match the one-point inset of bordered controls without drawing a dark rim.
             const GROUP: &str = "primary-button";
             button.group(GROUP).p(px(1.)).child(
                 div()

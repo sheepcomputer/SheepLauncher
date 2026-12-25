@@ -243,9 +243,6 @@ pub(crate) fn monochrome_glyph(key: &'static str) -> Div {
     container.child(monochrome(key, None))
 }
 
-// Ruben Hume's Japanese-inspired sets I and II, with the original sRGB stops
-// interpolated vertically in OKLCH along the shorter hue arc, light end first.
-// https://x.com/rubenhume/status/2130761084772479164
 pub(crate) const GRADIENTS: &[(&str, &str, &[u8])] = &[
     (
         "sheep-gradient:benibana",

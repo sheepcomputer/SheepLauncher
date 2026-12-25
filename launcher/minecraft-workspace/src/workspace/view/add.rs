@@ -127,8 +127,8 @@ impl Workspace {
                     index == state.selected_root,
                     folder_content(label),
                 )
-                .gap_1()
-                .px_1();
+                .min_h(px(30.))
+                .py_0();
                 workspace_button_action(row, cx, move |this, _, cx| {
                     if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut() {
                         creation.selected_root = index;
@@ -145,6 +145,7 @@ impl Workspace {
                 .aria_label(translate("Instance Folder"))
                 .flex()
                 .flex_col()
+                .gap_1()
                 .when(
                     roots.len() > 2 || state.root_scroll.max_offset().y > px(0.),
                     |list| list.pr_3(),

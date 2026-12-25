@@ -1810,7 +1810,9 @@ impl Workspace {
         *loading = true;
         creation.catalog_refresh = None;
         if let Some(draft) = &mut self.creation_window {
-            draft.dismissed.retain(|notice| notice.id != creation::CATALOG_FEEDBACK_ID);
+            draft
+                .dismissed
+                .retain(|notice| notice.id != creation::CATALOG_FEEDBACK_ID);
         }
         self.clear_creation_error();
         cx.notify();

@@ -47,9 +47,12 @@ impl Render for InstancePreview {
                 .text_color(color("window.accentText"))
                 .p(pane_units(INSTANCE_TILE_PADDING))
                 .child(
-                    instance_thumbnail(self.icon.clone(), pane_units(INSTANCE_CORNER_RADIUS).into())
-                        .flex_none()
-                        .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                    instance_thumbnail(
+                        self.icon.clone(),
+                        pane_units(INSTANCE_CORNER_RADIUS).into(),
+                    )
+                    .flex_none()
+                    .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
                 )
                 .child(
                     Workspace::instance_title(self.name.clone().into())

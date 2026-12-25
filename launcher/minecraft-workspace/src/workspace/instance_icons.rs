@@ -167,7 +167,6 @@ impl Workspace {
                 match selection {
                     Ok(Some((key, index))) => {
                         picker.selected = Some(key);
-                        // The upload tile precedes the custom icons.
                         picker.custom_scroll.scroll_to_item(
                             super::preferences::shell::PICKER_FIRST_ITEM + 1 + index,
                         );

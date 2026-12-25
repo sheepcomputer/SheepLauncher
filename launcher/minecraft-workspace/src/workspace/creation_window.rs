@@ -148,7 +148,6 @@ impl Workspace {
             creation.choosing_root = false;
             creation.dismiss_pack_menu();
             if creation.source == "custom" && next.source == "custom" {
-                // Page navigation must preserve the live draft and any in-flight loader request.
                 creation.custom_page = next.custom_page;
                 creation.body_scroll.set_offset(Default::default());
                 draft.navigating = false;

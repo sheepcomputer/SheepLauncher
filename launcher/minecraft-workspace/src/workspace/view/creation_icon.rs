@@ -41,6 +41,7 @@ impl Workspace {
         let enabled = !self.busy;
         let palette = self.creation_window.is_none();
         let image = editable_icon_frame(preview, palette)
+            .when(!palette, |frame| frame.size(px(53.)).p_0().border_0())
             .id("creation-icon-open")
             .accessibility_id("creation-icon-open")
             .role(Role::Button)
@@ -50,7 +51,12 @@ impl Workspace {
             ))
             .aria_expanded(creation.icon_picker.is_some());
         let image = if enabled && creation.icon_picker.is_none() {
-            workspace_button_action(editable_icon_hover(image), cx, |this, window, cx| {
+            let image = if palette {
+                editable_icon_hover(image)
+            } else {
+                image.group(EDIT_ICON_GROUP)
+            };
+            workspace_button_action(image, cx, |this, window, cx| {
                 if !this.busy
                     && let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut()
                     && creation.icon_picker.is_none()
@@ -74,6 +80,9 @@ impl Workspace {
                     this.clear_creation_error();
                     cx.notify();
                 }
+            })
+            .when(!palette, |button| {
+                button.focus_visible(|frame| frame.border_1().border_color(color("controls.focus")))
             })
         } else {
             disabled_control(image)
@@ -173,80 +182,79 @@ impl Workspace {
                 enabled,
             ));
         let focus = picker.focus.clone();
-        let menu = div()
-            .id("creation-icon-dialog")
-            .accessibility_id("creation-icon-dialog")
-            .role(Role::Dialog)
-            .aria_label(super::super::preferences::translate("Instance Icon"))
-            .track_focus(&picker.focus)
-            .tab_group()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        this.finish_creation_icon(false, window, cx);
-                    }
-                    "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
-                        this.finish_creation_icon(true, window, cx);
-                    }
-                    "tab" => {
-                        if event.keystroke.modifiers.shift {
-                            window.focus_prev(cx);
-                        } else {
-                            window.focus_next(cx);
+        let menu =
+            div()
+                .id("creation-icon-dialog")
+                .accessibility_id("creation-icon-dialog")
+                .role(Role::Dialog)
+                .aria_label(super::super::preferences::translate("Instance Icon"))
+                .track_focus(&picker.focus)
+                .tab_group()
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            this.finish_creation_icon(false, window, cx);
                         }
-                        if !focus.contains_focused(window, cx) {
-                            window.focus(&focus, cx);
+                        "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                            this.finish_creation_icon(true, window, cx);
                         }
+                        "tab" => {
+                            if event.keystroke.modifiers.shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                            if !focus.contains_focused(window, cx) {
+                                window.focus(&focus, cx);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_1()
-            .child(
-                div()
-                    .px_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(super::super::preferences::translate("Instance Icon")),
-            )
-            .child(choices)
-            .when_some(picker.error.as_ref(), |menu, error| {
-                menu.child(
-                    error_box(error)
-                        .id("creation-icon-error")
-                        .accessibility_id("creation-icon-error")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
-                        .a11y_synthetic_children(|tree| {
-                            tree.parent_node().set_live(accesskit::Live::Assertive)
-                        }),
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_1()
+                .child(
+                    div()
+                        .px_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(super::super::preferences::translate("Instance Icon")),
                 )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        add::control("creation-icon-cancel", "Cancel", enabled).on_workspace_action(
-                            cx,
-                            |this, window, cx| {
-                                this.finish_creation_icon(false, window, cx);
-                            },
-                        ),
-                    )
-                    .child(
-                        add::primary("creation-icon-use", "Use Icon", enabled)
-                            .on_workspace_action(cx, |this, window, cx| {
-                                this.finish_creation_icon(true, window, cx);
+                .child(choices)
+                .when_some(picker.error.as_ref(), |menu, error| {
+                    menu.child(
+                        error_box(error)
+                            .id("creation-icon-error")
+                            .accessibility_id("creation-icon-error")
+                            .role(Role::Alert)
+                            .aria_label(error.clone())
+                            .a11y_synthetic_children(|tree| {
+                                tree.parent_node().set_live(accesskit::Live::Assertive)
                             }),
-                    ),
-            );
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            add::control("creation-icon-cancel", "Cancel", enabled)
+                                .on_workspace_action(cx, |this, window, cx| {
+                                    this.finish_creation_icon(false, window, cx);
+                                }),
+                        )
+                        .child(
+                            add::primary("creation-icon-use", "Use Icon", enabled)
+                                .on_workspace_action(cx, |this, window, cx| {
+                                    this.finish_creation_icon(true, window, cx);
+                                }),
+                        ),
+                );
         let popup = add::popup_card(menu, ICON_PICKER_WIDTH, cx, |this, window, cx| {
             this.finish_creation_icon(false, window, cx);
         });
