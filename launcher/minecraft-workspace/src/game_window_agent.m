@@ -36,7 +36,8 @@ typedef struct {
 
 static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
                      NSRect *result, NSInteger *level, BOOL *fullScreen,
-                     MWPreviewRequest *preview, double *contentOpacity, NSRect *hostFrame) {
+                     MWPreviewRequest *preview, double *contentOpacity, NSRect *hostFrame,
+                     BOOL *floatingDrag) {
     FILE *stream = fopen(path, "r");
     if (!stream) {
         return NO;
@@ -75,6 +76,10 @@ static BOOL gameArea(const char *path, CGWindowID overview, double topInset,
             fscanf(stream, " opacity %d %lf", &activePID, &inactiveOpacity) == 2 &&
             activePID != getpid() && inactiveOpacity >= 0.01 && inactiveOpacity <= 1) {
             *contentOpacity = inactiveOpacity;
+        }
+        int floatingPID;
+        if (floatingDrag && fscanf(stream, " floating %d", &floatingPID) == 1) {
+            *floatingDrag = floatingPID == getpid();
         }
     }
     *result = NSMakeRect(x + 1 + left, y + 1 + bottom,
@@ -563,7 +568,7 @@ typedef struct {
     CGRect ownPane;
 } TabSelection;
 
-static TabSelection tabSelection(const char *path, NSMutableArray<NSValue *> *cutouts) {
+static TabSelection tabSelection(const char *path, NSMutableArray<NSValue *> *cutouts, NSMutableArray<NSValue *> *grips) {
     __block TabSelection selection = {0};
     bool split;
     NSMutableSet<NSNumber *> *panesUnderHeaders = [NSMutableSet set];
@@ -574,8 +579,8 @@ static TabSelection tabSelection(const char *path, NSMutableArray<NSValue *> *cu
             selection.ownPaneUnderHeader = underlay;
             selection.ownPane = pane;
         }
-    }, ^(pid_t pid, CGRect rect) {
-        if (pid == getpid()) [cutouts addObject:[NSValue valueWithRect:rect]];
+    }, ^(pid_t pid, CGRect rect, bool pointerOnly) {
+        if (pid == getpid()) [(pointerOnly ? grips : cutouts) addObject:[NSValue valueWithRect:rect]];
     }, &split);
     selection.pid = header.pid;
     selection.previousPID = header.previousPID;
@@ -1289,7 +1294,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         NSInteger level;
         BOOL fullScreen;
         if (!gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                      &frame, &level, &fullScreen, NULL, NULL, NULL) || !fullScreen) {
+                      &frame, &level, &fullScreen, NULL, NULL, NULL, NULL) || !fullScreen) {
             NSWindowCollectionBehavior behavior = windowedPaneBehavior(window.collectionBehavior);
             if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
             objc_setAssociatedObject(window, &originalBehaviorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1303,7 +1308,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         if (current != behavior) {
             window.collectionBehavior = behavior;
         }
-        TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil);
+        TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil, nil);
         NSInteger paneLevel = selection.ownPaneVisible &&
             (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader) ? level - MW_GAME_PANE_LEVEL_OFFSET : level + MW_GAME_PANE_LEVEL_OFFSET;
         if (window.level != paneLevel) {
@@ -1355,6 +1360,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         __block NSSize observedPaneSize = NSZeroSize;
         __block double sizeChangedAt = 0;
         __block MWLivePaneCapture *liveCapture = nil;
+        __block double prewarmDeadline = 0;
         __block unsigned long long parkedToken = 0;
         __block unsigned long long failedParkingToken = 0;
         __block unsigned long long resumedToken = 0;
@@ -1367,9 +1373,10 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         __block id localPointerMonitor = nil;
         __block id globalPointerMonitor = nil;
         __block NSArray<NSValue *> *screenCutouts = nil;
+        __block NSArray<NSValue *> *pointerZones = nil;
 
         void (^updatePanePointer)(void) = ^{
-            if (managedWindow) setPaneMousePassthrough(managedWindow, screenCutouts);
+            if (managedWindow) setPaneMousePassthrough(managedWindow, pointerZones);
         };
         void (^updatePointerMonitors)(BOOL) = ^(BOOL enabled) {
             if (enabled && !localPointerMonitor) {
@@ -1418,7 +1425,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             if (!shortcut) {
                 return event;
             }
-            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil);
+            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, nil, nil);
             if (!selection.ownPaneVisible || selection.mode == MWPaneBehindPalette) {
                 return event;
             }
@@ -1543,7 +1550,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             }
 
             NSMutableArray<NSValue *> *cutouts = [NSMutableArray array];
-            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, cutouts);
+            NSMutableArray<NSValue *> *grips = [NSMutableArray array];
+            TabSelection selection = tabSelection(selectionPath.fileSystemRepresentation, cutouts, grips);
             BOOL underPalette = selection.ownPaneVisible &&
                 (selection.mode == MWPaneBehindPalette || selection.ownPaneUnderHeader);
             BOOL wasUnderPalette = objc_getAssociatedObject(game, &paletteMouseEventsKey) != nil;
@@ -1563,22 +1571,28 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             NSRect hostFrame = NSZeroRect;
             NSInteger level;
             BOOL fullScreen = NO;
+            BOOL floatingDrag = NO;
             MWPreviewRequest preview = {0};
             double contentOpacity = 1;
             BOOL overviewVisible = gameArea(geometryPath.fileSystemRepresentation, overview, topInset,
-                                            &frame, &level, &fullScreen, &preview, &contentOpacity, &hostFrame);
+                                            &frame, &level, &fullScreen, &preview, &contentOpacity, &hostFrame,
+                                            &floatingDrag);
             BOOL show = selection.ownPaneVisible && overviewVisible;
             if (show) {
                 for (NSUInteger i = 0; i < cutouts.count; i++) {
                     cutouts[i] = [NSValue valueWithRect:mw_pane_rect(frame, cutouts[i].rectValue, NO)];
+                }
+                for (NSUInteger i = 0; i < grips.count; i++) {
+                    grips[i] = [NSValue valueWithRect:mw_pane_rect(frame, grips[i].rectValue, NO)];
                 }
                 frame = mw_pane_rect(frame, selection.ownPane, NO);
                 mw_clip_pane_corners(game.contentView.superview, selection.gameCornerRadius,
                     selection.roundGameTop);
             }
             screenCutouts = show ? cutouts : nil;
+            pointerZones = grips.count ? [screenCutouts arrayByAddingObjectsFromArray:grips] : screenCutouts;
             updatePanePointer();
-            updatePointerMonitors(screenCutouts.count > 0);
+            updatePointerMonitors(pointerZones.count > 0);
             if (@available(macOS 14, *)) {
                 BOOL changingFocus = overviewVisible && selection.pid > 0 && selection.pid != getpid() &&
                     selection.mode == MWPaneFocusGame && (!show || selection.previousPID == getpid());
@@ -1604,6 +1618,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             }
             if (preview.phase == MWLivePanePrewarm && wasShown && !liveCapture) {
                 liveCapture = [[MWLivePaneCapture alloc] initWithWindow:game path:livePath token:preview.token];
+                prewarmDeadline = now + 0.10;
             }
             BOOL cover = preview.phase == MWLivePaneShown && preview.token == liveCapture.token;
             BOOL captureHealthy = cover && liveCapture.acceptingFrames && liveCapture.lastHealthyFrame &&
@@ -1672,8 +1687,10 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 frame.origin.y = NSMaxY(frame) - NSHeight(game.frame);
                 frame.size = game.frame.size;
             }
+            BOOL waitingForCapture = floatingDrag && preview.phase == MWLivePanePrewarm &&
+                wasShown && now < prewarmDeadline && !NSEqualSizes(game.frame.size, frame.size);
             BOOL matchesFrame = framesMatch(game.frame, frame);
-            if (matchesFrame || (sizeSettling && !wasShown)) {
+            if (matchesFrame || waitingForCapture || (sizeSettling && !wasShown)) {
                 legacyPlacement.pending = NO;
             } else if (NSEqualSizes(game.frame.size, frame.size)) {
                 legacyPlacement.pending = NO;
@@ -1683,7 +1700,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 legacyPlacement.frame = frame;
                 legacyPlacement.pending = YES;
             } else {
-                [game setFrame:frame display:YES];
+                [game setFrame:frame display:!floatingDrag || !wasShown];
                 matchesFrame = framesMatch(game.frame, frame);
             }
             if (!wasShown && !matchesFrame) {
@@ -1758,7 +1775,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                 visibility = MWPaneShown;
             }
             setPaneContentOpacity(game, contentOpacity);
-            BOOL shouldResume = preview.phase == MWLivePaneResume && preview.token != resumedToken;
+            BOOL shouldResume = preview.phase == MWLivePaneResume && preview.token != resumedToken &&
+                preview.revision == selection.revision;
             if ((selection.revision != presentedRevision || shouldResume) &&
                 !underlayNeedsOrdering &&
                 paneIsAtFrame(game, frame) &&

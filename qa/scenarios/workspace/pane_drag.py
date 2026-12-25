@@ -286,6 +286,11 @@ def title_drag(ui, app):
         if len(titles) != 2:
             raise AssertionError(f"Expected two Library tab titles, found {len(titles)}")
         x, y = titles[1]
+        # Keep the dragged preview clear of the color sample on the left of the tab.
+        tx, ty, tw, th = ax.get_by_id("workspace-tab/1").frame()
+        if not (tx < x < tx+tw and ty < y < ty+th):
+            raise AssertionError("Destination label outside the tab")
+        x = tx + tw - 20
         with dragging(ui, origin, (x, y)):
             time.sleep(.6)
             # Leave before the first deadline and return. The original timer
@@ -295,8 +300,9 @@ def title_drag(ui, app):
             time.sleep(.5)
             ui.screen.mouseMove(x, y)
             entered = time.monotonic()
-            if blue_change(before, frame(ui), (x - 45, y - 10, x + 45, y + 6)) < 6:
-                raise AssertionError("Destination tab did not highlight")
+            tint = blue_change(before, frame(ui), (tx+8, y-10, tx+98, y+6))
+            if tint < 6:
+                raise AssertionError(f"Destination tab did not highlight ({tint:.1f})")
             time.sleep(max(0, entered + 1.55 - time.monotonic()))
             library(ax, 0).wait_until_visible(0)
             time.sleep(max(0, entered + 2.25 - time.monotonic()))

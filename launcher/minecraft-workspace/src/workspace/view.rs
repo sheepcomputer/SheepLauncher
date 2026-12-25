@@ -275,6 +275,12 @@ impl Render for Workspace {
         insets[1] += strip_height;
         self.update_pane_size(window, fullscreen_inset, insets);
         self.advance_sidebar(window);
+        if self.placement_pending {
+            self.update_game_placement();
+        }
+        if self.live_drag_pid.is_some() {
+            self.sync_live_drag();
+        }
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
         }
@@ -429,6 +435,10 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.cancel_float_resize(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.floating_drag.is_some() {
                     cx.stop_active_drag(window);
                     this.finish_float_drag(true, cx);

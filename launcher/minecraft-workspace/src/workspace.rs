@@ -398,6 +398,8 @@ pub struct Workspace {
     hovered_tab: Option<u64>,
     tooltip: Option<view::Tooltip>,
     floating_drag: Option<panes::FloatDrag>,
+    placement_pending: bool,
+    live_drag_pid: Option<u32>,
     rebound: Option<panes::Rebound>,
     moving_pane: Option<Tab>,
     pane_tab_timer: Option<(u64, Task<()>)>,
@@ -406,7 +408,7 @@ pub struct Workspace {
     tab_landing: Option<(u64, gpui::Point<Pixels>)>,
     tab_close_pending: bool,
     pane_size: [f32; 2],
-    dragging_divider: Option<panes::PaneDrag>,
+    pane_resize: Option<panes::PaneDrag>,
     hovered_game: Option<u32>,
     _pane_focus: Option<Task<()>>,
     tab_scroll_handle: ScrollHandle,
@@ -500,6 +502,7 @@ impl Workspace {
                         || (workspace.tabs.has_split() && !workspace.tabs.is_zoomed()))
                         && workspace.game_only.is_none()
                         && !workspace.game_overlay_open()
+                        && workspace.live_drag_pid.is_none()
                         && workspace
                             .selection
                             .as_ref()
@@ -525,9 +528,7 @@ impl Workspace {
                     let mut header_pids = Vec::new();
                     if watch_game_hover_header {
                         let next = pointer
-                            .filter(|_| {
-                                !cx.has_active_drag() && workspace.dragging_divider.is_none()
-                            })
+                            .filter(|_| !cx.has_active_drag() && workspace.pane_resize.is_none())
                             .and_then(|position| workspace.pane_header_at(position));
                         let zones = workspace.pane_header_hover_zones.borrow();
                         if watch_games {
@@ -685,6 +686,8 @@ impl Workspace {
             hovered_tab: None,
             tooltip: None,
             floating_drag: None,
+            placement_pending: false,
+            live_drag_pid: None,
             rebound: None,
             moving_pane: None,
             pane_tab_timer: None,
@@ -693,7 +696,7 @@ impl Workspace {
             tab_landing: None,
             tab_close_pending: false,
             pane_size: [1., 1.],
-            dragging_divider: None,
+            pane_resize: None,
             hovered_game: None,
             _pane_focus: pane_focus,
             tab_scroll_handle: ScrollHandle::new(),
@@ -1027,7 +1030,7 @@ impl Workspace {
         let Ok(selection) = &self.selection else {
             return Vec::new();
         };
-        if !self.game_overlay_open() {
+        if !self.requires_game_underlay() {
             return self
                 .visible_games()
                 .into_iter()
@@ -1125,7 +1128,12 @@ impl Workspace {
             .selected_session()
             .and_then(|session| session.game.as_ref())
             .map(RunningGame::id);
-        let overlay = self.game_overlay_open();
+        self.placement_pending = false;
+        let overlay = self.requires_game_underlay();
+        if !overlay && self.floating_game_gesture().is_some() {
+            self.hovered_pane_header = None;
+            self.publish_game_header_chrome(&[]);
+        }
         if self.game_only != pid || overlay {
             self.game_only = None;
         }
@@ -1144,6 +1152,7 @@ impl Workspace {
                     .select_layout(pid, &panes, overlay, activate_game)
                     .map_err(|error| error.to_string())
             });
+        self.sync_live_drag();
         if let Err(error) = result {
             if !overlay && activate_game && pid.is_some() {
                 self.pending_errors
@@ -1157,7 +1166,18 @@ impl Workspace {
         }
     }
 
+    fn sync_live_drag(&mut self) {
+        let pid = self
+            .floating_game_gesture()
+            .filter(|_| !self.requires_game_underlay());
+        if self.live_drag_pid != pid {
+            self.live_drag_pid = pid;
+            macos::set_live_pane_drag(pid);
+        }
+    }
+
     fn update_game_placement(&mut self) {
+        self.placement_pending = false;
         let panes = self.visible_games();
         let cutouts = self.game_occlusions(&panes);
         if let Ok(selection) = &mut self.selection

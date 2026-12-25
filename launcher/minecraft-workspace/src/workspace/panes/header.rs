@@ -224,7 +224,7 @@ impl Workspace {
                 header.child(self.pane_controls(leaf, layout, false, true, cx).when(
                     !show_controls && !focused,
                     |row| {
-                        if self.hovered_game.is_some() || self.dragging_divider.is_some() {
+                        if self.hovered_game.is_some() || self.pane_resize.is_some() {
                             row.invisible()
                         } else {
                             row.opacity(0.)
@@ -518,7 +518,7 @@ impl Workspace {
                     let dragging = cx.has_active_drag();
                     let _ = owner.update(cx, |workspace, cx| {
                         let hovered = if dragging
-                            || workspace.dragging_divider.is_some()
+                            || workspace.pane_resize.is_some()
                             || workspace.game_overlay_open()
                         {
                             None
