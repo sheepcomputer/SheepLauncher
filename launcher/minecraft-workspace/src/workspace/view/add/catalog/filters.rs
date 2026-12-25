@@ -56,7 +56,6 @@ impl Workspace {
         &self,
         state: &Creation,
         compact: bool,
-        height: f32,
         cx: &Context<Self>,
     ) -> Div {
         let filter = |kind, key: &str, label: &str| self.pack_filter(state, kind, key, label, cx);
@@ -70,7 +69,8 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .pr_3()
-            .h(px(height - 46.))
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&state.filter_scroll);
         if let Some(Ok(options)) = &state.pack_options {
@@ -245,17 +245,22 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
+            .min_h_0()
             .when(!compact, |panel| panel.w(px(FILTER_WIDTH)))
             .child(header)
             .child(
-                card().pl_2().pr_0().py_1().child(
-                    with_scrollbar(
+                card()
+                    .pl_2()
+                    .pr_0()
+                    .py_1()
+                    .flex_1()
+                    .min_h_0()
+                    .when(compact, |d| d.flex_none().h(px(134.)))
+                    .child(with_scrollbar(
                         "pack-filter-scroll",
                         &state.filter_scroll,
-                        scroll_control(content, &state.filter_scroll, height - 46., self.busy),
-                    )
-                    .flex_none(),
-                ),
+                        scroll_control(content, &state.filter_scroll, self.busy),
+                    )),
             )
     }
 
@@ -328,7 +333,7 @@ impl Workspace {
             with_scrollbar(
                 "pack-filter-versions-scroll",
                 scroll,
-                scroll_control(body, scroll, 216., self.busy),
+                scroll_control(body, scroll, self.busy),
             )
             .flex_none()
         });

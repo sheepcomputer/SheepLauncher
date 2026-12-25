@@ -95,7 +95,7 @@ def review(ax, title, *, before_cancel=None):
     ax.get_by_id("creation-source/modrinth", name="Modrinth, selected").wait_until_visible(60)
     ax.get_by_id("pack-project-name", name=title).wait_until_visible(50)
     ax.get_by_id("pack-version/0").wait_until_actionable(45)
-    ax.get_by_id("confirm-dialog", name="Create Instance").wait_until_actionable(45)
+    ax.get_by_id("creation-save-modpack", name="Save Modpack").wait_until_actionable(45)
     if before_cancel:
         before_cancel()
         time.sleep(1)
@@ -140,7 +140,7 @@ def links(ui, app):
         check(ui, send + 'modrinth://modpack/sodium', "Could not deliver non-pack project")
         ax.get_by_id("pack-status", name="Choose a Modrinth modpack project.").wait_until_visible(45)
         ax.get_by_id("pack-retry", name="Retry").wait_until_actionable()
-        ax.get_by_id("confirm-dialog").expect_disabled()
+        ax.get_by_id("creation-save-modpack").expect_disabled()
         cancel_draft(ax)
         unchanged(ui, base)
 

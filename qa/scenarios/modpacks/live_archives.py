@@ -135,8 +135,12 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
     source = "creation-source/" + provider
     action(panel, source, LABEL[provider]).click()
     panel.get_by_id(source, name=LABEL[provider]+", selected").wait_until_visible()
-    search = panel.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
     confirm.expect_disabled()
+    browse_label = f"Browse {LABEL[provider]} modpacks"
+    action(panel, "creation-modpack", browse_label).click()
+    search = panel.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
+    save = panel.get_by_id("creation-save-modpack", name="Save Modpack")
+    save.expect_disabled()
     search.fill(query)
     result = panel.get_by_id("pack-result/0", name=title)
     result.wait_until_actionable(28)
@@ -144,6 +148,29 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
         raise AssertionError("Missing actionable project result")
     result.click()
     panel.get_by_id("pack-project-name", name=title).wait_until_visible()
+    if provider == "modrinth" and query == "#Jkb29YJU":
+        alternate = panel.get_by_id("pack-version/1").wait_until_actionable(45)
+        alternate.click()
+        alternate.expect_checked()
+        save.wait_until_actionable(60).click()
+        for direction in ("back", "forward", "back", "forward", "back"):
+            panel.get_by_id(f"creation-{direction}").wait_until_actionable().click()
+        alternate.wait_until_actionable(60).expect_checked()
+    version = panel.get_by_id("pack-version/0", name=version_name)
+    if provider == "technic":
+        build = {"#tekkit-2":"1.2.6", "#tekkitmain":"1.2.9i"}[query]
+        version = panel.get_by_id("pack-version/0", name=build + "  ·  Recommended")
+        version.wait_until_actionable()
+        print(f"Technic Solder {query} version {build} verified via AX", flush=True)
+    version.wait_until_actionable()
+    print("Checking first catalog version selection", flush=True)
+    version.click()
+    version.expect_checked()
+    if not {"AXRadioButton","AXPress","id"}.issubset(version.inspect()):
+        raise AssertionError("Missing pack version AX selection")
+    save.wait_until_actionable(60).click()
+    panel.get_by_id("creation-modpack", name=browse_label).wait_until_actionable()
+    panel.get_by_id("pack-version/0").expect_absent()
     confirm.wait_until_actionable(60)
     if provider == "modrinth" and query == "#Jkb29YJU":
         print("Checking catalog artwork selection", flush=True)
@@ -163,18 +190,6 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
         artwork.expect_checked()
         focused.get_by_id("creation-icon-use").click()
         preview.wait_until_visible()
-    version = panel.get_by_id("pack-version/0", name=version_name)
-    if provider == "technic":
-        build = {"#tekkit-2":"1.2.6", "#tekkitmain":"1.2.9i"}[query]
-        version = panel.get_by_id("pack-version/0", name=build + "  ·  Recommended")
-        version.wait_until_actionable()
-        print(f"Technic Solder {query} version {build} verified via AX", flush=True)
-    version.wait_until_actionable()
-    print("Checking first catalog version selection", flush=True)
-    version.click()
-    version.expect_checked()
-    if not {"AXRadioButton","AXPress","id"}.issubset(version.inspect()):
-        raise AssertionError("Missing pack version AX selection")
     panel.get_by_id("creation-instance-name").fill(key)
     print("Catalog project and first version selected, submitting download", flush=True)
     confirm.click()

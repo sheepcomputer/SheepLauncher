@@ -1,6 +1,6 @@
 use super::{
     Dialog, TextInput, Workspace,
-    creation::{CatalogState, CustomPage, archive_import, ftb_app},
+    creation::{CatalogState, CreationPage, archive_import, ftb_app},
     notification::{self, Notification, Position},
     preferences::{shell, translate},
     theme,
@@ -26,7 +26,7 @@ pub(super) struct Draft {
 
 struct Page {
     source: &'static str,
-    custom_page: CustomPage,
+    page: CreationPage,
     project_id: Option<String>,
     catalog: Option<CatalogState>,
     loader: Option<crate::backend::Loader>,
@@ -40,7 +40,7 @@ impl Draft {
         };
         Page {
             source: creation.source,
-            custom_page: creation.custom_page,
+            page: creation.page,
             project_id: creation.project.as_ref().map(|project| project.id.clone()),
             catalog: (!matches!(
                 creation.source,
@@ -87,7 +87,7 @@ impl Workspace {
             let current = draft.page(cx);
             if draft.back.last().is_some_and(|last| {
                 last.source == current.source
-                    && last.custom_page == current.custom_page
+                    && last.page == current.page
                     && last.project_id == current.project_id
             }) {
                 draft.back.pop();
@@ -100,30 +100,38 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_custom_page(&mut self, page: CustomPage, cx: &mut Context<Self>) {
-        if self.busy
-            || !matches!(self.creation_dialog(), Some(Dialog::Add { creation, .. })
-            if creation.source == "custom" && creation.custom_page != page)
-        {
+    pub(super) fn open_creation_page(&mut self, page: CreationPage, cx: &mut Context<Self>) {
+        let Some(Dialog::Add { creation, .. }) = self.creation_dialog() else {
+            return;
+        };
+        let allowed = match page {
+            CreationPage::Summary => true,
+            CreationPage::Minecraft | CreationPage::Loader => creation.source == "custom",
+            CreationPage::Modpack => creation.has_catalog(),
+        };
+        if self.busy || !allowed || creation.page == page {
             return;
         }
-        if page == CustomPage::Summary
+        if page == CreationPage::Summary
             && self
                 .creation_window
                 .as_ref()
                 .and_then(|draft| draft.back.last())
-                .is_some_and(|previous| previous.source == "custom" && previous.custom_page == page)
+                .is_some_and(|previous| previous.source == "custom" && previous.page == page)
         {
             self.navigate_creation(false, cx);
             return;
         }
         self.record_creation_navigation(cx);
         if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
-            creation.custom_page = page;
+            creation.page = page;
             creation.choosing_group = false;
             creation.choosing_root = false;
             creation.body_scroll.set_offset(Default::default());
             self.update_creation_name(cx);
+            if page == CreationPage::Modpack {
+                self.load_catalog(cx);
+            }
             cx.notify();
         }
     }
@@ -150,7 +158,7 @@ impl Workspace {
             creation.choosing_root = false;
             creation.dismiss_pack_menu();
             if creation.source == "custom" && next.source == "custom" {
-                creation.custom_page = next.custom_page;
+                creation.page = next.page;
                 creation.body_scroll.set_offset(Default::default());
                 draft.navigating = false;
                 self.update_creation_name(cx);
@@ -158,10 +166,7 @@ impl Workspace {
                 return;
             }
         }
-        self.restore_source(next.source, next.catalog, cx);
-        if let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() {
-            creation.custom_page = next.custom_page;
-        }
+        self.set_creation_source(next.source, next.page, next.catalog, None, cx);
         if next.source == "custom" && !next.automatic_loader && next.loader.is_some() {
             self.set_loader(next.loader, cx);
         }
@@ -307,20 +312,20 @@ impl CreationWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         if let Some(workspace) = owner.upgrade() {
-            let mut page = ("custom", false, CustomPage::Summary);
+            let mut page = ("custom", false, CreationPage::Summary);
             cx.observe_in(&workspace, window, move |this, workspace, window, cx| {
                 let workspace = workspace.read(cx);
                 if this.current(workspace) {
                     if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog() {
-                        let next = (
-                            creation.source,
-                            creation.project.is_some(),
-                            creation.custom_page,
-                        );
+                        let next = (creation.source, creation.project.is_some(), creation.page);
                         if page != next {
                             page = next;
                             let focus = if creation.source == archive_import::SOURCE {
                                 creation.archive_import.input.read(cx).focus_handle()
+                            } else if creation.page == CreationPage::Modpack
+                                && creation.project.is_none()
+                            {
+                                creation.search.read(cx).focus_handle()
                             } else {
                                 this.focus.clone()
                             };
@@ -440,7 +445,7 @@ impl Render for CreationWindow {
                     {
                         match key {
                             "escape" if matches!(workspace.creation_dialog(), Some(Dialog::Add { creation, .. })
-                                if creation.custom_page != CustomPage::Summary) => workspace.navigate_creation(false, cx),
+                                if creation.page != CreationPage::Summary) && workspace.creation_window.as_ref().is_some_and(|draft| draft.can_navigate(false)) => workspace.navigate_creation(false, cx),
                             "escape" => workspace.cancel_creation(window, cx),
                             "enter" if workspace.pack_search_enter(window, cx) => {}
                             "enter" if !event.is_held && !workspace.busy => {

@@ -3,16 +3,23 @@ use crate::workspace::{
     creation::{PackLogo, PackMenu},
     preferences::translate,
 };
+use gpui::{Animation, AnimationExt, relative};
+use std::time::Duration;
 mod filters;
 
 impl Workspace {
     pub(super) fn pack_browser(&self, state: &Creation, compact: bool, cx: &Context<Self>) -> Div {
         let modrinth = state.source == "modrinth";
-        let height = if compact {
-            172.
-        } else {
-            (self.creation_size()[1] - 340.).max(232.)
-        };
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .h(px(30.))
+            .child(
+                crate::workspace::editor::section_title("Modpacks")
+                    .accessibility_id("pack-heading"),
+            );
         let bar = div()
             .flex()
             .items_center()
@@ -36,42 +43,61 @@ impl Workspace {
                         .aria_expanded(state.pack_filters_open),
                 )
             });
-        let status = if state.fetching {
-            Some(if state.projects.is_empty() {
-                "Loading…"
-            } else {
-                "Loading more modpacks…"
-            })
-        } else {
-            state.message.as_deref().filter(|message| {
-                self.creation_window.is_none() || *message == "No matching modpacks."
-            })
-        };
+        let status = state.message.as_deref().filter(|message| {
+            !state.fetching
+                && (self.creation_window.is_none() || *message == "No matching modpacks.")
+        });
         let retry = !state.fetching
             && state
                 .message
                 .as_deref()
                 .is_some_and(|message| message != "No matching modpacks.");
-        let results = div()
+        let feedback = div()
             .flex()
-            .flex_col()
+            .items_center()
+            .gap_2()
             .min_w_0()
             .flex_1()
-            .gap_1()
-            .children(self.pack_results(state, compact, height, cx))
+            .when(state.fetching, |body| {
+                let fill = div().h_full().rounded_full().bg(color("window.accent"));
+                let fill = if cx.reduce_motion() {
+                    fill.w_full().into_any_element()
+                } else {
+                    fill.w(relative(0.25))
+                        .with_animation(
+                            "pack-loading-pulse",
+                            Animation::new(Duration::from_millis(1400)).repeat(),
+                            |fill, t| {
+                                let position = 1. - (2. * t - 1.).abs();
+                                fill.relative().left(relative(position * 0.75))
+                            },
+                        )
+                        .into_any_element()
+                };
+                body.child(
+                    div()
+                        .id("pack-loading")
+                        .accessibility_id("pack-loading")
+                        .role(Role::ProgressIndicator)
+                        .aria_label(translate("Loading modpacks"))
+                        .w(px(42.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(color("controls.divider"))
+                        .child(fill),
+                )
+            })
             .when_some(status, |body, message| {
                 body.child(
-                    div().flex().items_center().gap_2().child(
-                        div()
-                            .id("pack-status")
-                            .accessibility_id("pack-status")
-                            .role(Role::Status)
-                            .aria_label(message.to_owned())
-                            .min_w_0()
-                            .flex_1()
-                            .text_color(color("window.mutedText"))
-                            .child(message.to_owned()),
-                    ),
+                    div()
+                        .id("pack-status")
+                        .accessibility_id("pack-status")
+                        .role(Role::Status)
+                        .aria_label(message.to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color("window.mutedText"))
+                        .child(message.to_owned()),
                 )
             })
             .when(retry, |body| {
@@ -91,27 +117,37 @@ impl Workspace {
                     ),
                 )
             });
+        let heading = if compact {
+            (state.fetching || status.is_some() || retry).then_some(feedback)
+        } else {
+            Some(heading.child(feedback))
+        };
         let panel = div()
             .flex()
             .gap_3()
             .min_w_0()
             .when(compact, |d| d.flex_col())
-            .child(results)
+            .when(!compact, |d| d.flex_1().min_h_0())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .children(self.pack_results(state, compact, cx)),
+            )
             .when(modrinth && (!compact || state.pack_filters_open), |d| {
-                d.child(self.pack_filter_panel(state, compact, height, cx))
+                d.child(self.pack_filter_panel(state, compact, cx))
             });
         div()
             .flex()
             .flex_col()
             .gap_3()
             .min_w_0()
-            .when(!compact, |d| {
-                d.child(
-                    crate::workspace::editor::section_title("Modpacks")
-                        .accessibility_id("pack-heading"),
-                )
-            })
-            .child(bar)
+            .when(!compact, |d| d.flex_1().min_h_0())
+            .children(heading)
+            .child(bar.flex_none())
             .child(panel)
     }
 
@@ -200,13 +236,11 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_2()
-            .when(compact, |heading| {
-                heading.child(
-                    control("back-to-projects", "Back", !self.busy)
-                        .on_workspace_action(cx, |this, _, cx| this.choose_project(None, cx))
-                        .aria_description(translate("Back to modpack results")),
-                )
-            })
+            .child(
+                control("back-to-projects", "Back", !self.busy)
+                    .on_workspace_action(cx, |this, _, cx| this.choose_project(None, cx))
+                    .aria_description(translate("Back to modpack results")),
+            )
             .child(pack_artwork(
                 "pack-detail-artwork".into(),
                 state.pack_logo(project, cx),
@@ -340,13 +374,7 @@ impl Workspace {
         ((self.creation_size()[0] - 256. - side) / 174.).clamp(2., 6.) as usize
     }
 
-    fn pack_results(
-        &self,
-        state: &Creation,
-        compact: bool,
-        height: f32,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    fn pack_results(&self, state: &Creation, compact: bool, cx: &Context<Self>) -> Option<Div> {
         if state.projects.is_empty() {
             return None;
         }
@@ -361,7 +389,7 @@ impl Workspace {
             LIST_HEIGHT
         };
         let generation = state.generation;
-        let height = height.min(row_height * count as f32);
+        let height = row_height * count as f32;
         let rows = gpui::uniform_list(
             "pack-result-rows",
             count,
@@ -409,7 +437,8 @@ impl Workspace {
             }),
         )
         .track_scroll(&state.results_scroll)
-        .h(px(height))
+        .flex_1()
+        .min_h_0()
         .w_full()
         .pr_3();
         let scroll = &state.results_scroll.0.borrow().base_handle;
@@ -418,14 +447,19 @@ impl Workspace {
             .accessibility_id("pack-results")
             .role(Role::ScrollView)
             .aria_label(translate("Modpack results"))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
             .child(rows);
         Some(
             with_scrollbar(
                 "pack-scroll",
                 scroll,
-                scroll_control(content, scroll, height, self.busy),
+                scroll_control(content, scroll, self.busy),
             )
-            .flex_none(),
+            .max_h(px(height))
+            .when(compact, |d| d.flex_none().h(px(height.min(172.)))),
         )
     }
 
@@ -565,7 +599,7 @@ const FILTER_WIDTH: f32 = 206.;
 const CARD_HEIGHT: f32 = 230.;
 const LIST_HEIGHT: f32 = 74.;
 
-fn provider_name(source: &str) -> &'static str {
+pub(super) fn provider_name(source: &str) -> &'static str {
     SOURCES
         .iter()
         .find(|(id, _)| *id == source)
@@ -596,26 +630,29 @@ fn pack_description(
                 .line_height(px(19.))
                 .child(project.description.clone()),
         );
-    scroll_control(text, scroll, height, busy)
+    scroll_control(text, scroll, busy)
 }
 
-fn scroll_control(
-    text: Stateful<Div>,
-    scroll: &ScrollHandle,
-    height: f32,
-    busy: bool,
-) -> Stateful<Div> {
+fn scroll_control(text: Stateful<Div>, scroll: &ScrollHandle, busy: bool) -> Stateful<Div> {
     if busy {
         return disabled_control(text);
     }
     let scroll = scroll.clone();
-    let move_text = move |delta: f32, window: &mut Window| {
-        let y = scroll.offset().y - px(delta);
+    let viewport = scroll.clone();
+    let move_text = move |delta: Pixels, window: &mut Window| {
+        let y = scroll.offset().y - delta;
         scroll.set_offset(point(px(0.), y.clamp(-scroll.max_offset().y, px(0.))));
         window.refresh();
     };
-    let up = move_text.clone();
-    let down = move_text.clone();
+    let page = {
+        let scroll = viewport;
+        let move_text = move_text.clone();
+        move |direction: f32, window: &mut Window| {
+            move_text(scroll.bounds().size.height * (direction * 0.85), window);
+        }
+    };
+    let up = page.clone();
+    let down = page.clone();
     text.focusable()
         .tab_stop(true)
         .rounded(px(4.))
@@ -623,20 +660,19 @@ fn scroll_control(
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(color("window.accent")))
         .on_a11y_action(AccessibleAction::ScrollUp, move |_, window, _| {
-            up(-height * 0.85, window)
+            up(-1., window)
         })
         .on_a11y_action(AccessibleAction::ScrollDown, move |_, window, _| {
-            down(height * 0.85, window)
+            down(1., window)
         })
         .on_key_down(move |event, window, cx| {
-            let delta = match event.keystroke.key.as_str() {
-                "up" => -38.,
-                "down" => 38.,
-                "pageup" => -height * 0.85,
-                "pagedown" => height * 0.85,
+            match event.keystroke.key.as_str() {
+                "up" => move_text(px(-38.), window),
+                "down" => move_text(px(38.), window),
+                "pageup" => page(-1., window),
+                "pagedown" => page(1., window),
                 _ => return,
-            };
-            move_text(delta, window);
+            }
             window.prevent_default();
             cx.stop_propagation();
         })

@@ -455,7 +455,7 @@ pub(super) struct Creation {
     pub version_search: Entity<TextInput>,
     pub loader_search: Entity<TextInput>,
     pub filters: [bool; 6],
-    pub custom_page: CustomPage,
+    pub page: CreationPage,
     pub catalog_refresh: Option<Result<(), String>>,
     pub body_scroll: ScrollHandle,
     pub vanilla_scroll: UniformListScrollHandle,
@@ -589,7 +589,7 @@ impl Creation {
             loader_search,
             editing_group: false,
             filters: [true, false, false, false, false, false],
-            custom_page: CustomPage::Summary,
+            page: CreationPage::Summary,
             catalog_refresh: None,
             body_scroll: ScrollHandle::new(),
             vanilla_scroll: UniformListScrollHandle::new(),
@@ -600,7 +600,10 @@ impl Creation {
         CatalogState {
             projects: self.projects.clone(),
             project: self.project.clone(),
-            selected: self.choice().map(|choice| choice.id.clone()),
+            selected: self
+                .choice()
+                .map(|choice| choice.id.clone())
+                .or_else(|| self.restored_choice.clone()),
             last_project: self.last_project,
             query: self.search.read(cx).value().to_owned(),
             sort: self.pack_sort,
@@ -689,13 +692,20 @@ impl Creation {
         }
     }
 
+    pub fn has_catalog(&self) -> bool {
+        matches!(self.source, "modrinth" | "atlauncher" | "ftb" | "technic")
+    }
+
     pub fn can_save_selection(&self, version: Option<&str>) -> bool {
-        match self.custom_page {
-            CustomPage::Minecraft => version.is_some(),
-            CustomPage::Loader => {
+        match self.page {
+            CreationPage::Minecraft => version.is_some(),
+            CreationPage::Loader => {
                 !self.fetching && (self.loader.is_none() || self.choice().is_some())
             }
-            CustomPage::Summary => false,
+            CreationPage::Modpack => {
+                !self.fetching && self.project.is_some() && self.choice().is_some()
+            }
+            CreationPage::Summary => false,
         }
     }
 
@@ -784,6 +794,7 @@ impl Creation {
         self.fetching = false;
         self.choices.clear();
         self.selected = None;
+        self.restored_choice = None;
         self.message = None;
         self.choice_scroll = UniformListScrollHandle::new();
     }
@@ -812,10 +823,11 @@ impl Creation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CustomPage {
+pub(super) enum CreationPage {
     Summary,
     Minecraft,
     Loader,
+    Modpack,
 }
 
 pub(super) const CATALOG_FEEDBACK_ID: &str = "creation-version-catalog-feedback";
@@ -856,7 +868,7 @@ impl Workspace {
         {
             let mut refresh_loader = creation.source == "custom" && creation.base != *version;
             if creation.source == "custom" && creation.automatic_loader {
-                let fabric = (creation.custom_page == CustomPage::Loader && version.is_some())
+                let fabric = (creation.page == CreationPage::Loader && version.is_some())
                     .then(|| {
                         creation
                             .loaders
@@ -1018,14 +1030,14 @@ impl Workspace {
         else {
             return;
         };
-        if creation.custom_page != CustomPage::Summary {
+        if creation.page != CreationPage::Summary {
             if creation.can_save_selection(version.as_deref()) {
-                if creation.custom_page == CustomPage::Loader
+                if creation.page == CreationPage::Loader
                     && let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut()
                 {
                     creation.automatic_loader = false;
                 }
-                self.open_custom_page(CustomPage::Summary, cx);
+                self.open_creation_page(CreationPage::Summary, cx);
             }
             return;
         }
@@ -1113,26 +1125,18 @@ impl Workspace {
     pub(super) fn open_modrinth_project(&mut self, project: &str, cx: &mut Context<Self>) {
         self.open_add(cx);
         if self.creation_window.is_some() {
-            self.set_creation_source("modrinth", None, Some(project), cx);
+            self.set_creation_source("modrinth", CreationPage::Modpack, None, Some(project), cx);
         }
     }
 
     pub(super) fn set_source(&mut self, source: &'static str, cx: &mut Context<Self>) {
-        self.restore_source(source, None, cx);
+        self.set_creation_source(source, CreationPage::Summary, None, None, cx);
     }
 
-    pub(super) fn restore_source(
+    pub(super) fn set_creation_source(
         &mut self,
         source: &'static str,
-        state: Option<CatalogState>,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_creation_source(source, state, None, cx);
-    }
-
-    fn set_creation_source(
-        &mut self,
-        source: &'static str,
+        page: CreationPage,
         state: Option<CatalogState>,
         linked_project: Option<&str>,
         cx: &mut Context<Self>,
@@ -1140,6 +1144,7 @@ impl Workspace {
         if self.busy {
             return;
         }
+        let compact = self.creation_window.is_none();
         let Some(Dialog::Add {
             creation, version, ..
         }) = self.creation_dialog_mut()
@@ -1160,7 +1165,7 @@ impl Workspace {
         creation.reset_pack_results();
         creation.ftb_app.choosing_sort = false;
         creation.source = source;
-        creation.custom_page = CustomPage::Summary;
+        creation.page = page;
         creation.source_revision += 1;
         creation.icon_picker = None;
         creation.choosing_root = false;
@@ -1180,7 +1185,6 @@ impl Workspace {
         creation.filter_scroll = ScrollHandle::new();
         creation.filter_versions_scroll = UniformListScrollHandle::new();
         creation.pack_sort = pack_sorts(source).first().map_or("", |(id, _)| *id);
-        creation.restored_choice = None;
         let mut input = linked_project.map_or_else(String::new, |project| format!("#{project}"));
         if let Some(state) = state {
             input = state.query;
@@ -1223,8 +1227,8 @@ impl Workspace {
         creation
             .search
             .update(cx, |field, cx| field.set_value(input, cx));
-        let load_options = source == "modrinth" && creation.pack_options.is_none();
-        let load = creation.project.is_some() || creation.projects.is_empty();
+        let load = creation.has_catalog()
+            && (page == CreationPage::Modpack || creation.project.is_some() || compact);
         if creation.project.is_some()
             && let Some(index) = creation.last_project
         {
@@ -1232,15 +1236,30 @@ impl Workspace {
         }
         self.clear_creation_error();
         self.update_creation_name(cx);
+        if source == ftb_app::SOURCE {
+            self.load_ftb_app(None, cx);
+        } else if load {
+            self.load_catalog(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Add { creation, .. }) = self.creation_dialog() else {
+            return;
+        };
+        let load_options = creation.source == "modrinth" && creation.pack_options.is_none();
+        let load = if creation.project.is_some() {
+            creation.choices.is_empty()
+        } else {
+            creation.projects.is_empty()
+        };
         if load_options {
             self.load_pack_options(cx);
         }
-        if source == ftb_app::SOURCE {
-            self.load_ftb_app(None, cx);
-        } else if load && !matches!(source, "custom" | "curseforge" | archive_import::SOURCE) {
+        if load {
             self.fetch_choices(false, cx);
         }
-        cx.notify();
     }
 
     pub(super) fn set_loader(&mut self, loader: Option<Loader>, cx: &mut Context<Self>) {
@@ -1369,9 +1388,7 @@ impl Workspace {
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() else {
             return;
         };
-        if matches!(creation.source, "custom" | "import" | "curseforge")
-            || creation.project.is_some()
-        {
+        if !creation.has_catalog() || creation.project.is_some() {
             return;
         }
         creation.reset_pack_results();
@@ -1404,9 +1421,7 @@ impl Workspace {
         let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut() else {
             return;
         };
-        if creation.project.is_some()
-            || matches!(creation.source, "custom" | "import" | "curseforge")
-        {
+        if !creation.has_catalog() || creation.project.is_some() {
             return;
         }
         creation.reset_pack_results();
@@ -1543,6 +1558,7 @@ impl Workspace {
             .take()
             .or_else(|| creation.choice().map(|choice| choice.id.clone()));
         creation.clear_choices();
+        creation.restored_choice = old_choice;
         creation.fetching = true;
         let generation = creation.generation;
         self.clear_creation_error();
@@ -1565,6 +1581,7 @@ impl Workspace {
                     return;
                 }
                 creation.fetching = false;
+                let old_choice = creation.restored_choice.take();
                 match result {
                     Err(error) => creation.message = Some(error),
                     Ok(results) if searching => {
