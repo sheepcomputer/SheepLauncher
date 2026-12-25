@@ -11,6 +11,7 @@ from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
 from .stop import preserve_workspace
+from ..workspace import enable_sidebar_actions
 
 
 def button(scope, identifier, label=None):
@@ -111,6 +112,7 @@ def check_override(ui, scope, field, mode):
 
 
 def offline_dialog(ax):
+    enable_sidebar_actions(ax, "launch-offline", "stop", "restart")
     button(ax, "sidebar-launch-offline", "Launch Offline").click()
     scope = dialog(ax, "launch-offline-dialog", "Launch Offline")
     field = scope.get_by_id("launch-offline-name", name="Offline player name").wait_until_visible()
@@ -237,6 +239,7 @@ def open_menu(ui, ax):
 
 
 def demo_dialog(ui, ax):
+    enable_sidebar_actions(ax, "launch-demo", "stop", "restart")
     button(ax, "sidebar-launch-demo", "Launch Demo").click()
     scope = dialog(ax, "launch-demo-dialog", "Launch Demo")
     field = scope.get_by_id("launch-demo-name").wait_until_visible()
@@ -340,6 +343,7 @@ JSON
                 fi
             """)
             ax = select_instance(ui, app)
+            enable_sidebar_actions(ax, "launch-demo")
             ax.get_by_id("sidebar-launch-demo").expect_absent()
             open_menu(ui, ax)
             ax.get_by_id("pane/0/instance-context-menu/launch-demo").expect_absent()

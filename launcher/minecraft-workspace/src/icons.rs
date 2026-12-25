@@ -5,7 +5,9 @@ use gpui::{
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, path::PathBuf};
 
 mod instance_thumbnail;
-pub(crate) use instance_thumbnail::{pack_thumbnail, thumbnail as instance_thumbnail};
+pub(crate) use instance_thumbnail::{
+    pack_thumbnail, sidebar_artwork, thumbnail as instance_thumbnail,
+};
 mod kubai;
 mod registry;
 

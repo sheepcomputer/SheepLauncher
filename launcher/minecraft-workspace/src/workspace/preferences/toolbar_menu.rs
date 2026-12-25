@@ -10,7 +10,7 @@ use crate::{
     macos::GameShortcut,
     workspace::{
         theme::color,
-        view::{context_menu, workspace_action},
+        view::{ToolbarAction, context_menu, disabled_control, workspace_action},
     },
 };
 use gpui::{
@@ -20,6 +20,7 @@ use gpui::{
 
 #[derive(Clone, Copy)]
 enum Command {
+    Overflow(ToolbarAction),
     NewTab,
     Theme,
     Set(&'static str, &'static str),
@@ -42,12 +43,14 @@ struct MenuItem {
     symbol: &'static str,
     parent: Option<usize>,
     checked: bool,
+    enabled: bool,
     shortcut: bool,
     command: Option<Command>,
 }
 
 #[derive(Default)]
 struct Menu {
+    overflow: Option<&'static str>,
     rows: Vec<MenuItem>,
 }
 
@@ -77,6 +80,7 @@ impl Menu {
             id: format!("toolbar-menu/{id}"),
             symbol,
             parent,
+            enabled: true,
             shortcut: false,
             checked,
             command,
@@ -264,6 +268,42 @@ impl Workspace {
         self.present_toolbar_menu(at, menu, window, cx);
     }
 
+    pub(in crate::workspace) fn show_side_toolbar_overflow(
+        &mut self,
+        id: &'static str,
+        actions: &[ToolbarAction],
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu {
+            overflow: Some(id),
+            ..Menu::default()
+        };
+        for &action in actions {
+            let (key, label, icon, enabled) = match action {
+                ToolbarAction::Shortcut(key, label, icon, shortcut) => {
+                    let navigation =
+                        matches!(shortcut, GameShortcut::PreviousTab | GameShortcut::NextTab);
+                    (
+                        key,
+                        label,
+                        icon,
+                        !navigation || self.tabs.iter().nth(1).is_some(),
+                    )
+                }
+                ToolbarAction::RightSidebar => {
+                    let (label, icon, enabled) = self.sidebar_toggle_info();
+                    ("toggle-instance-sidebar", label, icon, enabled)
+                }
+            };
+            let index = menu.add(None, label, icon, Some(Command::Overflow(action)), false);
+            menu.rows[index].id = format!("{id}/{key}");
+            menu.rows[index].enabled = enabled;
+        }
+        self.present_toolbar_menu(at, menu, window, cx);
+    }
+
     fn present_toolbar_menu(
         &mut self,
         at: Point<Pixels>,
@@ -274,7 +314,12 @@ impl Workspace {
         self.dismiss_toolbar_menu(window, cx);
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let focus: Vec<_> = menu.rows.iter().map(|_| cx.focus_handle()).collect();
-        window.focus(&focus[0], cx);
+        let first = menu
+            .rows
+            .iter()
+            .position(|row| row.enabled && !row.label.is_empty())
+            .unwrap_or(0);
+        window.focus(&focus[first], cx);
         self.toolbar_menu = Some(ToolbarMenu {
             position: at,
             previous,
@@ -307,6 +352,9 @@ impl Workspace {
             return;
         };
         state.hover = None;
+        if !state.menu.rows[index].enabled {
+            return;
+        }
         let Some(command) = state.menu.rows[index].command else {
             state.open(index);
             if let Some(first) = state.children(Some(index)).next() {
@@ -318,6 +366,10 @@ impl Workspace {
         };
         self.dismiss_toolbar_menu(window, cx);
         match command {
+            Command::Overflow(ToolbarAction::Shortcut(_, _, _, shortcut)) => {
+                self.handle_shortcut(shortcut, window, cx)
+            }
+            Command::Overflow(ToolbarAction::RightSidebar) => self.toggle_instance_sidebar(cx),
             Command::NewTab => self.handle_shortcut(GameShortcut::NewTab, window, cx),
             Command::Theme => self.open_preferences_page(Some(&launcher::APPEARANCE_SETTINGS), cx),
             Command::Set(key, value) => self.set_view_option(key, value, cx),
@@ -394,6 +446,10 @@ impl Workspace {
 }
 
 impl ToolbarMenu {
+    pub(in crate::workspace) fn is_overflow(&self, id: &str) -> bool {
+        self.menu.overflow == Some(id)
+    }
+
     pub(in crate::workspace) fn focused(&self, window: &Window) -> bool {
         self.focus.iter().any(|f| f.is_focused(window))
     }
@@ -413,7 +469,7 @@ impl ToolbarMenu {
             .iter()
             .enumerate()
             .filter_map(move |(i, row)| {
-                (row.parent == parent && !row.label.is_empty()).then_some(i)
+                (row.parent == parent && row.enabled && !row.label.is_empty()).then_some(i)
             })
     }
 
@@ -464,6 +520,9 @@ impl Workspace {
             "up" | "down" | "tab" | "home" | "end" => {
                 let siblings: Vec<_> = state.children(row.parent).collect();
                 let count = siblings.len();
+                if count == 0 {
+                    return;
+                }
                 let current = siblings.iter().position(|index| *index == i).unwrap_or(0);
                 let next = match key {
                     "home" => 0,
@@ -515,11 +574,22 @@ impl Workspace {
             .enumerate()
         {
             let label = parent.map_or_else(
-                || translate("Toolbar"),
+                || {
+                    translate(if state.menu.overflow.is_some() {
+                        "More Toolbar Actions"
+                    } else {
+                        "Toolbar"
+                    })
+                },
                 |p| state.menu.rows[p].label.clone(),
             );
             let id = parent.map_or_else(
-                || "toolbar-menu".to_owned(),
+                || {
+                    state
+                        .menu
+                        .overflow
+                        .map_or_else(|| "toolbar-menu".to_owned(), |id| format!("{id}/menu"))
+                },
                 |p| format!("{}/options", state.menu.rows[p].id),
             );
             let rows = state
@@ -528,7 +598,12 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| r.parent == parent);
-            let w = if depth < 2 { 192.0_f32 } else { 226.0_f32 }.min(width - 16.);
+            let w = if depth < 2 && state.menu.overflow.is_none() {
+                192.0_f32
+            } else {
+                226.0_f32
+            }
+            .min(width - 16.);
             let h = 10.
                 + rows
                     .clone()
@@ -571,7 +646,7 @@ impl Workspace {
                 }
                 offset += context_menu::ROW_HEIGHT;
                 let icon = |name| glyph(name, color("window.text").into()).size(px(14.));
-                let item = context_menu::row(row.id.clone(), row.label.clone(), true)
+                let item = context_menu::row(row.id.clone(), row.label.clone(), row.enabled)
                     .accessibility_id(row.id.clone())
                     .track_focus(&state.focus[index])
                     .when(row.command.is_none(), |r| r.aria_expanded(expanded))
@@ -596,46 +671,51 @@ impl Workspace {
                     .child(div().flex_1().truncate().child(row.label.clone()))
                     .when(row.command.is_none(), |r| r.child(icon("chevron-right")))
                     .when(row.shortcut, |r| r.child("⌘T"))
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        let Some(state) = &mut this.toolbar_menu else {
-                            return;
-                        };
-                        if *hovered
-                            || state
-                                .hover
-                                .as_ref()
-                                .is_some_and(|(pending, _)| *pending == index)
-                        {
-                            state.hover = None;
-                        }
-                        if !*hovered || window.last_input_was_keyboard() {
-                            return;
-                        }
-                        if state.path.len() > depth && !expanded {
-                            let delay = cx
-                                .background_executor()
-                                .timer(std::time::Duration::from_millis(180));
-                            state.hover = Some((
-                                index,
-                                cx.spawn_in(window, async move |this, cx| {
-                                    delay.await;
-                                    let _ = cx.update(|window, app| {
-                                        this.update(app, |this, cx| {
-                                            if let Some(state) = &mut this.toolbar_menu {
-                                                state.open(index);
-                                                window.focus(&state.focus[index], cx);
-                                                cx.notify();
-                                            }
-                                        })
-                                    });
-                                }),
-                            ));
-                        } else {
-                            state.open(index);
-                            window.focus(&state.focus[index], cx);
-                            cx.notify();
-                        }
-                    }));
+                    .when(!row.enabled, disabled_control);
+                if !row.enabled {
+                    popup = popup.child(item);
+                    continue;
+                }
+                let item = item.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    let Some(state) = &mut this.toolbar_menu else {
+                        return;
+                    };
+                    if *hovered
+                        || state
+                            .hover
+                            .as_ref()
+                            .is_some_and(|(pending, _)| *pending == index)
+                    {
+                        state.hover = None;
+                    }
+                    if !*hovered || window.last_input_was_keyboard() {
+                        return;
+                    }
+                    if state.path.len() > depth && !expanded {
+                        let delay = cx
+                            .background_executor()
+                            .timer(std::time::Duration::from_millis(180));
+                        state.hover = Some((
+                            index,
+                            cx.spawn_in(window, async move |this, cx| {
+                                delay.await;
+                                let _ = cx.update(|window, app| {
+                                    this.update(app, |this, cx| {
+                                        if let Some(state) = &mut this.toolbar_menu {
+                                            state.open(index);
+                                            window.focus(&state.focus[index], cx);
+                                            cx.notify();
+                                        }
+                                    })
+                                });
+                            }),
+                        ));
+                    } else {
+                        state.open(index);
+                        window.focus(&state.focus[index], cx);
+                        cx.notify();
+                    }
+                }));
                 popup = popup.child(workspace_action(
                     item,
                     move |this, window, cx| this.select_toolbar_row(index, window, cx),

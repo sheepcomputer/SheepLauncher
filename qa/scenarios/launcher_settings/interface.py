@@ -159,6 +159,29 @@ def toolbar_menu(ui, app):
         saved(ui, base, "PaneHeaderBehavior", "hover")
         saved(ui, base, "ShowPaneSplitRight", "false")
         saved(ui, base, "ToolbarLayout", "below")
+        ui.stop(app, menu=False)
+        ui.shell(base + r"""
+            sed -Ei '' '/^(ToolbarLayout|LeftToolbarWidth|ShowNewTab|ShowTabNavigation|ShowCommandPalette|PaneStyle)=/d' "$localcfg"
+            printf '%s\n' ToolbarLayout=left LeftToolbarWidth=199 ShowNewTab=true ShowTabNavigation=true \
+                ShowCommandPalette=true PaneStyle=comfortable >> "$localcfg"
+        """)
+        ax = start(ui, app)
+        tab_count(ui, 1)
+        more = ax.get_by_id("left-toolbar-overflow", name="More Toolbar Actions")
+        more.click()
+        previous = ax.get_by_id("left-toolbar-overflow/previous-tab", name="Previous Tab")
+        previous.expect_disabled()
+        ax.get_by_id("left-toolbar-overflow/next-tab", name="Next Tab").expect_disabled()
+        ui.key("esc")
+        ax.get_by_id("left-toolbar-overflow/menu").expect_absent()
+        ax.get_by_id("new-tab").click()
+        tab_count(ui, 2)
+        more.click()
+        if not {"AXMenuItem", "id", "AXPress"}.issubset(previous.wait_until_actionable().inspect()):
+            raise AssertionError("Missing accessible overflow action")
+        previous.click()
+        ax.get_by_id("left-toolbar-overflow/menu").expect_absent()
+        ax.get_by_id("workspace-tab/0").expect_checked()
 
 
 def active_edges(ui, app):

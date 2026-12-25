@@ -12,6 +12,7 @@ from ax import AXError
 
 from ..instance_management.creation_flow import identified
 from ..instance_management.shortcut_game import profile_settings
+from ..workspace import enable_sidebar_actions
 
 
 class LaunchBlocked(Exception):
@@ -456,6 +457,7 @@ def launch(ui, app, ax, name, *, require_update=False):
     packwiz = mark_launch(ui, base) == "packwiz"
     try:
         ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
+        enable_sidebar_actions(ax, "stop")
         button = identified(ax.get_by_id("sidebar-launch", name="Launch"), "AXButton", press=True)
         button.wait_until_actionable().click()
         accepted = wait_menu(ui, ax, base, packwiz=packwiz, update_loader=update_loader)

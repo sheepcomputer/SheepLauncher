@@ -313,12 +313,96 @@ def check_download(ui, x, y):
         raise AssertionError("Export icon does not match the download arrow and tray")
 
 
+def open_sidebar_picker(ax):
+    sidebar = ax.get_by_id("instance-sidebar").wait_until_visible()
+    if "AXShowMenu" in sidebar.inspect():
+        sidebar.run("show-menu")
+    else:
+        print("AXShowMenu unavailable. Right-clicking inside the AX sidebar frame.", flush=True)
+        x, y, width, height = sidebar.frame()
+        scale = pointer_scale(ax.ui)
+        ax.ui.screen.mouseMove(round((x + width / 2) * scale), round((y + height / 2) * scale))
+        ax.ui.screen.mousePress(3)
+    customize = ax.get_by_id("customize-instance-sidebar", name="Customize")
+    if not {"AXMenuItem", "id", "AXPress"}.issubset(customize.wait_until_actionable().inspect()):
+        raise AssertionError("Missing accessible Customize action")
+    customize.click()
+    ax.get_by_id("instance-sidebar-customize-done").wait_until_actionable()
+
+
+def enable_sidebar_actions(ax, *actions):
+    from ax import AXError
+
+    open_sidebar_picker(ax)
+    for action in actions:
+        toggle = ax.get_by_id("sidebar-component/sidebar-" + action)
+        try:
+            toggle.expect_checked(0)
+        except AXError as error:
+            if error.reason != "unchecked":
+                raise
+            toggle.click()
+            toggle.expect_checked()
+    ax.get_by_id("instance-sidebar-customize-done").click()
+    ax.get_by_id("instance-sidebar-customize-done").expect_absent()
+
+
 def sidebar_details(ui, app):
+    from ..launching.stop import preserve_workspace
+
+    with preserve_workspace(ui, app, playable=False) as root:
+        ui.shell(root + r"""
+            if test -f "$settings" && plutil -extract instance_sidebar_components json -o - "$settings" >/dev/null 2>&1; then
+                plutil -remove instance_sidebar_components "$settings"
+            fi
+        """)
+        check_sidebar_details(ui, app)
+
+
+def check_sidebar_details(ui, app):
+    from ax import AXError
     from ..instance_management.restore_selection import selected
     ui.launch(app)
     ax = ui.ax(app)
     selected(ax, "Seed", "WoolTest", click=True)
     sidebar = ax.within("instance-sidebar")
+    defaults = ("change-icon", "launch", "overview", "content", "screenshots", "minecraft-folder",
+                "instance-folder", "mods-folder", "rename", "copy", "export-instance", "delete")
+    positions = [sidebar.get_by_id("sidebar-" + key).wait_until_visible().frame()[1] for key in defaults]
+    if positions != sorted(positions):
+        raise AssertionError("Unexpected default sidebar order")
+    _, _, panel_width, _ = ax.get_by_id("instance-sidebar").frame()
+    _, top, width, height = sidebar.get_by_id("sidebar-change-icon").frame()
+    _, launch_top, _, _ = sidebar.get_by_id("sidebar-launch").frame()
+    overlap = top + height - launch_top
+    if abs(width - height) > 2 or panel_width - width > 12 or abs(overlap - height * 0.10) > 2:
+        raise AssertionError("Sidebar artwork should fill the width and overlap Launch by 10% of its height")
+    open_sidebar_picker(ax)
+    for key in defaults:
+        ax.get_by_id("sidebar-component/sidebar-" + key).expect_checked()
+    for key in ("group", "config-folder", "create-shortcut", "stop", "restart", "profiler", "worlds"):
+        ax.get_by_id("sidebar-" + key).expect_absent(0)
+        try:
+            ax.get_by_id("sidebar-component/sidebar-" + key).expect_checked(0)
+        except AXError as error:
+            if error.reason != "unchecked":
+                raise
+        else:
+            raise AssertionError("Unexpected enabled sidebar component: " + key)
+    first = ("sidebar-group", "sidebar-change-icon", "sidebar-config-folder", "page/console",
+             "sidebar-copy", "sidebar-create-shortcut")
+    positions = [ax.get_by_id("sidebar-component/" + key).frame() for key in first]
+    if [(y, x) for x, y, _, _ in positions] != sorted((y, x) for x, y, _, _ in positions):
+        raise AssertionError("Sidebar picker is not alphabetical")
+    for key in ("rename", "copy", "export-instance", "delete"):
+        ax.get_by_id("sidebar-component/sidebar-" + key).click()
+    ax.get_by_id("sidebar-component/sidebar-config-folder").click()
+    ax.get_by_id("sidebar-component/divider", name="Add divider").click()
+    for key in ("rename", "group", "copy", "export-instance", "create-shortcut", "delete"):
+        toggle = ax.get_by_id("sidebar-component/sidebar-" + key)
+        toggle.click()
+        toggle.expect_checked()
+    ax.get_by_id("instance-sidebar-customize-done").click()
     rows = (
         ("rename", "Rename", "confirm-dialog", "Rename"),
         ("group", "Change Group", "confirm-dialog", "Ungroup Instance"),
@@ -336,7 +420,6 @@ def sidebar_details(ui, app):
             raise AssertionError("Missing sidebar button semantics for " + label)
     x, y = ui.wait("Rename", sidebar=True)
     # A sixth management row can put Delete below the viewport on compact windows.
-    from ax import AXError
     from io import BytesIO
     from PIL import Image
     width, height = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" sheep').split())
@@ -404,9 +487,12 @@ def sidebar_details(ui, app):
     for index, (_, label, _, _) in enumerate(rows):
         ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5)
         if label == "Rename":
-            # One 8px divider separates the four folder rows from Rename.
-            for offset, name in enumerate(reversed(folders), 1):
-                center = (x-43, round(y - 8 - offset*(bottom-y)/5))
+            scale = pointer_scale(ui)
+            _, top, _, height = sidebar.get_by_id("sidebar-rename").frame()
+            rename_center = top + height / 2
+            for name in folders:
+                _, top, _, height = sidebar.get_by_id("sidebar-" + name.lower() + "-folder").frame()
+                center = (x-43, round(y + (top + height / 2 - rename_center) * scale))
                 folder = plain_glyph(ui, name + " Folder", center)
                 if max(abs(a-b) for a, b in zip(ink, folder)) > 15:
                     raise AssertionError(f"{name} Folder ink {folder} differs from Rename {ink}")
@@ -434,6 +520,8 @@ def sidebar_details(ui, app):
     ui.stop(app, menu=False)
     ui.launch(app)
     selected(ax, "Seed", "WoolTest")
+    for key in ("config-folder", "group", "create-shortcut"):
+        ax.get_by_id("sidebar-" + key).wait_until_actionable()
     if ui.instance_name(app) != "WoolTest":
         raise AssertionError("Canceled action changed the seed")
     ui.stop(app, menu=False)

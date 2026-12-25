@@ -5,6 +5,7 @@ import subprocess
 import uuid
 
 from ..accounts.instance_profile import select_instance
+from . import enable_sidebar_actions
 from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
 from ..instance_settings.quick_play import leave_world
@@ -222,6 +223,8 @@ def launch_fixture(ui, app, *, playable=True):
             test ! -e "$log" && test ! -e "$world"
         ''', "Launch fixture was not fresh")
         ax = select_instance(ui, app)
+        if playable:
+            enable_sidebar_actions(ax, "stop")
         remember(ui, base)
         yield base, ax
 

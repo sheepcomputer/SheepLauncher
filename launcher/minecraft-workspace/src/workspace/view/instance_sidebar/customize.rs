@@ -11,39 +11,44 @@ pub(super) enum SidebarComponent {
 pub(super) const CHANGE_ICON: SidebarComponent =
     SidebarComponent::Action(ChangeIcon, "sidebar-change-icon");
 
-const ACTIONS: &[(InstanceAction, &str)] = &[
-    (Launch, "sidebar-launch"),
-    (Profiler, "sidebar-profiler"),
-    (LaunchOffline, "sidebar-launch-offline"),
-    (LaunchDemo, "sidebar-launch-demo"),
-    (Stop, "sidebar-stop"),
-    (Restart, "sidebar-restart"),
-    (Edit, "sidebar-overview"),
-    (Content, "sidebar-content"),
-    (Notes, "sidebar-notes"),
-    (Memory, "sidebar-memory"),
-    (Worlds, "sidebar-worlds"),
-    (Screenshots, "sidebar-screenshots"),
-    (MinecraftFolder, "sidebar-minecraft-folder"),
-    (InstanceFolder, "sidebar-instance-folder"),
-    (ModsFolder, "sidebar-mods-folder"),
-    (ConfigFolder, "sidebar-config-folder"),
-    (Rename, "sidebar-rename"),
-    (ChangeGroup, "sidebar-group"),
-    (Copy, "sidebar-copy"),
-    (Export, "sidebar-export-instance"),
-    (Shortcut, "sidebar-create-shortcut"),
-    (Delete, "sidebar-delete"),
+const DEFAULT_COMPONENTS: &[SidebarComponent] = &[
+    CHANGE_ICON,
+    SidebarComponent::Action(Launch, "sidebar-launch"),
+    SidebarComponent::Action(Edit, "sidebar-overview"),
+    SidebarComponent::Action(Content, "sidebar-content"),
+    SidebarComponent::Action(Screenshots, "sidebar-screenshots"),
+    SidebarComponent::Divider,
+    SidebarComponent::Action(MinecraftFolder, "sidebar-minecraft-folder"),
+    SidebarComponent::Action(InstanceFolder, "sidebar-instance-folder"),
+    SidebarComponent::Action(ModsFolder, "sidebar-mods-folder"),
+    SidebarComponent::Divider,
+    SidebarComponent::Action(Rename, "sidebar-rename"),
+    SidebarComponent::Action(Copy, "sidebar-copy"),
+    SidebarComponent::Action(Export, "sidebar-export-instance"),
+    SidebarComponent::Action(Delete, "sidebar-delete"),
+];
+
+const OPTIONAL_COMPONENTS: &[SidebarComponent] = &[
+    SidebarComponent::Action(Profiler, "sidebar-profiler"),
+    SidebarComponent::Action(LaunchOffline, "sidebar-launch-offline"),
+    SidebarComponent::Action(LaunchDemo, "sidebar-launch-demo"),
+    SidebarComponent::Action(Stop, "sidebar-stop"),
+    SidebarComponent::Action(Restart, "sidebar-restart"),
+    SidebarComponent::Action(Notes, "sidebar-notes"),
+    SidebarComponent::Action(Memory, "sidebar-memory"),
+    SidebarComponent::Action(Worlds, "sidebar-worlds"),
+    SidebarComponent::Action(ConfigFolder, "sidebar-config-folder"),
+    SidebarComponent::Action(ChangeGroup, "sidebar-group"),
+    SidebarComponent::Action(Shortcut, "sidebar-create-shortcut"),
 ];
 
 impl SidebarComponent {
     fn all() -> impl Iterator<Item = Self> {
-        std::iter::once(CHANGE_ICON)
-            .chain(
-                ACTIONS
-                    .iter()
-                    .map(|&(action, key)| Self::Action(action, key)),
-            )
+        DEFAULT_COMPONENTS
+            .iter()
+            .chain(OPTIONAL_COMPONENTS)
+            .copied()
+            .filter(|component| *component != Self::Divider)
             .chain(Page::settings_pages().iter().copied().map(Self::Page))
             .chain([Self::Divider])
     }
@@ -158,14 +163,7 @@ impl Workspace {
                 .filter_map(|key| SidebarComponent::all().find(|component| component.key() == *key))
                 .collect();
         }
-        std::iter::once(CHANGE_ICON)
-            .chain(ACTIONS.iter().flat_map(|&(action, key)| {
-                matches!(action, Edit | MinecraftFolder | Rename)
-                    .then_some(SidebarComponent::Divider)
-                    .into_iter()
-                    .chain([SidebarComponent::Action(action, key)])
-            }))
-            .collect()
+        DEFAULT_COMPONENTS.to_vec()
     }
 
     fn save_sidebar_components(
@@ -452,11 +450,11 @@ impl Workspace {
                         .child(workspace_action(
                             context_menu::row(
                                 "customize-instance-sidebar",
-                                translate("Customize Instance Sidebar"),
+                                translate("Customize"),
                                 true,
                             )
                             .accessibility_id("customize-instance-sidebar")
-                            .child(translate("Customize Instance Sidebar")),
+                            .child(translate("Customize")),
                             |this, _, cx| {
                                 this.sidebar_menu = None;
                                 this.customizing_sidebar = true;
@@ -479,7 +477,11 @@ impl Workspace {
         } else {
             bounds.left()
         } - px(16.);
-        let count = SidebarComponent::all().count();
+        let mut options: Vec<_> = SidebarComponent::all()
+            .map(|component| (component, translate(component.label(self))))
+            .collect();
+        options.sort_by_cached_key(|(_, label)| label.to_lowercase());
+        let count = options.len();
         let max_height = (viewport.height - px(16.)).max(px(1.));
         let two_columns = available >= px(440.)
             || (available >= px(360.) && max_height < px(80. + count as f32 * 24.));
@@ -638,119 +640,112 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .children(SidebarComponent::all().map(|component| {
-                                    let label = translate(component.label(self));
-                                    let divider = component == SidebarComponent::Divider;
-                                    let included = components.contains(&component);
-                                    let key = format!("sidebar-component/{}", component.key());
-                                    workspace_action(
-                                        div()
-                                            .id(key.clone())
-                                            .accessibility_id(key)
-                                            .when(divider, |row| {
-                                                row.role(Role::Button)
-                                                    .aria_label(translate("Add divider"))
-                                            })
-                                            .when(!divider, |row| {
-                                                row.role(Role::Switch)
-                                                    .aria_label(label.clone())
-                                                    .aria_toggled(if included {
-                                                        gpui::Toggled::True
-                                                    } else {
-                                                        gpui::Toggled::False
-                                                    })
-                                            })
-                                            .w(gpui::relative(1. / columns as f32))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .h(row_height)
-                                            .px_2()
-                                            .rounded_sm()
-                                            .hover(|button| {
-                                                button.bg(color("controls.controlHover"))
-                                            })
-                                            .child(component.artwork(Some(self), px(15.)))
-                                            .child(
+                        .child(div().flex().flex_wrap().children(options.into_iter().map(
+                            |(component, label)| {
+                                let divider = component == SidebarComponent::Divider;
+                                let included = components.contains(&component);
+                                let key = format!("sidebar-component/{}", component.key());
+                                workspace_action(
+                                    div()
+                                        .id(key.clone())
+                                        .accessibility_id(key)
+                                        .when(divider, |row| {
+                                            row.role(Role::Button)
+                                                .aria_label(translate("Add divider"))
+                                        })
+                                        .when(!divider, |row| {
+                                            row.role(Role::Switch)
+                                                .aria_label(label.clone())
+                                                .aria_toggled(if included {
+                                                    gpui::Toggled::True
+                                                } else {
+                                                    gpui::Toggled::False
+                                                })
+                                        })
+                                        .w(gpui::relative(1. / columns as f32))
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(row_height)
+                                        .px_2()
+                                        .rounded_sm()
+                                        .hover(|button| button.bg(color("controls.controlHover")))
+                                        .child(component.artwork(Some(self), px(15.)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(label.clone()),
+                                        )
+                                        .when(divider, |row| {
+                                            row.child(
                                                 div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(label.clone()),
+                                                    .w(px(30.))
+                                                    .h(px(16.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(color("controls.switchTrack"))
+                                                    .child(
+                                                        inherited_glyph("new-tab").size(px(13.)),
+                                                    ),
                                             )
-                                            .when(divider, |row| {
-                                                row.child(
-                                                    div()
-                                                        .w(px(30.))
-                                                        .h(px(16.))
-                                                        .flex_none()
-                                                        .rounded_full()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .bg(color("controls.switchTrack"))
-                                                        .child(
-                                                            inherited_glyph("new-tab")
-                                                                .size(px(13.)),
-                                                        ),
-                                                )
-                                            })
-                                            .when(!divider, |row| {
-                                                row.child(
-                                                    div()
-                                                        .w(px(30.))
-                                                        .h(px(16.))
-                                                        .flex_none()
-                                                        .rounded_full()
-                                                        .flex()
-                                                        .items_center()
-                                                        .px(px(2.))
-                                                        .bg(color(if included {
-                                                            "window.accent"
-                                                        } else {
-                                                            "controls.switchTrack"
-                                                        }))
-                                                        .when(included, |track| track.justify_end())
-                                                        .child(
-                                                            div()
-                                                                .size(px(12.))
-                                                                .rounded_full()
-                                                                .bg(color("controls.switchKnob")),
-                                                        ),
-                                                )
-                                            }),
-                                        move |this, _, cx| {
-                                            let mut components = this.sidebar_components();
-                                            if !divider && components.contains(&component) {
-                                                components.retain(|item| *item != component);
-                                            } else {
-                                                components.push(component);
-                                            }
-                                            this.save_sidebar_components(components, cx);
-                                        },
-                                        cx,
-                                    )
-                                    .on_grab_drag(
-                                        SidebarComponentDrag {
-                                            component,
-                                            index: None,
-                                            label,
-                                            grab: Grab::default(),
-                                            workspace: cx.weak_entity(),
-                                        },
-                                        |drag, grab, _, cx| {
-                                            cx.new(|_| SidebarComponentDrag {
-                                                grab,
-                                                ..drag.clone()
-                                            })
-                                        },
-                                    )
-                                })),
-                        ),
+                                        })
+                                        .when(!divider, |row| {
+                                            row.child(
+                                                div()
+                                                    .w(px(30.))
+                                                    .h(px(16.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .px(px(2.))
+                                                    .bg(color(if included {
+                                                        "window.accent"
+                                                    } else {
+                                                        "controls.switchTrack"
+                                                    }))
+                                                    .when(included, |track| track.justify_end())
+                                                    .child(
+                                                        div()
+                                                            .size(px(12.))
+                                                            .rounded_full()
+                                                            .bg(color("controls.switchKnob")),
+                                                    ),
+                                            )
+                                        }),
+                                    move |this, _, cx| {
+                                        let mut components = this.sidebar_components();
+                                        if !divider && components.contains(&component) {
+                                            components.retain(|item| *item != component);
+                                        } else {
+                                            components.push(component);
+                                        }
+                                        this.save_sidebar_components(components, cx);
+                                    },
+                                    cx,
+                                )
+                                .on_grab_drag(
+                                    SidebarComponentDrag {
+                                        component,
+                                        index: None,
+                                        label,
+                                        grab: Grab::default(),
+                                        workspace: cx.weak_entity(),
+                                    },
+                                    |drag, grab, _, cx| {
+                                        cx.new(|_| SidebarComponentDrag {
+                                            grab,
+                                            ..drag.clone()
+                                        })
+                                    },
+                                )
+                            },
+                        ))),
                 )
                 .into_any_element(),
         )

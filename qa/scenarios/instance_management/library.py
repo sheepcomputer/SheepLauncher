@@ -11,6 +11,7 @@ from . import custom_icon, grid, group_icon, restore_selection, shortcut_game, u
 from .copy import destination, fixture
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
+from ..workspace import enable_sidebar_actions
 
 FOLDERS = {
     "instance": ("instance-folder", "."),
@@ -35,13 +36,15 @@ def cases(scenario):
 
 
 def reveal(ui, app, button, directory):
-    with fixture(ui, app, "finder", unique=True) as root:
+    with preserve_workspace(ui, app, playable=False) as root:
         ax = select_instance(ui, app)
         target = root + f'dir="WoolSource/{directory}"\n' + r'''
             test -f "WoolSource/$tag" && test -d "$dir" && test ! -L "$dir" || exit 71
             marker="$dir/Maple Orchard"
         '''
         ui.shell(target + 'test ! -e "$marker" && test ! -L "$marker"')
+        if button in ("config-folder", "worlds"):
+            enable_sidebar_actions(ax, button)
         ax.get_by_id("sidebar-" + button).click()
         deadline = time.monotonic() + 15
         while ui.shell("""osascript -l JavaScript -e '
@@ -407,6 +410,7 @@ def protect_running(ui, app):
         ax = select_instance(ui, app)
         delete = ax.get_by_id("sidebar-delete")
         delete.wait_until_actionable()
+        enable_sidebar_actions(ax, "stop")
         shortcut_game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch").click()
         shortcut_game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&

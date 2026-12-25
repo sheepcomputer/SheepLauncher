@@ -6,7 +6,7 @@ import time
 
 from ax import AXError
 from . import group_icon
-from ..workspace import library_menu
+from ..workspace import enable_sidebar_actions, library_menu
 
 
 ACTIONS = {
@@ -315,6 +315,7 @@ def exercise(ui, app, action):
                 other.click()
         elif action in ("create", "assign", "unassign"):
             source.click()
+            enable_sidebar_actions(ax, "group")
             by_id("sidebar-group").click()
             radio = partial(ax.get_by_role, "AXRadioButton")
             radio("WoolGroup").expect_checked()

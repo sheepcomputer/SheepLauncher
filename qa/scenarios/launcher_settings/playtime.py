@@ -175,6 +175,9 @@ def details(ui, ax, duration, *, name="WoolSource", hidden=False):
     ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
     if visible:
         status(ax, "sidebar-playtime", "Time played " + duration)
+        _, top, _, height = ax.get_by_id("sidebar-launch").frame()
+        if ax.get_by_id("sidebar-playtime").frame()[1] < top + height - 1:
+            raise AssertionError("Sidebar playtime should appear below Launch")
     else:
         ax.get_by_id("sidebar-playtime").expect_absent()
     ax.get_by_id("sidebar-overview").click()
