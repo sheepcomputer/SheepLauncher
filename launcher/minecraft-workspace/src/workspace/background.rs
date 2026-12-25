@@ -1275,7 +1275,7 @@ impl Render for BackgroundEditor {
             cx,
             |editor, _, cx| editor.close(cx),
         );
-        let panel = div()
+        div()
             .id("background-editor")
             .accessibility_id("background-editor")
             .role(Role::Group)
@@ -1382,7 +1382,6 @@ impl Render for BackgroundEditor {
                         cx,
                         |editor, _, cx| editor.close(cx),
                     )),
-            );
-        panel
+            )
     }
 }
