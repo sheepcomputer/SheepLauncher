@@ -16,8 +16,6 @@ function publish(id, frame, error = "") {
   window.webkit.messageHandlers.background.postMessage(JSON.stringify({ id, frame, error }));
 }
 
-// Render the entire source at its own aspect ratio. Only the preview and
-// the final GPUI pane crop the result, each to its own visible bounds.
 function sizeSurface() {
   const width = image ? photo.naturalWidth : window.innerWidth;
   const height = image ? photo.naturalHeight : window.innerHeight;
@@ -87,8 +85,6 @@ window.drawBackground = async ({ id, effect, params, source, imageFilter }) => {
   const started = performance.now();
   const capture = () => {
     const canvas = picture.querySelector("canvas");
-    // A new HTML canvas starts at 300 × 150. Paper sizes it asynchronously
-    // and uploads the source texture after the image has decoded.
     if (!canvas || !canvas.height || !canvas.width ||
         Math.abs(canvas.width - aspect * canvas.height) > Math.max(1, aspect)) {
       if (performance.now() - started < 4000) {

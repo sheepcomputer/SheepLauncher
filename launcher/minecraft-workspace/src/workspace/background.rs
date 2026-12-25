@@ -193,8 +193,6 @@ struct NumberRange {
 }
 
 impl NumberRange {
-    // Paper's recommended ranges are narrower than some of its hard limits.
-    // Preserve the full range of every built-in preset and older saved values.
     fn for_parameter(effect: &str, key: &str, value: f64) -> Self {
         let (min, max, step): (f32, f32, f32) = match (effect, key) {
             (_, "frame") => (0., 30_000., 10.),
@@ -402,8 +400,6 @@ impl Workspace {
         let editor = cx.new(|cx| BackgroundEditor::new(owner, path, cx));
         let initial = editor.downgrade();
         self.background_editor = Some((pane, editor));
-        // Selecting a background publishes it back to the workspace. Wait until
-        // the menu action has released its mutable workspace borrow.
         cx.defer(move |cx| {
             let _ = initial.update(cx, |editor, cx| editor.initialize(cx));
         });

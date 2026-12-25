@@ -8,6 +8,6 @@
   },
   "private": true,
   "scripts": {
-    "build": "node catalog.mjs && esbuild vendor-entry.js --bundle --minify --legal-comments=none --outfile=vendor/paper.js && node -e \"const fs=require('node:fs'), file='vendor/paper.js'; fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/[ \\t]+$/gm,''))\""
+    "build": "node catalog.mjs && node bundle.mjs"
   }
 }

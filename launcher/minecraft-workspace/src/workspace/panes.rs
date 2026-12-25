@@ -782,8 +782,6 @@ impl Workspace {
                 } else {
                     (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
                 };
-                // GPUI's overflow mask is rectangular. Round the image and fade
-                // to the inside of the frame and leave the divider pixels clear.
                 let inset = gpui::rems(BORDER / 16.);
                 let background = self
                     .background

@@ -3,7 +3,6 @@
 
 typedef void (^SheepBackgroundHandler)(const char *);
 
-// The preview is a display surface only. All interactive controls belong to GPUI.
 @interface SheepPaperPreview : NSView <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) WKWebView *browser;
 @property(nonatomic, copy) SheepBackgroundHandler handler;
