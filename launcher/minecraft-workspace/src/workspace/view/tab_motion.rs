@@ -2,8 +2,56 @@ mod pull;
 
 use super::*;
 use crate::workspace::TabStripDrag;
+use gpui::{Bounds, BoxShadow, ContentMask, fill, linear_color_stop, linear_gradient, size};
 
 pub(super) const PILL_HEIGHT: f32 = 32.;
+
+pub(super) fn overflow_edges(strip: &ScrollHandle) -> impl IntoElement {
+    let strip = strip.clone();
+    let background = theme::launcher_color();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let hidden_left = -strip.offset().x;
+            let hidden_right = strip.max_offset().x - hidden_left;
+            let blur = px(16.);
+            let margin = blur * 3.;
+            let width = (blur * 2.).min(bounds.size.width / 2.);
+            if width <= px(0.) {
+                return;
+            }
+            for (left, hidden) in [(true, hidden_left), (false, hidden_right)] {
+                if hidden <= px(0.5) {
+                    continue;
+                }
+                let tint = background.opacity((hidden / width).min(1.));
+                let x = if left { bounds.left() } else { bounds.right() };
+                let shadow = BoxShadow::new(px(0.), px(0.), tint.into()).blur_radius(blur);
+                let edge = Bounds::new(
+                    point(if left { x - margin } else { x }, bounds.top() - margin),
+                    size(margin, bounds.size.height + margin * 2.),
+                );
+                let seam = Bounds::new(
+                    point(if left { x } else { x - width }, bounds.top()),
+                    size(width, bounds.size.height),
+                );
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_drop_shadows(edge, Default::default(), &[shadow]);
+                    window.paint_quad(fill(
+                        seam,
+                        linear_gradient(
+                            if left { 90. } else { 270. },
+                            linear_color_stop(tint, 0.),
+                            linear_color_stop(tint.opacity(0.), 1.),
+                        ),
+                    ));
+                });
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
 
 pub(super) const GHOST_FADE_DURATION: std::time::Duration = super::reveal::REVEAL_DURATION;
 

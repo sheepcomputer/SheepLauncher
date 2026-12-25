@@ -1755,6 +1755,26 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .when(vertical, |tabs| tabs.flex_col().px(px(tab_padding)))
+                .when(!vertical, |tabs| {
+                    let scroll = self.tab_scroll_handle.clone();
+                    tabs.on_scroll(move |event, window, cx| {
+                        if event.delta.precise() {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.x != px(0.) || delta.y == px(0.) {
+                            return;
+                        }
+                        let mut offset = scroll.offset();
+                        let next = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
+                        if next != offset.x {
+                            offset.x = next;
+                            scroll.set_offset(offset);
+                            window.refresh();
+                            cx.stop_propagation();
+                        }
+                    })
+                })
                 .on_drag_move(cx.listener(
                     |this, event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
                         this.track_tab_drag(event.event.position, window, cx);
@@ -1823,16 +1843,7 @@ impl Workspace {
                         };
                     viewport.child(div().h_0().w(reserved))
                 })
-                .child(
-                    div().absolute().left_1().right_1().bottom_0().child(
-                        scrollbar::horizontal_track(
-                            "workspace-tab-scrollbar",
-                            &self.tab_scroll_handle,
-                        )
-                        .h(px(7.))
-                        .opacity(controls_opacity),
-                    ),
-                )
+                .child(tab_motion::overflow_edges(&self.tab_scroll_handle))
         };
         div()
             .relative()
