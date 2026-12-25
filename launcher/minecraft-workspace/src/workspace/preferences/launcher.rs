@@ -72,6 +72,10 @@ pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
             fields: &[Field::Appearance],
         },
         Group {
+            label: "Background",
+            fields: &[Field::Custom("Customize Background")],
+        },
+        Group {
             label: "Dock Icon",
             fields: &[Field::DockIcon],
         },

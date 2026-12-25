@@ -36,6 +36,177 @@ impl SelectionSlide {
     }
 }
 
+pub(in crate::workspace) fn shared_slider<T: 'static>(
+    control: glass::Control,
+    value: i32,
+    cx: &Context<T>,
+    drag: fn(&mut T) -> &mut Option<&'static str>,
+    get: impl Fn(&T, &Context<T>) -> i32 + Copy + 'static,
+    set: impl Fn(&mut T, i32, &mut Context<T>) + Copy + 'static,
+) -> Stateful<Div> {
+    let key = control.key;
+    let label = translate(control.label);
+    let fraction = (value - control.min) as f32 / (control.max - control.min) as f32;
+    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let geometry = bounds.clone();
+    let set_at = move |prefs: &mut T, x: Pixels, cx: &mut Context<T>| {
+        let bounds = bounds.get();
+        let width = bounds.size.width - px(14.);
+        if width > px(0.) {
+            let fraction = ((x - bounds.origin.x - px(7.)) / width).clamp(0., 1.);
+            let value =
+                control.min + (fraction * (control.max - control.min) as f32).round() as i32;
+            set(prefs, value, cx);
+        }
+    };
+    let move_to = set_at.clone();
+    let pointer = cx.weak_entity();
+    let set_accessible = cx.weak_entity();
+    let increment = set_accessible.clone();
+    let decrement = set_accessible.clone();
+    let show_markers = key == crate::workspace::tab_icons::COUNT.key;
+    div()
+        .id(key)
+        .accessibility_id(key)
+        .role(Role::Slider)
+        .aria_label(label.clone())
+        .aria_numeric_value(f64::from(value))
+        .aria_min_numeric_value(f64::from(control.min))
+        .aria_max_numeric_value(f64::from(control.max))
+        .aria_numeric_value_step(1.)
+        .focusable()
+        .tab_stop(true)
+        .w(px(170.))
+        .flex_shrink_1()
+        .min_w(px(80.))
+        .h(px(28.))
+        .relative()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|slider| slider.border_color(color("controls.focus")))
+        .child(
+            canvas(
+                move |bounds, _, _| geometry.set(bounds),
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                        if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
+                            let _ = pointer.update(cx, |prefs, cx| {
+                                if *drag(prefs) == Some(key) {
+                                    move_to(prefs, event.position.x, cx);
+                                }
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(7.))
+                .right(px(7.))
+                .top(px(11.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(color("controls.divider"))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(fraction))
+                        .rounded_full()
+                        .bg(color("window.accent")),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(fraction))
+                        .ml(px(-7.))
+                        .top(px(-5.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(color("window.text")),
+                ),
+        )
+        .when(show_markers, |slider| {
+            slider.child(
+                div()
+                    .absolute()
+                    .left(px(7.))
+                    .right(px(7.))
+                    .top(px(22.))
+                    .children((control.min..=control.max).map(|stop| {
+                        let fraction =
+                            (stop - control.min) as f32 / (control.max - control.min) as f32;
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .ml(px(-1.))
+                            .size(px(2.))
+                            .rounded_full()
+                            .bg(color("controls.secondary"))
+                    })),
+            )
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |prefs, event: &gpui::MouseDownEvent, _, cx| {
+                *drag(prefs) = Some(key);
+                set_at(prefs, event.position.x, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |prefs, _, _, _| *drag(prefs) = None),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |prefs, _, _, _| *drag(prefs) = None),
+        )
+        .on_key_down(
+            cx.listener(move |prefs, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let value = get(prefs, cx);
+                let next = match event.keystroke.key.as_str() {
+                    "left" | "down" => value - 1,
+                    "right" | "up" => value + 1,
+                    "home" => control.min,
+                    "end" => control.max,
+                    _ => return,
+                };
+                window.prevent_default();
+                cx.stop_propagation();
+                set(prefs, next, cx);
+            }),
+        )
+        .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+            let value = match data {
+                Some(accesskit::ActionData::NumericValue(value)) => Some(*value),
+                Some(accesskit::ActionData::Value(value)) => value.parse().ok(),
+                _ => None,
+            };
+            if let Some(value) = value.filter(|value| value.is_finite()) {
+                let _ = set_accessible.update(cx, |prefs, cx| set(prefs, value.round() as i32, cx));
+            }
+        })
+        .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
+            let _ = increment.update(cx, |prefs, cx| {
+                let value = get(prefs, cx);
+                set(prefs, value + 1, cx);
+            });
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
+            let _ = decrement.update(cx, |prefs, cx| {
+                let value = get(prefs, cx);
+                set(prefs, value - 1, cx);
+            });
+        })
+}
+
 impl Preferences {
     pub(in crate::workspace::preferences) fn appearance_card(
         &self,
@@ -149,172 +320,19 @@ impl Preferences {
         let key = control.key;
         let label = translate(control.label);
         let value = control.value(&self.get(key, cx));
-        let fraction = (value - control.min) as f32 / (control.max - control.min) as f32;
-        let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-        let geometry = bounds.clone();
-        let set_at = move |prefs: &mut Self, x: Pixels, cx: &mut Context<Self>| {
-            let bounds = bounds.get();
-            let width = bounds.size.width - px(14.);
-            if width > px(0.) {
-                let fraction = ((x - bounds.origin.x - px(7.)) / width).clamp(0., 1.);
-                let value =
-                    control.min + (fraction * (control.max - control.min) as f32).round() as i32;
-                prefs.set_appearance_slider(control, value, cx);
-            }
-        };
-        let move_to = set_at.clone();
-        let pointer = cx.weak_entity();
-        let set_accessible = cx.weak_entity();
-        let increment = set_accessible.clone();
-        let decrement = set_accessible.clone();
-        let show_markers = key == crate::workspace::tab_icons::COUNT.key;
-        let readout = if show_markers {
+        let slider = shared_slider(
+            control,
+            value,
+            cx,
+            |prefs| &mut prefs.appearance_slider_drag,
+            move |prefs, cx| control.value(&prefs.get(key, cx)),
+            move |prefs, next, cx| prefs.set_appearance_slider(control, next, cx),
+        );
+        let readout = if key == crate::workspace::tab_icons::COUNT.key {
             value.to_string()
         } else {
             format!("{value}%")
         };
-        let slider = div()
-            .id(key)
-            .accessibility_id(key)
-            .role(Role::Slider)
-            .aria_label(label.clone())
-            .aria_numeric_value(f64::from(value))
-            .aria_min_numeric_value(f64::from(control.min))
-            .aria_max_numeric_value(f64::from(control.max))
-            .aria_numeric_value_step(1.)
-            .focusable()
-            .tab_stop(true)
-            .w(px(170.))
-            .flex_shrink_1()
-            .min_w(px(80.))
-            .h(px(28.))
-            .relative()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|slider| slider.border_color(color("controls.focus")))
-            .child(
-                canvas(
-                    move |bounds, _, _| geometry.set(bounds),
-                    move |_, _, window, _| {
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                            if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
-                                let _ = pointer.update(cx, |prefs, cx| {
-                                    if prefs.appearance_slider_drag == Some(key) {
-                                        move_to(prefs, event.position.x, cx);
-                                    }
-                                });
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(7.))
-                    .right(px(7.))
-                    .top(px(11.))
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(color("controls.divider"))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction))
-                            .rounded_full()
-                            .bg(color("window.accent")),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(fraction))
-                            .ml(px(-7.))
-                            .top(px(-5.))
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(color("window.text")),
-                    ),
-            )
-            .when(show_markers, |slider| {
-                slider.child(
-                    div()
-                        .absolute()
-                        .left(px(7.))
-                        .right(px(7.))
-                        .top(px(22.))
-                        .children((control.min..=control.max).map(|stop| {
-                            let fraction =
-                                (stop - control.min) as f32 / (control.max - control.min) as f32;
-                            div()
-                                .absolute()
-                                .left(relative(fraction))
-                                .ml(px(-1.))
-                                .size(px(2.))
-                                .rounded_full()
-                                .bg(color("controls.secondary"))
-                        })),
-                )
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |prefs, event: &gpui::MouseDownEvent, _, cx| {
-                    prefs.appearance_slider_drag = Some(key);
-                    set_at(prefs, event.position.x, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|prefs, _, _, _| prefs.appearance_slider_drag = None),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|prefs, _, _, _| prefs.appearance_slider_drag = None),
-            )
-            .on_key_down(
-                cx.listener(move |prefs, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let value = control.value(&prefs.get(key, cx));
-                    let next = match event.keystroke.key.as_str() {
-                        "left" | "down" => value - 1,
-                        "right" | "up" => value + 1,
-                        "home" => control.min,
-                        "end" => control.max,
-                        _ => return,
-                    };
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    prefs.set_appearance_slider(control, next, cx);
-                }),
-            )
-            .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
-                let value = match data {
-                    Some(accesskit::ActionData::NumericValue(value)) => Some(*value),
-                    Some(accesskit::ActionData::Value(value)) => value.parse().ok(),
-                    _ => None,
-                };
-                if let Some(value) = value.filter(|value| value.is_finite()) {
-                    let _ = set_accessible.update(cx, |prefs, cx| {
-                        prefs.set_appearance_slider(control, value.round() as i32, cx)
-                    });
-                }
-            })
-            .on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
-                let _ = increment.update(cx, |prefs, cx| {
-                    let value = control.value(&prefs.get(key, cx));
-                    prefs.set_appearance_slider(control, value + 1, cx);
-                });
-            })
-            .on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
-                let _ = decrement.update(cx, |prefs, cx| {
-                    let value = control.value(&prefs.get(key, cx));
-                    prefs.set_appearance_slider(control, value - 1, cx);
-                });
-            });
         let mut controls = div().flex().items_center().gap_3();
         if matches!(
             key,

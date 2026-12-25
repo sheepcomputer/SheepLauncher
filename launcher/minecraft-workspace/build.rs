@@ -6,6 +6,7 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-changed=src/macos.m");
+    println!("cargo:rerun-if-changed=src/background.m");
     println!("cargo:rerun-if-changed=src/dock_tile_preferences.h");
     println!("cargo:rerun-if-changed=src/game_window_agent.m");
     println!("cargo:rerun-if-changed=src/resource_policy.h");
@@ -35,6 +36,7 @@ fn main() {
 
     cc::Build::new()
         .file("src/macos.m")
+        .file("src/background.m")
         .flag("-fobjc-arc")
         .compile("minecraft_workspace_macos");
 
@@ -82,7 +84,7 @@ fn main() {
         "could not compile the Minecraft window agent"
     );
 
-    for framework in ["AppKit", "Carbon", "QuartzCore"] {
+    for framework in ["AppKit", "Carbon", "QuartzCore", "WebKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

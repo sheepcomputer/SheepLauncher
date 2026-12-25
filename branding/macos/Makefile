@@ -17,6 +17,8 @@ app: $(BUILD)/SheepLauncher $(BUILD)/sheep-backend dock-plugin
 		--minimum-deployment-target 13.0 --platform macosx
 	install -m 644 "$(CURDIR)/SheepLauncher.icns" "$(CONTENTS)/Resources/"
 	install -m 644 "$(CURDIR)/../../THIRD_PARTY_NOTICES.md" "$(CONTENTS)/Resources/"
+	mkdir -p "$(CONTENTS)/Resources/Paper"
+	install -m 644 ../../launcher/minecraft-workspace/background/vendor/LICENSE ../../launcher/minecraft-workspace/background/vendor/NOTICE ../../launcher/minecraft-workspace/background/vendor/REACT-LICENSE "$(CONTENTS)/Resources/Paper/"
 	plutil -insert CFBundlePackageType -string APPL "$(PLIST)"
 	plutil -insert CFBundleExecutable -string SheepLauncher "$(PLIST)"
 	plutil -insert CFBundleIdentifier -string local.sheeplauncher.SheepLauncher "$(PLIST)"

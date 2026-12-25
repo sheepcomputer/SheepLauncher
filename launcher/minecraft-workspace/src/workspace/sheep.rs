@@ -123,6 +123,8 @@ impl Workspace {
         }
         self.settings = preferences.settings().unwrap_or_default();
         super::preferences::apply_appearance(&preferences, cx);
+        self.background =
+            super::background::Background::load(&preferences.data.join("backgrounds"));
         if let Ok(config) = preferences.read_preferences() {
             self.restore_workspace = crate::client::setting(&config, super::restoration::KEY)
                 .is_none_or(|value| value.eq_ignore_ascii_case("true") || value == "1");
