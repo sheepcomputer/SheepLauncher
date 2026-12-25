@@ -801,8 +801,8 @@ class Server final : public QObject {
                 const auto playerId = params.value("playerId").toString();
                 const auto profileId = params.value("profileId").toString().toLower();
                 for (const auto* active : std::as_const(m_sessions)) {
-                    const bool duplicateAccount = joinsServer && active->joinsServer() && !profileId.isEmpty() &&
-                                                  active->environmentProfile() == profileId;
+                    const bool duplicateAccount =
+                        joinsServer && active->joinsServer() && !profileId.isEmpty() && active->environmentProfile() == profileId;
                     if (active->usesPlayer(environmentId, playerId) || duplicateAccount) {
                         error(id, -32002, tr("This player or account is already active in an environment."));
                         return;

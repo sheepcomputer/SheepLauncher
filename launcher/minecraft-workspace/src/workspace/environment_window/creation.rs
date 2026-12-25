@@ -175,7 +175,10 @@ impl EnvironmentWindow {
                 .role(Role::Group)
                 .aria_label(draft.name.read(cx).value().to_owned())
                 .child(draft.name.clone());
-            (self.artwork(&draft.env, cx).size(px(53.)).flex_none(), div().child(name))
+            (
+                self.artwork(&draft.env, cx).size(px(53.)).flex_none(),
+                div().child(name),
+            )
         };
         section(
             translate("Environment"),

@@ -102,7 +102,7 @@ impl Workspace {
         let options = creation_icon_options(creation, cx);
         let choices = self.creation_icon_choices(
             picker,
-            Some((&creation.source, options)),
+            Some((creation.source, options)),
             self.creation_icon_import_tile(picker, cx),
             enabled,
             |tile, _, choice| {
@@ -364,7 +364,7 @@ impl Workspace {
         picker: &CreationIconPicker,
     ) -> Stateful<Div> {
         let checked = picker.selected.as_deref() == choice;
-        let tile = div()
+        div()
             .id(id.clone())
             .accessibility_id(id)
             .role(Role::RadioButton)
@@ -401,8 +401,7 @@ impl Workspace {
                     }
                 }
                 .size(px(ICON_PICKER_PREVIEW_SIZE)),
-            );
-        tile
+            )
     }
 
     pub(in crate::workspace) fn installed_icon_keys(&self) -> Vec<&str> {
