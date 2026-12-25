@@ -8,9 +8,9 @@ use super::{
 use crate::macos::{self, PaperPreview};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
-    Context, Div, Entity, FontWeight, ImageSource, ObjectFit, Render, RenderImage, Role,
-    ScrollHandle, Stateful, WeakEntity, Window, canvas, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    Context, Corners, Div, Entity, FontWeight, ObjectFit, Render, RenderImage, Role, ScrollHandle,
+    Stateful, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative,
 };
 use gpui_component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
@@ -96,7 +96,7 @@ impl Background {
     }
 
     pub(super) fn layer(&self, radius: gpui::AbsoluteLength) -> Option<Div> {
-        let image = self.image.as_ref()?;
+        let image = self.image.clone()?;
         let tint = theme::preset_color("workspace.library", "sidebar.background").alpha(1.);
         let fade = |from: f32, to: f32| {
             div()
@@ -116,10 +116,15 @@ impl Background {
                 .inset_0()
                 .overflow_hidden()
                 .child(
-                    img(ImageSource::Render(image.clone()))
-                        .rounded(radius)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let crop = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                            let corners = Corners::all(radius.to_pixels(window.rem_size()));
+                            let _ = window.paint_image(bounds, crop, corners, image, 0, false);
+                        },
+                    )
+                    .size_full(),
                 )
                 .child(fade(0.8, 0.65).top_0().rounded_t(radius))
                 .child(fade(0.65, 1.).bottom_0().rounded_b(radius)),
