@@ -18,6 +18,7 @@ mod launch_account;
 mod launch_progress;
 mod library_keyboard;
 mod library_menu;
+pub(super) mod loading;
 mod profiler;
 mod side_toolbar_resize;
 pub(super) use library_keyboard::LibraryKeyboard;

@@ -177,7 +177,7 @@ fn shine_animation() -> Animation {
     Animation::new(Duration::from_millis(u64::from(SHINE_MS))).repeat()
 }
 
-fn artwork_shine(source: ImageSource, shine: Rc<IconShine>) -> impl IntoElement {
+pub(super) fn artwork_shine(source: ImageSource, shine: Rc<IconShine>) -> impl IntoElement {
     div().absolute().inset_0().with_animation(
         "creation-icon-shine",
         shine_animation(),
@@ -189,7 +189,9 @@ fn artwork_shine(source: ImageSource, shine: Rc<IconShine>) -> impl IntoElement 
                     move |_, window, cx| {
                         if shine.alpha.get().is_none() {
                             let image = crate::icons::resolve_artwork(&source, window, cx)?;
-                            let _ = shine.alpha.set(icon_alpha(&image)?);
+                            let sheep = matches!(&source, ImageSource::Resource(gpui::Resource::Embedded(key))
+                                if key.as_ref() == crate::icons::INSTANCE_GRASS);
+                            let _ = shine.alpha.set(icon_alpha(&image, sheep)?);
                         }
                         shine.frame(phase)
                     },
@@ -288,7 +290,7 @@ impl IconShine {
     }
 }
 
-fn icon_alpha(image: &RenderImage) -> Option<GrayImage> {
+pub(super) fn icon_alpha(image: &RenderImage, sheep: bool) -> Option<GrayImage> {
     let size = image.size(0);
     let (width, height) = (u32::from(size.width), u32::from(size.height));
     let bytes = image.as_bytes(0)?;
@@ -307,7 +309,17 @@ fn icon_alpha(image: &RenderImage) -> Option<GrayImage> {
             position.fract(),
         )
     };
-    let opacity = |x: usize, y: usize| f32::from(bytes[(y * width as usize + x) * 4 + 3]);
+    let opacity = |x: usize, y: usize| {
+        let pixel = &bytes[(y * width as usize + x) * 4..];
+        if sheep {
+            const BACKGROUND_BLUE: f32 = 35.;
+            const SHEEP_BLUE: f32 = 145.;
+            let brightness = f32::from(pixel[0]);
+            ((brightness - BACKGROUND_BLUE) / (SHEEP_BLUE - BACKGROUND_BLUE)).clamp(0., 1.) * 255.
+        } else {
+            f32::from(pixel[3])
+        }
+    };
     Some(GrayImage::from_fn(side, side, |x, y| {
         let (left, right, dx) = sample(x, width);
         let (top, bottom, dy) = sample(y, height);
@@ -324,8 +336,25 @@ mod tests {
     fn sample_shine(pixels: RgbaImage) -> IconShine {
         let image = RenderImage::new([Frame::new(pixels)]);
         let shine = IconShine::default();
-        shine.alpha.set(icon_alpha(&image).unwrap()).unwrap();
+        shine.alpha.set(icon_alpha(&image, false).unwrap()).unwrap();
         shine
+    }
+
+    #[test]
+    fn sheep_shine_excludes_the_opaque_background() {
+        let pixels = RgbaImage::from_fn(3, 3, |x, _| {
+            Rgba(if x == 1 {
+                [145, 140, 139, 255]
+            } else {
+                [35, 30, 28, 255]
+            })
+        });
+        let image = RenderImage::new([Frame::new(pixels)]);
+        let alpha = icon_alpha(&image, true).unwrap();
+        assert_eq!(alpha.get_pixel(0, 1)[0], 0);
+        assert_eq!(alpha.get_pixel(1, 1)[0], 255);
+        assert_eq!(alpha.get_pixel(2, 1)[0], 0);
+        assert_eq!(icon_alpha(&image, false).unwrap().get_pixel(0, 1)[0], 255);
     }
 
     #[test]

@@ -1,0 +1,54 @@
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
+
+use gpui::{
+    App, Div, ImageSource, Pixels, RenderImage, Role, SharedString, Stateful, div, img, prelude::*,
+};
+use image::{Frame, Rgba, RgbaImage};
+
+use super::creation_feedback::{IconShine, artwork_shine, icon_alpha};
+use crate::icons::{INSTANCE_GRASS, resolve_artwork};
+
+thread_local! {
+    static SHEEP_ARTWORK: OnceCell<Arc<RenderImage>> = const { OnceCell::new() };
+    static SHEEP_SHINE: Rc<IconShine> = Rc::new(IconShine::default());
+}
+
+fn sheep_artwork() -> ImageSource {
+    ImageSource::from(|window: &mut gpui::Window, cx: &mut App| {
+        SHEEP_ARTWORK.with(|cache| {
+            if let Some(image) = cache.get() {
+                return Some(Ok(image.clone()));
+            }
+            let tile = resolve_artwork(&INSTANCE_GRASS.into(), window, cx)?;
+            let mask = icon_alpha(&tile, true)?;
+            let pixels = RgbaImage::from_fn(mask.width(), mask.height(), |x, y| {
+                Rgba([145, 140, 139, mask.get_pixel(x, y)[0]])
+            });
+            let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+            let _ = cache.set(image.clone());
+            Some(Ok(image))
+        })
+    })
+}
+
+pub(in crate::workspace) fn loading_indicator(
+    id: &'static str,
+    label: SharedString,
+    size: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    let artwork = sheep_artwork();
+    div()
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .relative()
+        .size(size)
+        .flex_none()
+        .overflow_hidden()
+        .child(img(artwork.clone()).size_full())
+        .when(!cx.reduce_motion(), |icon| {
+            icon.child(artwork_shine(artwork, SHEEP_SHINE.with(Rc::clone)))
+        })
+}
