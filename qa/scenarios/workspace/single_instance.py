@@ -184,6 +184,7 @@ def forward_import(ui, app):
         dialog.get_by_id("creation-source/modrinth", name="Modrinth, selected").wait_until_visible(25)
         dialog.get_by_id("pack-project-name", name="Simply Optimized").wait_until_visible(50)
         dialog.get_by_id("pack-version/0").wait_until_actionable(45)
+        dialog.get_by_id("creation-save-modpack", name="Save Modpack").wait_until_actionable(45).click()
         dialog.get_by_id("confirm-dialog", name="Create Instance").wait_until_actionable(45)
         archives.action(dialog, "close-dialog", "Cancel").click()
         ax.get_by_id("creation-dialog").expect_absent()

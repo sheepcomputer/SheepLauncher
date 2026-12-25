@@ -23,6 +23,7 @@ def check_workspace(ui, app, ax):
     panel.get_by_name("FTB Legacy").expect_absent()
     ftb.click()
     panel.get_by_id("creation-source/ftb", name="FTB, selected").wait_until_visible()
+    panel.get_by_id("creation-modpack", name="Browse FTB modpacks").wait_until_actionable().click()
     panel.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
     for label in ("Private", "Add pack", "Remove selected pack", "Enter pack code:"):
         panel.get_by_name(label).expect_absent()
