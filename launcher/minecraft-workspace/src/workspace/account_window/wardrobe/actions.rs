@@ -42,10 +42,7 @@ impl Wardrobe {
     }
 
     pub(super) fn skin_notice(&self) -> Option<Stateful<Div>> {
-        let notice = self.notice.clone().or_else(|| {
-            self.loading_imports
-                .then(|| translate("Loading skins…").to_string())
-        })?;
+        let notice = self.notice.clone()?;
         Some(
             div()
                 .id("skin-notice")

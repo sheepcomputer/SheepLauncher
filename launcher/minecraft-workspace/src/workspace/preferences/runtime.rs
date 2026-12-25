@@ -866,11 +866,20 @@ impl Preferences {
             Err(error) => return div().child(runtime_status("java-pin-error", error, true)),
         };
         if self.runtime.pinnable.is_empty() || self.sheep.is_none() {
-            return div().child(if self.java_busy {
-                runtime_status("java-pin-loading", "Loading Java versions…", false)
+            return if self.java_busy {
+                crate::workspace::view::loading::centered_loading(
+                    "java-pin-loading",
+                    translate("Loading Java versions…"),
+                    cx,
+                )
+                .min_h(px(72.))
             } else {
-                runtime_status("java-pin-error", "Could not load Java versions.", true)
-            });
+                div().child(runtime_status(
+                    "java-pin-error",
+                    "Could not load Java versions.",
+                    true,
+                ))
+            };
         }
         let editing = self
             .edited_java_major()
@@ -1650,8 +1659,13 @@ impl Preferences {
                                 cx,
                             ))
                             .child(if active.is_empty() && self.java_busy {
-                                let loading = translate("Loading…");
-                                shell::folder_path("java-executable-path", &loading, &loading)
+                                div()
+                                    .id("java-executable-path")
+                                    .accessibility_id("java-executable-path")
+                                    .role(Role::Group)
+                                    .aria_label(translate(JAVA_EXECUTABLE))
+                                    .a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+                                    .flex_1()
                             } else {
                                 self.java_path_name("java-executable-path", active)
                             })

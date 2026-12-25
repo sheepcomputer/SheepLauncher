@@ -81,11 +81,7 @@ impl Workspace {
         let enabled = !self.busy && !picker.loading && self.sheep_backend().is_some();
         let can_use =
             enabled && !picker.instance.locked && self.session_for(&picker.instance.id).is_none();
-        let status = if picker.loading {
-            Some("Loading custom icons…")
-        } else {
-            picker.status
-        };
+        let status = picker.status.filter(|_| !picker.loading);
         let upload = icon_import_tile("instance-icon-add", translate("Add Icon…"));
         let upload = if enabled {
             icon_upload_hint(workspace_button_action(
@@ -186,7 +182,16 @@ impl Workspace {
             })
         }));
         form()
-            .child(section_title("Custom icons"))
+            .child(
+                section_title("Custom icons")
+                    .id("instance-custom-icons-title")
+                    .accessibility_id("instance-custom-icons-title")
+                    .role(Role::Heading)
+                    .aria_label(translate("Custom icons"))
+                    .when(picker.loading, |title| {
+                        title.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+                    }),
+            )
             .when_some(status, |body, status| {
                 let label = translate(status);
                 body.child(

@@ -14,7 +14,7 @@ impl Workspace {
                 .is_none()
                 .then(|| (Role::Alert, SharedString::from(error.clone())))
         } else if state.loading || catalog.is_none() {
-            Some((Role::Status, translate("Looking for FTB App instances…")))
+            None
         } else if catalog.is_some_and(|catalog| catalog.items.is_empty()) {
             Some((Role::Status, translate("No FTB App instances found.")))
         } else if visible.is_empty() {
@@ -73,6 +73,20 @@ impl Workspace {
                             .when(!self.busy, |field| field.child(state.search.clone())),
                     )
                     .child(self.ftb_app_sort_control(state, enabled, cx)),
+            )
+            .when(
+                state.error.is_none() && (state.loading || catalog.is_none()),
+                |body| {
+                    body.child(
+                        crate::workspace::view::loading::centered_loading(
+                            "ftb-app-status",
+                            translate("Looking for FTB App instances…"),
+                            cx,
+                        )
+                        .h(px(if compact { 100. } else { 180. }))
+                        .flex_none(),
+                    )
+                },
             )
             .when_some(status, |body, (role, message)| {
                 body.child(

@@ -372,7 +372,7 @@ def run_import(ui, app):
         form = start_form(ax)
         with held_fixture_backend(ui):
             enter_ftb(form)
-            status(form, "Looking for FTB App instances…")
+            identified(form.get_by_id("ftb-app-status", name="Looking for FTB App instances…"), "AXProgressIndicator")
             disabled_button(form, "ftb-app-browse")
             disabled_button(form, "ftb-app-import")
         print("FTB loading states checked.", flush=True)

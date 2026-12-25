@@ -31,7 +31,7 @@
 | accounts.appearance_open | Open appearance management for a selected Minecraft profile | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs` | Present | Not run |
 | accounts.skin_preview | View and rotate a 3D skin preview | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs` | Present | Not run |
 | accounts.skin_model | Switch between classic and slim skin models in preview | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs` | Present | Not run |
-| accounts.skin_library | Browse locally saved skins and preview a selection | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs` | Present | Not run |
+| accounts.skin_library | Browse locally saved skins and preview a selection | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs`, `gpui/workspace/account_window/wardrobe/actions.rs` | Present | Not run |
 | accounts.skin_folder | Open the local skins directory | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs` | Present | Not run |
 | accounts.skin_import_file | Import a PNG skin from local storage | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs`, `sheep/SkinLibrary.cpp` · Sheep rejects conflicting files instead of numbering them. | Present | Not run |
 | accounts.skin_import_file_invalid | Reject an invalid local skin without saving it | `ui/dialogs/skins/SkinManageDialog.cpp` | `gpui/workspace/account_window/wardrobe.rs`, `sheep/SkinLibrary.cpp` | Present | Not run |

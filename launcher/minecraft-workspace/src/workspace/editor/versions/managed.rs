@@ -151,7 +151,7 @@ impl Editor {
         picker.confirming = false;
         let params = picker.request(&self.instance.id);
         let picker_id = picker.link.entity_id();
-        self.versions.pack_notice = Some("Loading Modrinth versions…".into());
+        self.versions.pack_notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
@@ -660,6 +660,17 @@ impl Editor {
                         )
                         .pr(px(scrollbar::TRACK_WIDTH)),
                     )
+                    .when(picker.loading, |body| {
+                        body.child(div().absolute().inset_0().flex().child(
+                            crate::workspace::view::loading::centered_loading(
+                                "managed-pack-loading",
+                                crate::workspace::preferences::translate(
+                                    "Loading Modrinth versions…",
+                                ),
+                                cx,
+                            ),
+                        ))
+                    })
                     .when(
                         count == 0 && !picker.loading && self.versions.pack_notice.is_none(),
                         |body| {

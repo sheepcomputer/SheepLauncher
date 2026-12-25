@@ -221,12 +221,15 @@ impl Editor {
                 .border_0()
                 .mr(gutter),
             )
-            .when(count == 0, |table| {
-                let message = if c.loading {
-                    "Loading logs…"
-                } else {
-                    "No logs found."
-                };
+            .when(count == 0 && c.loading, |table| {
+                table.child(crate::workspace::view::loading::centered_loading(
+                    "archived-logs-status",
+                    translate("Loading logs…"),
+                    cx,
+                ))
+            })
+            .when(count == 0 && !c.loading, |table| {
+                let message = "No logs found.";
                 table.child(
                     muted(translate(message))
                         .id("archived-logs-status")

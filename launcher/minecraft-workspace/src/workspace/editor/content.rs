@@ -5033,11 +5033,23 @@ impl Editor {
         );
         let show_saving = c.show_saving() && !(section == Screenshots && screenshot_upload_busy);
         let replacing_rows = c.loading || show_saving;
-        let body = if visible.is_empty() || replacing_rows {
+        let body = if c.loading && !show_saving {
+            let id = match section {
+                Worlds => "instance-worlds-status",
+                Mods | CoreMods | NilMods => "installed-mods-loading",
+                ResourcePacks | TexturePacks | ShaderPacks | DataPacks => "resource-count",
+                Screenshots => "instance-screenshots-loading",
+                Servers => "instance-servers-loading",
+                Logs => "archived-logs-status",
+            };
+            body.child(crate::workspace::view::loading::centered_loading(
+                id,
+                format!("Loading {}…", section.info().0.to_lowercase()).into(),
+                cx,
+            ))
+        } else if visible.is_empty() || replacing_rows {
             let text = if show_saving {
                 "Saving changes…".into()
-            } else if c.loading {
-                "Loading…".into()
             } else if !c.listing.items.is_empty() {
                 "No matching items".into()
             } else if (section.is_resource() || section == Screenshots) && change {
