@@ -188,6 +188,7 @@ pub(super) struct Preferences {
     save_error: Option<String>,
     operation_error: Option<String>,
     dismissed_status: Vec<Notification>,
+    dismissals: notification::Dismissals,
     background: Option<WindowBackgroundAppearance>,
     color_themes: launcher::ColorThemeCache,
     icon_gallery: launcher::IconGallery,
@@ -487,6 +488,7 @@ impl Workspace {
                         save_error: None,
                         operation_error: None,
                         dismissed_status: Vec::new(),
+                        dismissals: Default::default(),
                         background: None,
                         color_themes: Default::default(),
                         icon_gallery: launcher::IconGallery::new(cx),
@@ -1378,8 +1380,23 @@ impl Preferences {
         } else {
             translate("Settings notification")
         };
-        notification::popup(
-            "preferences-status-dialog",
+        let id = "preferences-status-dialog";
+        let duration =
+            pane_animation::Style::from_value(&self.get(pane_animation::KEY, cx)).duration();
+        let close = self
+            .dismissals
+            .close(id, &statuses, duration, move |this: &mut Self, cx| {
+                if dismissed.iter().any(|status| {
+                    status.id == "preferences-status"
+                        && this.operation_error.as_deref() == Some(status.text.as_ref())
+                }) {
+                    this.operation_error = None;
+                }
+                this.dismissed_status.extend(dismissed.iter().cloned());
+                cx.notify();
+            });
+        self.dismissals.popup(
+            id,
             label,
             self.notification_position(cx),
             statuses,
@@ -1390,16 +1407,7 @@ impl Preferences {
                 true,
                 false,
                 cx,
-                move |this, _, cx| {
-                    if dismissed.iter().any(|status| {
-                        status.id == "preferences-status"
-                            && this.operation_error.as_deref() == Some(status.text.as_ref())
-                    }) {
-                        this.operation_error = None;
-                    }
-                    this.dismissed_status.extend(dismissed.iter().cloned());
-                    cx.notify();
-                },
+                move |this, _, cx| close(this, cx),
             ),
         )
     }

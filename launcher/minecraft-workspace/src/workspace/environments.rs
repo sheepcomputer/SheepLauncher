@@ -61,10 +61,20 @@ pub(super) struct Environment {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    pub server: Option<String>,
-    pub auto_connect: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_key: Option<String>,
+    #[serde(default, rename = "server", skip_serializing)]
+    pub(super) _legacy_server: Option<String>,
+    #[serde(default, rename = "auto_connect", skip_serializing)]
+    pub(super) _legacy_auto_connect: bool,
     pub layout: Layout,
     pub players: Vec<Player>,
+}
+
+pub(super) struct PendingEnvironment {
+    pub id: String,
+    pub group: String,
+    pub preview: super::creation::feedback::CreationPreview,
 }
 
 impl Default for Environment {
@@ -73,8 +83,9 @@ impl Default for Environment {
             id: Uuid::new_v4().to_string(),
             name: String::new(),
             group: None,
-            server: None,
-            auto_connect: false,
+            icon_key: None,
+            _legacy_server: None,
+            _legacy_auto_connect: false,
             layout: Layout::default(),
             players: vec![Player::default()],
         }
@@ -96,44 +107,22 @@ fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.contains(char::is_control)
 }
 
-fn valid_server(address: &str) -> bool {
-    if address.is_empty()
-        || address.len() > 255
-        || address.ends_with(':')
-        || address.contains(['/', '@', '?', '#', '\\', '%'])
-        || address.contains(char::is_whitespace)
-        || address.contains(char::is_control)
-    {
-        return false;
-    }
-    url::Url::parse(&format!("minecraft://{address}")).is_ok_and(|url| {
-        url.host_str()
-            .is_some_and(|host| !host.is_empty() && host != ".")
-            && url.port() != Some(0)
-    })
-}
-
 impl Environment {
     pub fn validate(&self) -> Result<(), String> {
         if !valid_id(&self.id) {
             return Err("Invalid environment ID.".into());
         }
+        if self.icon_key.as_deref().is_some_and(|key| !valid_name(key)) {
+            return Err("Invalid environment icon.".into());
+        }
         if !valid_name(&self.name) {
             return Err("Enter an environment name.".into());
-        }
-        if self
-            .server
-            .as_deref()
-            .is_some_and(|server| !valid_server(server))
-        {
-            return Err("Enter a server address such as example.org or example.org:25565.".into());
         }
         if !self.players.iter().any(|p| p.enabled) {
             return Err("Enable at least one player.".into());
         }
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
-        let mut accounts = HashSet::new();
         for player in &self.players {
             if !valid_id(&player.id) || !ids.insert(&player.id) {
                 return Err("Invalid or repeated player ID.".into());
@@ -143,16 +132,6 @@ impl Environment {
             }
             if player.instance_uuid.trim().is_empty() {
                 return Err(format!("Choose an instance for {}.", player.name));
-            }
-            if self.server.is_some()
-                && self.auto_connect
-                && player.enabled
-                && let Some(id) = &player.account_id
-                && !accounts.insert(id)
-            {
-                return Err(
-                    "Choose a different account for each player joining the server.".into(),
-                );
             }
         }
         Ok(())
@@ -243,7 +222,7 @@ fn load(root: &Path) -> Result<Vec<Environment>, String> {
     Ok(result)
 }
 
-fn persist(root: &Path, env: &Environment) -> Result<(), String> {
+pub(super) fn persist(root: &Path, env: &Environment) -> Result<(), String> {
     let data = env.json()?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
@@ -254,6 +233,20 @@ fn persist(root: &Path, env: &Environment) -> Result<(), String> {
 }
 
 impl Workspace {
+    pub(super) fn environment_icon_key<'a>(&'a self, env: &'a Environment) -> &'a str {
+        if let Some(key) = &env.icon_key {
+            return key;
+        }
+        env.players
+            .first()
+            .and_then(|player| {
+                self.instances
+                    .iter()
+                    .find(|instance| instance.uuid == player.instance_uuid)
+            })
+            .map_or("grass", |instance| self.displayed_icon_key(instance))
+    }
+
     pub(super) fn refresh_environment_cards(
         &mut self,
         cx: &mut gpui::Context<Self>,
@@ -263,7 +256,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn update_environment_card(
+    pub(super) fn update_environment_card(
         &mut self,
         id: &str,
         edit: impl FnOnce(&mut Environment),
@@ -340,7 +333,7 @@ impl Workspace {
         }
     }
 
-    fn environment_directory(&self) -> Result<std::path::PathBuf, String> {
+    pub(super) fn environment_directory(&self) -> Result<std::path::PathBuf, String> {
         self.workspace_store()
             .map(|s| s.root.join("environments"))
             .ok_or_else(|| "The library is unavailable.".to_string())
@@ -497,7 +490,20 @@ mod tests {
     }
 
     #[test]
-    fn environments_guard_player_identity_and_remote_targets() {
+    fn legacy_server_overrides_are_ignored_and_not_exported() {
+        let mut doc =
+            serde_json::from_str::<serde_json::Value>(&example().json().unwrap()).unwrap();
+        doc["environment"]["server"] = "example.org:25565".into();
+        doc["environment"]["auto_connect"] = true.into();
+        let env = Environment::parse(&doc.to_string()).unwrap();
+        for json in [env.json().unwrap(), env.export_json().unwrap()] {
+            assert!(!json.contains("example.org"));
+            assert!(!json.contains("auto_connect"));
+        }
+    }
+
+    #[test]
+    fn environments_guard_player_identity() {
         let mut value = example();
         let mut another = value.players[0].clone();
         another.name = "Player 2".into();
@@ -505,32 +511,6 @@ mod tests {
         assert!(value.validate().is_err());
         value.players[1].id = Uuid::new_v4().to_string();
         assert!(value.validate().is_ok());
-        value.server = Some("play.example.org:25565".into());
-        value.auto_connect = true;
-        assert!(value.validate().is_err());
-        value.players[1].enabled = false;
-        assert!(value.validate().is_ok());
-        for target in [
-            "",
-            ":25565",
-            "example.org:0",
-            "example.org:65536",
-            "example.org:",
-            "user@example.org",
-            "https://example.org",
-            "example.org/a",
-            "two hosts",
-        ] {
-            assert!(!valid_server(target), "{target}");
-        }
-        for target in [
-            "localhost",
-            "127.0.0.1:1234",
-            "[::1]:25565",
-            "play.example.org",
-        ] {
-            assert!(valid_server(target), "{target}");
-        }
         value.id = "../escape".into();
         assert!(value.validate().is_err());
     }

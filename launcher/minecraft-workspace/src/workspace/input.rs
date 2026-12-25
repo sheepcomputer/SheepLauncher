@@ -159,6 +159,11 @@ impl TextInput {
         self.replace_text_in_range(Some(0..self.value.encode_utf16().count()), "", window, cx);
     }
 
+    pub(super) fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.select(self.value.len(), true, window, cx);
+    }
+
     fn selected(&self) -> Range<usize> {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }
@@ -203,10 +208,7 @@ impl TextInput {
         };
 
         match (stroke.key.as_str(), modifiers.platform) {
-            ("a", true) => {
-                self.anchor = 0;
-                self.select(self.value.len(), true, window, cx);
-            }
+            ("a", true) => self.select_all(window, cx),
             ("c" | "x", true) => {
                 if !self.secret && !range.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.value[range].to_owned()));

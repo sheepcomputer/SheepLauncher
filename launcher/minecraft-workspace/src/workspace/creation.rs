@@ -464,7 +464,8 @@ pub(super) struct Creation {
 impl Creation {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         let new_group = cx.new(|cx| {
-            TextInput::new("", "New group name", cx)
+            TextInput::new("", "Group name", cx)
+                .inline()
                 .accessible_id("creation-new-group-name")
                 .accessible_label("New group name")
         });
@@ -769,10 +770,13 @@ impl Creation {
         let Some(version) = version else {
             return String::new();
         };
-        self.loader.as_ref().map_or_else(
-            || version.to_owned(),
-            |loader| format!("{version} {}", loader.name),
-        )
+        self.loader
+            .as_ref()
+            .filter(|_| !self.automatic_loader)
+            .map_or_else(
+                || version.to_owned(),
+                |loader| format!("{version} {}", loader.name),
+            )
     }
 
     fn clear_choices(&mut self) {
@@ -850,15 +854,22 @@ impl Workspace {
             ..
         }) = self.creation_dialog_mut()
         {
-            let changed_game = creation.source == "custom" && creation.base != *version;
-            if changed_game && creation.automatic_loader {
-                creation.loader = version.as_ref().and_then(|_| {
-                    creation
-                        .loaders
-                        .iter()
-                        .find(|loader| loader.uid == DEFAULT_LOADER_UID)
-                        .cloned()
-                });
+            let mut refresh_loader = creation.source == "custom" && creation.base != *version;
+            if creation.source == "custom" && creation.automatic_loader {
+                let fabric = (creation.custom_page == CustomPage::Loader && version.is_some())
+                    .then(|| {
+                        creation
+                            .loaders
+                            .iter()
+                            .find(|loader| loader.uid == DEFAULT_LOADER_UID)
+                    })
+                    .flatten();
+                if creation.loader.as_ref().map(|loader| &loader.uid)
+                    != fabric.map(|loader| &loader.uid)
+                {
+                    creation.loader = fabric.cloned();
+                    refresh_loader = true;
+                }
             }
             let suggestion = creation.suggestion(version.as_deref(), cx);
             let current = name.read(cx).value();
@@ -870,7 +881,7 @@ impl Workspace {
             } else {
                 creation.automatic_name = None;
             }
-            if changed_game {
+            if refresh_loader {
                 creation.base = version.clone();
                 creation.clear_choices();
                 if creation.loader.is_some() && version.is_some() {
@@ -1009,11 +1020,18 @@ impl Workspace {
         };
         if creation.custom_page != CustomPage::Summary {
             if creation.can_save_selection(version.as_deref()) {
+                if creation.custom_page == CustomPage::Loader
+                    && let Some(Dialog::Add { creation, .. }) = self.creation_dialog_mut()
+                {
+                    creation.automatic_loader = false;
+                }
                 self.open_custom_page(CustomPage::Summary, cx);
             }
             return;
         }
-        if !creation.ready(version.as_deref(), cx) {
+        if (creation.editing_group && self.creation_window.is_some())
+            || !creation.ready(version.as_deref(), cx)
+        {
             return;
         }
         let typed = name.read(cx).value().trim();
@@ -1149,11 +1167,7 @@ impl Workspace {
         creation.choosing_group = false;
         creation.body_scroll.set_offset(Default::default());
         creation.loader = None;
-        creation.base = if source == "custom" && state.is_none() && creation.automatic_loader {
-            None
-        } else {
-            version.clone()
-        };
+        creation.base = version.clone();
         creation.project = None;
         creation.select_linked_project = linked_project.is_some();
         creation.pack_options = None;
@@ -1581,15 +1595,6 @@ impl Workspace {
                                 project.description = results.description;
                             }
                             project.links = results.links;
-                        }
-                        if creation.source == "custom"
-                            && creation.automatic_loader
-                            && results.versions.is_empty()
-                        {
-                            creation.loader = None;
-                            this.update_creation_name(cx);
-                            cx.notify();
-                            return;
                         }
                         creation.choices = results.versions;
                         creation.selected = creation

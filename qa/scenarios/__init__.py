@@ -101,7 +101,7 @@ CASES = (
              environment_menus.exercise, manages_app=True),
     Scenario("launching.environment_library", "Create, disclose and launch an environment from Library",
              environments.library, manages_app=True, game=True),
-    Scenario("launching.environment_remote", "Verify remote launch and reconnect target an unbound guest loopback port",
+    Scenario("launching.environment_remote", "Verify instance Quick Play targets an unbound guest loopback port on environment launch and restart",
              environments.remote, manages_app=True, game=True),
     Scenario("launching.environment_players", "Launch two isolated players from one instance in a shared tab and stop both",
              environments.pair, manages_app=True, game=True),

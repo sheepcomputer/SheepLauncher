@@ -30,7 +30,7 @@ class LaunchSession : public QObject {
 
     QString start(const QString& resourceSettings, const QList<LaunchSession*>& earlier);
     QString environmentProfile() const;
-    bool joinsServer() const { return m_options.contains("quickPlay"); }
+    bool joinsServer() const { return m_options.value("quickPlay").toObject().value("type") == "server"; }
     bool usesPlayer(const QString& environmentId, const QString& playerId) const;
     bool cancel();
     void frontendDisconnected();

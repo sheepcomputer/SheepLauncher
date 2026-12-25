@@ -4,6 +4,7 @@ mod downloads;
 pub(super) mod live_console;
 use live_console::LogView;
 mod navigation;
+mod rename;
 pub(super) mod settings;
 mod versions;
 use content::Section;
@@ -335,21 +336,32 @@ impl Page {
     pub(super) const MODS: Self = Self::Files(Section::Mods);
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OverviewFocus {
+    Name,
+    Group,
+    NewGroup,
+}
+
 pub(super) enum ConsoleWindowRequest {
     Show,
     Close,
     Open(Page),
+    Overview(OverviewFocus),
 }
 
 pub(super) struct Editor {
     focus: FocusHandle,
     instance: Instance,
+    rename: rename::Rename,
+    group: rename::Group,
     backend: Option<Arc<Backend>>,
     details: details::DetailsView,
     versions: versions::Versions,
     content: content::Content,
     downloads: downloads::Downloads,
     dismissed_mod_status: Vec<super::notification::Notification>,
+    dismissals: super::notification::Dismissals,
     settings: settings::Settings,
     search: Entity<TextInput>,
     navigation: ScrollHandle,
@@ -373,7 +385,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_editor(id, Some(Page::MINECRAFT), cx);
+        self.open_editor(id, Some(Page::Overview), cx);
     }
 
     pub(super) fn open_instance_console(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -423,13 +435,43 @@ impl Workspace {
         }
     }
 
+    pub(super) fn open_instance_rename(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.present_editor(id, Some(Page::Overview), Some(OverviewFocus::Name), cx);
+        }
+    }
+
+    pub(super) fn open_group_picker(&mut self, id: &str, new_group: bool, cx: &mut Context<Self>) {
+        if !self.busy {
+            let focus = if new_group {
+                OverviewFocus::NewGroup
+            } else {
+                OverviewFocus::Group
+            };
+            self.present_editor(id, Some(Page::Overview), Some(focus), cx);
+        }
+    }
+
     pub(super) fn open_editor(&mut self, id: &str, page: Option<Page>, cx: &mut Context<Self>) {
+        self.present_editor(id, page, None, cx);
+    }
+
+    fn present_editor(
+        &mut self,
+        id: &str,
+        page: Option<Page>,
+        overview_focus: Option<OverviewFocus>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(handle) = self.editors.get(id) {
             match handle {
                 None => {
                     if let Some(page) = page {
-                        self.console_window_requests
-                            .insert(id.to_owned(), ConsoleWindowRequest::Open(page));
+                        let request = overview_focus.map_or(
+                            ConsoleWindowRequest::Open(page),
+                            ConsoleWindowRequest::Overview,
+                        );
+                        self.console_window_requests.insert(id.to_owned(), request);
                     }
                     return;
                 }
@@ -438,6 +480,9 @@ impl Workspace {
                         .update(cx, |editor, window, cx| {
                             if let Some(page) = page {
                                 editor.select(page, cx);
+                            }
+                            if let Some(focus) = overview_focus {
+                                editor.focus_overview(focus, window, cx);
                             }
                             window.activate_window();
                         })
@@ -495,16 +540,23 @@ impl Workspace {
                                 return;
                             };
                             editor.available = workspace.sheep_backend().is_some();
+                            let refresh_name = current.name != editor.instance.name
+                                && !editor.rename.dirty(&editor.instance, cx);
                             if current.name != editor.instance.name {
                                 window
                                     .set_window_title(&format!("Edit Instance — {}", current.name));
                             }
                             let data_packs_disabled = editor.instance.global_data_packs_enabled
                                 && !current.global_data_packs_enabled;
+                            editor.directory.clone_from(&current.path);
                             editor.instance = current.clone();
                             editor.running = workspace.session_for(&editor.instance.id).is_some();
-                            if show_mod_issues != workspace.sheep.show_mod_issues {
-                                show_mod_issues = workspace.sheep.show_mod_issues;
+                            let mod_issues = workspace.sheep.show_mod_issues;
+                            if refresh_name {
+                                editor.rename.name.update(cx, |input, cx| input.set_value(editor.instance.name.clone(), cx));
+                            }
+                            if show_mod_issues != mod_issues {
+                                show_mod_issues = mod_issues;
                                 if let Page::Files(section) = editor.page
                                     && section.is_mod()
                                     && !editor.content.saving
@@ -578,8 +630,11 @@ impl Workspace {
                         }
                     });
                     let running = owner.read(cx).session_for(&instance.id).is_some();
+                    let rename = rename::Rename::new(&instance, &owner, window, cx);
                     let mut editor = Editor {
                         focus,
+                        rename,
+                        group: rename::Group::new(cx),
                         instance,
                         available: backend.is_some(),
                         backend,
@@ -589,6 +644,7 @@ impl Workspace {
                         content: content::Content::new(cx),
                         downloads: downloads::Downloads::new(cx),
                         dismissed_mod_status: Vec::new(),
+                        dismissals: Default::default(),
                         search: navigation_search,
                         navigation: ScrollHandle::new(),
                         overview_scroll: ScrollHandle::new(),
@@ -604,6 +660,7 @@ impl Workspace {
                     };
                     editor.reveal_page(cx);
                     editor.select(page, cx);
+                    if let Some(focus) = overview_focus { editor.focus_overview(focus, window, cx); }
                     editor
                 })
             },
@@ -622,6 +679,9 @@ impl Workspace {
                             }
                             Some(ConsoleWindowRequest::Close) => {
                                 workspace.close_instance_console(&id, cx)
+                            }
+                            Some(ConsoleWindowRequest::Overview(focus)) => {
+                                workspace.present_editor(&id, Some(Page::Overview), Some(focus), cx)
                             }
                             Some(ConsoleWindowRequest::Open(page)) => {
                                 workspace.open_editor(&id, Some(page), cx)
@@ -657,6 +717,10 @@ fn last_launch_label(timestamp: u64) -> Option<String> {
 }
 
 impl Editor {
+    fn notification_duration(&self, cx: &Context<Self>) -> Option<std::time::Duration> {
+        self.home.read(cx).ok()?.pane_motion.duration()
+    }
+
     fn notification_position(&self, cx: &Context<Self>) -> super::notification::Position {
         use super::notification::{POSITION_KEY, Position};
 
@@ -674,7 +738,10 @@ impl Editor {
     }
 
     fn has_drafts(&self, cx: &Context<Self>) -> bool {
-        self.details.dirty(cx) || self.settings.dirty(cx) || self.content.dirty(cx)
+        self.rename.dirty(&self.instance, cx)
+            || self.details.dirty(cx)
+            || self.settings.dirty(cx)
+            || self.content.dirty(cx)
     }
 
     fn rediscover(&self, cx: &mut Context<Self>) {
@@ -738,6 +805,7 @@ impl Editor {
             self.downloads.resume_after_loader = false;
         }
         if changed {
+            self.group.close();
             self.stop_resource_directory_watch();
             self.close_download_menu();
             self.close_download_version_picker();
@@ -815,7 +883,9 @@ impl Render for Editor {
             cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "escape"
-                    && (editor.close_download_menu() || editor.dismiss_mod_row_menu(cx))
+                    && (editor.group.close()
+                        || editor.close_download_menu()
+                        || editor.dismiss_mod_row_menu(cx))
                 {
                     cx.notify();
                     window.prevent_default();
@@ -894,6 +964,7 @@ impl Render for Editor {
         )
         .children(self.version_notification_popup(cx).map(gpui::deferred))
         .children(self.settings_notification(cx).map(gpui::deferred))
+        .children(self.rename_notification(cx).map(gpui::deferred))
         .children(self.metadata_reset_notification(cx).map(gpui::deferred))
         .children(self.empty_component_popup(cx).map(gpui::deferred))
         .children(self.file_edit_popup(cx).map(gpui::deferred))

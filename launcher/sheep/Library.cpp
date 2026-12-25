@@ -272,6 +272,23 @@ bool containsSymlink(const QString& path)
 
 }  // namespace
 
+QJsonObject Library::instanceQuickPlay(MinecraftInstance& instance)
+{
+    const auto settings = instance.settings();
+    if (!settings->get("JoinServerOnLaunch").toBool()) {
+        return {};
+    }
+    const auto address = settings->get("JoinServerOnLaunchAddress").toString();
+    if (!address.isEmpty()) {
+        return { { "type", "server" }, { "value", address } };
+    }
+    const auto world = settings->get("JoinWorldOnLaunch").toString();
+    if (!world.isEmpty()) {
+        return { { "type", "world" }, { "value", world } };
+    }
+    return {};
+}
+
 std::unique_ptr<MinecraftInstance> Library::environmentPlayer(const MinecraftInstance& source,
                                                               const QString& environmentId,
                                                               const QString& playerId,
@@ -438,6 +455,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
         const auto version = profile->storedComponentVersion("net.minecraft");
         const auto packSupport = instancePackSupport(*instance, version);
         const auto pinnedAccount = instanceAccountId(*instance);
+        const auto quickPlay = instanceQuickPlay(*instance);
         const auto playtime = qMax<qint64>(0, instance->totalTimePlayed());
         const bool launchMaximized = settings->get("LaunchMaximized").toBool();
         QJsonValue windowSize(QJsonValue::Null);
@@ -474,6 +492,7 @@ QJsonArray Library::instances(bool withoutDays, const QJsonArray& customIcons)
             { "supportsTexturePacks", packSupport == PackSupport::Texture },
             { "icon", iconKey },
             { "loaders", loaders },
+            { "quickPlay", quickPlay.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(quickPlay) },
             { "instanceAccountId", pinnedAccount ? QJsonValue(*pinnedAccount) : QJsonValue(QJsonValue::Null) },
             { "showGameTime", settings->get("ShowGameTime").toBool() },
             { "countGameTime", settings->get("CountGameTime").toBool() },
@@ -1318,6 +1337,10 @@ QJsonObject Library::rename(const QString& id, const QJsonObject& params, QStrin
     }
     auto* list = APPLICATION->instances();
     auto* instance = list->getInstanceById(id);
+    if (params.contains("instanceUuid") && params.value("instanceUuid").toString() != instance->uuid()) {
+        error = tr("The requested instance has changed.");
+        return {};
+    }
     const auto oldName = instance->name();
     const auto name = label.toString().trimmed();
     const auto basename = FS::RemoveInvalidFilenameChars(name, '-');

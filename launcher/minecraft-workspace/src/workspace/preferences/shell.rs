@@ -328,7 +328,7 @@ fn positioned_settings_options(title: SharedString, size_options: WindowOptions)
             appears_transparent: true,
             traffic_light_position: None,
         }),
-        is_minimizable: true,
+        is_minimizable: false,
         app_owns_titlebar_drag: true,
         ..size_options
     }

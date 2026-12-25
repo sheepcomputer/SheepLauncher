@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::Tab;
+use crate::{client::QuickPlay, workspace::Tab};
 use std::collections::HashSet;
 
 fn section(label: &'static str, id: &'static str, rows: Div) -> Div {
@@ -38,15 +38,10 @@ fn row(id: String, label: SharedString, value: String, divided: bool, player: bo
 }
 
 impl EnvironmentWindow {
-    fn artwork(&self, env: &Environment, cx: &Context<Self>) -> Div {
+    pub(super) fn artwork(&self, env: &Environment, cx: &Context<Self>) -> Div {
         let owner = self.owner.upgrade();
         let workspace = owner.as_ref().map(|owner| owner.read(cx));
-        let icon = workspace
-            .and_then(|w| {
-                let player = env.players.first()?;
-                w.instances.iter().find(|i| i.uuid == player.instance_uuid)
-            })
-            .map_or("grass", |instance| instance.icon_key.as_str());
+        let icon = workspace.map_or("grass", |w| w.environment_icon_key(env));
         crate::icons::library_thumbnail(
             workspace.and_then(Workspace::workspace_store),
             icon,
@@ -183,38 +178,6 @@ impl EnvironmentWindow {
             ),
             ("instances", "Instances", instances.len().to_string()),
             ("layout", "Layout", layout_label(env.layout).to_string()),
-            (
-                "group",
-                "Group",
-                workspace
-                    .and_then(|workspace| {
-                        workspace
-                            .environment_cards
-                            .iter()
-                            .find(|item| item.id == env.id)
-                    })
-                    .unwrap_or(&env)
-                    .group
-                    .clone()
-                    .unwrap_or_else(|| translate("Ungrouped").to_string()),
-            ),
-            (
-                "server",
-                "Server",
-                env.server
-                    .clone()
-                    .unwrap_or_else(|| translate("No Server").to_string()),
-            ),
-            (
-                "auto-connect",
-                "Auto-connect",
-                translate(if env.auto_connect && env.server.is_some() {
-                    "On"
-                } else {
-                    "Off"
-                })
-                .to_string(),
-            ),
         ];
         let summary = shell::card()
             .flex_none()
@@ -256,31 +219,37 @@ impl EnvironmentWindow {
                     true,
                 )
             }));
+        let quick_play = shell::card()
+            .flex_none()
+            .children(env.players.iter().enumerate().map(|(index, player)| {
+                let instance = workspace
+                    .and_then(|w| w.instances.iter().find(|i| i.uuid == player.instance_uuid));
+                let value = match instance.map(|i| &i.quick_play) {
+                    Some(Some(QuickPlay::Server(address))) => {
+                        format!("{} · {address}", translate("Server"))
+                    }
+                    Some(Some(QuickPlay::World(world))) => {
+                        format!("{} · {world}", translate("World"))
+                    }
+                    Some(None) => translate("Off").to_string(),
+                    None => translate("Missing instance").to_string(),
+                };
+                row(
+                    format!(
+                        "environment-overview-quick-play-{}",
+                        draft.players[index].index
+                    ),
+                    player.name.clone().into(),
+                    value,
+                    index > 0,
+                    false,
+                )
+            }));
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                shell::card().flex_none().child(
-                    shell::card_row(false).child(
-                        shell::setting_row()
-                            .child(self.artwork(&env, cx).size(px(42.)))
-                            .child(
-                                div()
-                                    .id("environment-overview-name")
-                                    .accessibility_id("environment-overview-name")
-                                    .role(Role::Label)
-                                    .aria_label(env.name.clone())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(env.name),
-                            ),
-                    ),
-                ),
-            )
+            .child(self.identity_section(draft, cx))
             .child(section(
                 "Environment Information",
                 "environment-overview-information",
@@ -290,6 +259,11 @@ impl EnvironmentWindow {
                 "Accounts",
                 "environment-overview-accounts-heading",
                 accounts,
+            ))
+            .child(section(
+                "Quick Play",
+                "environment-overview-quick-play-heading",
+                quick_play,
             ))
     }
 }

@@ -530,6 +530,16 @@ impl Settings {
             let Some(flag) = self.draft.get(g.key) else {
                 continue;
             };
+            if g.key == "JoinServerOnLaunch" && self.enabled(g.key) {
+                let destination = if self.world {
+                    self.draft["JoinWorldOnLaunch"].as_str().unwrap_or_default()
+                } else {
+                    self.inputs["JoinServerOnLaunchAddress"].read(cx).value()
+                };
+                if destination.trim().is_empty() {
+                    continue;
+                }
+            }
             let toggled = flag != &self.data.values[g.key];
             if toggled {
                 delta.insert(g.key.into(), flag.clone());
@@ -756,30 +766,6 @@ impl Editor {
         if !test && changes.is_empty() {
             return;
         }
-        if changes.contains_key("JoinServerOnLaunch")
-            || changes.contains_key("JoinWorldOnLaunch")
-            || changes.contains_key("JoinServerOnLaunchAddress")
-        {
-            let missing_target = if self.settings.world {
-                self.settings.draft["JoinWorldOnLaunch"]
-                    .as_str()
-                    .is_none_or(str::is_empty)
-            } else {
-                self.settings.inputs["JoinServerOnLaunchAddress"]
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .is_empty()
-            };
-            if self.settings.enabled("JoinServerOnLaunch") && missing_target {
-                self.settings.message(
-                    "Choose a saved world or enter a server address for Quick Play.",
-                    true,
-                );
-                cx.notify();
-                return;
-            }
-        }
         let id = self.instance.id.clone();
         self.settings.saving = !test;
         self.settings.testing = test;
@@ -926,6 +912,7 @@ impl Editor {
         let id = self.instance.id.clone();
         let section = if world { "worlds" } else { "servers" };
         self.settings.destination_status = None;
+        self.settings.notice = None;
         self.settings.loading_destinations = Some(cx.spawn(async move |view, cx| {
             let result = backend
                 .request(
@@ -949,14 +936,12 @@ impl Editor {
                             })
                             .collect();
                         if settings.destinations.is_empty() {
-                            settings.destination_status = Some(
-                                translate(if world {
-                                    "No saved worlds in this instance."
-                                } else {
-                                    "No saved servers in this instance."
-                                })
-                                .to_string(),
-                            );
+                            let message = if world {
+                                "No saved worlds in this instance."
+                            } else {
+                                "No saved servers in this instance."
+                            };
+                            settings.message(translate(message).to_string(), false);
                         }
                     }
                     Err(error) => settings.destination_status = Some(error),
@@ -980,6 +965,7 @@ impl Editor {
             self.settings.inputs[key].update(cx, |input, cx| input.set_value(value.to_owned(), cx));
         }
         self.settings.close_destinations();
+        self.settings.save_candidates[0] = None;
         self.settings.notice = None;
         cx.notify();
     }
@@ -2062,7 +2048,7 @@ impl Editor {
             ))
     }
     pub(super) fn settings_notification(&self, cx: &Context<Self>) -> Option<Div> {
-        use crate::workspace::notification::{self, Notification};
+        use crate::workspace::notification::Notification;
 
         if !matches!(self.page, Page::Settings(_) | Page::JavaDownload) {
             return None;
@@ -2073,20 +2059,28 @@ impl Editor {
         } else {
             Notification::status("settings-feedback", message.clone())
         };
-        Some(notification::popup(
-            "instance-settings-notification",
+        let id = "instance-settings-notification";
+        let messages = vec![message];
+        let close = self.dismissals.close(
+            id,
+            &messages,
+            self.notification_duration(cx),
+            |editor: &mut Self, cx| {
+                editor.settings.notice = None;
+                cx.notify();
+            },
+        );
+        Some(self.dismissals.popup(
+            id,
             translate("Settings notification"),
             self.notification_position(cx),
-            vec![message],
+            messages,
             preferences_shell::action(
                 button("instance-settings-dismiss", "Close", true),
                 "instance-settings-dismiss",
                 true,
                 cx,
-                |editor, _, cx| {
-                    editor.settings.notice = None;
-                    cx.notify();
-                },
+                move |editor, _, cx| close(editor, cx),
             ),
         ))
     }

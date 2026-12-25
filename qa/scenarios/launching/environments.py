@@ -115,12 +115,16 @@ def page(ax, title, *, default=False):
     ax.get_by_id("environment-save").expect_absent()
     ax.get_by_id("environment-cancel").expect_absent()
     ax.get_by_id("environment-nav-players").expect_absent()
+    ax.get_by_id("environment-nav-server").expect_absent()
     if title != "Overview":
         ax.get_by_id("environment-overview-launch").expect_absent()
     if title != "Accounts":
         ax.get_by_id("environment-preview").expect_absent()
-    for section, key in (("Overview", "environment-overview-name"), ("General", "environment-name"), ("Accounts", "environment-player-0-name"),
-                         ("Server", "environment-server-none")):
+    if title in ("Overview", "General"):
+        ax.get_by_id("environment-name").wait_until_visible()
+    else:
+        ax.get_by_id("environment-name").expect_absent()
+    for section, key in (("Overview", "environment-overview-name"), ("Accounts", "environment-player-0-name")):
         item = ax.get_by_id(key)
         if section == title:
             item.wait_until_visible()
@@ -128,7 +132,7 @@ def page(ax, title, *, default=False):
             item.expect_absent()
 
 
-def overview(ax, *, name="Wool QA", group="Ungrouped", server=None, running=False, detailed=False):
+def overview(ax, *, name="Wool QA", group="Ungrouped", running=False, detailed=False):
     page(ax, "Overview", default=True)
     nav = ax.get_by_id("environment-nav-overview")
     x, y, w, h = nav.frame()
@@ -136,8 +140,10 @@ def overview(ax, *, name="Wool QA", group="Ungrouped", server=None, running=Fals
         raise AssertionError("Overview must be the first 48-point navigation row")
     action = control(ax, "environment-overview-launch", "Show Games" if running else "Launch")
     title = ax.get_by_id("environment-overview-name", name=name).wait_until_visible()
-    if not {"AXStaticText", "id"}.issubset(title.inspect()):
-        raise AssertionError("Expected an accessible Overview title")
+    field = ax.get_by_id("environment-name", name="Environment name").wait_until_actionable()
+    field.run("value", value=name)
+    if not {"AXTextField", "id"}.issubset(field.inspect()):
+        raise AssertionError("Expected an editable Overview title")
     if not detailed:
         return action
     from ..workspace import pointer_scale
@@ -153,9 +159,15 @@ def overview(ax, *, name="Wool QA", group="Ungrouped", server=None, running=Fals
     else:
         raise AssertionError("Wrong Overview status subtitle")
     facts = (("accounts", "Accounts 2 of 2"), ("instances", "Instances 1"),
-             ("layout", "Layout Primary with sidebar"), ("group", "Group " + group),
-             ("server", "Server " + (server or "No Server")),
-             ("auto-connect", "Auto-connect " + ("On" if server else "Off")))
+             ("layout", "Layout Primary with sidebar"))
+    ax.get_by_id("environment-group", name="Group").click()
+    ax.get_by_role("AXRadioButton", name=group).expect_checked()
+    ax.ui.key("esc")
+    ax.get_by_id("environment-overview-server").expect_absent()
+    ax.get_by_id("environment-overview-auto-connect").expect_absent()
+    ax.get_by_id("environment-overview-quick-play-heading").wait_until_visible()
+    for index, player in enumerate(("First", "Second")):
+        ax.get_by_id(f"environment-overview-quick-play-{index}", name=f"{player} Off").wait_until_visible()
     frames = []
     for key, text in facts:
         row = ax.get_by_id("environment-overview-" + key, name=text).wait_until_visible()
@@ -169,13 +181,13 @@ def overview(ax, *, name="Wool QA", group="Ungrouped", server=None, running=Fals
         frames.append(row.frame())
     info_y = ax.get_by_id("environment-overview-information").frame()[1]
     accounts_y = ax.get_by_id("environment-overview-accounts-heading").frame()[1]
-    if not (title.frame()[1] < info_y < frames[0][1] and frames[5][1] < accounts_y < frames[6][1]):
+    if not (title.frame()[1] < info_y < frames[0][1] and frames[2][1] < accounts_y < frames[3][1]):
         raise AssertionError("Missing or misplaced Overview section titles")
     if not (action.frame()[1] < title.frame()[1] < frames[0][1] and
             all(a[1]+a[3] <= b[1]+1 for a, b in zip(frames, frames[1:])) and
             all(a[0] >= x+w and a[2] > 0 and a[3] > 0 for a in frames)):
         raise AssertionError("Overview content overlaps or rows are out of order")
-    print("Overview status, six summaries and two player rows verified:", status, flush=True)
+    print("Overview status, three summaries and two player rows verified:", status, flush=True)
     return action
 
 
@@ -213,6 +225,13 @@ def leave_editor(ax):
     ax.get_by_id("pane/0/library").wait_until_visible()
 
 
+def environment_commands(ax):
+    ax.get_by_id("environment-actions").expect_absent(0)
+    ax.get_by_id("open-command-palette").click()
+    ax.get_by_id("palette-command-search").fill("environment")
+    ax.get_by_id("palette-environment-stop").wait_until_actionable()
+
+
 def library(ui, app):
     from ..workspace import pointer_scale
     from .environment_menus import card_action, visible_card
@@ -227,8 +246,30 @@ def library(ui, app):
         source = ax.get_by_id("instance/WoolSource")
         library_menu(ax, "new-environment", "New Environment")
         page(ax, "General", default=True)
-        leave_editor(ax)
+        ax.get_by_id("environment-name").run("value", value="Environment")
+        control(ax, "environment-group", "Group").click()
+        control(ax, "environment-group-new", "New Group…").click()
+        ax.get_by_id("environment-create").expect_disabled()
+        ax.get_by_id("environment-new-group-create").expect_disabled()
+        ax.get_by_id("environment-new-group-name").fill("Wool QA Cancelled")
+        control(ax, "environment-new-group-cancel", "Cancel").click()
+        control(ax, "environment-group", "Group").click()
+        control(ax, "environment-group-new", "New Group…").click()
+        ax.get_by_id("environment-new-group-name").fill("Wool QA Cancelled")
+        control(ax, "environment-new-group-create", "Create").click()
+        control(ax, "environment-icon-open", "Environment icon: Sheep").click()
+        ax.get_by_id("environment-icon-built-in/sheep-gradient:benibana").click()
+        control(ax, "environment-icon-use", "Use Icon").click()
+        ax.get_by_id("environment-name").fill("Wool QA Cancelled")
+        control(ax, "environment-create", "Create Environment")
+        time.sleep(.5)
         ui.shell(base + """test -z "$(find "$envs" -name '*.json')" """)
+        control(ax, "environment-create-cancel", "Cancel").click()
+        ax.get_by_id("environment-new").wait_until_actionable()
+        ui.key("alt-w")
+        ax.get_by_id("pane/0/library").wait_until_visible()
+        ui.shell(base + """test -z "$(find "$envs" -name '*.json')" """)
+        ax.get_by_id("pane/0/group/Wool QA Cancelled").expect_absent()
         library_menu(ax, "new-environment", "New Environment")
         new_pair(ax, direct=True)
         ui.shell(base + SAVED)
@@ -304,8 +345,8 @@ def library(ui, app):
             wait_titles(ui, base, 2)
             if activation == "Overview":
                 show_games(ui, ax, base)
-            ax.get_by_id("environment-actions").click()
-            ax.get_by_id("environment-stop").click()
+            environment_commands(ax)
+            ax.get_by_id("palette-environment-stop").click()
             ax.get_by_role("AXButton", name="Continue").click()
             wait_pair(ui, base, stopped=True)
             ax.get_by_id("environment-status").expect_absent(60)
@@ -375,16 +416,27 @@ def new_pair(ax, *, direct=False):
         ax.get_by_id("environment-new").click()
     page(ax, "General", default=True)
     ax.get_by_id("environment-nav-overview").expect_absent()
+    ax.get_by_id("environment-name").run("value", value="Environment")
+    control(ax, "environment-icon-open", "Environment icon: Sheep").click()
+    ax.get_by_id("environment-icon-built-in/sheep-gradient:benibana").click()
+    control(ax, "environment-icon-use", "Use Icon").click()
+    control(ax, "environment-icon-open", "Environment icon: Benibana")
     ax.get_by_id("environment-name").fill("Wool QA")
     ax.get_by_id("environment-layout-primary-with-sidebar").click()
     page(ax, "Accounts")
     ax.get_by_id("environment-player-0-name").fill("First")
     ax.get_by_id("environment-add-player").click()
     ax.get_by_id("environment-player-1-name").fill("Second")
-    if direct:
-        leave_editor(ax)
-    else:
-        ax.ui.key("esc")
+    create = control(ax, "environment-create", "Create Environment")
+    ax.get_by_id("environment-nav-overview").expect_absent(0)
+    ax.ui.shell(ax.ui.environment_base + """test -z "$(find "$envs" -name '*.json')" """)
+    create.click()
+    ax.get_by_id("pane/0/library").wait_until_visible()
+    ax.get_by_id("environment-new").expect_absent()
+    ax.get_by_id("environment-create").expect_absent()
+    control(ax, card_id(ax), "Launch Wool QA")
+    if not direct:
+        manager(ax)
         ax.get_by_id("environment-0-edit").wait_until_visible()
 
 
@@ -394,6 +446,8 @@ SAVED = r'''
     doc=$1
     get() { plutil -extract "environment.$1" raw -o - "$doc"; }
     test "$(get name)" = 'Wool QA'
+    test "$(get icon_key)" = sheep-gradient:benibana
+    if get server >/dev/null 2>&1 || get auto_connect >/dev/null 2>&1; then exit 87; fi
     test "$(get layout)" = primary-with-sidebar
     test "$(get players.0.name)" = First && test "$(get players.1.name)" = Second
     test "$(get players.0.id)" != "$(get players.1.id)"
@@ -404,18 +458,17 @@ SAVED = r'''
 
 def navigation(ax):
     search = ax.get_by_id("environment-search", name="Search environment settings")
-    search.fill("address")
+    search.fill("memory")
     ax.get_by_id("environment-nav-general").expect_absent()
-    ax.get_by_id("environment-nav-accounts").expect_absent()
-    page(ax, "Server")
+    page(ax, "Accounts")
     search.fill("")
     back = ax.get_by_id("history-back")
     forward = ax.get_by_id("history-forward")
     back.click()
     page(ax, "General", default=True)
     forward.click()
-    page(ax, "Server", default=True)
-    page(ax, "Accounts")
+    page(ax, "Accounts", default=True)
+    page(ax, "Overview")
     forward.expect_disabled()
     page(ax, "General")
 
@@ -615,7 +668,7 @@ def definitions(ui, app):
     with environment_fixture(ui, app) as base:
         ax = open_environments(ui, app)
         new_pair(ax)
-        ui.shell(base + SAVED + 'test "$(get auto_connect)" = false')
+        ui.shell(base + SAVED)
         ax.get_by_id("environment-0-edit").click()
         overview(ax, detailed=True)
         page(ax, "General")
@@ -656,49 +709,18 @@ def definitions(ui, app):
         ax.get_by_id("environment-name").fill("Wool QA")
         time.sleep(.7)
         ui.shell(base + SAVED)
-        page(ax, "Server")
-        ax.get_by_id("environment-server-remote").click()
-        error = "Enter a server address such as example.org or example.org:25565."
-        address = ax.get_by_id("environment-address")
-        address.fill("example.org:65536")
-        time.sleep(.6)
-        popup(ax, error, dismiss=False)
-        stable = address.frame()
-        ui.shell(base + SAVED + 'test "$(get auto_connect)" = false')
-        address.fill("example.org:25565")
-        time.sleep(.7)
-        quiet(ax)
-        if address.frame() != stable:
-            raise AssertionError("Fixing an error moved the server field")
-        valid = base + SAVED + 'test "$(get server)" = example.org:25565 && test "$(get auto_connect)" = true\n'
-        auto = ax.get_by_id("environment-auto-connect")
-        auto.expect_checked()
-        auto.click()
-        ui.shell(base + SAVED + 'test "$(get auto_connect)" = false')
-        auto.click()
-        auto.expect_checked()
+        valid = base + SAVED
         ui.shell(valid + 'cp "$doc" "WoolSource/last-valid-$tag"')
-        address.fill("example.org:65536")
-        time.sleep(.6)
-        popup(ax, error, dismiss=True)
-        if address.frame() != stable:
-            raise AssertionError("Dismissing an error moved the server field")
         ui.key("esc")
         ax.get_by_id("environment-0-edit").wait_until_visible()
-        ui.shell(valid + 'cmp -s "$doc" "WoolSource/last-valid-$tag"')
         close_checks(ui, ax, base, valid)
         ui.stop(app, menu=False)
         ui.shell(valid)
         ax = open_environments(ui, app)
         ax.get_by_id("environment-0-edit").click()
-        overview(ax, server="example.org:25565", detailed=True)
+        overview(ax, detailed=True)
         page(ax, "General")
         ax.get_by_id("environment-layout-primary-with-sidebar").expect_selected()
-        page(ax, "Server")
-        address.run("value", value="example.org:25565")
-        ax.get_by_id("environment-server-none").click()
-        address.expect_absent()
-        ui.shell(base + SAVED + 'test "$(get auto_connect)" = false')
         page(ax, "Overview")
         overview(ax, detailed=True)
         ui.key("esc")
@@ -814,8 +836,8 @@ def recover_player(ui, ax, base):
     x, y = center(handle.frame())
     drag(ui, (x * scale, y * scale), ((x - 75) * scale, y * scale))
     wait_frames(ui, pair, lambda frames: frames[0][2] < initial[0][2] - 40 and frames[1][2] > initial[1][2] + 40)
-    ax.get_by_id("environment-actions").click()
-    ax.get_by_id("environment-restore-layout").click()
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-restore-layout").click()
     wait_frames(ui, pair, lambda frames: frames == initial)
     print("Restored both original game frames", flush=True)
 
@@ -830,8 +852,8 @@ def recover_player(ui, ax, base):
     ''')
     ax.get_by_role("AXButton", name="Second · Running").expect_absent(45)
     ax.get_by_role("AXButton", name="First · Running").wait_until_visible()
-    ax.get_by_id("environment-actions").click()
-    ax.get_by_id("environment-restart-crashed").click()
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-restart-crashed").click()
     wait_pair(ui, base)
     wait_titles(ui, base, 2)
     ui.shell(check + r'''
@@ -841,15 +863,16 @@ def recover_player(ui, ax, base):
         owners "$b" > "$b/qa-owner"
     ''')
     ax.get_by_role("AXButton", name="Second · Running").wait_until_visible()
-    ax.get_by_id("environment-actions").click()
-    ax.get_by_id("environment-restart-crashed").expect_disabled()
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-restart-crashed").expect_absent(0)
+    ui.key("esc")
     print("Only the crashed game was replaced", flush=True)
 
 
 def pair(ui, app):
     with environment_fixture(ui, app, playable=True) as base:
         # Avoid a HotSpot 17 C2 compiler crash under Tart during the recovery test.
-        ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=true\nJoinWorldOnLaunch=MissingFixtureWorld\n' >> WoolSource/instance.cfg''')
+        ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\n' >> WoolSource/instance.cfg''')
         ax = open_environments(ui, app)
         new_pair(ax)
         ui.shell(base + SAVED + 'cp WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
@@ -867,25 +890,26 @@ def pair(ui, app):
             test ! -e WoolSource/.minecraft/logs/latest.log
             cmp -s WoolSource/.minecraft/options.txt "WoolSource/original-$tag"
         ''')
-        ax.get_by_id("environment-actions").click()
-        ax.get_by_id("environment-reconnect-all").expect_disabled()
-        ax.get_by_id("environment-restart-crashed").expect_disabled()
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-reconnect-all").expect_absent(0)
+        ax.get_by_id("palette-environment-restart-crashed").expect_absent(0)
         ui.shell(base + SAVED + OWNERS + r'''
             owners "$a" > "$a/qa-owner"
             owners "$b" > "$b/qa-owner"
             test -s "$a/qa-owner" && test -s "$b/qa-owner"
         ''')
-        ax.get_by_id("environment-actions").click()
+        ui.key("esc")
         recover_player(ui, ax, base)
-        ax.get_by_id("environment-restart-all").click()
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-restart-all").click()
         ax.get_by_role("AXButton", name="Continue").click()
         wait_pair(ui, base, restarted=True)
         wait_titles(ui, base, 2)
         for player in ("First", "Second"):
             ax.get_by_role("AXButton", name=f"{player} · Running").wait_until_visible(90)
-        ax.get_by_id("environment-actions").click()
+        environment_commands(ax)
         ui.shell(base + SAVED + 'cp "$doc" "WoolSource/definition-$tag"')
-        ax.get_by_id("environment-add-player").click()
+        ax.get_by_id("palette-environment-add-player").click()
         ax.get_by_id("environment-player-0-name").fill("Third")
         ax.get_by_id("environment-save", name="Launch Player").click()
         ax.get_by_role("AXButton", name="Third · Running").wait_until_visible(120)
@@ -893,8 +917,8 @@ def pair(ui, app):
         ui.shell(base + SAVED + r'''
             cmp -s "$doc" "WoolSource/definition-$tag"
         ''')
-        ax.get_by_id("environment-actions").click()
-        ax.get_by_id("environment-stop").click()
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-stop").click()
         ax.get_by_role("AXButton", name="Continue").click()
         wait_pair(ui, base, stopped=True)
         ax.get_by_id("environment-status").expect_absent(30)
@@ -907,12 +931,19 @@ def remote(ui, app):
         ui.shell(base + r'''
             if /usr/sbin/lsof -nP -iTCP:51983 -sTCP:LISTEN -t >/dev/null; then exit 88; fi
         ''')
+        ui.shell(base + r'''
+            printf '\nJoinServerOnLaunch=true\nJoinServerOnLaunchAddress=127.0.0.1:51983\n' >> WoolSource/instance.cfg
+        ''')
         ax = open_environments(ui, app)
         ax.get_by_id("environment-new").click()
         ax.get_by_id("environment-name").fill("Wool QA Remote")
-        page(ax, "Server")
-        ax.get_by_id("environment-server-remote").click()
-        ax.get_by_id("environment-address").fill("127.0.0.1:51983")
+        control(ax, "environment-create", "Create Environment").click()
+        ax.get_by_id("pane/0/library").wait_until_visible()
+        ax.get_by_id("environment-new").expect_absent()
+        manager(ax)
+        ax.get_by_id("environment-0-edit").click()
+        overview(ax, name="Wool QA Remote")
+        ax.get_by_id("environment-overview-quick-play-0", name="Player 1 Server · 127.0.0.1:51983").wait_until_visible()
         ui.key("esc")
         ax.get_by_id("environment-0-launch").click()
         ax.get_by_id("environment-status", name="Wool QA Remote").wait_until_visible(30)
@@ -921,7 +952,7 @@ def remote(ui, app):
             test "$#" = 1 && test -f "$1" && test ! -L "$1"
             doc=$1
             get() { plutil -extract "environment.$1" raw -o - "$doc"; }
-            test "$(get server)" = 127.0.0.1:51983 && test "$(get auto_connect)" = true
+            if get server >/dev/null 2>&1 || get auto_connect >/dev/null 2>&1; then exit 87; fi
             id=$(get id)
             player=$(get players.0.id)
             uuid=$(get players.0.instance_uuid)
@@ -949,16 +980,17 @@ def remote(ui, app):
                 if ui.shell(check) == "ready":
                     return
                 time.sleep(1)
-            raise AssertionError("No loopback attempt on " + ("reconnect" if restart else "launch"))
+            raise AssertionError("No loopback attempt on " + ("restart" if restart else "launch"))
 
         wait_for_connection_attempt(False)
         ui.shell(command + 'owner > "$game/qa-owner" && test -s "$game/qa-owner"')
-        ax.get_by_id("environment-actions").click()
-        ax.get_by_id("environment-reconnect-all").click()
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-reconnect-all").expect_absent(0)
+        ax.get_by_id("palette-environment-restart-all").click()
         ax.get_by_role("AXButton", name="Continue").click()
         wait_for_connection_attempt(True)
-        ax.get_by_id("environment-actions").click()
-        ax.get_by_id("environment-stop").click()
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-stop").click()
         ax.get_by_role("AXButton", name="Continue").click()
         ax.get_by_id("environment-status").expect_absent(60)
         ui.shell(command + 'test -z "$(owner)" && test ! -e WoolSource/.minecraft/logs/latest.log')

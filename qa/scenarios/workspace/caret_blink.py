@@ -134,7 +134,7 @@ def exercise(ui, app):
         instance = ax.get_by_id("instance/WoolSource", name="WoolSource")
         instance.click(45)
         ax.get_by_id("sidebar-rename").click()
-        dialog = ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
+        ax.get_by_id("confirm-dialog").expect_absent()
         motion = ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion'""")
         if motion != "false":
             raise RuntimeError("The guest requests reduced motion. Blinking is disabled.")
@@ -161,7 +161,9 @@ def exercise(ui, app):
         if blink(ui, "collapsed selection") != after:
             raise AssertionError("Collapsing selection did not restore the insertion point")
         ui.key("esc")
-        dialog.expect_absent()
+        name.run("value", value="WoolSource")
+        ui.key("alt-w")
+        name.expect_absent()
         instance.wait_until_visible()
         ui.shell(root + 'grep -qx name=WoolSource WoolSource/instance.cfg')
         ax.get_by_id("open-command-palette").click()

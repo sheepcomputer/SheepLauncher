@@ -322,13 +322,16 @@ def exercise(ui, app, action):
             by_id("sidebar-group").click()
             radio = partial(ax.get_by_role, "AXRadioButton")
             radio("WoolGroup").expect_checked()
-            choice = radio({"create": "New Group…", "assign": "WoolPeer", "unassign": "Ungrouped"}[action])
-            choice.click()
-            choice.expect_checked()
+            by_id("instance-overview-group", name="Change group").wait_until_visible()
             if action == "create":
-                enter_name(ui, ax, "New group name")
-            confirm.wait_until_visible()
-            ui.key("enter")
+                by_id("instance-overview-group/new", name="New Group…").click()
+                by_id("instance-overview-new-group-name").fill("meadow")
+                by_id("instance-overview-new-group-create").click()
+            else:
+                radio("WoolPeer" if action == "assign" else "Ungrouped").click()
+            by_id("instance-overview-group-choices").expect_absent()
+            ui.key("alt-w")
+            by_id("instance-overview-group").expect_absent()
         elif action == "empty":
             library_menu(ax, "new-group", "New Group")
             confirm.expect_disabled()

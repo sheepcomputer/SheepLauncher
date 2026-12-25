@@ -41,12 +41,6 @@ mod toolbar;
 pub(crate) use theme::light_mode;
 mod version_list;
 
-#[derive(Clone)]
-enum QuickPlay {
-    World(String),
-    Server(String),
-}
-
 #[derive(Default)]
 struct LaunchOptions<'a> {
     environment: Option<&'a environment_runtime::Client>,
@@ -82,7 +76,7 @@ use gpui::{
 };
 
 use crate::{
-    client::{Instance, LauncherSettings, WorkspaceStore},
+    client::{Instance, LauncherSettings, QuickPlay, WorkspaceStore},
     keybindings::{TabBinding, TabCommand, TabKeybindings},
     launch::{self, RunningGame},
     macos::{self, TabSelection, TabTarget},
@@ -197,12 +191,6 @@ impl ConsoleBehavior {
     }
 }
 
-enum RenameFolder {
-    DisplayNameOnly,
-    Ask(bool),
-    Always,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 enum GroupChoice {
     Ungrouped,
@@ -244,11 +232,6 @@ enum Dialog {
         minimum: Entity<TextInput>,
         maximum: Entity<TextInput>,
         override_memory: bool,
-    },
-    Rename {
-        id: String,
-        value: Entity<TextInput>,
-        rename_folder: RenameFolder,
     },
     Copy(Box<copy::CopyDialog>),
     Export(Box<export::ExportDialog>),
@@ -300,11 +283,6 @@ enum Dialog {
         old_name: String,
         name: Entity<TextInput>,
     },
-    ChangeGroup {
-        id: String,
-        choice: GroupChoice,
-        name: Entity<TextInput>,
-    },
     RemoveGroup {
         name: String,
     },
@@ -319,13 +297,7 @@ impl Dialog {
             | Self::RenameTab { name, .. }
             | Self::CreateGroup { name }
             | Self::RenameEnvironment { name, .. }
-            | Self::RenameGroup { name, .. }
-            | Self::ChangeGroup {
-                choice: GroupChoice::New,
-                name,
-                ..
-            } => name,
-            Self::Rename { value, .. } => value,
+            | Self::RenameGroup { name, .. } => name,
             Self::Copy(copy) => &copy.name,
             Self::Shortcut(shortcut) if shortcut.created.is_none() => &shortcut.name,
             Self::ResourceTarget(dialog)
@@ -420,7 +392,6 @@ pub struct Workspace {
     selection: io::Result<TabSelection>,
     sessions: Vec<Session>,
     environment_runs: Vec<environment_runtime::Run>,
-    environment_menu: Option<String>,
     tabs: Tabs,
     restore_workspace: bool,
     workspace_restored: bool,
@@ -440,6 +411,7 @@ pub struct Workspace {
     _pane_focus: Option<Task<()>>,
     tab_scroll_handle: ScrollHandle,
     selected_instances: HashMap<u64, String>,
+    instance_name_previews: HashMap<String, String>,
     _frontend_lock: std::fs::File,
     open_requests: async_channel::Receiver<crate::backend::OpenRequest>,
     pending_imports: std::collections::VecDeque<String>,
@@ -463,6 +435,7 @@ pub struct Workspace {
     instances: Vec<Instance>,
     groups: std::collections::BTreeMap<String, bool>,
     environment_cards: Vec<environments::Environment>,
+    creating_environment: Option<environments::PendingEnvironment>,
     ungrouped_collapsed: bool,
     global_play_time: Option<String>,
     edit_instance_on_double_click: bool,
@@ -706,7 +679,6 @@ impl Workspace {
             selection: TabSelection::new(),
             sessions: Vec::new(),
             environment_runs: Vec::new(),
-            environment_menu: None,
             tabs: Tabs::new(),
             restore_workspace: true,
             workspace_restored: false,
@@ -726,6 +698,7 @@ impl Workspace {
             _pane_focus: pane_focus,
             tab_scroll_handle: ScrollHandle::new(),
             selected_instances: HashMap::new(),
+            instance_name_previews: HashMap::new(),
             _frontend_lock: owner,
             open_requests,
             pending_imports: Default::default(),
@@ -749,6 +722,7 @@ impl Workspace {
             instances: Vec::new(),
             groups: Default::default(),
             environment_cards: Vec::new(),
+            creating_environment: None,
             ungrouped_collapsed: false,
             global_play_time: None,
             edit_instance_on_double_click: false,
@@ -976,12 +950,7 @@ impl Workspace {
         if let Some(preparation) = &restart.preparation
             && let Some(client) = &preparation.environment
         {
-            self.relaunch_environment_client(
-                client,
-                preparation.target.clone(),
-                restart.viewport,
-                cx,
-            );
+            self.relaunch_environment_client(client, restart.viewport, cx);
             return;
         }
         if restart.preparation.is_some() && self.tabs.tab_id(&tab).is_none() {
@@ -1921,34 +1890,6 @@ impl Workspace {
         );
     }
 
-    fn open_instance_rename(&mut self, instance: Instance, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let mode = self
-            .workspace_store()
-            .and_then(|store| store.read_preferences().ok())
-            .and_then(|settings| crate::client::setting(&settings, "InstRenamingMode"));
-        let rename_folder = match mode.as_deref() {
-            Some("MetadataOnly") => RenameFolder::DisplayNameOnly,
-            Some("PhysicalDir") => RenameFolder::Always,
-            _ => RenameFolder::Ask(false),
-        };
-        let value = cx.new(|cx| {
-            TextInput::new(instance.name, "Name", cx)
-                .accessible_label("Name")
-                .accessible_id("rename-instance-name")
-        });
-        self.show_dialog(
-            Dialog::Rename {
-                id: instance.id,
-                value,
-                rename_folder,
-            },
-            cx,
-        );
-    }
-
     fn open_instance_delete(&mut self, instance: Instance, cx: &mut Context<Self>) {
         if self.session_for(&instance.id).is_some() {
             return;
@@ -1983,26 +1924,6 @@ impl Workspace {
         self.show_dialog(Dialog::RenameGroup { old_name, name }, cx);
     }
 
-    fn open_group_picker(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
-            return;
-        };
-        let choice = instance
-            .group
-            .clone()
-            .map_or(GroupChoice::Ungrouped, GroupChoice::Existing);
-        let name =
-            cx.new(|cx| TextInput::new("", "Group name", cx).accessible_label("New group name"));
-        self.show_dialog(
-            Dialog::ChangeGroup {
-                id: id.to_owned(),
-                choice,
-                name,
-            },
-            cx,
-        );
-    }
-
     fn open_remove_group(&mut self, name: &str, cx: &mut Context<Self>) {
         self.show_dialog(
             Dialog::RemoveGroup {
@@ -2010,17 +1931,6 @@ impl Workspace {
             },
             cx,
         );
-    }
-
-    fn select_group_choice(&mut self, selection: GroupChoice, cx: &mut Context<Self>) {
-        if !self.busy
-            && let Some(Dialog::ChangeGroup { choice, .. }) = &mut self.dialog
-        {
-            self.focus_dialog = selection == GroupChoice::New;
-            *choice = selection;
-            self.dialog_error = None;
-            cx.notify();
-        }
     }
 
     fn submit_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2073,33 +1983,6 @@ impl Workspace {
                 self.open_accounts_for_login(Some(recovery), cx);
             }
             Some(Dialog::LaunchAccount(_)) => self.submit_launch_account(cx),
-            Some(Dialog::Rename {
-                id,
-                value,
-                rename_folder,
-            }) => {
-                let rename_folder = matches!(
-                    rename_folder,
-                    RenameFolder::Always | RenameFolder::Ask(true)
-                );
-                if rename_folder && self.editors.contains_key(id) {
-                    self.report_error(
-                        "Close the instance editor before renaming its folder.".into(),
-                        cx,
-                    );
-                    return;
-                }
-                self.mutate_sheep(
-                    "instances.rename",
-                    serde_json::json!({
-                        "instanceId": id,
-                        "name": value.read(cx).value().trim(),
-                        "renameFolder": rename_folder,
-                    }),
-                    false,
-                    cx,
-                );
-            }
             Some(Dialog::CreateGroup { name }) => {
                 if name.read(cx).value().trim().is_empty() {
                     return;
@@ -2136,24 +2019,6 @@ impl Workspace {
                     false,
                     cx,
                 );
-            }
-            Some(Dialog::ChangeGroup {
-                id, choice, name, ..
-            }) => {
-                let id = id.clone();
-                let group = match choice {
-                    GroupChoice::Ungrouped => String::new(),
-                    GroupChoice::Existing(name) => name.clone(),
-                    GroupChoice::New => {
-                        let name = name.read(cx).value();
-                        if name.trim().is_empty() {
-                            self.report_error("Enter a group name.".into(), cx);
-                            return;
-                        }
-                        name.to_owned()
-                    }
-                };
-                self.assign_sheep_group(&id, group.trim(), cx);
             }
             Some(Dialog::RemoveGroup { name }) => {
                 self.mutate_sheep(

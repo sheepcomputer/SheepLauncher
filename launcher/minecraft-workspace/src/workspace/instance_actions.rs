@@ -1,4 +1,4 @@
-use super::{Restart as RestartState, Workspace, editor::Page};
+use super::{Restart as RestartState, Session, Workspace, editor::Page};
 use crate::client::Instance;
 use gpui::{Context, Window};
 
@@ -29,6 +29,16 @@ pub(super) enum InstanceAction {
     Delete,
 }
 
+impl Session {
+    pub(super) fn can_control(&self, action: InstanceAction) -> bool {
+        match action {
+            InstanceAction::Launch | InstanceAction::Stop => !self.launch_stop_pending(),
+            InstanceAction::Restart => self.can_restart(),
+            _ => false,
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn request_game_stop(
         &mut self,
@@ -48,8 +58,28 @@ impl Workspace {
         let Some(session) = self.session_for(id) else {
             return;
         };
+        self.request_session_stop(session.backend_id.clone(), action, window, cx);
+    }
+
+    pub(super) fn request_session_stop(
+        &mut self,
+        launch_id: String,
+        action: InstanceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.sessions.iter().find(|s| s.backend_id == launch_id) else {
+            return;
+        };
+        if self.busy
+            || self.dialog.is_some()
+            || self.palette.is_some()
+            || self.sheep_backend().is_none()
+            || !session.can_control(action)
+        {
+            return;
+        }
         if session.game.is_none() {
-            let launch_id = session.backend_id.clone();
             if action == InstanceAction::Restart {
                 self.restart_game(launch_id, window.viewport_size(), cx);
             } else {
@@ -60,7 +90,7 @@ impl Workspace {
         window.activate_window();
         self.show_dialog(
             super::Dialog::StopGame {
-                launch_id: session.backend_id.clone(),
+                launch_id,
                 restart: (action == InstanceAction::Restart).then(|| window.viewport_size()),
                 name: session.name.clone(),
             },
@@ -153,27 +183,23 @@ impl Workspace {
     }
 
     pub(super) fn instance_action_label(&self, id: &str, action: InstanceAction) -> &'static str {
+        Self::session_action_label(self.session_for(id), action)
+    }
+
+    pub(super) fn session_action_label(
+        session: Option<&Session>,
+        action: InstanceAction,
+    ) -> &'static str {
         use InstanceAction::*;
         match action {
-            Launch if self.session_for(id).is_some() => "Show Game",
+            Launch if session.is_some() => "Show Game",
             Launch => "Launch",
             Profiler => "Launch Profiler",
             LaunchOffline => "Launch Offline",
             LaunchDemo => "Launch Demo",
-            Stop if self
-                .session_for(id)
-                .is_some_and(|session| session.game.is_none()) =>
-            {
-                "Cancel Launch"
-            }
+            Stop if session.is_some_and(|session| session.game.is_none()) => "Cancel Launch",
             Stop => "Stop Game",
-            Restart
-                if self
-                    .session_for(id)
-                    .is_some_and(|session| session.game.is_none()) =>
-            {
-                "Restart Launch"
-            }
+            Restart if session.is_some_and(|session| session.game.is_none()) => "Restart Launch",
             Restart => "Restart Game",
             Edit => "Edit Instance",
             Memory => "Java Memory",
@@ -219,13 +245,9 @@ impl Workspace {
         match action {
             Stop | Restart => {
                 self.sheep_backend().is_some()
-                    && self.session_for(&instance.id).is_some_and(|session| {
-                        if action == Restart {
-                            session.can_restart()
-                        } else {
-                            !session.launch_stop_pending()
-                        }
-                    })
+                    && self
+                        .session_for(&instance.id)
+                        .is_some_and(|s| s.can_control(action))
             }
             Delete if self.sessions.iter().any(|s| s.id == instance.id) => false,
             Copy if self.sheep.creating.is_some() => false,
@@ -264,12 +286,12 @@ impl Workspace {
             Worlds => self.open_instance_folder(id, Some("saves"), cx),
             Screenshots => self.open_instance_folder(id, Some("screenshots"), cx),
             ChangeIcon => self.open_instance_icons(instance.clone(), cx),
-            ChangeGroup => self.open_group_picker(id, cx),
+            ChangeGroup => self.open_group_picker(id, false, cx),
             MinecraftFolder => self.open_instance_folder(id, Some(""), cx),
             ModsFolder => self.open_instance_folder(id, Some("mods"), cx),
             ConfigFolder => self.open_instance_folder(id, Some("config"), cx),
             InstanceFolder => self.open_instance_folder(id, None, cx),
-            Rename => self.open_instance_rename(instance.clone(), cx),
+            Rename => self.open_instance_rename(id, cx),
             Copy => self.open_instance_copy(instance.clone(), cx),
             Export => self.open_instance_export(instance.id.clone(), instance.name.clone(), cx),
             Shortcut => self.open_instance_shortcut(instance.clone(), cx),

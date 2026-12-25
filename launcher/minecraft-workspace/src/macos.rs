@@ -71,7 +71,6 @@ unsafe extern "C" {
     fn mw_frontmost_pid() -> libc::pid_t;
     fn mw_yield_to_game(pid: libc::pid_t);
     fn mw_fullscreen_chrome(tab_height: f64, hover: *mut bool, inset: *mut f64) -> bool;
-    fn mw_minimize_fullscreen_window();
     fn mw_set_overview_pane_insets(left: f64, top: f64, right: f64, bottom: f64);
     fn mw_set_pane_content_opacity(active: libc::pid_t, inactive: f32);
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
@@ -250,6 +249,7 @@ pub(crate) fn settings_window_options(
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(SETTINGS_MIN_WIDTH), minimum_height)),
+        is_minimizable: false,
         ..Default::default()
     }
 }
@@ -377,10 +377,6 @@ pub fn fullscreen_chrome(tab_height: f32) -> Option<(bool, f32)> {
     let mut inset = 0.0;
     unsafe { mw_fullscreen_chrome(tab_height.into(), &mut hover, &mut inset) }
         .then_some((hover, inset as f32))
-}
-
-pub fn minimize_fullscreen_window() {
-    unsafe { mw_minimize_fullscreen_window() }
 }
 
 pub fn reduce_motion() -> bool {

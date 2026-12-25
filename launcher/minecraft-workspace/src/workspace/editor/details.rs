@@ -52,7 +52,7 @@ pub(super) struct DetailsView {
     pub(super) data: Option<InstanceDetails>,
     pub(super) notes: Entity<TextInput>,
     pub(super) loading: bool,
-    saving: bool,
+    pub(super) saving: bool,
     notice: Option<Result<(), String>>,
 }
 
@@ -201,11 +201,20 @@ impl Editor {
     }
 
     pub(super) fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.rename.saving {
+            self.rename.close_after_save = true;
+            return false;
+        }
         if self.applying_resource_updates()
             || self.mod_version_popup_busy()
             || self.downloading_version_files()
             || self.installing_instance_java()
         {
+            return false;
+        }
+        if self.can_rename(cx) {
+            self.submit_name(window, cx);
+            self.rename.close_after_save = self.rename.saving;
             return false;
         }
         if self.settings.saving || self.autosave_instance_settings(true, cx) {

@@ -639,6 +639,8 @@ pub struct InstanceRecord {
     #[serde(default)]
     pub game_root: PathBuf,
     pub instance_account_id: Option<String>,
+    #[serde(default)]
+    pub quick_play: Option<crate::client::QuickPlay>,
     pub window_size: Option<[u32; 2]>,
     #[serde(default)]
     pub launch_maximized: bool,

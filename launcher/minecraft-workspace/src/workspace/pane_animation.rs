@@ -35,7 +35,7 @@ impl Style {
         }
     }
 
-    fn duration(self) -> Option<Duration> {
+    pub(super) fn duration(self) -> Option<Duration> {
         match self {
             Self::Snappy => Some(Duration::from_millis(145)),
             Self::Natural => Some(Duration::from_millis(230)),

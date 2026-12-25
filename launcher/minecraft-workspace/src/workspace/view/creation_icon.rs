@@ -100,86 +100,26 @@ impl Workspace {
         let picker = creation.icon_picker.as_ref()?;
         let enabled = !self.busy && !picker.importing;
         let options = creation_icon_options(creation, cx);
-        let has_pack = options.artwork.is_some();
-        let mut built_in = Vec::with_capacity(crate::icons::GRADIENTS.len() + 2);
-        if has_pack {
-            built_in.push(self.creation_icon_choice(
-                format!("creation-icon-{}", creation.source),
-                None,
-                &options.artwork_label,
-                options.artwork,
-                picker,
-                cx,
-            ));
-        }
-        built_in.push(self.creation_icon_choice(
-            "creation-icon-default".into(),
-            has_pack.then_some("grass"),
-            options.grass,
-            None,
+        let choices = self.creation_icon_choices(
             picker,
-            cx,
-        ));
-        built_in.extend(crate::icons::GRADIENTS.iter().map(|(key, label, _)| {
-            self.creation_icon_choice(
-                format!("creation-icon-built-in/{key}"),
-                Some(key),
-                label,
-                None,
-                picker,
-                cx,
-            )
-        }));
-
-        let custom_keys = self.installed_icon_keys();
-        let mut custom = Vec::with_capacity(custom_keys.len() + 1);
-        custom.push(self.creation_icon_import_tile(picker, cx));
-        custom.extend(custom_keys.iter().enumerate().map(|(index, key)| {
-            self.creation_icon_choice(
-                format!("creation-icon-custom/{index}"),
-                Some(key),
-                key,
-                None,
-                picker,
-                cx,
-            )
-        }));
-
-        if let Some(key) = picker.selected.as_deref() {
-            if let Some(index) = crate::icons::GRADIENTS
-                .iter()
-                .position(|(id, _, _)| *id == key)
-            {
-                let position = 1 + usize::from(has_pack) + index;
-                reveal_initial_icon(&picker.built_in_scroll, position);
-            } else if let Some(index) = custom_keys.iter().position(|id| *id == key) {
-                reveal_initial_icon(&picker.custom_scroll, 1 + index);
-            }
-        }
-        let choices = div()
-            .id("creation-icon-choices")
-            .accessibility_id("creation-icon-choices")
-            .role(Role::Group)
-            .aria_label("Instance icons")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(icon_picker_row(
-                &picker.built_in_scroll,
-                "creation-icon-built-in-row",
-                "creation-icon-built-in-scrollbar",
-                "Default instance icons",
-                built_in,
-                enabled,
-            ))
-            .child(icon_picker_row(
-                &picker.custom_scroll,
-                "creation-icon-custom-row",
-                "creation-icon-custom-scrollbar",
-                "Custom instance icons",
-                custom,
-                enabled,
-            ));
+            Some((&creation.source, options)),
+            self.creation_icon_import_tile(picker, cx),
+            enabled,
+            |tile, _, choice| {
+                if !enabled {
+                    return disabled_control(tile);
+                }
+                workspace_button_action(tile, cx, move |this, _, cx| {
+                    if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut()
+                        && let Some(picker) = &mut creation.icon_picker
+                    {
+                        picker.error = None;
+                        picker.selected.clone_from(&choice);
+                        cx.notify();
+                    }
+                })
+            },
+        );
         let focus = picker.focus.clone();
         let menu =
             div()
@@ -303,6 +243,118 @@ impl Workspace {
         ))
     }
 
+    pub(in crate::workspace) fn creation_icon_choices(
+        &self,
+        picker: &CreationIconPicker,
+        pack: Option<(&str, IconOptions)>,
+        import: Stateful<Div>,
+        enabled: bool,
+        bind: impl Fn(Stateful<Div>, String, Option<String>) -> Stateful<Div>,
+    ) -> Stateful<Div> {
+        let has_pack = pack
+            .as_ref()
+            .is_some_and(|(_, options)| options.artwork.is_some());
+        let prefix = if pack.is_some() {
+            "creation-icon"
+        } else {
+            "environment-icon"
+        };
+        let choice = |id: String, key: Option<&str>, label: &str, artwork| {
+            bind(
+                self.creation_icon_choice(id.clone(), key, label, artwork, picker),
+                id,
+                key.map(str::to_owned),
+            )
+        };
+        let mut built_in = Vec::with_capacity(crate::icons::GRADIENTS.len() + 2);
+        if let Some((source, options)) = pack.filter(|_| has_pack) {
+            built_in.push(choice(
+                format!("{prefix}-{source}"),
+                None,
+                &options.artwork_label,
+                options.artwork,
+            ));
+        }
+        built_in.push(choice(
+            format!("{prefix}-default"),
+            (has_pack || prefix == "environment-icon").then_some("grass"),
+            if has_pack {
+                "Sheep"
+            } else {
+                "Sheep · Default"
+            },
+            None,
+        ));
+        built_in.extend(crate::icons::GRADIENTS.iter().map(|(key, label, _)| {
+            choice(format!("{prefix}-built-in/{key}"), Some(key), label, None)
+        }));
+
+        let custom_keys = self.installed_icon_keys();
+        let mut custom = Vec::with_capacity(custom_keys.len() + 1);
+        custom.push(import);
+        custom.extend(
+            custom_keys.iter().enumerate().map(|(index, key)| {
+                choice(format!("{prefix}-custom/{index}"), Some(key), key, None)
+            }),
+        );
+
+        if let Some(key) = picker.selected.as_deref() {
+            if let Some(index) = crate::icons::GRADIENTS
+                .iter()
+                .position(|(id, _, _)| *id == key)
+            {
+                let position = 1 + usize::from(has_pack) + index;
+                reveal_initial_icon(&picker.built_in_scroll, position);
+            } else if let Some(index) = custom_keys.iter().position(|id| *id == key) {
+                reveal_initial_icon(&picker.custom_scroll, 1 + index);
+            }
+        }
+        let (built_in_id, built_in_track, custom_id, custom_track) = if prefix == "environment-icon"
+        {
+            (
+                "environment-icon-built-in-row",
+                "environment-icon-built-in-scrollbar",
+                "environment-icon-custom-row",
+                "environment-icon-custom-scrollbar",
+            )
+        } else {
+            (
+                "creation-icon-built-in-row",
+                "creation-icon-built-in-scrollbar",
+                "creation-icon-custom-row",
+                "creation-icon-custom-scrollbar",
+            )
+        };
+        div()
+            .id(format!("{prefix}-choices"))
+            .accessibility_id(format!("{prefix}-choices"))
+            .role(Role::Group)
+            .aria_label(if prefix == "environment-icon" {
+                "Environment icons"
+            } else {
+                "Instance icons"
+            })
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(icon_picker_row(
+                &picker.built_in_scroll,
+                built_in_id,
+                built_in_track,
+                "Default instance icons",
+                built_in,
+                enabled,
+            ))
+            .child(icon_picker_row(
+                &picker.custom_scroll,
+                custom_id,
+                custom_track,
+                "Custom instance icons",
+                custom,
+                enabled,
+            ))
+    }
+
     fn creation_icon_choice(
         &self,
         id: String,
@@ -310,7 +362,6 @@ impl Workspace {
         label: &str,
         artwork: Option<PackLogo>,
         picker: &CreationIconPicker,
-        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let checked = picker.selected.as_deref() == choice;
         let tile = div()
@@ -351,19 +402,7 @@ impl Workspace {
                 }
                 .size(px(ICON_PICKER_PREVIEW_SIZE)),
             );
-        if self.busy || picker.importing {
-            return disabled_control(tile);
-        }
-        let choice = choice.map(str::to_owned);
-        workspace_button_action(tile, cx, move |this, _, cx| {
-            if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut()
-                && let Some(picker) = &mut creation.icon_picker
-            {
-                picker.error = None;
-                picker.selected.clone_from(&choice);
-                cx.notify();
-            }
-        })
+        tile
     }
 
     pub(in crate::workspace) fn installed_icon_keys(&self) -> Vec<&str> {
@@ -377,9 +416,9 @@ impl Workspace {
     }
 }
 
-const EDIT_ICON_GROUP: &str = "instance-edit-icon";
+pub(in crate::workspace) const EDIT_ICON_GROUP: &str = "instance-edit-icon";
 
-pub(super) fn editable_icon_frame(preview: Div, compact: bool) -> Div {
+pub(in crate::workspace) fn editable_icon_frame(preview: Div, compact: bool) -> Div {
     div()
         .relative()
         .size(px(if compact { 32. } else { 50. }))
@@ -415,7 +454,7 @@ pub(super) fn editable_icon_hover(button: Stateful<Div>, tint: gpui::Rgba) -> St
         .hover(move |style| style.bg(tint))
 }
 
-struct IconOptions {
+pub(in crate::workspace) struct IconOptions {
     artwork: Option<PackLogo>,
     artwork_label: String,
     grass: &'static str,

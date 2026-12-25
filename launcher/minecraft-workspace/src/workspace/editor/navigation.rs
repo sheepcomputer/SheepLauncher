@@ -93,7 +93,7 @@ fn matching_pages<'a>(query: &'a str, instance: &'a Instance) -> impl Iterator<I
             Page::Settings(tab) => return tab.matches(query),
             Page::Version => "components versions loader fabric forge quilt neoforge jar",
             Page::MODS => "core mods nil mods modrinth download",
-            Page::Overview => "instance folder group play time",
+            Page::Overview => "instance folder group play time name rename",
             Page::Logs => "live log output",
             _ => "",
         };
@@ -455,10 +455,6 @@ impl Editor {
             ),
             ("Java memory", memory),
             (
-                "Group",
-                instance.group.clone().unwrap_or_else(|| "Ungrouped".into()),
-            ),
-            (
                 "Time played",
                 if instance.show_time {
                     instance.play_time_label.clone()
@@ -504,23 +500,7 @@ impl Editor {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(
-                    shell::card().flex_none().child(
-                        shell::card_row(false).child(
-                            shell::setting_row()
-                                .child(self.instance_artwork(cx).size(px(42.)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(18.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(instance.name.clone()),
-                                ),
-                        ),
-                    ),
-                )
+                .child(self.name_card(self.instance_artwork(cx), cx))
                 .children(self.overview_pack_notice())
                 .child(
                     div()

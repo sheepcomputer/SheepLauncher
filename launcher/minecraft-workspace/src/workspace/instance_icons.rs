@@ -10,13 +10,13 @@ use crate::{
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IconCatalog {
+pub(super) struct IconCatalog {
     icons: Vec<CustomIcon>,
     first_imported: Option<String>,
 }
 
-fn prompt_icon_files(
-    cx: &mut Context<Workspace>,
+pub(super) fn prompt_icon_files(
+    cx: &mut gpui::App,
     multiple: bool,
 ) -> impl Future<Output = Result<Option<Value>, String>> + use<> {
     let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -49,6 +49,44 @@ async fn icon_catalog(
     let value = backend.request(method, params).await?;
     serde_json::from_value(value)
         .map_err(|_| "The launcher returned an invalid icon list.".to_owned())
+}
+
+pub(super) async fn import_icon(
+    backend: &Backend,
+    prompt: impl Future<Output = Result<Option<Value>, String>>,
+) -> Result<Option<IconCatalog>, String> {
+    match prompt.await? {
+        Some(params) => icon_catalog(backend, "instances.icons.import", params)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+impl Workspace {
+    pub(super) fn install_imported_icon(
+        &mut self,
+        result: Result<Option<IconCatalog>, String>,
+    ) -> Result<Option<(String, usize)>, String> {
+        result.and_then(|catalog| {
+            let Some(catalog) = catalog else {
+                return Ok(None);
+            };
+            if let Some(store) = &mut self.launcher {
+                store.set_custom_icons(&catalog.icons);
+            }
+            let key = catalog
+                .first_imported
+                .filter(|key| catalog.icons.iter().any(|icon| icon.key == *key))
+                .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
+            let index = self
+                .installed_icon_keys()
+                .iter()
+                .position(|candidate| *candidate == key)
+                .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
+            Ok(Some((key, index)))
+        })
+    }
 }
 
 pub(super) struct IconMenu {
@@ -156,32 +194,9 @@ impl Workspace {
         let prompt = prompt_icon_files(cx, false);
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let result = match prompt.await {
-                Ok(Some(params)) => icon_catalog(&backend, "instances.icons.import", params)
-                    .await
-                    .map(Some),
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
-            };
+            let result = import_icon(&backend, prompt).await;
             let _ = workspace.update(cx, |workspace, cx| {
-                let selection = result.and_then(|catalog| {
-                    let Some(catalog) = catalog else {
-                        return Ok(None);
-                    };
-                    if let Some(store) = &mut workspace.launcher {
-                        store.set_custom_icons(&catalog.icons);
-                    }
-                    let key = catalog
-                        .first_imported
-                        .filter(|key| catalog.icons.iter().any(|icon| icon.key == *key))
-                        .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
-                    let index = workspace
-                        .installed_icon_keys()
-                        .iter()
-                        .position(|candidate| *candidate == key)
-                        .ok_or_else(|| "The imported icon is unavailable.".to_owned())?;
-                    Ok(Some((key, index)))
-                });
+                let selection = workspace.install_imported_icon(result);
                 let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut() else {
                     return;
                 };

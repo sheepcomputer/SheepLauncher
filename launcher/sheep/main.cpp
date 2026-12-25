@@ -787,13 +787,22 @@ class Server final : public QObject {
             }
 
             const bool player = params.contains("environmentId") || params.contains("playerId");
+            auto launchOptions = params;
             if (player) {
+                // Player copies persist across launches. Resolve the current source settings before checking account conflicts.
+                const auto target = Sheep::Library::instanceQuickPlay(*instance);
+                if (!target.isEmpty()) {
+                    launchOptions.insert("quickPlay", target);
+                } else {
+                    launchOptions.remove("quickPlay");
+                }
+                const bool joinsServer = target.value("type") == "server";
                 const auto environmentId = params.value("environmentId").toString();
                 const auto playerId = params.value("playerId").toString();
                 const auto profileId = params.value("profileId").toString().toLower();
                 for (const auto* active : std::as_const(m_sessions)) {
-                    const bool duplicateAccount = !profileId.isEmpty() && active->environmentProfile() == profileId &&
-                                                  (params.contains("quickPlay") || active->joinsServer());
+                    const bool duplicateAccount = joinsServer && active->joinsServer() && !profileId.isEmpty() &&
+                                                  active->environmentProfile() == profileId;
                     if (active->usesPlayer(environmentId, playerId) || duplicateAccount) {
                         error(id, -32002, tr("This player or account is already active in an environment."));
                         return;
@@ -814,7 +823,7 @@ class Server final : public QObject {
             }
 
             const auto earlier = player ? m_sessions.values() : QList<Sheep::LaunchSession*>{};
-            auto* session = new Sheep::LaunchSession(instance, m_accounts, params, this);
+            auto* session = new Sheep::LaunchSession(instance, m_accounts, launchOptions, this);
             m_sessions.insert(key, session);
             connect(session, &Sheep::LaunchSession::launchEvent, this, [this, key](QJsonObject event) {
                 event.insert("launchId", key);

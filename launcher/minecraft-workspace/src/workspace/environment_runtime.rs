@@ -5,13 +5,17 @@ use super::{
     panes,
 };
 use gpui::{Context, Pixels, PromptLevel, Size, Window};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 #[derive(Clone)]
 pub(super) struct Client {
     pub environment_id: String,
     pub player_id: String,
     pub profile: String,
+    joins_server: bool,
 }
 
 impl Client {
@@ -27,7 +31,102 @@ pub(super) struct Run {
     pub failures: HashMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EnvironmentAction {
+    AddPlayer,
+    RestoreLayout,
+    RestartCrashed,
+    RestartAll,
+    Stop,
+}
+
+impl EnvironmentAction {
+    pub(super) const ALL: [Self; 5] = [
+        Self::AddPlayer,
+        Self::RestoreLayout,
+        Self::RestartCrashed,
+        Self::RestartAll,
+        Self::Stop,
+    ];
+
+    pub(super) fn command(self) -> (&'static str, &'static str) {
+        match self {
+            Self::AddPlayer => ("palette-environment-add-player", "Add Player"),
+            Self::RestoreLayout => ("palette-environment-restore-layout", "Restore Layout"),
+            Self::RestartCrashed => ("palette-environment-restart-crashed", "Restart Crashed"),
+            Self::RestartAll => ("palette-environment-restart-all", "Restart All Clients"),
+            Self::Stop => ("palette-environment-stop", "Stop Environment"),
+        }
+    }
+}
+
 impl Workspace {
+    pub(super) fn environment_for_controls(&self) -> Option<&Run> {
+        let selected = self
+            .selected_session()
+            .and_then(|s| s.preparation.environment.as_ref());
+        self.environment_runs
+            .iter()
+            .find(|run| selected.is_some_and(|client| client.environment_id == run.env.id))
+            .or_else(|| {
+                self.environment_runs
+                    .iter()
+                    .find(|run| !run.failures.is_empty())
+            })
+    }
+
+    pub(super) fn environment_action_available(
+        &self,
+        run: &Run,
+        action: EnvironmentAction,
+    ) -> bool {
+        if self.busy || self.dialog.is_some() || self.sheep_backend().is_none() {
+            return false;
+        }
+        let mut active = false;
+        for session in self.sessions.iter().filter(|session| {
+            session
+                .preparation
+                .environment
+                .as_ref()
+                .is_some_and(|client| client.environment_id == run.env.id)
+        }) {
+            if session.launch_stop_pending() {
+                return false;
+            }
+            active = true;
+        }
+        match action {
+            EnvironmentAction::AddPlayer
+            | EnvironmentAction::RestoreLayout
+            | EnvironmentAction::RestartAll => active,
+            EnvironmentAction::RestartCrashed => !run.failures.is_empty(),
+            EnvironmentAction::Stop => true,
+        }
+    }
+
+    pub(super) fn run_environment_action(
+        &mut self,
+        id: &str,
+        action: EnvironmentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self
+            .environment_for_controls()
+            .filter(|run| run.env.id == id && self.environment_action_available(run, action))
+        else {
+            return;
+        };
+        match action {
+            EnvironmentAction::AddPlayer => self.open_environment_add_player(run.env.clone(), cx),
+            EnvironmentAction::RestoreLayout => self.arrange_environment(id, cx),
+            EnvironmentAction::RestartCrashed => self.retry_environment(id, window, cx),
+            EnvironmentAction::RestartAll => self.manage_environment(id, true, window, cx),
+            EnvironmentAction::Stop => self.manage_environment(id, false, window, cx),
+        }
+    }
+
     pub(super) fn launch_environment(
         &mut self,
         env: Environment,
@@ -43,8 +142,7 @@ impl Workspace {
             .iter()
             .filter(|player| player.enabled)
             .collect::<Vec<_>>();
-        let target = env.auto_connect.then(|| env.server.clone()).flatten();
-        let clients = match self.prepare_environment(&env, &players, target.is_some()) {
+        let clients = match self.prepare_environment(&env, &players) {
             Ok(clients) => clients,
             Err(error) => return self.report_error(error, cx),
         };
@@ -53,7 +151,7 @@ impl Workspace {
             env,
             failures: HashMap::new(),
         });
-        self.start_environment_clients(&id, clients, target, window.viewport_size(), cx);
+        self.start_environment_clients(&id, clients, window.viewport_size(), cx);
     }
 
     pub(super) fn add_environment_player(
@@ -79,16 +177,12 @@ impl Workspace {
         };
         let mut updated = run.env.clone();
         updated.players.push(player.clone());
-        let target = updated
-            .auto_connect
-            .then(|| updated.server.clone())
-            .flatten();
-        let clients = match self.prepare_environment(&updated, &[player], target.is_some()) {
+        let clients = match self.prepare_environment(&updated, &[player]) {
             Ok(clients) => clients,
             Err(error) => return self.report_error(error, cx),
         };
         self.environment_runs[index].env = updated;
-        self.start_environment_clients(&env.id, clients, target, window.viewport_size(), cx);
+        self.start_environment_clients(&env.id, clients, window.viewport_size(), cx);
     }
 
     pub(super) fn environment_profile(
@@ -117,7 +211,6 @@ impl Workspace {
         &self,
         env: &Environment,
         players: &[&Player],
-        connect: bool,
     ) -> Result<Vec<Client>, String> {
         env.validate()?;
         if self.busy || self.sheep_backend().is_none() {
@@ -126,21 +219,21 @@ impl Workspace {
         if let Some(error) = &self.sheep.account_error {
             return Err(error.clone());
         }
-        let mut clients: Vec<Client> = Vec::new();
+        let mut server_profiles: HashSet<_> = self
+            .sessions
+            .iter()
+            .filter_map(|session| session.preparation.environment.as_ref())
+            .filter(|client| client.joins_server)
+            .map(|client| client.profile.as_str())
+            .collect();
+        let mut clients = Vec::new();
         for player in players {
             let profile = self.environment_profile(player)?;
-            if (connect && clients.iter().any(|c| c.profile == profile.id))
-                || self.sessions.iter().any(|session| {
-                    session
-                        .preparation
-                        .environment
-                        .as_ref()
-                        .is_some_and(|client| {
-                            client.profile == profile.id
-                                && (connect || session.preparation.target.is_some())
-                        })
-                })
-            {
+            let joins_server = self.instances.iter().any(|instance| {
+                instance.uuid == player.instance_uuid
+                    && matches!(instance.quick_play, Some(QuickPlay::Server(_)))
+            });
+            if joins_server && !server_profiles.insert(profile.id.as_str()) {
                 return Err(format!(
                     "Choose a different account for {} before joining a server.",
                     player.name
@@ -150,6 +243,7 @@ impl Workspace {
                 environment_id: env.id.clone(),
                 player_id: player.id.clone(),
                 profile: profile.id.clone(),
+                joins_server,
             });
         }
         self.check_environment_memory(&players.iter().map(|p| (*p).clone()).collect::<Vec<_>>())?;
@@ -160,7 +254,6 @@ impl Workspace {
         &mut self,
         id: &str,
         clients: Vec<Client>,
-        target: Option<String>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -191,14 +284,8 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         self.tabs.arrange_environment(&games, run.env.layout);
-        self.environment_menu = None;
         for client in clients {
-            self.relaunch_environment_client(
-                &client,
-                target.clone().map(QuickPlay::Server),
-                viewport,
-                cx,
-            );
+            self.relaunch_environment_client(&client, viewport, cx);
         }
         self.tab_selected(cx);
     }
@@ -206,7 +293,6 @@ impl Workspace {
     pub(super) fn relaunch_environment_client(
         &mut self,
         client: &Client,
-        target: Option<QuickPlay>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -216,7 +302,7 @@ impl Workspace {
             self.environment_exit(client, None);
             return;
         };
-        let result = self.start_environment_client(client, target, viewport, tab_id, cx);
+        let result = self.start_environment_client(client, viewport, tab_id, cx);
         if let Err(error) = result {
             self.tabs.remove(&game);
             self.environment_exit(client, Some(error));
@@ -228,7 +314,6 @@ impl Workspace {
     fn start_environment_client(
         &mut self,
         client: &Client,
-        target: Option<QuickPlay>,
         viewport: Size<Pixels>,
         tab_id: u64,
         cx: &mut Context<Self>,
@@ -280,12 +365,14 @@ impl Workspace {
         let backend_id = self.sheep.next_launch();
         let uuid = instance.uuid.clone();
         let id = instance.id.clone();
+        let mut active_client = client.clone();
+        active_client.joins_server = matches!(instance.quick_play, Some(QuickPlay::Server(_)));
         self.sessions.push(Session {
             restart: Restart::None,
             canceling_preparation: false,
             preparation: LaunchPreparation {
-                environment: Some(client.clone()),
-                target: target.clone(),
+                environment: Some(active_client),
+                target: None,
                 profile: Some(client.profile.clone()),
             },
             deferred_start_error: None,
@@ -315,7 +402,6 @@ impl Workspace {
             &tab,
             LaunchOptions {
                 environment: Some(client),
-                target,
                 expected_uuid: Some(&uuid),
                 ..Default::default()
             },
@@ -368,7 +454,6 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         self.tabs.arrange_environment(&games, run.env.layout);
-        self.environment_menu = None;
         self.tab_selected(cx);
     }
 
@@ -387,29 +472,20 @@ impl Workspace {
             .iter()
             .filter(|p| run.failures.contains_key(&p.id))
             .collect::<Vec<_>>();
-        let target = run
-            .env
-            .auto_connect
-            .then(|| run.env.server.clone())
-            .flatten();
-        let clients = match self.prepare_environment(&run.env, &players, target.is_some()) {
+        let clients = match self.prepare_environment(&run.env, &players) {
             Ok(clients) => clients,
             Err(error) => return self.report_error(error, cx),
         };
-        self.start_environment_clients(id, clients, target, window.viewport_size(), cx);
+        self.start_environment_clients(id, clients, window.viewport_size(), cx);
     }
 
     pub(super) fn manage_environment(
         &mut self,
         id: &str,
         restart: bool,
-        reconnect: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(run) = self.environment_runs.iter().find(|run| run.env.id == id) else {
-            return;
-        };
         let clients = self
             .sessions
             .iter()
@@ -421,36 +497,10 @@ impl Workspace {
             })
             .map(|s| s.backend_id.clone())
             .collect::<Vec<_>>();
-        let target = if reconnect {
-            run.env.server.clone()
-        } else {
-            None
-        };
         if restart && clients.is_empty() {
             return;
         }
-        if reconnect {
-            let mut profiles = std::collections::HashSet::new();
-            let duplicate = self
-                .sessions
-                .iter()
-                .filter_map(|s| s.preparation.environment.as_ref())
-                .any(|client| client.environment_id == id && !profiles.insert(&client.profile));
-            let conflict = self
-                .sessions
-                .iter()
-                .filter_map(|s| s.preparation.environment.as_ref())
-                .any(|client| client.environment_id != id && profiles.contains(&client.profile));
-            if target.is_none() || duplicate || conflict {
-                return self.report_error(
-                    "Set a server and choose distinct accounts before reconnecting.".into(),
-                    cx,
-                );
-            }
-        }
-        let title = if reconnect {
-            "Restart clients and reconnect?"
-        } else if restart {
+        let title = if restart {
             "Restart all clients?"
         } else {
             "Stop environment?"
@@ -474,7 +524,6 @@ impl Workspace {
                 return;
             }
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.environment_menu = None;
                 if !restart {
                     if let Some(run) = workspace
                         .environment_runs
@@ -493,17 +542,10 @@ impl Workspace {
                     }
                 }
                 for launch_id in clients {
-                    let Some(session) = workspace
-                        .sessions
-                        .iter_mut()
-                        .find(|s| s.backend_id == launch_id)
-                    else {
+                    if !workspace.sessions.iter().any(|s| s.backend_id == launch_id) {
                         continue;
-                    };
+                    }
                     if restart {
-                        if let Some(server) = &target {
-                            session.preparation.target = Some(QuickPlay::Server(server.clone()));
-                        }
                         workspace.restart_game(launch_id, viewport, cx);
                     } else {
                         workspace.cancel_launch(launch_id, cx);

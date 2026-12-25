@@ -6,7 +6,7 @@ use super::{Page, PaletteSearch};
 use crate::{
     client::Instance,
     keybindings::{GroupAction, InstanceAction, TabCommand},
-    workspace::{GroupChoice, Workspace},
+    workspace::Workspace,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,25 +320,21 @@ impl Workspace {
             return;
         };
         match (step.clone(), target) {
-            (
-                step @ (LibraryPicker::RenameInstance | LibraryPicker::DeleteInstance),
-                PickerTarget::Instance { id, .. },
-            ) => {
-                let Some(instance) = self
+            (LibraryPicker::RenameInstance, PickerTarget::Instance { id, .. }) => {
+                self.dismiss_command_palette(window, cx);
+                self.open_instance_rename(&id, cx);
+            }
+            (LibraryPicker::DeleteInstance, PickerTarget::Instance { id, .. }) => {
+                if let Some(instance) = self
                     .instances
                     .iter()
                     .find(|instance| instance.id == id)
                     .cloned()
-                else {
-                    return;
-                };
-                self.open_palette_form(window, cx, |this, cx| {
-                    if matches!(step, LibraryPicker::RenameInstance) {
-                        this.open_instance_rename(instance, cx);
-                    } else {
-                        this.open_instance_delete(instance, cx);
-                    }
-                });
+                {
+                    self.open_palette_form(window, cx, |this, cx| {
+                        this.open_instance_delete(instance, cx)
+                    });
+                }
             }
             (LibraryPicker::CreateShortcut, PickerTarget::Instance { id, .. }) => {
                 if let Some(instance) = self
@@ -392,34 +388,20 @@ impl Workspace {
             (LibraryPicker::Destination(id), PickerTarget::Group(name))
                 if self.groups.contains_key(&name) =>
             {
-                self.move_palette_instance(&id, GroupChoice::Existing(name), window, cx);
+                self.dismiss_command_palette(window, cx);
+                self.move_to_group(&id, &name, cx);
             }
             (LibraryPicker::Destination(id), PickerTarget::NewGroup)
                 if self.instances.iter().any(|instance| instance.id == id) =>
             {
-                self.open_palette_form(window, cx, |this, cx| {
-                    this.open_group_picker(&id, cx);
-                    this.select_group_choice(GroupChoice::New, cx);
-                });
+                self.dismiss_command_palette(window, cx);
+                self.open_group_picker(&id, true, cx);
             }
             (LibraryPicker::RemoveInstance, PickerTarget::Instance { id, .. }) => {
-                self.move_palette_instance(&id, GroupChoice::Ungrouped, window, cx);
+                self.dismiss_command_palette(window, cx);
+                self.move_to_group(&id, "", cx);
             }
             _ => {}
         }
-    }
-
-    fn move_palette_instance(
-        &mut self,
-        id: &str,
-        choice: GroupChoice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_palette_form(window, cx, |this, cx| {
-            this.open_group_picker(id, cx);
-            this.select_group_choice(choice, cx);
-        });
-        self.submit_dialog(cx);
     }
 }

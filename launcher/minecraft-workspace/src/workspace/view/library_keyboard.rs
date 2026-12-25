@@ -28,6 +28,8 @@ pub(super) type CardRows = Rc<RefCell<Vec<Vec<CardGeometry>>>>;
 #[derive(Default)]
 pub(in crate::workspace) struct LibraryKeyboard {
     focus: HashMap<CardId, FocusHandle>,
+    pub(super) selected_environment: Option<String>,
+    pub(super) reveal_environment: Option<Rc<std::cell::Cell<bool>>>,
     pub(super) preferred_column: Option<(CardId, usize)>,
 }
 
@@ -43,7 +45,28 @@ impl LibraryKeyboard {
             )
             .collect();
         self.focus.retain(|id, _| ids.contains(id));
+        if self
+            .selected_environment
+            .as_ref()
+            .is_some_and(|id| !environments.iter().any(|env| env.id == *id))
+        {
+            self.selected_environment = None;
+            self.reveal_environment = None;
+        }
     }
+}
+
+pub(super) fn reveal_card(scroll: &gpui::ScrollHandle, bounds: Bounds<Pixels>) {
+    let viewport = scroll.bounds();
+    let mut offset = scroll.offset();
+    if bounds.top() < viewport.top() {
+        offset.y += viewport.top() - bounds.top();
+    } else if bounds.bottom() > viewport.bottom() {
+        offset.y -= bounds.bottom() - viewport.bottom();
+    } else {
+        return;
+    }
+    scroll.set_offset(offset);
 }
 
 impl Workspace {
@@ -117,15 +140,11 @@ impl Workspace {
         {
             return;
         }
+        if let CardId::Environment(id) = &card.id {
+            self.select_environment_card(pane, id, window, cx);
+        }
         if let Some(scroll) = self.library_scrolls.borrow().get(&pane) {
-            let viewport = scroll.bounds();
-            let mut offset = scroll.offset();
-            if card.bounds.top() < viewport.top() {
-                offset.y += viewport.top() - card.bounds.top();
-            } else if card.bounds.bottom() > viewport.bottom() {
-                offset.y -= card.bounds.bottom() - viewport.bottom();
-            }
-            scroll.set_offset(offset);
+            reveal_card(scroll, card.bounds);
         }
         if let Some(state) = self.library_keyboard.get_mut().get_mut(&pane) {
             state.preferred_column = vertical.then(|| (card.id.clone(), preferred));

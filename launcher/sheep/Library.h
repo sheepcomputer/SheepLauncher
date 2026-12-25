@@ -49,6 +49,7 @@ class Library : public QObject {
     static QJsonObject shortcutOptions(const QString& id, QString& error);
     static QJsonObject shortcut(const QString& id, const QJsonObject& params, QString& error);
     void editor(const QString& method, const QJsonObject& params, Reply reply, const std::function<void(QJsonObject)>& serverProgress);
+    static QJsonObject instanceQuickPlay(MinecraftInstance& instance);
     static std::unique_ptr<MinecraftInstance> environmentPlayer(const MinecraftInstance& source,
                                                                 const QString& environmentId,
                                                                 const QString& playerId,

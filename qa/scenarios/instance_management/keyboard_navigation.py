@@ -212,8 +212,8 @@ def context(ui, app):
         ui.key("shift-f10")
         from .library import check_instance_menu
         check_instance_menu(ax).get_by_role("AXMenuItem", name="Rename").click()
-        ax.get_by_id("confirm-dialog", name="Rename").wait_until_visible()
-        ax.get_by_id("close-dialog").click()
+        ax.get_by_id("rename-instance-name", name="Name").wait_until_visible()
+        ui.key("alt-w")
         selected.wait_until_visible()
         ui.stop(app, menu=False)
         ui.shell(base + 'test "$(plutil -extract selected_instance raw "$settings")" = "$prefix"2')

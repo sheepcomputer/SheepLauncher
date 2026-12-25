@@ -1,3 +1,4 @@
+mod creation;
 mod overview;
 
 use gpui::{
@@ -105,7 +106,7 @@ impl Workspace {
             macos::configure_positioned_settings_window(window);
             app.new(|cx| {
                 let mut editor = EnvironmentWindow::new(owner, cx.focus_handle(), cx);
-                editor.edit(env, true, window, cx);
+                editor.edit(env, DraftMode::Player, window, cx);
                 cx.activate(true);
                 window.activate_window();
                 editor
@@ -130,7 +131,6 @@ enum Page {
     Overview,
     General,
     Accounts,
-    Server,
 }
 
 pub(super) struct EnvironmentWindow {
@@ -143,7 +143,6 @@ pub(super) struct EnvironmentWindow {
     preview_scroll: ScrollHandle,
     pending_save: Option<gpui::Task<()>>,
     baseline: Option<Environment>,
-    importing: bool,
     owner: WeakEntity<Workspace>,
     focus: FocusHandle,
     background: Option<WindowBackgroundAppearance>,
@@ -151,18 +150,32 @@ pub(super) struct EnvironmentWindow {
     list: Vec<Environment>,
     draft: Option<Draft>,
     confirm_delete: Option<String>,
+    icon_picker: Option<super::creation::CreationIconPicker>,
     menu: Option<String>,
     busy: bool,
     error: Option<String>,
     error_position: Option<Position>,
+    dismissals: notification::Dismissals,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftMode {
+    Create,
+    Edit,
+    Import,
+    Duplicate,
+    Player,
 }
 
 struct Draft {
     env: Environment,
     name: Entity<TextInput>,
-    server: Entity<TextInput>,
+    new_group: Option<Entity<TextInput>>,
+    creating_group: bool,
+    editing_group: bool,
+    group_scroll: ScrollHandle,
     players: Vec<PlayerField>,
-    runtime: bool,
+    mode: DraftMode,
     next_index: usize,
 }
 
@@ -213,7 +226,7 @@ fn field(
         }
         previous = input.value().to_owned();
         view.error = None;
-        if view.draft.as_ref().is_some_and(|d| !d.runtime) {
+        if view.draft.as_ref().is_some_and(Draft::autosaves) {
             view.pending_save = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(300))
@@ -228,18 +241,36 @@ fn field(
 }
 
 impl Draft {
+    fn runtime(&self) -> bool {
+        self.mode == DraftMode::Player
+    }
+
+    fn autosaves(&self) -> bool {
+        !matches!(self.mode, DraftMode::Create | DraftMode::Player)
+    }
+
+    fn composing(&self, cx: &Context<EnvironmentWindow>) -> bool {
+        self.name.read(cx).is_composing()
+            || (self.editing_group
+                && self
+                    .new_group
+                    .as_ref()
+                    .is_some_and(|field| field.read(cx).is_composing()))
+            || self.players.iter().any(|p| p.name.read(cx).is_composing())
+    }
+
     fn value(&self, cx: &Context<EnvironmentWindow>) -> Environment {
         let mut env = self.env.clone();
         env.name = self.name.read(cx).value().trim().to_string();
-        if env.server.is_some() {
-            env.server = Some(self.server.read(cx).value().trim().to_string());
+        if self.mode == DraftMode::Create && env.name.is_empty() {
+            env.name.clone_from(&self.env.name);
         }
         let players = self.players.iter().map(|field| {
             let mut player = field.player.clone();
             player.name = field.name.read(cx).value().trim().to_string();
             player
         });
-        if !self.runtime {
+        if !self.runtime() {
             env.players.clear();
         }
         env.players.extend(players);
@@ -274,7 +305,6 @@ impl EnvironmentWindow {
             navigation_scroll: ScrollHandle::default(),
             pending_save: None,
             baseline: None,
-            importing: false,
             page: Page::General,
             owner,
             focus,
@@ -283,10 +313,12 @@ impl EnvironmentWindow {
             list: Vec::new(),
             draft: None,
             confirm_delete: None,
+            icon_picker: None,
             menu: None,
             busy: false,
             error: None,
             error_position: None,
+            dismissals: Default::default(),
         };
         if let Some(owner) = this.owner.upgrade() {
             cx.observe(&owner, |editor, owner, cx| {
@@ -294,7 +326,7 @@ impl EnvironmentWindow {
                 if editor.list != *cards {
                     let cards = cards.clone();
                     if let Some(draft) = &mut editor.draft
-                        && !draft.runtime
+                        && !draft.runtime()
                         && let Some(previous) = editor.list.iter().find(|e| e.id == draft.env.id)
                     {
                         if let Some(updated) = cards.iter().find(|e| e.id == previous.id) {
@@ -304,9 +336,11 @@ impl EnvironmentWindow {
                             }
                             if updated.name != previous.name {
                                 let name = updated.name.clone();
-                                draft
-                                    .name
-                                    .update(cx, |input, cx| input.set_value(name.clone(), cx));
+                                if draft.name.read(cx).value() != name {
+                                    draft
+                                        .name
+                                        .update(cx, |input, cx| input.set_value(name.clone(), cx));
+                                }
                                 if let Some(baseline) = &mut editor.baseline {
                                     baseline.name = name;
                                 }
@@ -346,15 +380,21 @@ impl EnvironmentWindow {
         self.draft = None;
         self.menu = None;
         self.confirm_delete = None;
-        let env = match target {
-            EditorTarget::New(group) => Some(Environment {
-                group,
-                ..Environment::default()
-            }),
-            EditorTarget::Existing(id) => self.list.iter().find(|item| item.id == id).cloned(),
-        };
-        if let Some(env) = env {
-            self.edit(env, false, window, cx);
+        match target {
+            EditorTarget::New(group) => self.edit(
+                Environment {
+                    group,
+                    ..Environment::default()
+                },
+                DraftMode::Create,
+                window,
+                cx,
+            ),
+            EditorTarget::Existing(id) => {
+                if let Some(env) = self.list.iter().find(|item| item.id == id).cloned() {
+                    self.edit(env, DraftMode::Edit, window, cx);
+                }
+            }
         }
     }
 
@@ -402,21 +442,31 @@ impl EnvironmentWindow {
 
     fn error_popup(&self, error: &str, position: Position, cx: &Context<Self>) -> Div {
         let id = "environment-error-close";
-        notification::popup(
-            "environment-error-dialog",
+        let dialog = "environment-error-dialog";
+        let messages = vec![Notification::new("environment-error", error.to_owned())];
+        let duration = self
+            .owner
+            .read_with(cx, |workspace, _| workspace.pane_motion.duration())
+            .ok()
+            .flatten();
+        let close = self
+            .dismissals
+            .close(dialog, &messages, duration, |this: &mut Self, cx| {
+                this.error_position = None;
+                cx.notify();
+            });
+        self.dismissals.popup(
+            dialog,
             translate("Environment error"),
             position,
-            vec![Notification::new("environment-error", error.to_owned())],
+            messages,
             shell::dropdown_action(
                 button(id, "Close", true).aria_label(translate("Dismiss status")),
                 id,
                 true,
                 false,
                 cx,
-                |this, _, cx| {
-                    this.error_position = None;
-                    cx.notify();
-                },
+                move |this, _, cx| close(this, cx),
             ),
         )
     }
@@ -424,10 +474,11 @@ impl EnvironmentWindow {
     fn edit(
         &mut self,
         mut env: Environment,
-        runtime: bool,
+        mode: DraftMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let runtime = mode == DraftMode::Player;
         if !runtime
             && env.players.len() == 1
             && env.players[0].instance_uuid.is_empty()
@@ -440,13 +491,21 @@ impl EnvironmentWindow {
         {
             env.players[0].instance_uuid = uuid;
         }
+        if mode == DraftMode::Create {
+            env.name = self.suggested_name();
+            env.icon_key = Some("grass".into());
+        }
+        let new_group = (!runtime).then(|| {
+            let input = cx.new(|cx| {
+                TextInput::new("", "Group name", cx)
+                    .inline()
+                    .accessible_id("environment-new-group-name")
+                    .accessible_label(translate("Group name"))
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        });
         let name = field(&env.name, "Environment name", "environment-name", cx);
-        let server = field(
-            env.server.as_deref().unwrap_or_default(),
-            "Server address",
-            "environment-address",
-            cx,
-        );
         let players: Vec<_> = if runtime {
             vec![PlayerField::new(
                 Player {
@@ -469,7 +528,7 @@ impl EnvironmentWindow {
                 .map(|(index, player)| PlayerField::new(player, index, cx))
                 .collect()
         };
-        let saved = !runtime && self.list.iter().any(|item| item.id == env.id);
+        let saved = mode == DraftMode::Edit;
         if saved {
             window.focus(&self.focus, cx);
         } else {
@@ -485,17 +544,25 @@ impl EnvironmentWindow {
             .update(cx, |input, cx| input.set_value(String::new(), cx));
         self.layouts = ScrollHandle::default();
         self.preview_scroll = ScrollHandle::default();
-        self.importing = false;
         self.menu = None;
+        self.icon_picker = None;
         self.draft = Some(Draft {
+            new_group,
+            creating_group: false,
+            editing_group: false,
+            group_scroll: ScrollHandle::new(),
             next_index,
             env,
             name,
-            server,
             players,
-            runtime,
+            mode,
         });
-        self.baseline = self.draft.as_ref().map(|draft| draft.value(cx));
+        self.pending_save = None;
+        self.baseline = self
+            .draft
+            .as_ref()
+            .filter(|draft| matches!(draft.mode, DraftMode::Edit | DraftMode::Import))
+            .map(|draft| draft.value(cx));
         self.scroll = ScrollHandle::default();
         self.error = None;
         cx.notify();
@@ -505,7 +572,15 @@ impl EnvironmentWindow {
         if self.busy {
             return;
         }
-        if self.menu.take().is_some() || self.confirm_delete.take().is_some() {
+        if self.icon_picker.is_some() {
+            self.finish_icon(false, window, cx);
+        } else if let Some(draft) = &mut self.draft
+            && draft.editing_group
+        {
+            draft.editing_group = false;
+            window.focus(&draft.name.read(cx).focus_handle(), cx);
+            cx.notify();
+        } else if self.menu.take().is_some() || self.confirm_delete.take().is_some() {
             cx.notify();
         } else if self.try_close(cx) {
             self.leave(window, cx);
@@ -514,7 +589,7 @@ impl EnvironmentWindow {
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_save = None;
-        if self.draft.as_ref().is_none_or(|draft| !draft.runtime) {
+        if self.draft.as_ref().is_none_or(|draft| !draft.runtime()) {
             self.draft = None;
             self.scroll = ScrollHandle::default();
             self.error = None;
@@ -526,14 +601,27 @@ impl EnvironmentWindow {
     }
 
     pub(super) fn try_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy {
+        if self.busy
+            || self
+                .icon_picker
+                .as_ref()
+                .is_some_and(|picker| picker.importing)
+        {
             return false;
         }
+        self.icon_picker = None;
         self.pending_save = None;
         self.autosave(cx)
     }
 
     fn validate(&self, env: &Environment, cx: &Context<Self>) -> Result<(), String> {
+        if env
+            .group
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty() || name.contains(char::is_control))
+        {
+            return Err("Enter a valid group name.".into());
+        }
         env.validate().and_then(|()| {
             self.owner
                 .read_with(cx, |workspace, _| {
@@ -572,16 +660,17 @@ impl EnvironmentWindow {
     }
 
     fn autosave(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(draft) = &self.draft else {
-            return true;
-        };
-        if draft.runtime {
+        if self.draft.as_ref().is_none_or(|draft| !draft.autosaves()) {
             return true;
         }
-        if draft.name.read(cx).is_composing()
-            || draft.server.read(cx).is_composing()
-            || draft.players.iter().any(|p| p.name.read(cx).is_composing())
-        {
+        self.save_draft(cx)
+    }
+
+    fn save_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        if draft.composing(cx) {
             if self.pending_save.is_none() {
                 self.error("Finish editing the text before closing.".into(), cx);
                 cx.notify();
@@ -596,7 +685,7 @@ impl EnvironmentWindow {
             }
             return true;
         }
-        let saved_before = self.list.iter().any(|e| e.id == env.id);
+        let saved_before = draft.mode == DraftMode::Edit;
         if let Err(error) = self.validate(&env, cx) {
             self.error(error, cx);
             cx.notify();
@@ -629,9 +718,9 @@ impl EnvironmentWindow {
             Ok(()) => {
                 if let Some(draft) = &mut self.draft {
                     draft.env.group = env.group.clone();
+                    draft.mode = DraftMode::Edit;
                 }
                 self.baseline = Some(env);
-                self.importing = false;
                 self.reload(cx);
             }
             Err(error) => self.error(error, cx),
@@ -709,8 +798,7 @@ impl EnvironmentWindow {
                 this.busy = false;
                 match result {
                     Ok(Some(env)) => {
-                        this.edit(env, false, window, cx);
-                        this.importing = true;
+                        this.edit(env, DraftMode::Import, window, cx);
                     }
                     Ok(None) => {}
                     Err(error) => this.error(error, cx),
@@ -782,32 +870,34 @@ impl EnvironmentWindow {
             let id = |action| format!("environment-{index}-{action}");
             let players = env.players.iter().filter(|p| p.enabled).count();
             let summary = format!(
-                "{} {} · {} · {}",
+                "{} {} · {}",
                 players,
                 translate(if players == 1 { "Player" } else { "Players" }),
-                layout_label(env.layout),
-                env.server
-                    .clone()
-                    .unwrap_or_else(|| translate("No Server").to_string())
+                layout_label(env.layout)
             );
             let mut row = card().child(
-                div().flex().items_center().gap_2().child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(env.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(color("controls.secondary"))
-                                .child(summary),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.artwork(env, cx).size(px(32.)).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(env.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(color("controls.secondary"))
+                                    .child(summary),
+                            ),
+                    ),
             );
             if self.confirm_delete.as_ref() == Some(&env.id) {
                 row = row.child(
@@ -852,7 +942,9 @@ impl EnvironmentWindow {
                             "Edit",
                             false,
                             cx,
-                            move |this, window, cx| this.edit(edit.clone(), false, window, cx),
+                            move |this, window, cx| {
+                                this.edit(edit.clone(), DraftMode::Edit, window, cx)
+                            },
                         ))
                         .child(self.action(
                             id("duplicate"),
@@ -860,8 +952,7 @@ impl EnvironmentWindow {
                             false,
                             cx,
                             move |this, window, cx| {
-                                this.edit(duplicate.duplicate(), false, window, cx);
-                                this.baseline = None;
+                                this.edit(duplicate.duplicate(), DraftMode::Duplicate, window, cx);
                                 this.autosave(cx);
                             },
                         ))
@@ -1094,7 +1185,8 @@ impl EnvironmentWindow {
         if let Some(draft) = &self.draft
             && self.list.iter().any(|item| item.id == draft.env.id)
             && (translate("Overview").to_lowercase().contains(&query)
-                || "environment information launch status group".contains(&query))
+                || "environment information launch status group quick play server world name rename"
+                    .contains(&query))
         {
             rows = rows.child(self.overview_nav(draft, cx));
         }
@@ -1112,13 +1204,6 @@ impl EnvironmentWindow {
                 "Accounts",
                 "accounts",
                 "instance account players enabled add remove memory layout preview",
-            ),
-            (
-                Page::Server,
-                "environment-nav-server",
-                "Server",
-                "servers",
-                "address remote auto-connect no server",
             ),
         ] {
             if !translate(label).to_lowercase().contains(&query) && !keywords.contains(&query) {
@@ -1206,74 +1291,6 @@ impl EnvironmentWindow {
             })
         });
         shell::picker_panel(&self.layouts, "environment-layout-track", region, cards)
-    }
-
-    fn settings(&self, draft: &Draft, cx: &Context<Self>) -> Div {
-        let remote = draft.env.server.is_some();
-        let mut server = div()
-            .flex()
-            .gap_2()
-            .items_center()
-            .child(translate("Server"));
-        for (id, label, selected) in [
-            ("environment-server-none", "No Server", !remote),
-            ("environment-server-remote", "Remote", remote),
-        ] {
-            let choice = menu_choice(id.to_string(), translate(label), selected)
-                .border_color(color("controls.divider"));
-            server = server.child(shell::dropdown_action(
-                choice,
-                id,
-                true,
-                false,
-                cx,
-                move |this, window, cx| {
-                    if let Some(draft) = &mut this.draft {
-                        if remote == (id == "environment-server-remote") {
-                            return;
-                        }
-                        draft.env.server = (!remote).then(String::new);
-                        draft.env.auto_connect = !remote;
-                        if draft.env.server.is_some() {
-                            window.focus(&draft.server.read(cx).focus_handle(), cx);
-                        }
-                        this.error = None;
-                        this.autosave(cx);
-                        cx.notify();
-                    }
-                },
-            ));
-        }
-        let mut settings = card().child(server);
-        if remote {
-            let id = "environment-auto-connect";
-            let label = translate("Auto-connect");
-            let toggle = shell::toggle(id, label.clone(), draft.env.auto_connect);
-            settings = settings.child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().child(draft.server.clone()))
-                    .child(label)
-                    .child(shell::dropdown_action(
-                        toggle,
-                        id,
-                        true,
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            if let Some(draft) = &mut this.draft {
-                                draft.env.auto_connect = !draft.env.auto_connect;
-                                this.error = None;
-                                this.autosave(cx);
-                                cx.notify();
-                            }
-                        },
-                    )),
-            );
-        }
-        settings
     }
 
     fn account_preview(&self, draft: &Draft, cx: &Context<Self>) -> Div {
@@ -1607,20 +1624,22 @@ impl EnvironmentWindow {
     }
 
     fn form(&self, draft: &Draft, cx: &Context<Self>) -> Div {
-        if !draft.runtime {
+        if !draft.runtime() {
             match self.page {
                 Page::Overview => return self.overview(draft, cx),
                 Page::General => {
                     return column()
-                        .child(
+                        .child(if draft.mode == DraftMode::Create {
+                            self.identity_section(draft, cx)
+                        } else {
                             shell::preferences_card().child(
                                 shell::card_row(false).child(
                                     shell::setting_row()
                                         .child(translate("Environment name"))
                                         .child(div().w(px(260.)).child(draft.name.clone())),
                                 ),
-                            ),
-                        )
+                            )
+                        })
                         .child(
                             div()
                                 .mt_4()
@@ -1629,12 +1648,11 @@ impl EnvironmentWindow {
                         )
                         .child(self.layout_picker(draft.env.layout, cx));
                 }
-                Page::Server => return self.settings(draft, cx),
                 Page::Accounts => {}
             }
         }
         let mut form = column();
-        if !draft.runtime {
+        if !draft.runtime() {
             form = form.child(self.account_preview(draft, cx));
             let estimate = self.owner.read_with(cx, |workspace, _| {
                 workspace.environment_memory(&draft.value(cx).players)
@@ -1671,9 +1689,9 @@ impl EnvironmentWindow {
             draft
                 .players
                 .iter()
-                .map(|field| self.player(field, draft.runtime, cx)),
+                .map(|field| self.player(field, draft.runtime(), cx)),
         );
-        if !draft.runtime {
+        if !draft.runtime() {
             form = form.child(self.action(
                 "environment-add-player",
                 "Add Player",
@@ -1720,15 +1738,14 @@ impl EnvironmentWindow {
     }
 
     pub(super) fn page(&self, window: &mut Window, history: Div, cx: &Context<Self>) -> Div {
-        let editing = self.draft.as_ref().is_some_and(|draft| !draft.runtime);
+        let editing = self.draft.as_ref().is_some_and(|draft| !draft.runtime());
         let title = match &self.draft {
             None => "Environments",
-            Some(d) if d.runtime => "Add Player",
+            Some(d) if d.runtime() => "Add Player",
             Some(_) => match self.page {
                 Page::Overview => "Overview",
                 Page::General => "General",
                 Page::Accounts => "Accounts",
-                Page::Server => "Server",
             },
         };
         let body = match &self.draft {
@@ -1741,7 +1758,7 @@ impl EnvironmentWindow {
         } else {
             history
         };
-        let page_id = if self.draft.as_ref().is_some_and(|draft| draft.runtime) {
+        let page_id = if self.draft.as_ref().is_some_and(|draft| draft.runtime()) {
             "environment-add-player-page"
         } else {
             "launcher-settings-page"
@@ -1752,7 +1769,36 @@ impl EnvironmentWindow {
             && editing
         {
             header = header.child(self.overview_launch(draft, cx));
-        } else if self.importing && editing {
+        } else if let Some(draft) = &self.draft
+            && draft.mode == DraftMode::Create
+        {
+            let enabled = !self.busy
+                && self.icon_picker.is_none()
+                && !draft.editing_group
+                && !draft.composing(cx)
+                && self.validate(&draft.value(cx), cx).is_ok();
+            let id = "environment-create";
+            header = header
+                .child(self.action(
+                    "environment-create-cancel",
+                    "Cancel",
+                    false,
+                    cx,
+                    Self::cancel,
+                ))
+                .child(shell::dropdown_action(
+                    primary(id, "Create Environment", enabled),
+                    id,
+                    enabled,
+                    false,
+                    cx,
+                    Self::create_environment,
+                ));
+        } else if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.mode == DraftMode::Import)
+        {
             header = header.child(self.action(
                 "environment-accept-import",
                 "Import",
@@ -1775,7 +1821,7 @@ impl EnvironmentWindow {
                     "New Environment",
                     true,
                     cx,
-                    |this, w, cx| this.edit(Environment::default(), false, w, cx),
+                    |this, w, cx| this.edit(Environment::default(), DraftMode::Create, w, cx),
                 ));
         } else if !editing {
             header = header.child(self.action(
@@ -1829,6 +1875,7 @@ impl EnvironmentWindow {
                 ),
                 content,
             ))
+            .children(self.icon_dialog(window, cx))
             .when_some(
                 self.error.as_deref().zip(self.error_position),
                 |root, (error, position)| root.child(self.error_popup(error, position, cx)),

@@ -209,9 +209,9 @@ def persisted(ui, base, imported=IMPORTED):
 
 def add_group(ax, form, title):
     action(form, "add-instance-group", "Group").click()
-    choices = ax.within("creation-group-choices")
-    action(choices, "creation-group/new", "New Group…", "AXRadioButton").click()
+    action(ax, "creation-group/new", "New Group…").click()
     identified(form.get_by_id("creation-new-group-name"), "AXTextField").fill(title)
+    action(form, "creation-new-group-create", "Create").click()
 
 
 def success(ui, ax, name, *, warning=None, optional_provider=None):

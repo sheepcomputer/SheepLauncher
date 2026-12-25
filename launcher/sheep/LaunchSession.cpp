@@ -226,32 +226,20 @@ QString LaunchSession::start(const QString& resourceSettings, const QList<Launch
     }
 
     MinecraftTarget::Ptr quickPlay;
+    const auto target = m_options.value("quickPlay").toObject();
     if (m_options.contains("quickPlay")) {
-        const auto target = m_options.value("quickPlay").toObject();
         const auto type = target.value("type").toString();
         const auto value = target.value("value").toString();
         if ((type != "server" && type != "world") || value.trimmed().isEmpty() || value.contains('\r') || value.contains('\n') ||
             value.contains(QChar::Null)) {
             return tr("quickPlay requires a server address or a world name.");
         }
-        if (player && type != "server") {
-            return tr("Choose a multiplayer server or leave the server empty.");
-        }
-        if (player) {
+        if (player && type == "server") {
             static const QRegularExpression s_address(QStringLiteral(R"(\A(\[[0-9a-fA-F:.]+\]|[^\s:/\\@?#%\[\]]+)(?::([0-9]{1,5}))?\z)"));
             const auto match = s_address.match(value);
             const auto port = match.captured(2);
             if (value.size() > 255 || !match.hasMatch() || (!port.isEmpty() && port.toUShort() == 0)) {
                 return tr("Enter a valid multiplayer server address.");
-            }
-        }
-        if (type == "world") {
-            const QFileInfo saves(m_instance->gameRoot() + "/saves");
-            const QFileInfo world(saves.absoluteFilePath() + "/" + value);
-            const QFileInfo level(world.absoluteFilePath() + "/level.dat");
-            if (value == "." || value == ".." || value.contains('/') || value.contains('\\') || saves.isSymLink() || world.isSymLink() ||
-                level.isSymLink() || !level.isFile()) {
-                return tr("Choose an existing world in this instance's saves folder.");
             }
         }
         quickPlay = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(value, type == "world"));
@@ -265,6 +253,18 @@ QString LaunchSession::start(const QString& resourceSettings, const QList<Launch
             return error;
         }
         m_instance = m_player.get();
+    }
+
+    // A world belongs to the launch instance, which can be an independent player copy.
+    if (target.value("type") == "world") {
+        const auto value = target.value("value").toString();
+        const QFileInfo saves(m_instance->gameRoot() + "/saves");
+        const QFileInfo world(saves.absoluteFilePath() + "/" + value);
+        const QFileInfo level(world.absoluteFilePath() + "/level.dat");
+        if (value == "." || value == ".." || value.contains('/') || value.contains('\\') || saves.isSymLink() || world.isSymLink() ||
+            level.isSymLink() || !level.isFile()) {
+            return tr("Choose an existing world in this instance's saves folder.");
+        }
     }
 
     auto owner = account;

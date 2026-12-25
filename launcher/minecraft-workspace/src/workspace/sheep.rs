@@ -226,10 +226,6 @@ impl Workspace {
     }
 
     pub(super) fn discover_sheep(&mut self, cx: &mut Context<Self>) {
-        self.request_sheep_discovery(false, cx);
-    }
-
-    fn request_sheep_discovery(&mut self, library_event: bool, cx: &mut Context<Self>) {
         let state = &mut self.sheep;
         let Some(backend) = state.backend.clone() else {
             return;
@@ -242,7 +238,7 @@ impl Workspace {
             state.discovery_pending = true;
             return;
         }
-        if library_event && state.renaming_instance {
+        if state.renaming_instance {
             state.discovery_pending = true;
             return;
         }
@@ -256,7 +252,7 @@ impl Workspace {
                 if state.discovery != revision {
                     return;
                 }
-                if library_event && state.renaming_instance {
+                if state.renaming_instance {
                     state.discovery_pending = true;
                     return;
                 }
@@ -307,6 +303,77 @@ impl Workspace {
         );
     }
 
+    pub(super) fn begin_instance_rename(
+        &mut self,
+        instance: &Instance,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.busy || self.sheep.renaming_instance {
+            return Err("The launcher is busy. Try again shortly.".into());
+        }
+        if !self
+            .instances
+            .iter()
+            .any(|current| current.id == instance.id && current.uuid == instance.uuid)
+        {
+            return Err("The requested instance has changed.".into());
+        }
+        self.busy = true;
+        self.sheep.renaming_instance = true;
+        self.sheep.discovery += 1;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn finish_instance_rename(
+        &mut self,
+        id: &str,
+        name: &str,
+        result: Result<serde_json::Value, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<Instance, String> {
+        self.busy = false;
+        self.sheep.renaming_instance = false;
+        let updated = result.and_then(|reply| {
+            let new_id = reply["id"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or("The launcher did not return an instance ID.")?;
+            let instance = self
+                .instances
+                .iter_mut()
+                .find(|instance| instance.id == id)
+                .ok_or("The instance is no longer available.")?;
+            instance.name = name.to_owned();
+            if id != new_id {
+                let old_path = instance.path.clone();
+                instance.path.set_file_name(new_id);
+                if let Ok(relative) = instance.game_root.strip_prefix(&old_path) {
+                    instance.game_root = instance.path.join(relative);
+                }
+                instance.id = new_id.to_owned();
+            }
+            let updated = instance.clone();
+            if id != new_id {
+                if let Some(handle) = self.editors.remove(id) {
+                    self.editors.insert(new_id.to_owned(), handle);
+                }
+                if self.settings.selected_instance.as_deref() == Some(id) {
+                    self.remember_instance(Some(new_id), cx);
+                }
+                for selected in self.selected_instances.values_mut() {
+                    if selected == id {
+                        *selected = new_id.to_owned();
+                    }
+                }
+            }
+            Ok(updated)
+        });
+        self.discover_sheep(cx);
+        cx.notify();
+        updated
+    }
+
     pub(super) fn mutate_sheep(
         &mut self,
         method: &'static str,
@@ -340,8 +407,6 @@ impl Workspace {
         if self.busy || (created && self.sheep.creating.is_some()) {
             return;
         }
-        let renaming = method == "instances.rename";
-        self.sheep.renaming_instance |= renaming;
         if method == archive::IMPORT {
             self.sheep.archive_cancelled = false;
         }
@@ -386,7 +451,7 @@ impl Workspace {
                             && pending.position != position as usize
                         {
                             pending.position = position as usize;
-                            pending.reveal.set(true);
+                            pending.preview.reveal.set(true);
                             cx.notify();
                         }
                     });
@@ -402,9 +467,6 @@ impl Workspace {
                 }),
                 _ => None,
             };
-            let renamed = renaming
-                .then(|| params["instanceId"].as_str().map(str::to_owned))
-                .flatten();
             let result = if method == archive::IMPORT {
                 archive::ArchiveRequest {
                     backend,
@@ -463,18 +525,6 @@ impl Workspace {
                         if let Some(warning) = result["warning"].as_str().filter(|s| !s.is_empty()) {
                             workspace.report_error(warning.to_owned(), cx);
                         }
-                        if let (Some(original_id), Some(new_id)) = (renamed, result["id"].as_str())
-                            && original_id != new_id
-                        {
-                            if workspace.settings.selected_instance.as_ref() == Some(&original_id) {
-                                workspace.remember_instance(Some(new_id), cx);
-                            }
-                            for selected in workspace.selected_instances.values_mut() {
-                                if *selected == original_id {
-                                    *selected = new_id.to_owned();
-                                }
-                            }
-                        }
                         if method == "instances.undoTrash" {
                             workspace.sheep.can_undo_trash = false;
                             if result["restored"] != true {
@@ -501,9 +551,6 @@ impl Workspace {
                     }
                     Err(error) if creating_in_window => workspace.restore_creation(Some(error), cx),
                     Err(error) => workspace.report_error(error, cx),
-                }
-                if renaming {
-                    workspace.sheep.renaming_instance = false;
                 }
                 if workspace.sheep.discovery_pending && workspace.sheep.creating.is_none() {
                     workspace.discover_sheep(cx);
@@ -586,6 +633,7 @@ impl Workspace {
                     path: record.path,
                     game_root: record.game_root,
                     instance_account_id: record.instance_account_id,
+                    quick_play: record.quick_play,
                     window_size: record.window_size,
                     launch_maximized: record.launch_maximized,
                     global_data_packs_enabled: record.global_data_packs_enabled,
@@ -844,7 +892,7 @@ impl Workspace {
 
     fn sheep_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::LibraryChanged => self.request_sheep_discovery(true, cx),
+            Event::LibraryChanged => self.discover_sheep(cx),
             Event::Open(request) => self.receive_open_request(request, cx),
             Event::Launch(event) => self.sheep_launch_event(event, cx),
             Event::Disconnected(error) => {

@@ -3,7 +3,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use super::super::{Dialog, GroupChoice, Workspace};
+use super::super::{Dialog, Workspace};
 use super::{color, create::CreateForm, palette_action, palette_field, palette_row};
 use crate::workspace::view::{disabled_control, permanent_delete_action};
 
@@ -18,7 +18,6 @@ impl Workspace {
         match &self.dialog {
             Some(Dialog::Add { .. }) => "New Instance",
             Some(Dialog::RenameTab { .. }) => "Rename Tab",
-            Some(Dialog::Rename { .. }) => "Rename Instance",
             Some(Dialog::Copy(_)) => "Copy Instance",
             Some(Dialog::Shortcut(_)) => "Create Shortcut",
             Some(Dialog::Remove {
@@ -30,11 +29,6 @@ impl Workspace {
             Some(Dialog::CreateGroup { .. }) => "Create Group",
             Some(Dialog::RenameGroup { .. }) => "Rename Group",
             Some(Dialog::RemoveGroup { .. }) => "Delete Group",
-            Some(Dialog::ChangeGroup {
-                choice: GroupChoice::Ungrouped,
-                ..
-            }) => "Remove Instance from Group",
-            Some(Dialog::ChangeGroup { .. }) => "Move Instance to Group",
             _ => "Commands",
         }
     }
@@ -46,7 +40,6 @@ impl Workspace {
         let title = self.palette_form_title();
         let (input, body, action, danger) = match &self.dialog {
             Some(Dialog::Add { .. }) => return self.palette_create(cx),
-            Some(Dialog::Rename { value, .. }) => (Some(value), None, title, false),
             Some(Dialog::Copy(copy)) => (
                 Some(&copy.name),
                 Some(self.copy_body(copy, cx)),
@@ -116,30 +109,6 @@ impl Workspace {
                 title,
                 true,
             ),
-            Some(Dialog::ChangeGroup {
-                id, choice, name, ..
-            }) => {
-                let instance = self.instances.iter().find(|instance| &instance.id == id);
-                let target = instance.map_or(id, |instance| &instance.name);
-                let (input, description, action) = match choice {
-                    GroupChoice::New => (
-                        Some(name),
-                        format!("Move “{target}” into the new group."),
-                        "Create Group and Move",
-                    ),
-                    GroupChoice::Existing(group) => (
-                        None,
-                        format!("Move “{target}” to “{group}”."),
-                        "Move Instance",
-                    ),
-                    GroupChoice::Ungrouped => (
-                        None,
-                        format!("Move “{target}” to Ungrouped."),
-                        "Remove from Group",
-                    ),
-                };
-                (input, Some(div().child(description)), action, false)
-            }
             _ => return div().into_any_element(),
         };
         let accessible_dialog = match &self.dialog {

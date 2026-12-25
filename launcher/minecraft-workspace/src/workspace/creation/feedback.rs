@@ -9,18 +9,34 @@ use crate::{
     workspace::{Tab, view::creation_feedback::IconShine},
 };
 
-pub(in crate::workspace) struct PendingCreation {
+pub(in crate::workspace) struct CreationPreview {
     pub name: SharedString,
-    pub group: String,
     pub artwork: ImageSource,
     pub shine: Rc<IconShine>,
     pub pane: u64,
+    pub reveal: Rc<Cell<bool>>,
+}
+
+impl CreationPreview {
+    pub fn new(name: String, artwork: ImageSource, pane: u64) -> Self {
+        Self {
+            name: name.into(),
+            artwork,
+            pane,
+            shine: Rc::new(IconShine::default()),
+            reveal: Rc::new(Cell::new(true)),
+        }
+    }
+}
+
+pub(in crate::workspace) struct PendingCreation {
+    pub preview: CreationPreview,
+    pub group: String,
     pub position: usize,
     pub created_id: Option<String>,
     pub refresh_failed: bool,
     pub auto_select: bool,
     pub archive: bool,
-    pub reveal: Rc<Cell<bool>>,
     draft: Dialog,
 }
 
@@ -29,16 +45,14 @@ impl Workspace {
         self.sheep
             .creating
             .as_ref()
-            .is_some_and(|pending| *pane == Tab::Library(pending.pane))
+            .is_some_and(|pending| *pane == Tab::Library(pending.preview.pane))
     }
 
     pub(in crate::workspace) fn can_close_tab(&self, id: u64) -> bool {
         !self.tabs.is_sole_library_pane()
-            && !self
-                .sheep
-                .creating
-                .as_ref()
-                .is_some_and(|pending| self.tabs.tab_id(&Tab::Library(pending.pane)) == Some(id))
+            && !self.sheep.creating.as_ref().is_some_and(|pending| {
+                self.tabs.tab_id(&Tab::Library(pending.preview.pane)) == Some(id)
+            })
     }
 
     pub(in crate::workspace) fn begin_creation_feedback(
@@ -77,17 +91,13 @@ impl Workspace {
             return None;
         };
         self.sheep.creating = Some(PendingCreation {
-            name: name.clone().into(),
+            preview: CreationPreview::new(name.clone(), artwork, pane),
             group: group.clone(),
-            shine: Rc::new(IconShine::default()),
-            artwork,
-            pane,
             position,
             created_id: None,
             refresh_failed: false,
             auto_select: true,
             archive,
-            reveal: Rc::new(Cell::new(true)),
             draft: draft.dialog,
         });
         let home = self.home;
@@ -173,10 +183,15 @@ impl Workspace {
         if !pending.auto_select {
             return;
         }
-        if self.tabs.selected() == &Tab::Library(pending.pane) {
-            self.select_library_instance(pending.pane, id, cx);
-        } else if self.tabs.tab_id(&Tab::Library(pending.pane)).is_some() {
-            self.selected_instances.insert(pending.pane, id.to_owned());
+        if self.tabs.selected() == &Tab::Library(pending.preview.pane) {
+            self.select_library_instance(pending.preview.pane, id, cx);
+        } else if self
+            .tabs
+            .tab_id(&Tab::Library(pending.preview.pane))
+            .is_some()
+        {
+            self.selected_instances
+                .insert(pending.preview.pane, id.to_owned());
         }
     }
 }
