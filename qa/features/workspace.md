@@ -110,7 +110,7 @@
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |
 | workspace.game_sidebar | Toggle the sidebar alongside a game pane and check that the game follows the sidebar during the transition and that player controls target the selected environment session | — | `gpui/workspace/view/instance_sidebar.rs`, `gpui/workspace/instance_actions.rs`, `gpui/workspace/pane_animation.rs`, `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.concurrent_game_panes | Display multiple running game panes in the same workspace | — | `gpui/workspace/panes.rs` | Different | Not run |
-| workspace.fullscreen | Use the macOS full-screen window controls and confirm Minimize is disabled in windowed and full-screen mode | `ui/MainWindow.cpp` · Sheep disables Minimize. | `gpui/main.rs`, `gpui/workspace/view.rs`, `gpui/workspace/preferences/shell.rs` | Different | Not run |
+| workspace.fullscreen | Use Minimize in windowed and full-screen mode and confirm settings windows disable it | `ui/MainWindow.cpp` · Sheep exits full screen before minimizing. | `gpui/main.rs`, `gpui/workspace/view.rs`, `gpui/macos.rs`, `gpui/macos.m`, `gpui/workspace/preferences/shell.rs` | Different | Not run |
 | workspace.fullscreen_tab_bar | Reveal the workspace tabs and controls while in full screen | — | `gpui/workspace/view.rs` | Different | Not run |
 | workspace.macos_only | Run the launcher on Windows or Linux | `Application.cpp` | `gpui/main.rs` · Sheep workspace requires macOS | Unavailable | Not run |
 | workspace.open_workspace_folder | Open the Sheep workspace folder from Settings | — | `gpui/workspace/preferences/launcher.rs` | Different | Not run |

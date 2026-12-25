@@ -178,6 +178,7 @@ pub(super) struct Preferences {
     back: Vec<&'static PageSpec>,
     forward: Vec<&'static PageSpec>,
     focus: FocusHandle,
+    popup_menu: Option<super::view::context_menu::Popup<Self>>,
     search: Entity<TextInput>,
     scroll: editor::SectionScroll,
     navigation: ScrollHandle,
@@ -475,6 +476,7 @@ impl Workspace {
                         owner,
                         environments: None,
                         focus,
+                        popup_menu: None,
                         search,
                         scroll: editor::SectionScroll::default(),
                         navigation: ScrollHandle::new(),
@@ -855,6 +857,7 @@ impl Preferences {
     }
 
     fn prepare_page(&mut self, cx: &mut Context<Self>) {
+        self.popup_menu = None;
         if self.page.label != ENVIRONMENTS_PAGE.label {
             self.environments = None;
         } else if self.environments.is_none() {
@@ -1690,6 +1693,11 @@ impl Render for Preferences {
                 body,
                 background,
             ))
+            .children(
+                self.popup_menu
+                    .as_ref()
+                    .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
+            )
             .when(!status.is_empty(), |root| {
                 root.child(self.status_popup(status, cx))
             })

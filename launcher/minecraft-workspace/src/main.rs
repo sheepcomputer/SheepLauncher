@@ -230,7 +230,7 @@ fn main() {
                         px(15.0),
                     )),
                 }),
-                is_minimizable: false,
+                is_minimizable: true,
                 app_owns_titlebar_drag: true,
                 ..Default::default()
             },
