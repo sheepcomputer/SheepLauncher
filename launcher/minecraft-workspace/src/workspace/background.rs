@@ -1630,14 +1630,19 @@ impl Render for BackgroundEditor {
         if self.minimized && self.transition.is_none() {
             return panel;
         }
-        panel
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
             .child(
                 div()
                     .relative()
                     .mx_4()
                     .mt_3()
                     .aspect_ratio(2.)
-                    .max_h(relative(0.3))
+                    .max_h(relative(0.35))
                     .flex_none()
                     .rounded(px(8.))
                     .overflow_hidden()
@@ -1690,7 +1695,9 @@ impl Render for BackgroundEditor {
                 )
                 .flex_1()
                 .min_h_0(),
-            )
+            );
+        panel
+            .child(content)
             .child(
                 div()
                     .flex()
