@@ -40,8 +40,8 @@ def expect_inherited(override, width, height):
             raise
     else:
         raise AssertionError("The instance window override should be unchecked.")
-    width.expect_absent()
-    height.expect_absent()
+    for field in (width, height):
+        field.wait_until_visible().expect_disabled()
 
 
 def expect_saved_values(width, height):

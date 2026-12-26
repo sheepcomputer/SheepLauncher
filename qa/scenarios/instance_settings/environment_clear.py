@@ -28,9 +28,8 @@ def exercise(ui, app):
             if enabled:
                 ax.get_by_id("instance-environment-clear").wait_until_visible()
             else:
-                ax.get_by_id("save-settings").expect_disabled()
-                ax.get_by_id("instance-environment-clear").expect_absent()
-                ax.get_by_role("AXButton", name="Add Variable").expect_absent()
+                ax.get_by_id("instance-environment-clear").wait_until_visible().expect_disabled()
+                ax.get_by_id("instance-environment-add").wait_until_visible().expect_disabled()
             return ax
 
         ax = open_settings()

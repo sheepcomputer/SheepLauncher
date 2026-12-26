@@ -67,7 +67,7 @@ def check_reference(ui, ax, enabled):
     if enabled:
         field.run("value", value="qa-command-fixture")
     else:
-        field.expect_absent()
+        field.wait_until_visible().expect_disabled()
     ax.get_by_id("save-settings").expect_absent()
 
 
