@@ -338,7 +338,7 @@ impl Editor {
                         cx,
                     )),
             );
-        Some(super::super::versions::version_modal(dialog))
+        Some(super::super::modal(dialog))
     }
 
     pub(in crate::workspace::editor) fn screenshot_upload_notification(

@@ -2077,7 +2077,7 @@ impl Editor {
                     }
                 }),
             );
-        Some(super::versions::version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     fn select_file(
@@ -3461,7 +3461,7 @@ impl Editor {
                 .justify_center()
                 .child(dialog)
         } else {
-            super::versions::version_modal(dialog)
+            super::modal(dialog)
         })
     }
 

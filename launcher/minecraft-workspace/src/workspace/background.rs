@@ -1,19 +1,22 @@
+mod picker;
+
 use super::{
     Tab, Workspace,
-    editor::{button, primary},
+    editor::{button, modal, primary, section_title},
     input::TextInput,
     preferences::{shell, translate},
     scrollbar, theme,
+    view::add::{dropdown_menu, dropdown_trigger, menu_choice},
 };
 use crate::macos::{self, PaperPreview};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
-    Context, Corners, Div, Entity, FontWeight, ObjectFit, Render, RenderImage, Role, ScrollHandle,
-    Stateful, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
-    relative,
+    Context, Corners, Div, Entity, FocusHandle, FontWeight, ObjectFit, Render, RenderImage, Role,
+    ScrollHandle, Stateful, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient,
+    prelude::*, px, relative,
 };
 use gpui_component::{
-    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+    color_picker::{ColorPickerEvent, ColorPickerState},
     slider::{Slider, SliderEvent, SliderState},
 };
 use serde::{Deserialize, Serialize};
@@ -368,6 +371,10 @@ pub(super) struct BackgroundEditor {
     pending: bool,
     closing: bool,
     notice: Option<String>,
+    menu: Option<String>,
+    menu_scroll: ScrollHandle,
+    popup_focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     confirming_delete: bool,
 }
 
@@ -388,19 +395,6 @@ impl Workspace {
             .ok_or_else(|| io::Error::other("Launcher settings are unavailable."))?;
         let path = store.data.join("backgrounds");
         fs::create_dir_all(&path)?;
-        gpui_component::Theme::update(cx, |kit| {
-            kit.colors.background = theme::color("window.background").into();
-            kit.colors.foreground = theme::color("window.text").into();
-            kit.colors.popover = theme::color("window.surface").into();
-            kit.colors.popover_foreground = theme::color("window.text").into();
-            kit.colors.muted_foreground = theme::color("window.mutedText").into();
-            kit.colors.border = theme::color("controls.divider").into();
-            kit.colors.input = theme::color("controls.insetBorder").into();
-            kit.colors.primary = theme::color("window.accent").into();
-            kit.colors.ring = theme::color("controls.focus").into();
-            kit.colors.slider_bar = kit.colors.primary;
-            kit.colors.slider_thumb = kit.colors.foreground;
-        });
         let owner = cx.weak_entity();
         let editor = cx.new(|cx| BackgroundEditor::new(owner, path, cx));
         let initial = editor.downgrade();
@@ -466,6 +460,10 @@ impl BackgroundEditor {
             pending: false,
             closing: false,
             notice: None,
+            menu: None,
+            menu_scroll: Default::default(),
+            popup_focus: cx.focus_handle(),
+            return_focus: None,
             confirming_delete: false,
         }
     }
@@ -819,6 +817,46 @@ impl BackgroundEditor {
 }
 
 impl BackgroundEditor {
+    fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_focus = window.focused(cx);
+        self.hide_preview();
+        window.focus(&self.popup_focus, cx);
+        cx.notify();
+    }
+
+    fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.confirming_delete = false;
+        if let Some(focus) = self.return_focus.take() {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn popup_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.dismiss_popup(window, cx),
+            "tab" => {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                if !self.popup_focus.contains_focused(window, cx) {
+                    window.focus(&self.popup_focus, cx);
+                }
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
     fn choice(
         &self,
         id: &str,
@@ -830,43 +868,71 @@ impl BackgroundEditor {
     ) -> Div {
         let key = format!("background-{id}");
         let current = options.get(selected).cloned().unwrap_or_default();
-        let control = button(key.clone(), "", true)
-            .w(px(184.))
-            .max_w(relative(0.62))
-            .justify_between()
-            .gap_2()
-            .aria_label(format!("{title}, {current}"))
-            .child(div().min_w_0().truncate().child(current))
-            .child(crate::icons::inherited_glyph("chevron-down").size(px(14.)));
-        shell::setting_row()
-            .child(title.to_owned())
-            .child(shell::dropdown_action(
-                control,
-                key,
-                true,
-                false,
-                cx,
-                move |_, window, cx| {
-                    let items = options
-                        .iter()
-                        .map(|v| (v.as_str(), true))
-                        .collect::<Vec<_>>();
-                    if let Some(selection) = macos::show_checked_context_menu(
-                        window,
-                        window.mouse_position(),
-                        &items,
-                        Some(selected),
-                    ) {
-                        let apply = apply.clone();
-                        cx.spawn(async move |editor, cx| {
-                            if let Ok(index) = selection.recv().await {
-                                let _ = editor.update(cx, |editor, cx| apply(editor, index, cx));
-                            }
-                        })
-                        .detach();
+        let open = self.menu.as_deref() == Some(&key);
+        let trigger = shell::dropdown_action(
+            dropdown_trigger(key.clone(), title.to_owned().into(), current.into(), open),
+            key.clone(),
+            true,
+            open,
+            cx,
+            {
+                let key = key.clone();
+                move |editor, window, cx| {
+                    if open {
+                        editor.dismiss_popup(window, cx);
+                    } else {
+                        editor.menu = Some(key.clone());
+                        editor.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        editor.menu_scroll.scroll_to_item(selected);
+                        editor.open_popup(window, cx);
                     }
-                },
-            ))
+                }
+            },
+        );
+        let menu = open.then(|| {
+            let choices = div()
+                .id("background-choices")
+                .track_focus(&self.popup_focus)
+                .tab_group()
+                .on_key_down(cx.listener(Self::popup_key))
+                .overflow_y_scroll()
+                .track_scroll(&self.menu_scroll)
+                .max_h(px(280.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(options.into_iter().enumerate().map(|(index, option)| {
+                    let id = format!("{key}-option-{index}");
+                    let apply = apply.clone();
+                    shell::dropdown_action(
+                        menu_choice(id.clone(), option.into(), index == selected),
+                        id,
+                        true,
+                        false,
+                        cx,
+                        move |editor, window, cx| {
+                            editor.dismiss_popup(window, cx);
+                            apply(editor, index, cx);
+                        },
+                    )
+                }));
+            scrollbar::with_scrollbar("background-options-scroll", &self.menu_scroll, choices)
+        });
+        let control = dropdown_menu(trigger, menu, 336., cx, |editor, cx| {
+            editor.menu = None;
+            editor.return_focus = None;
+            cx.notify();
+        });
+        if matches!(id, "library" | "effect") {
+            control
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(title.to_owned())
+                .child(control)
+        }
     }
 
     fn parameter(&self, key: &str, value: &Value, cx: &Context<Self>) -> Div {
@@ -923,12 +989,13 @@ impl BackgroundEditor {
             );
         }
         if let Some(values) = value.as_array() {
-            let mut group = div().flex().flex_col().gap_1();
+            let mut group = div().flex().flex_col();
             for (i, value) in values.iter().enumerate() {
                 group = group.child(self.color_row(
                     &format!("{key}/{i}"),
                     format!("Color {}", i + 1),
                     value,
+                    cx,
                 ));
             }
             let limit = self
@@ -963,6 +1030,7 @@ impl BackgroundEditor {
             };
             return group.child(
                 div()
+                    .mt_1()
                     .flex()
                     .justify_end()
                     .gap_2()
@@ -976,31 +1044,28 @@ impl BackgroundEditor {
             );
         }
         if let Some(field) = self.numbers.get(key) {
-            return shell::setting_row()
-                .child(div().min_w_0().child(title.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .w(px(202.))
-                        .max_w(relative(0.65))
-                        .child(
-                            Slider::new(&field.slider)
-                                .accessibility_id(format!("background-slider-{key}"))
-                                .accessibility_label(title)
-                                .flex_1()
-                                .min_w_0()
-                                .bg(theme::color("window.accent"))
-                                .text_color(theme::color("window.text")),
-                        )
-                        .child(div().w(px(68.)).flex_none().child(field.input.clone())),
-                );
+            return div().flex().flex_col().gap_1().child(title.clone()).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Slider::new(&field.slider)
+                            .accessibility_id(format!("background-slider-{key}"))
+                            .accessibility_label(title)
+                            .flex_1()
+                            .min_w_0()
+                            .bg(theme::color("window.accent"))
+                            .text_color(theme::color("window.text")),
+                    )
+                    .child(div().w(px(68.)).flex_none().child(field.input.clone())),
+            );
         }
-        self.color_row(key, title, value)
+        self.color_row(key, title, value, cx)
     }
 
-    fn color_row(&self, key: &str, title: String, value: &Value) -> Div {
+    fn color_row(&self, key: &str, title: String, value: &Value, cx: &Context<Self>) -> Div {
         let Some(state) = self.colors.get(key) else {
             return div();
         };
@@ -1015,59 +1080,101 @@ impl BackgroundEditor {
                         .text_color(theme::color("window.mutedText"))
                         .child(text),
                 )
-                .child(
-                    ColorPicker::new(state)
-                        .anchor(gpui::Anchor::BottomRight)
-                        .accessibility_id(format!("background-color-{key}"))
-                        .accessibility_label(title),
-                ),
+                .child(picker::color_control(
+                    state,
+                    format!("background-color-{key}"),
+                    title,
+                    cx,
+                )),
         )
+    }
+
+    fn settings_section(title: &'static str, rows: Vec<Div>) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(title).text_size(px(13.)))
+            .children(rows)
+    }
+
+    fn presets(&self, effect: &Effect, selected: usize, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("background-presets")
+            .accessibility_id("background-presets")
+            .role(Role::RadioGroup)
+            .aria_label(translate("Presets"))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(effect.presets.chunks(2).enumerate().map(|(row, pair)| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(pair.iter().enumerate().map(|(column, preset)| {
+                        let index = row * 2 + column;
+                        let id = format!("background-preset-option-{index}");
+                        let active = index == selected;
+                        let control = button(id.clone(), "", true)
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .role(Role::RadioButton)
+                            .aria_label(preset.name.clone())
+                            .aria_toggled(if active {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
+                            .when(active, |button| {
+                                button
+                                    .bg(theme::color("sidebar.selection"))
+                                    .border_color(theme::color("window.accent"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .child(div().truncate().child(preset.name.clone()));
+                        shell::dropdown_action(
+                            control,
+                            id,
+                            true,
+                            false,
+                            cx,
+                            move |editor, _, cx| {
+                                if let Some(record) = editor.library.active() {
+                                    editor.set_effect(record.effect.clone(), index, cx);
+                                }
+                            },
+                        )
+                    }))
+            }))
     }
 
     fn settings(&self, cx: &Context<Self>) -> Stateful<Div> {
         let id = "background-enabled";
         let enabled = self.library.enabled;
-        let mut rows = div()
+        let rows = div()
             .id("background-settings")
             .flex()
             .flex_col()
-            .gap_2()
             .px_4()
-            .py_2()
-            .child(
-                shell::setting_row()
-                    .child(translate("Enable custom background"))
-                    .child(shell::action(
-                        shell::toggle(id, translate("Enable custom background"), enabled),
-                        id,
-                        true,
-                        cx,
-                        move |editor, _, cx| {
-                            editor.library.enabled = !enabled;
-                            editor.save(cx);
-                        },
-                    )),
-            )
-            .child(
-                shell::setting_row()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(translate("Background")),
-                    )
-                    .child(shell::action(
-                        button("background-add", "New background", true),
-                        "background-add",
-                        true,
-                        cx,
-                        |editor, _, cx| {
-                            editor.library.enabled = true;
-                            editor.add(cx);
-                        },
-                    )),
-            );
+            .py_3();
+        let mut background = vec![
+            shell::setting_row()
+                .child(translate("Enable custom background"))
+                .child(shell::action(
+                    shell::toggle(id, translate("Enable custom background"), enabled),
+                    id,
+                    true,
+                    cx,
+                    move |editor, _, cx| {
+                        editor.library.enabled = !enabled;
+                        editor.save(cx);
+                    },
+                )),
+        ];
         let Some(record) = self.library.active() else {
-            return rows;
+            return rows.child(Self::settings_section("Background", background));
         };
         let selected = self
             .library
@@ -1081,43 +1188,35 @@ impl BackgroundEditor {
             .iter()
             .map(|item| item.name.clone())
             .collect();
-        rows = rows
-            .child(self.choice(
-                "library",
-                "Background",
-                names,
-                selected,
-                cx,
-                |editor, index, cx| {
-                    if let Some(record) = editor.library.records.get(index) {
-                        editor.select(Some(record.id), cx);
-                    }
+        background.push(self.choice(
+            "library",
+            "Selected",
+            names,
+            selected,
+            cx,
+            |editor, index, cx| {
+                if let Some(record) = editor.library.records.get(index) {
+                    editor.select(Some(record.id), cx);
+                }
+            },
+        ));
+        background.push(div().w_full().child(self.name.clone()));
+        let image = div().child(shell::action(
+            button(
+                "background-image",
+                if record.photo {
+                    "Change image…"
+                } else {
+                    "Choose image…"
                 },
-            ))
-            .child(
-                shell::setting_row()
-                    .child(translate("Name"))
-                    .child(div().w(px(184.)).child(self.name.clone())),
+                true,
             )
-            .child(
-                shell::setting_row()
-                    .child(translate("Image"))
-                    .child(shell::action(
-                        button(
-                            "background-image",
-                            if record.photo {
-                                "Change image…"
-                            } else {
-                                "Choose image…"
-                            },
-                            true,
-                        ),
-                        "background-image",
-                        true,
-                        cx,
-                        |editor, window, cx| editor.import(window, cx),
-                    )),
-            );
+            .w_full(),
+            "background-image",
+            true,
+            cx,
+            |editor, window, cx| editor.import(window, cx),
+        ));
         let effects = std::iter::once("none".to_string())
             .chain(CATALOG.effects.keys().cloned())
             .collect::<Vec<_>>();
@@ -1135,33 +1234,27 @@ impl BackgroundEditor {
                 }
             })
             .collect();
-        rows = rows.child(self.choice(
-            "effect",
-            "Filter",
-            titles,
-            current,
-            cx,
-            move |editor, index, cx| {
-                if let Some(effect) = effects.get(index) {
-                    editor.library.enabled = true;
-                    editor.set_effect(effect.clone(), 0, cx);
-                }
-            },
-        ));
-        if let Some(effect) = CATALOG.effects.get(&record.effect) {
-            rows = rows.child(self.choice(
-                "preset",
-                "Preset",
-                effect.presets.iter().map(|p| p.name.clone()).collect(),
-                record.preset,
+        let filter = vec![
+            self.choice(
+                "effect",
+                "Filter",
+                titles,
+                current,
                 cx,
-                |editor, index, cx| {
-                    if let Some(record) = editor.library.active() {
-                        editor.set_effect(record.effect.clone(), index, cx);
+                move |editor, index, cx| {
+                    if let Some(effect) = effects.get(index) {
+                        editor.library.enabled = true;
+                        editor.set_effect(effect.clone(), 0, cx);
                     }
                 },
-            ));
-        }
+            ),
+            image,
+        ];
+        let presets = CATALOG
+            .effects
+            .get(&record.effect)
+            .map(|effect| vec![div().child(self.presets(effect, record.preset, cx))])
+            .unwrap_or_default();
         let fade = record.fade;
         let slider = super::preferences::appearance::shared_slider(
             theme::glass::Control::percent("background-fade", "Fade", 0, 85),
@@ -1184,87 +1277,187 @@ impl BackgroundEditor {
                 }
             },
         );
-        rows = rows.child(
-            shell::setting_row().child(translate("Fade")).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(slider)
-                    .child(div().w(px(44.)).text_right().child(format!("{fade}%"))),
-            ),
-        );
+        let fade_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(slider.flex_1())
+            .child(div().w(px(68.)).text_right().child(format!("{fade}%")));
+        let mut layout = Vec::new();
+        let mut colors = Vec::new();
+        let mut filters = Vec::new();
         if let Some(params) = record.params.as_object() {
             for (key, value) in params {
-                if !matches!(key.as_str(), "image" | "speed") {
-                    rows = rows.child(self.parameter(key, value, cx));
-                }
+                let section = match key.as_str() {
+                    "image" | "speed" => continue,
+                    "fit" | "scale" | "rotation" | "offsetX" | "offsetY" | "originX"
+                    | "originY" | "worldWidth" | "worldHeight" | "aspectRatio" => &mut layout,
+                    _ if value.is_array() || self.colors.contains_key(key) => &mut colors,
+                    _ => &mut filters,
+                };
+                section.push(self.parameter(key, value, cx));
             }
         }
-        let mut actions = div().flex().justify_between().gap_2();
-        if self.confirming_delete {
-            actions = actions
-                .child(shell::action(
-                    button("background-cancel", "Cancel", true),
-                    "background-cancel",
-                    true,
-                    cx,
-                    |editor, _, cx| {
-                        editor.confirming_delete = false;
-                        cx.notify();
-                    },
-                ))
-                .child(shell::action(
-                    primary("background-confirm-delete", "Delete", true),
-                    "background-confirm-delete",
-                    true,
-                    cx,
-                    |editor, _, cx| {
-                        if let Some(id) = editor.library.active {
-                            editor.library.records.retain(|record| record.id != id);
-                            let _ = fs::remove_file(editor.path.join(format!("{id}.png")));
-                            if let Some(record) = editor.library.records.first() {
-                                editor.select(Some(record.id), cx);
-                            } else {
-                                editor.library.enabled = false;
-                                editor.add(cx);
-                            }
-                        }
-                    },
-                ));
-        } else {
-            actions = actions.child(shell::action(
-                button("background-delete", "Delete background", true),
-                "background-delete",
+        if record.effect != "none" {
+            filters.push(div().flex().justify_end().child(shell::action(
+                button("background-reset", "Reset", true),
+                "background-reset",
                 true,
                 cx,
                 |editor, _, cx| {
-                    editor.confirming_delete = true;
-                    cx.notify();
+                    if let Some(record) = editor.library.active() {
+                        editor.set_effect(record.effect.clone(), record.preset, cx);
+                    }
                 },
-            ));
-            if record.effect != "none" {
-                actions = actions.child(shell::action(
-                    button("background-reset", "Reset", true),
-                    "background-reset",
+            )));
+        }
+        background.push(
+            div()
+                .flex()
+                .justify_between()
+                .gap_2()
+                .child(shell::dropdown_action(
+                    button("background-delete", "Delete background", true),
+                    "background-delete",
+                    true,
+                    false,
+                    cx,
+                    |editor, window, cx| {
+                        editor.confirming_delete = true;
+                        editor.open_popup(window, cx);
+                    },
+                ))
+                .child(shell::action(
+                    button("background-add", "New background", true),
+                    "background-add",
                     true,
                     cx,
                     |editor, _, cx| {
-                        if let Some(record) = editor.library.active() {
-                            editor.set_effect(record.effect.clone(), record.preset, cx);
-                        }
+                        editor.library.enabled = true;
+                        editor.add(cx);
                     },
-                ));
-            }
-        }
-        rows.child(actions)
+                )),
+        );
+        rows.children(
+            [
+                ("Background", background),
+                ("Filter", filter),
+                ("Presets", presets),
+                ("Fade", vec![fade_row]),
+                ("Layout", layout),
+                ("Colors", colors),
+                ("Parameters", filters),
+            ]
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .enumerate()
+            .map(|(index, (title, rows))| {
+                Self::settings_section(title, rows).when(index > 0, |section| {
+                    section
+                        .mt_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(theme::color("controls.divider"))
+                })
+            }),
+        )
     }
+
+    fn delete_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+        let record = self.library.active().filter(|_| self.confirming_delete)?;
+        let title = translate("Delete background?");
+        let dialog = div()
+            .id("background-delete-dialog")
+            .accessibility_id("background-delete-dialog")
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+            .track_focus(&self.popup_focus)
+            .tab_group()
+            .on_key_down(cx.listener(Self::popup_key))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme::color("window.border"))
+            .bg(theme::color("window.surface"))
+            .when(theme::shadows(), |dialog| dialog.shadow_lg())
+            .child(section_title(title))
+            .child(div().truncate().child(record.name.clone()))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(shell::dropdown_action(
+                        button("background-cancel", "Cancel", true),
+                        "background-cancel",
+                        true,
+                        false,
+                        cx,
+                        Self::dismiss_popup,
+                    ))
+                    .child(shell::dropdown_action(
+                        primary("background-confirm-delete", "Delete", true),
+                        "background-confirm-delete",
+                        true,
+                        false,
+                        cx,
+                        |editor, window, cx| {
+                            editor.dismiss_popup(window, cx);
+                            if let Some(id) = editor.library.active {
+                                editor.library.records.retain(|record| record.id != id);
+                                let _ = fs::remove_file(editor.path.join(format!("{id}.png")));
+                                if let Some(record) = editor.library.records.first() {
+                                    editor.select(Some(record.id), cx);
+                                } else {
+                                    editor.library.enabled = false;
+                                    editor.add(cx);
+                                }
+                            }
+                        },
+                    )),
+            );
+        Some(modal(dialog))
+    }
+}
+
+fn sync_picker_theme(cx: &mut gpui::App) {
+    let background = theme::color("window.background").into();
+    let text = theme::color("window.text").into();
+    let colors = &gpui_component::Theme::global(cx).colors;
+    if colors.background == background
+        && colors.foreground == text
+        && colors.primary == theme::color("window.accent").into()
+        && colors.popover == theme::color("window.surface").into()
+    {
+        return;
+    }
+    gpui_component::Theme::update(cx, |kit| {
+        kit.colors.background = background;
+        kit.colors.foreground = text;
+        kit.colors.popover = theme::color("window.surface").into();
+        kit.colors.popover_foreground = theme::color("window.text").into();
+        kit.colors.muted_foreground = theme::color("window.mutedText").into();
+        kit.colors.border = theme::color("controls.divider").into();
+        kit.colors.input = theme::color("controls.insetBorder").into();
+        kit.colors.primary = theme::color("window.accent").into();
+        kit.colors.ring = theme::color("controls.focus").into();
+        kit.colors.slider_bar = kit.colors.primary;
+        kit.colors.slider_thumb = kit.colors.foreground;
+    });
 }
 
 impl Render for BackgroundEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_picker_theme(cx);
         self.prepare_fields(window, cx);
-        let picker_open = self.colors.values().any(|field| field.read(cx).is_open());
+        let picker_open = self.menu.is_some()
+            || self.confirming_delete
+            || self.colors.values().any(|field| field.read(cx).is_open());
         if picker_open {
             self.hide_preview();
         }
@@ -1283,8 +1476,9 @@ impl Render for BackgroundEditor {
         div()
             .id("background-editor")
             .accessibility_id("background-editor")
-            .role(Role::Group)
+            .role(Role::Dialog)
             .aria_label("Customize Background")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1293,13 +1487,24 @@ impl Render for BackgroundEditor {
             .occlude()
             .bg(theme::color("window.surface").alpha(1.))
             .text_color(theme::color("window.text"))
+            .text_size(px(13.))
             .when(theme::shadows(), |panel| panel.shadow_lg())
-            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    editor.close(cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(move |editor, event: &gpui::KeyDownEvent, window, cx| {
+                    if editor.menu.is_some() || editor.confirming_delete {
+                        editor.popup_key(event, window, cx);
+                    } else if event.keystroke.key == "escape" {
+                        if picker_open {
+                            for state in editor.colors.values() {
+                                state.update(cx, |picker, cx| picker.set_open(false, cx));
+                            }
+                        } else {
+                            editor.close(cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -1309,6 +1514,7 @@ impl Render for BackgroundEditor {
                     .py_2()
                     .child(
                         div()
+                            .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(translate("Customize Background")),
                     )
@@ -1318,7 +1524,7 @@ impl Render for BackgroundEditor {
                 div()
                     .relative()
                     .mx_4()
-                    .h(px(110.))
+                    .aspect_ratio(2.)
                     .flex_none()
                     .rounded(px(8.))
                     .overflow_hidden()
@@ -1388,5 +1594,6 @@ impl Render for BackgroundEditor {
                         |editor, _, cx| editor.close(cx),
                     )),
             )
+            .children(self.delete_dialog(cx))
     }
 }
