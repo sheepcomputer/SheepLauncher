@@ -55,7 +55,8 @@ int main(int argc, const char **argv) {
         BOOL editorClose = !strcmp(argv[1], "editor-close");
         BOOL preferences = strcmp(argv[1], "preferences") == 0;
         BOOL front = !strcmp(argv[1], "sheep-front");
-        if (front || prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
+        BOOL enumerate = !strcmp(argv[1], "sheep-windows");
+        if (enumerate || front || prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
             pid = sheepPID();
         }
         if (pid <= 0) return 3;
@@ -75,6 +76,12 @@ int main(int argc, const char **argv) {
                 [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             CGRect rect;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) continue;
+            if (enumerate && [window[(id)kCGWindowLayer] intValue] == 0 &&
+                rect.size.width >= 500 && rect.size.height >= 300) {
+                printf("%d %.0f %.0f %.0f %.0f\n", [window[(id)kCGWindowNumber] intValue],
+                       rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+                continue;
+            }
             if (front && [window[(id)kCGWindowLayer] intValue] == 0 &&
                 rect.size.width >= 500 && rect.size.height >= 300) {
                 printf("%.0f %.0f %.0f %.0f\n", rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
@@ -92,6 +99,7 @@ int main(int argc, const char **argv) {
                 prefsID = [window[(id)kCGWindowNumber] intValue];
             }
         }
+        if (enumerate) return 0;
         if (front) return 12;
         if (prefsClose) {
             if (CGRectIsEmpty(prefs)) return 10;

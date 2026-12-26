@@ -13,6 +13,7 @@ from .launching import console_upload, console_lifecycle, runtime_arguments, leg
 from . import settings_scroll
 from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
+from .launcher_settings import environment_routing
 from .launching import environments, environment_menus, environment_sharing
 from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, platform_archives, real_archive_import
 from .accounts import avatar, offline, skins
@@ -209,6 +210,8 @@ CASES = (
       for key, mode in (("name", "Name"), ("last_launch", "LastLaunch"), ("playtime", "Playtime"))),
     Scenario("launcher_settings.application_theme", "Select and reload Sheep colors and reject foreign definitions", partial(appearance_packs.exercise, icons=False), manages_app=True),
     Scenario("launcher_settings.icon_theme", "Apply Sheep icon themes on selection, verify restart and reject foreign packs", partial(appearance_packs.exercise, icons=True), manages_app=True),
+    Scenario("launcher_settings.environment_routing", "Open and reuse Settings without replacing a New Environment draft",
+             environment_routing.exercise, manages_app=True),
     Scenario("launcher_settings.general", "Open sorting and rename preferences", launcher_settings.general),
     Scenario("launcher_settings.mods_and_modpacks_toggles", "Verify all seven Mods and Modpacks settings switches and preference persistence", mods_toggles.exercise, manages_app=True),
     *(Scenario(f"launcher_settings.{mode}", description, partial(network_settings.exercise, mode=mode),
