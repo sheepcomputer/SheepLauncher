@@ -25,14 +25,14 @@
 | workspace.help_matrix | Open the project Matrix community from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.help_reddit | Open the project subreddit from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.about | Open the build, credits and license information dialog | `ui/dialogs/AboutDialog.cpp` | — | Missing | Not run |
-| workspace.launcher_log | Open the launcher’s own application log | `ui/ViewLogWindow.cpp` | — | Missing | Not run |
+| workspace.launcher_log | Open the launcher’s own application log | `ui/ViewLogWindow.cpp`, `ui/pages/instance/OtherLogsPage.cpp` | `gpui/workspace/preferences.rs`, `gpui/workspace/editor/content/logs.rs`, `sheep/InstanceContent.cpp` · Launcher Logs in Settings uses the Other Logs table and viewer. The active log is protected from deletion. | Different | Passed 2026-12-25 |
 | workspace.clear_metadata | Retry a failed backend connection, clear cached metadata silently and show a dialog on failure | `ui/MainWindow.cpp`, `net/HttpMetaCache.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `sheep/main.cpp`, `net/HttpMetaCache.cpp` · Only the meta base is cleared to preserve offline libraries and assets. | Different | Passed 2026-12-21 |
 | workspace.launcher_data_folder | Open the launcher data folder from the main window | `ui/MainWindow.cpp` | `gpui/workspace/preferences/launcher.rs` · Opens the workspace root from Settings | Partial | Not run |
 | workspace.instances_folder | Open the instances root folder from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.central_mods_folder | Open the central mods folder from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.skins_folder | Open the skins folder from the main window | `ui/MainWindow.cpp` | `gpui/workspace/account_window/wardrobe.rs` · Opens from the wardrobe | Partial | Not run |
 | workspace.icons_folder | Open the instance icons directory from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.launcher_logs_folder | Open the launcher logs directory from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
+| workspace.launcher_logs_folder | Open the launcher logs directory from the main window | `ui/MainWindow.cpp` | `gpui/workspace/preferences.rs`, `gpui/workspace/editor/content/logs.rs` · Open Folder in Launcher Settings → Launcher Logs. | Different | Passed 2026-12-25 |
 | workspace.java_folder | Open the managed Java directory from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.widget_theme_folder | Open the widget theme directory from the main window | `ui/MainWindow.cpp` | `gpui/workspace/preferences/themes.rs` · Theme folder workflow is in Settings | Partial | Not run |
 | workspace.icon_theme_folder | Open the icon theme directory from the main window | `ui/MainWindow.cpp` | — | Missing | Not run |

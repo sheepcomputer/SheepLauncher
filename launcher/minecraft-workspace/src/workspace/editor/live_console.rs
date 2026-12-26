@@ -24,22 +24,22 @@ enum Tracking {
     Paused,
 }
 
-pub(super) struct LogView {
+pub(in crate::workspace) struct LogView {
     upload: upload::Upload,
-    text: String,
+    pub(in crate::workspace) text: String,
     levels: Vec<LogLevel>,
     rows: Vec<Row>,
     widest: (usize, Pixels),
-    reveal_pending: bool,
+    pub(in crate::workspace) reveal_pending: bool,
     layout: Option<(SharedString, f32, Option<Pixels>)>,
     revision: Option<u64>,
     launch_revision: u64,
     saved_log: bool,
     tracking: Tracking,
     display: console::Display,
-    hit: Option<Hit>,
+    pub(in crate::workspace) hit: Option<Hit>,
     missed: bool,
-    pub(super) search: Entity<TextInput>,
+    pub(in crate::workspace) search: Entity<TextInput>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     anchor: usize,
@@ -158,6 +158,14 @@ impl LogView {
             cx.notify();
         })
         .detach();
+        Self::with_search(search, cx.focus_handle(), archived)
+    }
+
+    pub(in crate::workspace) fn with_search(
+        search: Entity<TextInput>,
+        focus: FocusHandle,
+        archived: bool,
+    ) -> Self {
         Self {
             upload: Default::default(),
             text: String::new(),
@@ -179,7 +187,7 @@ impl LogView {
             hit: None,
             missed: false,
             scroll: Default::default(),
-            focus: cx.focus_handle(),
+            focus,
             anchor: 0,
             cursor: 0,
             selecting: false,
@@ -190,7 +198,7 @@ impl LogView {
         self.text.is_empty()
     }
 
-    pub(super) fn following(&self) -> bool {
+    pub(in crate::workspace) fn following(&self) -> bool {
         self.tracking == Tracking::Following
     }
 
@@ -206,12 +214,12 @@ impl LogView {
         self.saved_log && self.tracking != Tracking::Paused
     }
 
-    fn set_text(
+    pub(in crate::workspace) fn set_text(
         &mut self,
         text: String,
         saved_log: bool,
         levels: Vec<LogLevel>,
-        cx: &Context<Editor>,
+        cx: &gpui::App,
     ) {
         if self.saved_log == saved_log && self.text == text {
             self.levels = levels;
@@ -391,16 +399,8 @@ impl LogView {
         }
     }
 
-    fn layout_rows(
-        &mut self,
-        font: SharedString,
-        points: f32,
-        window: &Window,
-        cx: &Context<Editor>,
-    ) {
-        let width = self.display.wrap.then(|| {
-            (window.viewport_size().width - px(245.) - window.rem_size() * 2.5).max(px(32.))
-        });
+    fn layout_rows(&mut self, font: SharedString, points: f32, available: Pixels, cx: &gpui::App) {
+        let width = self.display.wrap.then_some(available);
         let layout = (font.clone(), points, width);
         let changed = self.layout.as_ref() != Some(&layout);
         if changed {
@@ -586,21 +586,298 @@ impl Editor {
 
     pub(super) fn log_panel(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let archived = matches!(self.page, Page::ArchivedLog(_));
-        let (font, points) = theme::console_font();
-        let log = self.displayed_log_mut();
-        log.display = console::display();
-        log.layout_rows(font.clone(), points, window, cx);
-        if std::mem::take(&mut log.reveal_pending) {
-            log.reveal_hit(window, font.clone(), points);
-        }
+        let width =
+            (window.viewport_size().width - px(245.) - window.rem_size() * 2.5).max(px(32.));
+        let output = self.displayed_log_mut().output(
+            width,
+            archived,
+            None,
+            window,
+            cx,
+            Self::displayed_log_mut,
+        );
         let log = self.displayed_log();
         let ready = !log.text.is_empty();
         let searchable = ready && !log.search.read(cx).value().trim().is_empty();
+        let find = |id, label, reverse| {
+            downloads::download_control(
+                button(id, label, searchable),
+                id,
+                searchable,
+                cx,
+                move |editor, window, cx| editor.find_log(reverse || window.modifiers().shift, cx),
+            )
+        };
+        let status = log
+            .hit
+            .as_ref()
+            .map(|hit| {
+                (
+                    format!("{} of {}", hit.index + 1, hit.total),
+                    format!("Match {} of {}", hit.index + 1, hit.total),
+                )
+            })
+            .or_else(|| {
+                log.missed
+                    .then(|| ("0 matches".into(), "No matching log lines.".into()))
+            });
+        let paused = log.tracking == Tracking::Paused;
+        let can_pause = if archived {
+            self.available && self.backend.is_some()
+        } else {
+            (ready && !log.saved_log) || paused
+        };
+        let reload_enabled =
+            archived && self.available && self.backend.is_some() && !self.archived_log_busy();
+        let section_label = self
+            .archived_log_file()
+            .map_or_else(|| translate("Console"), |file| file.name.clone().into());
+        div()
+            .px_5()
+            .py_3()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(section_label))
+            .child(
+                shell::preferences_card()
+                    .mb_3()
+                    .child(shell::card_row(false).child(
+                        shell::setting_row().child(translate("Pause")).child(
+                            downloads::download_control(
+                                shell::launcher_toggle(
+                                    "console-follow",
+                                    translate("Pause"),
+                                    paused,
+                                    can_pause,
+                                ),
+                                "console-follow",
+                                can_pause,
+                                cx,
+                                |editor, _, cx| editor.toggle_log_follow(cx),
+                            ),
+                        ),
+                    ))
+                    .child(
+                        shell::card_row(true).child(
+                            shell::setting_row()
+                                .child(translate("Share console output"))
+                                .child(if archived {
+                                    self.archived_log_upload_button(cx)
+                                } else {
+                                    downloads::download_control(
+                                        button(
+                                            "console-upload",
+                                            "Upload Log",
+                                            self.can_upload_console(),
+                                        ),
+                                        "console-upload",
+                                        self.can_upload_console(),
+                                        cx,
+                                        |editor, _, cx| editor.prepare_console_upload(cx),
+                                    )
+                                }),
+                        ),
+                    ),
+            )
+            .when(
+                archived && self.archived_log_file().is_some_and(|file| file.truncated),
+                |panel| panel.child(super::navigation::muted(translate("Partial log"))),
+            )
+            .when(
+                log.tracking == Tracking::Browsing && !log.saved_log,
+                |panel| {
+                    panel.child(div().flex().child(downloads::download_control(
+                        button("console-resume-following", "Follow", true),
+                        "console-resume-following",
+                        true,
+                        cx,
+                        |editor, _, cx| {
+                            let log = editor.displayed_log_mut();
+                            log.tracking = Tracking::Following;
+                            log.reveal_pending = false;
+                            log.scroll_to_latest();
+                            cx.notify();
+                        },
+                    )))
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        crate::workspace::preferences::shell::search_field(log.search.clone())
+                            .flex_1()
+                            .min_w(px(125.))
+                            .when_some(status, |field, (count, status)| {
+                                field.child(
+                                    div()
+                                        .id("console-search-status")
+                                        .accessibility_id("console-search-status")
+                                        .role(Role::Status)
+                                        .aria_label(status)
+                                        .flex_none()
+                                        .rounded_full()
+                                        .px_2()
+                                        .text_size(px(11.))
+                                        .bg(color("controls.button"))
+                                        .child(count),
+                                )
+                            })
+                            .on_key_down(cx.listener(
+                                |editor, event: &KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "enter"
+                                        && !editor.displayed_log().search.read(cx).is_composing()
+                                    {
+                                        editor.find_log(event.keystroke.modifiers.shift, cx);
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )),
+                    )
+                    .child(find("console-previous", "Find Previous", true))
+                    .child(find("console-next", "Find Next", false))
+                    .when_else(
+                        archived,
+                        |tools| {
+                            tools
+                                .child(downloads::download_control(
+                                    button("reload-log", "Reload", reload_enabled),
+                                    "archived-log-reload",
+                                    reload_enabled,
+                                    cx,
+                                    |editor, _, cx| editor.reload_archived_log(cx),
+                                ))
+                                .child(downloads::download_control(
+                                    button("archived-log-bottom", "Bottom", ready),
+                                    "archived-log-bottom",
+                                    ready,
+                                    cx,
+                                    |editor, _, _| editor.displayed_log().scroll_to_latest(),
+                                ))
+                        },
+                        |tools| {
+                            tools.child(downloads::download_control(
+                                button("console-clear", "Clear", ready),
+                                "console-clear",
+                                ready,
+                                cx,
+                                |editor, window, cx| {
+                                    editor.clear_log(cx);
+                                    window.focus(&editor.focus, cx);
+                                },
+                            ))
+                        },
+                    )
+                    .child(downloads::download_control(
+                        super::super::account_window::hint_below(
+                            button("console-copy", "", ready)
+                                .aria_label(translate("Copy Log"))
+                                .w(px(29.))
+                                .px_0()
+                                .child(crate::icons::inherited_glyph("copy").size(px(15.))),
+                            translate("Copy Log"),
+                        ),
+                        "console-copy",
+                        ready,
+                        cx,
+                        |editor, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                editor.displayed_log().text.clone(),
+                            ))
+                        },
+                    )),
+            )
+            .when_else(
+                archived,
+                |panel| {
+                    panel
+                        .children(self.archived_log_upload_controls())
+                        .when_some(self.archived_log_notice(), |panel, error| {
+                            panel.child(
+                                div()
+                                    .id("archived-log-error")
+                                    .accessibility_id("archived-log-error")
+                                    .role(Role::Alert)
+                                    .text_color(color("window.danger"))
+                                    .child(error.to_owned()),
+                            )
+                        })
+                },
+                |panel| panel.children(self.console_upload_status(cx)),
+            )
+            .child(output.when(!ready, |body| {
+                let (id, message, loading) = if archived && self.archived_log_busy() {
+                    ("archived-log-loading", "Loading log…", true)
+                } else if archived {
+                    ("archived-log-empty", "Empty log", false)
+                } else if log.follows_saved_log() && self.details.loading {
+                    ("console-empty", "Loading the latest game log…", true)
+                } else {
+                    ("console-empty", "No console output available.", false)
+                };
+                if loading {
+                    body.child(crate::workspace::view::loading::centered_loading(
+                        id,
+                        crate::workspace::preferences::translate(message),
+                        cx,
+                    ))
+                } else {
+                    body.child(
+                        div()
+                            .id(id)
+                            .accessibility_id(id)
+                            .role(Role::Status)
+                            .aria_label(message)
+                            .p_3()
+                            .text_color(color("window.mutedText"))
+                            .child(message),
+                    )
+                }
+            }))
+    }
+}
+
+impl LogView {
+    pub(in crate::workspace) fn set_following(&mut self, following: bool) {
+        self.tracking = if following {
+            Tracking::Following
+        } else {
+            Tracking::Browsing
+        };
+        if following {
+            self.scroll_to_latest();
+        }
+    }
+
+    pub(in crate::workspace) fn output<T: 'static>(
+        &mut self,
+        width: Pixels,
+        archived: bool,
+        pane: Option<u64>,
+        window: &Window,
+        cx: &Context<T>,
+        get: fn(&mut T) -> &mut Self,
+    ) -> gpui::Stateful<Div> {
+        let (font, points) = theme::console_font();
+        let log = self;
+        log.display = console::display();
+        log.layout_rows(font.clone(), points, width, cx);
+        if std::mem::take(&mut log.reveal_pending) {
+            log.reveal_hit(window, font.clone(), points);
+        }
+        let ready = !log.text.is_empty();
         let rows = uniform_list(
             "console-lines",
             log.rows.len(),
             cx.processor(move |editor, indices: Range<usize>, _, _| {
-                let log = editor.displayed_log();
+                let log = get(editor);
                 indices
                     .filter_map(|index| {
                         let row = log.rows.get(index)?;
@@ -670,178 +947,7 @@ impl Editor {
         .text_size(px(points))
         .line_height(px(points + 8.))
         .font_family(font);
-        let find = |id, label, reverse| {
-            downloads::download_control(
-                button(id, label, searchable),
-                id,
-                searchable,
-                cx,
-                move |editor, window, cx| editor.find_log(reverse || window.modifiers().shift, cx),
-            )
-        };
-        let status = log
-            .hit
-            .as_ref()
-            .map(|hit| {
-                (
-                    format!("{} of {}", hit.index + 1, hit.total),
-                    format!("Match {} of {}", hit.index + 1, hit.total),
-                )
-            })
-            .or_else(|| {
-                log.missed
-                    .then(|| ("0 matches".into(), "No matching log lines.".into()))
-            });
-        let paused = log.tracking == Tracking::Paused;
-        let can_pause = if archived {
-            self.available && self.backend.is_some()
-        } else {
-            (ready && !log.saved_log) || paused
-        };
-        let reload_enabled =
-            archived && self.available && self.backend.is_some() && !self.archived_log_busy();
-        let section_label = self
-            .archived_log_file()
-            .map_or_else(|| translate("Console"), |file| file.name.clone().into());
         div()
-            .px_5()
-            .py_3()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section_title(section_label))
-            .child(shell::preferences_card().mb_3()
-                .child(shell::card_row(false).child(shell::setting_row()
-                    .child(translate("Pause"))
-                    .child(downloads::download_control(
-                        shell::launcher_toggle("console-follow", translate("Pause"), paused, can_pause),
-                        "console-follow",
-                        can_pause,
-                        cx,
-                        |editor, _, cx| editor.toggle_log_follow(cx),
-                    ))))
-                .child(shell::card_row(true).child(shell::setting_row()
-                    .child(translate("Share console output"))
-                    .child(if archived {
-                        self.archived_log_upload_button(cx)
-                    } else {
-                        downloads::download_control(
-                            button("console-upload", "Upload Log", self.can_upload_console()),
-                            "console-upload", self.can_upload_console(), cx,
-                            |editor, _, cx| editor.prepare_console_upload(cx),
-                        )
-                    }))))
-            .when(archived && self.archived_log_file().is_some_and(|file| file.truncated), |panel| {
-                panel.child(super::navigation::muted(translate("Partial log")))
-            })
-            .when(log.tracking == Tracking::Browsing && !log.saved_log, |panel| {
-                panel.child(div().flex().child(downloads::download_control(
-                            button("console-resume-following", "Follow", true),
-                            "console-resume-following",
-                            true,
-                            cx,
-                            |editor, _, cx| {
-                                let log = editor.displayed_log_mut();
-                                log.tracking = Tracking::Following;
-                                log.reveal_pending = false;
-                                log.scroll_to_latest();
-                                cx.notify();
-                            },
-                        )))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        crate::workspace::preferences::shell::search_field(log.search.clone())
-                            .flex_1()
-                            .min_w(px(125.))
-                            .when_some(status, |field, (count, status)| {
-                                field.child(
-                                    div()
-                                        .id("console-search-status")
-                                        .accessibility_id("console-search-status")
-                                        .role(Role::Status)
-                                        .aria_label(status)
-                                        .flex_none()
-                                        .rounded_full()
-                                        .px_2()
-                                        .text_size(px(11.))
-                                        .bg(color("controls.button"))
-                                        .child(count),
-                                )
-                            })
-                            .on_key_down(cx.listener(
-                                |editor, event: &KeyDownEvent, window, cx| {
-                                    if event.keystroke.key == "enter"
-                                        && !editor.displayed_log().search.read(cx).is_composing()
-                                    {
-                                        editor.find_log(event.keystroke.modifiers.shift, cx);
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            )),
-                    )
-                    .child(find("console-previous", "Find Previous", true))
-                    .child(find("console-next", "Find Next", false))
-                    .when_else(archived, |tools| {
-                        tools.child(downloads::download_control(
-                            button("reload-log", "Reload", reload_enabled),
-                            "archived-log-reload", reload_enabled, cx,
-                            |editor, _, cx| editor.reload_archived_log(cx),
-                        ))
-                        .child(downloads::download_control(
-                            button("archived-log-bottom", "Bottom", ready),
-                            "archived-log-bottom", ready, cx,
-                            |editor, _, _| editor.displayed_log().scroll_to_latest(),
-                        ))
-                    }, |tools| {
-                        tools.child(downloads::download_control(
-                        button("console-clear", "Clear", ready),
-                        "console-clear",
-                        ready,
-                        cx,
-                        |editor, window, cx| {
-                            editor.clear_log(cx);
-                            window.focus(&editor.focus, cx);
-                        },
-                    ))
-                    })
-                    .child(downloads::download_control(
-                        super::super::account_window::hint_below(
-                            button("console-copy", "", ready)
-                                .aria_label(translate("Copy Log"))
-                                .w(px(29.))
-                                .px_0()
-                                .child(crate::icons::inherited_glyph("copy").size(px(15.))),
-                            translate("Copy Log"),
-                        ),
-                        "console-copy",
-                        ready,
-                        cx,
-                        |editor, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                editor.displayed_log().text.clone(),
-                            ))
-                        },
-                    )),
-            )
-            .when_else(archived, |panel| {
-                panel.children(self.archived_log_upload_controls())
-                    .when_some(self.archived_log_notice(), |panel, error| {
-                        panel.child(div().id("archived-log-error")
-                            .accessibility_id("archived-log-error").role(Role::Alert)
-                            .text_color(color("window.danger")).child(error.to_owned()))
-                    })
-            }, |panel| panel.children(self.console_upload_status(cx)))
-            .child(
-                div()
                     .id("console-output")
                     .flex_1()
                     .min_h_0()
@@ -851,15 +957,15 @@ impl Editor {
                     .flex_col()
                     .bg(color("controls.logBackground"))
                     .when(ready, |body| {
-                        body.accessibility_id("console-output")
+                        body.accessibility_id(pane.map_or_else(||"console-output".to_string(), |id|format!("launcher-console-output-{id}")))
                             .role(Role::Region)
-                            .aria_label("Console output")
+                            .aria_label(if pane.is_some() {"Selectable console text"} else {"Console output"})
                             .aria_description("Use Shift and arrow keys to select, Command+A to select all, and Command+C to copy.")
                             .track_focus(&log.focus)
                             .tab_stop(true)
                             .cursor(CursorStyle::IBeam)
-                            .on_mouse_down(MouseButton::Left, cx.listener(|editor, event: &gpui::MouseDownEvent, window, cx| {
-                                let log = editor.displayed_log_mut();
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |editor, event: &gpui::MouseDownEvent, window, cx| {
+                                let log = get(editor);
                                 let bounds = log.scroll.0.borrow().base_handle.bounds();
                                 if bounds.contains(&event.position)
                                     && let Some(offset) = log.offset_at(event.position, window)
@@ -870,8 +976,8 @@ impl Editor {
                                     cx.notify();
                                 }
                             }))
-                            .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, window, cx| {
-                                let log = editor.displayed_log_mut();
+                            .on_mouse_move(cx.listener(move |editor, event: &gpui::MouseMoveEvent, window, cx| {
+                                let log = get(editor);
                                 if log.selecting
                                     && event.pressed_button == Some(MouseButton::Left)
                                     && let Some(offset) = log.offset_at(event.position, window)
@@ -880,10 +986,10 @@ impl Editor {
                                     cx.notify();
                                 }
                             }))
-                            .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.displayed_log_mut().selecting = false))
-                            .on_mouse_up_out(MouseButton::Left, cx.listener(|editor, _, _, _| editor.displayed_log_mut().selecting = false))
-                            .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
-                                let log = editor.displayed_log_mut();
+                            .on_mouse_up(MouseButton::Left, cx.listener(move |editor, _, _, _| get(editor).selecting = false))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(move |editor, _, _, _| get(editor).selecting = false))
+                            .on_key_down(cx.listener(move |editor, event: &KeyDownEvent, window, cx| {
+                                let log = get(editor);
                                 if !log.focus.is_focused(window) {
                                     return;
                                 }
@@ -900,7 +1006,7 @@ impl Editor {
                                 cx.notify();
                             }))
                     })
-                    .when_else(
+                    .when(
                         ready,
                         |body| {
                             let scroll = &log.scroll.0.borrow().base_handle;
@@ -921,34 +1027,6 @@ impl Editor {
                                 )
                             }
                         },
-                        |body| {
-                            let (id, message, loading) = if archived && self.archived_log_busy() {
-                                ("archived-log-loading", "Loading log…", true)
-                            } else if archived {
-                                ("archived-log-empty", "Empty log", false)
-                            } else if log.follows_saved_log() && self.details.loading {
-                                ("console-empty", "Loading the latest game log…", true)
-                            } else {
-                                ("console-empty", "No console output available.", false)
-                            };
-                            if loading {
-                                body.child(crate::workspace::view::loading::centered_loading(
-                                    id, crate::workspace::preferences::translate(message), cx,
-                                ))
-                            } else {
-                                body.child(
-                                    div()
-                                        .id(id)
-                                        .accessibility_id(id)
-                                        .role(Role::Status)
-                                        .aria_label(message)
-                                        .p_3()
-                                        .text_color(color("window.mutedText"))
-                                        .child(message),
-                                )
-                            }
-                        },
-                    ),
-            )
+ )
     }
 }

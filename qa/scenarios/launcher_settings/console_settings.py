@@ -27,7 +27,7 @@ LAST = "Sheep fixture last marker"
 @contextmanager
 def saved_console_preferences(ui, app):
     token = "sheep-console-settings-" + uuid.uuid4().hex
-    keys = "|".join((LINE_LIMIT[0], FONT[0], SIZE[0], STOP[0], "PrismSettingsMigrated"))
+    keys = "|".join((LINE_LIMIT[0], FONT[0], SIZE[0], STOP[0], "ConsoleAsPane", "ConsoleColors", "PrismSettingsMigrated"))
     base = f'token={token}\nkeys="^({keys})="\n' + r"""
         set -eu
         umask 077
@@ -269,7 +269,7 @@ def search_console(ax, text, present):
 
 
 def overflow_stop(ui, app):
-    with saved_console_preferences(ui, app) as base, fixture(ui, app, "shortcut_game") as root:
+    with saved_console_preferences(ui, app) as base, fixture(ui, app, "shortcut_game", unique=True) as root:
         source = root + r"""
             test -f "WoolSource/$tag" && test ! -L WoolSource
             cd WoolSource

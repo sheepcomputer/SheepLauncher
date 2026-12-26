@@ -110,6 +110,8 @@ impl Section {
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Item {
+    #[serde(default)]
+    active: bool,
     id: String,
     name: String,
     path: Option<PathBuf>,
@@ -308,6 +310,7 @@ use upload::Upload;
 use verify_dependencies::DependencyVerification;
 
 pub(super) struct Content {
+    pub(super) launcher_logs: bool,
     section: Section,
     listing: Listing,
     mod_folders: ModFolders,
@@ -385,6 +388,7 @@ impl Content {
         })
         .detach();
         Self {
+            launcher_logs: false,
             section: Mods,
             listing: Listing::default(),
             mod_folders: ModFolders::default(),
@@ -445,6 +449,9 @@ impl Content {
             .filter_map(|&i| self.listing.items.get(i))
     }
     fn params(&self, id: &str) -> Value {
+        if self.launcher_logs {
+            return json!({"section":"logs"});
+        }
         let mut p = json!({"instanceId":id,"section":self.section.key()});
         if self.section == DataPacks
             && let Some((id, _, _)) = &self.world
@@ -951,9 +958,14 @@ impl Editor {
                 self.watch_resource_directory(section, cx);
             }
         }
+        let method = if self.content.launcher_logs {
+            "launcher.logs"
+        } else {
+            "instances.content"
+        };
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("instances.content", params)
+                .request(method, params)
                 .await
                 .and_then(|v| serde_json::from_value::<Listing>(v).map_err(|e| e.to_string()));
             let _ = view.update(cx, |e, cx| {
@@ -1018,8 +1030,13 @@ impl Editor {
         self.content.saving = true;
         self.content.in_place_resource_edit = section.uses_pack_table() || section == Screenshots;
         self.content.notice = None;
+        let method = if self.content.launcher_logs {
+            "launcher.logs.update"
+        } else {
+            "instances.content.update"
+        };
         cx.spawn(async move |view, cx| {
-            let result = backend.request("instances.content.update", params).await;
+            let result = backend.request(method, params).await;
             let _ = view.update(cx, |e, cx| {
                 e.content.saving = false;
                 e.content.in_place_resource_edit = false;
@@ -1837,10 +1854,11 @@ impl Editor {
             if prompt.await == Ok(1) {
                 let _ = view.update(cx, |e, cx| {
                     if generation == e.content.generation {
-                        e.change_files(
-                            json!({"action":"trash","ids":ids,"allowPermanentDelete":screenshot}),
-                            cx,
-                        );
+                        let mut patch = json!({"action":"trash","ids":ids});
+                        if screenshot {
+                            patch["allowPermanentDelete"] = json!(true);
+                        }
+                        e.change_files(patch, cx);
                     }
                 });
             }
@@ -2096,6 +2114,9 @@ impl Editor {
     ) {
         self.cancel_upload_confirmation(cx);
         let c = &mut self.content;
+        if c.listing.items[index].active {
+            return;
+        }
         if shift && let Some(start) = c.anchor {
             let displayed = c.visible(cx);
             let start = displayed.iter().position(|&row| row == start);
@@ -2103,6 +2124,7 @@ impl Editor {
             if let (Some(start), Some(end)) = (start, end) {
                 c.selected = displayed[start.min(end)..=start.max(end)]
                     .iter()
+                    .filter(|&&i| !c.listing.items[i].active)
                     .copied()
                     .collect();
             }
@@ -2449,10 +2471,11 @@ impl Editor {
                 } else {
                     Toggled::False
                 },
-                true,
+                !c.listing.items[index].active,
             )
         } else {
-            let visible = c.visible(cx);
+            let mut visible = c.visible(cx);
+            visible.retain(|&i| !c.listing.items[i].active);
             let selected = visible
                 .iter()
                 .filter(|index| c.selected.contains(index))
@@ -2493,7 +2516,8 @@ impl Editor {
                     if let Some(index) = index {
                         editor.select_file(index, false, true, cx);
                     } else {
-                        let visible = editor.content.visible(cx);
+                        let mut visible = editor.content.visible(cx);
+                        visible.retain(|&i| !editor.content.listing.items[i].active);
                         if visible
                             .iter()
                             .all(|index| editor.content.selected.contains(index))

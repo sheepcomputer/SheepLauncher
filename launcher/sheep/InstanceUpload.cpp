@@ -76,13 +76,17 @@ Destination destination(bool screenshots)
     };
 }
 
-QString planRevision(const Destination& target, const QList<QPair<QString, QByteArray>>& files)
+QString planRevision(const Destination& target, const QList<QPair<QString, QByteArray>>& files, const QString& launcherLog)
 {
     QCryptographicHash digest(QCryptographicHash::Sha256);
     const auto add = [&digest](const QByteArray& bytes) {
         digest.addData(QByteArray::number(bytes.size()) + ':');
         digest.addData(bytes);
     };
+    if (!launcherLog.isEmpty()) {
+        add("launcher.logs");
+        add(launcherLog.toUtf8());
+    }
     add(target.base.toEncoded());
     add(target.endpoint().toEncoded());
     add(target.screenshots ? "screenshots" : QByteArray::number(g_mclogs.toInt()));
@@ -125,7 +129,7 @@ void instanceUpload(MinecraftInstance* instance,
         reply({}, QObject::tr("This log exceeds the configured paste service’s 25,000-line limit."));
         return;
     }
-    const auto revision = planRevision(target, files);
+    const auto revision = planRevision(target, files, instance ? QString{} : params.value("id").toString());
     if (!publish) {
         reply({ { "revision", revision }, { "host", target.endpoint().authority() }, { "count", files.size() } }, {});
         return;

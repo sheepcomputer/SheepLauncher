@@ -513,10 +513,7 @@ impl Workspace {
         else {
             return;
         };
-        let directory = instance.path.clone();
-        let backend = self.sheep_backend().cloned();
         let owner = cx.entity();
-        let home = self.home;
         let title = format!("Edit Instance — {}", instance.name);
         let page = page.unwrap_or(Page::Overview);
         self.editors.insert(id.to_owned(), None);
@@ -602,77 +599,7 @@ impl Workspace {
                         weak.update(app, |editor: &mut Editor, cx| editor.try_close(window, cx))
                             .unwrap_or(true)
                     });
-                    let navigation_search = cx.new(|cx| {
-                        TextInput::new("", "Search Settings", cx)
-                            .inline()
-                            .accessible_label("Search instance settings")
-                            .accessible_id("editor-settings-search")
-                    });
-                    cx.observe(&navigation_search, |editor: &mut Editor, _, cx| {
-                        editor.navigation.scroll_to_item(0);
-                        cx.notify();
-                    })
-                    .detach();
-                    let notes = cx.new(|cx| {
-                        TextInput::new("", "Add notes for this instance…", cx)
-                            .visible_rows(11.)
-                            .accessible_label("Instance notes")
-                            .accessible_id("instance-notes-field")
-                    });
-                    cx.observe(&notes, |_, _, cx| cx.notify()).detach();
-                    let log = LogView::new(cx);
-                    let refresh = cx.spawn(async move |editor, cx| {
-                        loop {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(350))
-                                .await;
-                            if editor
-                                .update(cx, |editor, cx| {
-                                    editor.autosave_instance_settings(false, cx);
-                                    if editor.page == Page::Logs {
-                                        editor.refresh_log(cx);
-                                    } else if matches!(editor.page, Page::ArchivedLog(_)) {
-                                        editor.poll_archived_log(cx);
-                                    }
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    });
-                    let running = owner.read(cx).session_for(&instance.id).is_some();
-                    let rename = rename::Rename::new(&instance, &owner, window, cx);
-                    let mut editor = Editor {
-                        focus,
-                        popup_menu: None,
-                        rename,
-                        group: rename::Group::new(cx),
-                        instance,
-                        available: backend.is_some(),
-                        backend,
-                        details: details::DetailsView::new(notes),
-                        versions: versions::Versions::new(cx),
-                        settings: settings::Settings::new(cx),
-                        content: content::Content::new(cx),
-                        downloads: downloads::Downloads::new(cx),
-                        dismissed_mod_status: Vec::new(),
-                        dismissals: Default::default(),
-                        search: navigation_search,
-                        navigation: ScrollHandle::new(),
-                        overview_scroll: ScrollHandle::new(),
-                        back: Vec::new(),
-                        forward: Vec::new(),
-                        home,
-                        directory,
-                        page,
-                        running,
-                        log,
-                        background: None,
-                        _refresh: refresh,
-                    };
-                    editor.reveal_page(cx);
-                    editor.select(page, cx);
+                    let mut editor = Editor::new(&owner, Some(instance), page, focus, window, cx);
                     if let Some(focus) = overview_focus { editor.focus_overview(focus, window, cx); }
                     editor
                 })
@@ -998,5 +925,146 @@ impl Render for Editor {
             self.mod_status_notification(cx)
                 .map(|popup| gpui::deferred(popup).with_priority(3)),
         )
+    }
+}
+
+impl Editor {
+    fn new(
+        owner: &Entity<Workspace>,
+        instance: Option<Instance>,
+        page: Page,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let launcher_logs = instance.is_none();
+        let instance = instance.unwrap_or_default();
+        let directory = instance.path.clone();
+        let home = owner.read(cx).home;
+        let backend = owner.read(cx).sheep_backend().cloned();
+        let navigation_search = cx.new(|cx| {
+            TextInput::new("", "Search Settings", cx)
+                .inline()
+                .accessible_label("Search instance settings")
+                .accessible_id("editor-settings-search")
+        });
+        cx.observe(&navigation_search, |editor: &mut Editor, _, cx| {
+            editor.navigation.scroll_to_item(0);
+            cx.notify();
+        })
+        .detach();
+        let notes = cx.new(|cx| {
+            TextInput::new("", "Add notes for this instance…", cx)
+                .visible_rows(11.)
+                .accessible_label("Instance notes")
+                .accessible_id("instance-notes-field")
+        });
+        cx.observe(&notes, |_, _, cx| cx.notify()).detach();
+        let log = LogView::new(cx);
+        let refresh = cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                if editor
+                    .update(cx, |editor, cx| {
+                        if !editor.content.launcher_logs {
+                            editor.autosave_instance_settings(false, cx);
+                        }
+                        if editor.page == Page::Logs {
+                            editor.refresh_log(cx);
+                        } else if matches!(editor.page, Page::ArchivedLog(_)) {
+                            editor.poll_archived_log(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let running = owner.read(cx).session_for(&instance.id).is_some();
+        let rename = rename::Rename::new(&instance, owner, window, cx);
+        let mut editor = Editor {
+            focus,
+            popup_menu: None,
+            rename,
+            group: rename::Group::new(cx),
+            instance,
+            available: backend.is_some(),
+            backend,
+            details: details::DetailsView::new(notes),
+            versions: versions::Versions::new(cx),
+            settings: settings::Settings::new(cx),
+            content: content::Content::new(cx),
+            downloads: downloads::Downloads::new(cx),
+            dismissed_mod_status: Vec::new(),
+            dismissals: Default::default(),
+            search: navigation_search,
+            navigation: ScrollHandle::new(),
+            overview_scroll: ScrollHandle::new(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            home,
+            directory,
+            page,
+            running,
+            log,
+            background: None,
+            _refresh: refresh,
+        };
+        editor.content.launcher_logs = launcher_logs;
+        if !launcher_logs {
+            editor.reveal_page(cx);
+        }
+        editor.select(page, cx);
+
+        editor
+    }
+
+    pub(super) fn launcher_logs(
+        owner: &Entity<Workspace>,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(owner, None, Page::Files(Section::Logs), focus, window, cx)
+    }
+
+    pub(super) fn logs_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Option<Div>) {
+        let body = match self.page {
+            Page::ArchivedLog(_) => self.log_panel(window, cx),
+            _ => self.content_panel(
+                Section::Logs,
+                f32::from(window.viewport_size().width) - 276.,
+                cx,
+            ),
+        };
+        (body, self.content_upload_dialog(window, cx))
+    }
+
+    pub(super) fn reader_search(&self) -> Option<Entity<TextInput>> {
+        self.archived_log_file()
+            .map(|_| self.displayed_log().search.clone())
+    }
+
+    pub(super) fn reader_find(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        self.find_log(reverse, cx);
+    }
+
+    pub(super) fn logs_history(&self, forward: bool) -> bool {
+        self.can_navigate_history(forward)
+    }
+    pub(super) fn logs_navigate(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_history(forward, window, cx);
     }
 }

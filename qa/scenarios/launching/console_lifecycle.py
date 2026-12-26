@@ -166,7 +166,8 @@ def auto_close(ui, app):
                 ax.get_by_id("instance/WoolSource").wait_until_visible(30)
                 console.expect_absent(30)
                 ax.get_by_id("editor-nav-Minecraft").expect_absent()
-                ax.get_by_id("sidebar-logs").click()
+                ax.get_by_id("sidebar-overview", name="Edit Instance").click()
+                ax.get_by_id("editor-nav-Console", name="Console").click()
                 console.wait_until_visible(30)
             else:
                 try:

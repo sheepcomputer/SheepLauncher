@@ -301,7 +301,8 @@ std::tuple<QDateTime, QString, QString, QString, QString> readLockFile(const QSt
 }
 }  // namespace
 
-Application::Application(int& argc, char** argv, Mode mode) : QApplication(argc, argv), m_mode(mode)
+Application::Application(int& argc, char** argv, Mode mode, std::unique_ptr<QFile> backendLog)
+    : QApplication(argc, argv), m_mode(mode), logFile(std::move(backendLog))
 {
     const bool backend = mode == Mode::Backend;
     if (console::isConsole()) {
@@ -512,23 +513,27 @@ Application::Application(int& argc, char** argv, Mode mode) : QApplication(argc,
 
     // init the logger
     {
-        static const QString s_baseLogFile = BuildConfig.LAUNCHER_NAME + "-%0.log";
-        static const QString s_logBase = FS::PathCombine("logs", s_baseLogFile);
-        if (FS::ensureFolderPathExists("logs")) {  // if this did not fail
-            for (auto i = 0; i <= 4; i++) {
-                if (auto oldName = s_baseLogFile.arg(i);
-                    QFile::exists(oldName)) {  // do not pointlessly delete new files if the old ones are not there
-                    FS::move(oldName, s_logBase.arg(i));
+        bool logReady = logFile && logFile->isOpen();
+        if (!backend) {
+            static const QString s_baseLogFile = BuildConfig.LAUNCHER_NAME + "-%0.log";
+            static const QString s_logBase = FS::PathCombine("logs", s_baseLogFile);
+            if (FS::ensureFolderPathExists("logs")) {  // if this did not fail
+                for (auto i = 0; i <= 4; i++) {
+                    if (const auto oldName = s_baseLogFile.arg(i);
+                        QFile::exists(oldName)) {  // do not pointlessly delete new files if the old ones are not there
+                        FS::move(oldName, s_logBase.arg(i));
+                    }
                 }
             }
-        }
 
-        for (auto i = 4; i > 0; i--) {
-            FS::move(s_logBase.arg(i - 1), s_logBase.arg(i));
-        }
+            for (auto i = 4; i > 0; i--) {
+                FS::move(s_logBase.arg(i - 1), s_logBase.arg(i));
+            }
 
-        logFile = std::make_unique<QFile>(s_logBase.arg(0));
-        if (!logFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+            logFile = std::make_unique<QFile>(s_logBase.arg(0));
+            logReady = logFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate);
+        }
+        if (!logReady) {
             showFatalErrorMessage("The launcher data folder is not writable!",
                                   QString("The launcher couldn't create a log file - %1.\n"
                                           "\n"
@@ -536,7 +541,7 @@ Application::Application(int& argc, char** argv, Mode mode) : QApplication(argc,
                                           "(%2)\n"
                                           "\n"
                                           "The launcher cannot continue until you fix this problem.")
-                                      .arg(logFile->errorString())
+                                      .arg(logFile ? logFile->errorString() : tr("Missing backend log file."))
                                       .arg(dataPath));
             return;
         }

@@ -729,6 +729,21 @@ pub(super) fn console_font() -> (SharedString, f32) {
 
 fn infer_log_level(line: &str) -> &'static str {
     let mut text = line.trim_start();
+    if let Some((level, _)) = text
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c.is_ascii_whitespace())
+        .split_once(':')
+        && level.len() <= 8
+    {
+        match level.to_ascii_uppercase().as_str() {
+            "TRACE" | "DEBUG" => return "Debug",
+            "INFO" | "MESSAGE" => return "Message",
+            "WARNING" | "WARN" => return "Warning",
+            "ERROR" | "CRITICAL" => return "Error",
+            "FATAL" => return "Fatal",
+            "LAUNCHER" => return "Launcher",
+            _ => {}
+        }
+    }
     while let Some((tag, rest)) = text.strip_prefix('[').and_then(|s| s.split_once(']')) {
         text = rest.trim_start();
         return match tag.rsplit('/').next().unwrap_or(tag) {
@@ -820,4 +835,23 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32, parts: u32) -> u32 {
         ((base * (parts - weight) + accent * weight) / parts) << shift
     };
     component(16) | component(8) | component(0)
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::infer_log_level;
+    #[test]
+    fn launcher_and_game_severities() {
+        for (line, expected) in [
+            ("   0.012 Debug: startup", "Debug"),
+            ("12.340 Info: Warning: example", "Message"),
+            ("1.000 Warning: message", "Warning"),
+            ("1.202 Critical: message", "Error"),
+            ("Fatal: message", "Fatal"),
+            ("[12:34:56] [main/WARN]: text", "Warning"),
+            ("text with Error: inside", "Message"),
+        ] {
+            assert_eq!(infer_log_level(line), expected, "{line}");
+        }
+    }
 }

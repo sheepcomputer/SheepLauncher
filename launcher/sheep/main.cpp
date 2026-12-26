@@ -37,6 +37,7 @@
 #include "InstanceContent.h"
 #include "InstanceIcons.h"
 #include "InstanceList.h"
+#include "InstanceUpload.h"
 #include "InstanceVersions.h"
 #include "LaunchSession.h"
 #include "Library.h"
@@ -426,6 +427,28 @@ class Server final : public QObject {
             QString failure;
             const auto skins = Sheep::skinLibrary(method, params, failure);
             reply(skins, failure);
+            return;
+        } else if (method == "launcher.logs" || method == "launcher.logs.update" || method == "launcher.logs.uploadOptions" ||
+                   method == "launcher.logs.upload") {
+            const bool update = method == "launcher.logs.update";
+            const bool upload = method == "launcher.logs.upload" || method == "launcher.logs.uploadOptions";
+            const bool validRead = !update && !upload && onlyFields(params, { u"section", u"id" });
+            const bool validTrash = update && onlyFields(params, { u"section", u"action", u"id", u"ids" }) &&
+                                    params.value("action") == "trash" && (params.contains("id") != params.contains("ids"));
+            const bool validUpload = upload && onlyFields(params, { u"section", u"id", u"uploadRevision", u"revision" });
+            if (!(validRead || validTrash || validUpload) || (params.contains("section") && params.value("section") != "logs")) {
+                error(id, -32602, "Invalid launcher log parameters");
+                return;
+            }
+            if (upload) {
+                auto selection = params;
+                selection.insert("section", "logs");
+                Sheep::instanceUpload(nullptr, selection, method == "launcher.logs.upload", &m_library, reply);
+            } else {
+                QString failure;
+                const auto logs = Sheep::launcherLogs(params, failure);
+                reply(logs, failure);
+            }
             return;
         } else if (method == "metadata.clear") {
             if (!m_sessions.isEmpty() || m_library.staging() || m_library.catalog.managingJava()) {
@@ -954,7 +977,13 @@ int main(int argc, char** argv)
     auto dirOption = std::to_array("--dir");
     std::array<char*, 4> appArgs{ args[0], dirOption.data(), args[4], nullptr };
     int appArgc = 3;
-    Application app(appArgc, appArgs.data(), Application::Mode::Backend);
+    QString logError;
+    auto log = Sheep::openLauncherLog(data.absolutePath(), logError);
+    if (!log) {
+        qCritical().noquote() << logError;
+        return 1;
+    }
+    Application app(appArgc, appArgs.data(), Application::Mode::Backend, std::move(log));
     if (app.status() != Application::Initialized) {
         return 1;
     }

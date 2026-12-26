@@ -70,6 +70,33 @@ impl Editor {
     }
 
     fn view_archived_log(&mut self, name: String, cx: &mut Context<Self>) {
+        if self
+            .home
+            .read(cx)
+            .is_ok_and(|workspace| workspace.console_as_pane())
+            && let Some(path) = self
+                .content
+                .listing
+                .items
+                .iter()
+                .find(|item| item.id == name)
+                .and_then(|item| item.path.clone())
+        {
+            let instance = (!self.content.launcher_logs).then(|| self.instance.id.clone());
+            if self
+                .home
+                .update(cx, |workspace, window, cx| {
+                    let opened = workspace.open_file_console(path, instance, name.clone(), cx);
+                    if opened {
+                        window.activate_window();
+                    }
+                    opened
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
         let index = self
             .content
             .log_history
@@ -105,8 +132,13 @@ impl Editor {
         let generation = self.content.generation;
         self.content.loading = true;
         self.content.notice = None;
+        let method = if self.content.launcher_logs {
+            "launcher.logs"
+        } else {
+            "instances.content"
+        };
         cx.spawn(async move |view, cx| {
-            let result = backend.request("instances.content", params).await;
+            let result = backend.request(method, params).await;
             let _ = view.update(cx, |editor, cx| {
                 if editor.page != page || editor.content.generation != generation {
                     return;
@@ -264,7 +296,7 @@ impl Editor {
         let generation = c.generation;
         let selected = c.selected.contains(&index);
         let can_view = self.available && !c.loading && !c.saving;
-        let can_delete = can_view && self.editable();
+        let can_delete = can_view && self.editable() && !item.active;
         let id = item.id.clone();
         let delete_id = Logs.resource_accessibility_id(&format!("delete/{index}"));
         let view_id = Logs.resource_accessibility_id(&format!("view/{index}"));

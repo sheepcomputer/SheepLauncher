@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Application.h"
+#include "BuildConfig.h"
 #include "Commandline.h"
 #include "FileSystem.h"
 #include "GZip.h"
@@ -2363,27 +2364,36 @@ bool logName(const QString& name, bool root)
     return validName(name) && !name.startsWith('.') && LogFiles::matchesName(name, root);
 }
 
-std::optional<QPair<QString, QString>> logLocation(const QString& id)
+std::optional<QPair<QString, QString>> logLocation(const QString& id, bool launcher)
 {
     const auto segments = id.split('/');
     if (segments.size() == 1 && logName(id, true)) {
         return qMakePair(QString{}, id);
     }
-    if (segments.size() == 2 && !segments.front().isEmpty() && LogFiles::instanceDirectories().contains(segments.front()) &&
+    if (!launcher && segments.size() == 2 && !segments.front().isEmpty() && LogFiles::instanceDirectories().contains(segments.front()) &&
         logName(segments.back(), false)) {
         return qMakePair(segments.front(), segments.back());
     }
     return std::nullopt;
 }
 
-QJsonObject logs(const Folder& game, const QJsonObject& params, QString& error)
+QJsonObject logs(const Folder& root, const QJsonObject& params, QString& error, bool launcher)
 {
+    struct stat active = {};
+    if (launcher && ::fstat(APPLICATION->logFile->handle(), &active) != 0) {
+        error = tr("Could not identify the current launcher log.");
+        return {};
+    }
+    const auto isActive = [&active, launcher](const struct stat& info) {
+        return launcher && active.st_dev == info.st_dev && active.st_ino == info.st_ino;
+    };
     const auto action = params.value("action").toString();
     const auto id = params.value("id").toString();
     if (action.isEmpty() && !params.contains("id")) {
         QJsonArray items;
-        for (const auto& prefix : LogFiles::instanceDirectories()) {
-            const auto folder = childFolder(game, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
+        const auto directories = launcher ? QStringList{ QString{} } : LogFiles::instanceDirectories();
+        for (const auto& prefix : directories) {
+            const auto folder = childFolder(root, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
             if (!error.isEmpty()) {
                 return {};
             }
@@ -2400,6 +2410,9 @@ QJsonObject logs(const Folder& game, const QJsonObject& params, QString& error)
                     continue;
                 }
                 auto item = fileItem(folder, Section{}, name, *info);
+                if (launcher) {
+                    item.insert("active", isActive(*info));
+                }
                 if (!prefix.isEmpty()) {
                     item.insert("id", prefix + '/' + name);
                     item.insert("detail", prefix);
@@ -2407,16 +2420,16 @@ QJsonObject logs(const Folder& game, const QJsonObject& params, QString& error)
                 items.append(item);
             }
         }
-        return { { "directory", QDir(game.path).filePath("logs") }, { "items", items } };
+        return { { "directory", launcher ? root.path : QDir(root.path).filePath("logs") }, { "items", items } };
     }
     if (action.isEmpty()) {
-        const auto location = logLocation(id);
+        const auto location = logLocation(id, launcher);
         if (!location) {
             error = tr("Choose a valid log file.");
             return {};
         }
         const auto& [prefix, name] = *location;
-        const auto folder = childFolder(game, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
+        const auto folder = childFolder(root, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
         const auto descriptor = openRegular(folder.fd(), name);
         QFile file;
         if (!descriptor || !file.open(descriptor.get(), QIODevice::ReadOnly)) {
@@ -2450,16 +2463,20 @@ QJsonObject logs(const Folder& game, const QJsonObject& params, QString& error)
     }
     std::vector<std::pair<Folder, QString>> entries;
     for (const auto& selected : *ids) {
-        const auto location = logLocation(selected);
+        const auto location = logLocation(selected, launcher);
         if (!location) {
             error = tr("Choose a valid log file.");
             return {};
         }
         const auto& [prefix, name] = *location;
-        auto folder = childFolder(game, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
+        auto folder = childFolder(root, prefix.isEmpty() ? QStringList{} : QStringList{ prefix }, false, error);
         const auto info = fileInfo(folder.fd(), name);
         if (!info || !isRegular(*info)) {
             error = tr("Could not find the selected log file.");
+            return {};
+        }
+        if (isActive(*info)) {
+            error = tr("The current launcher log cannot be moved to the Trash.");
             return {};
         }
         entries.emplace_back(std::move(folder), name);
@@ -2642,6 +2659,83 @@ QJsonObject servers(const Folder& game, const QJsonObject& params, QString& erro
 
 }  // namespace
 
+namespace {
+
+Folder launcherLogFolder(const QString& dataRoot, bool create, QString& error)
+{
+    const auto path = QDir(dataRoot).canonicalPath();
+    if (path.isEmpty()) {
+        error = tr("Could not locate the launcher data directory.");
+        return {};
+    }
+    const auto root = openAbsolute(path, error);
+    auto folder = childFolder(root, { "logs" }, create, error);
+    if (!folder.descriptor) {
+        error = tr("Could not open the launcher log folder.");
+    }
+    return folder;
+}
+
+}  // namespace
+
+std::unique_ptr<QFile> openLauncherLog(const QString& dataRoot, QString& error)
+{
+    const auto folder = launcherLogFolder(dataRoot, true, error);
+    if (!folder.descriptor) {
+        return {};
+    }
+
+    const auto name = [](int index) { return BuildConfig.LAUNCHER_NAME + QStringLiteral("-%1.log").arg(index); };
+    for (int index = 0; index <= 4; ++index) {
+        const auto info = fileInfo(folder.fd(), name(index));
+        if (info && !isRegular(*info)) {
+            error = tr("The launcher log path must contain a regular file.");
+            return {};
+        }
+    }
+    // Migrate loose logs from older installations without replacing newer files.
+    const auto root = openAbsolute(QDir(dataRoot).canonicalPath(), error);
+    if (!root.descriptor) {
+        return {};
+    }
+    for (int index = 0; index <= 4; ++index) {
+        const auto filename = name(index);
+        const auto legacy = fileInfo(root.fd(), filename);
+        if (legacy && isRegular(*legacy) && !fileInfo(folder.fd(), filename)) {
+            const auto encoded = QFile::encodeName(filename);
+            if (::renameat(root.fd(), encoded.constData(), folder.fd(), encoded.constData()) != 0) {
+                error = tr("Could not migrate the launcher logs.");
+                return {};
+            }
+        }
+    }
+    for (int index = 4; index > 0; --index) {
+        const auto source = QFile::encodeName(name(index - 1));
+        const auto target = QFile::encodeName(name(index));
+        if (::renameat(folder.fd(), source.constData(), folder.fd(), target.constData()) != 0 && errno != ENOENT) {
+            error = tr("Could not rotate the launcher logs.");
+            return {};
+        }
+    }
+    auto log = std::make_unique<QFile>(QDir(folder.path).filePath(name(0)));
+    Descriptor output(openFileAt(folder.fd(), QFile::encodeName(name(0)).constData(), g_newFileFlags, 0600));
+    if (!output || !log->open(output.get(), QIODevice::WriteOnly | QIODevice::Text, QFileDevice::AutoCloseHandle)) {
+        error = tr("Could not create the current launcher log.");
+        return {};
+    }
+    output.release();
+    return log;
+}
+
+QJsonObject launcherLogs(const QJsonObject& params, QString& error)
+{
+    const auto folder = launcherLogFolder(APPLICATION->dataRoot(), false, error);
+    if (!folder.descriptor) {
+        return {};
+    }
+    return logs(folder, params, error, true);
+}
+
 QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error)
 {
     const auto instanceFolder = openAbsolute(QFileInfo(instance->instanceRoot()).canonicalFilePath(), error);
@@ -2666,7 +2760,7 @@ QSet<QString> installedModrinthMods(MinecraftInstance* instance, QString& error)
 QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* instance, const QJsonObject& params, QString& error)
 {
     const auto section = params.value("section").toString();
-    if (section == "console") {
+    if (instance && section == "console") {
         const auto bytes = QByteArray::fromBase64(params.value("snapshot").toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
         if (bytes.isEmpty() || bytes.size() > 8LL * 1024 * 1024 || !bytes.isValidUtf8()) {
             error = tr("Choose a readable live console snapshot up to 8 MiB.");
@@ -2676,12 +2770,14 @@ QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* insta
     }
     if (section == "logs") {
         const auto id = params.value("id").toString();
-        const auto file = instanceContent(instance, { { "section", "logs" }, { "id", id } }, error);
+        const QJsonObject selection{ { "section", "logs" }, { "id", id } };
+        const auto file = instance ? instanceContent(instance, selection, error) : launcherLogs(selection, error);
         if (!error.isEmpty()) {
             return {};
         }
         if (file.value("uploadRevision").toString() != params.value("uploadRevision").toString()) {
-            error = tr("The archived log changed. Reload it before uploading.");
+            error = instance ? tr("The archived log changed. Reload it before uploading.")
+                             : tr("The launcher log changed. Reload it before uploading.");
             return {};
         }
         const auto text = file.value("text").toString();
@@ -2692,7 +2788,7 @@ QList<QPair<QString, QByteArray>> instanceUploadPayload(MinecraftInstance* insta
         return { { QStringLiteral("log.txt"), text.toUtf8() } };
     }
     const auto ids = selectedIds(params);
-    if (section != "screenshots" || !ids || ids->size() > 16) {
+    if (!instance || section != "screenshots" || !ids || ids->size() > 16) {
         error = tr("Select up to 16 screenshots to upload.");
         return {};
     }
@@ -3069,7 +3165,7 @@ QJsonObject instanceContent(MinecraftInstance* instance, const QJsonObject& para
 
     try {
         if (section->key == "logs") {
-            return logs(game, params, error);
+            return logs(game, params, error, false);
         }
         if (section->key == "servers") {
             return servers(game, params, error);

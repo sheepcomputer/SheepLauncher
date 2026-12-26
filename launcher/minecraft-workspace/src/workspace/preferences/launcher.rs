@@ -35,6 +35,11 @@ use crate::{
 const CONSOLE_SETTINGS: Group = Group {
     label: "Console",
     fields: &[
+        Field::Toggle(
+            crate::workspace::console_pane::KEY,
+            "Show the console in a launcher pane",
+            false,
+        ),
         Field::Number("ConsoleMaxLines", "Console line limit", "100000"),
         Field::Toggle(
             "ConsoleOverflowStop",
