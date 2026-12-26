@@ -393,16 +393,18 @@ impl Preferences {
                 div()
                     .flex()
                     .gap_2()
-                    .child(
+                    .child(crate::workspace::view::context_menu::trigger(
                         super::editor::button(
                             "choose-language",
                             translate("Choose Language…"),
                             true,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.launcher_action("choose-language", w, cx)
-                        })),
-                    )
+                        ),
+                        "choose-language",
+                        true,
+                        self.popup_menu.is_some(),
+                        cx,
+                        Self::choose_language,
+                    ))
                     .child(
                         super::editor::button(
                             "open-translations",
@@ -417,40 +419,50 @@ impl Preferences {
             .into_any_element()
     }
 
-    pub(super) fn launcher_action(
+    fn choose_language(
         &mut self,
-        id: &str,
+        at: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id == "choose-language" {
-            let options = std::iter::once(("en".to_owned(), "English".to_owned()))
-                .chain(
-                    language::catalogs(&self.launcher.data.join("translations"))
-                        .into_keys()
-                        .map(|code| {
-                            let name = macos::language_name(&code);
-                            (code, name)
-                        }),
-                )
-                .collect::<Vec<_>>();
-            let items = options
-                .iter()
-                .map(|(_, name)| (name.as_str(), true))
-                .collect::<Vec<_>>();
-            if let Some(result) = macos::show_context_menu(window, window.mouse_position(), &items)
-            {
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(index) = result.recv().await
-                        && let Some((code, _)) = options.get(index)
-                    {
-                        let _ = weak.update(cx, |this, cx| this.set("Language", code, cx));
-                    }
-                })
-                .detach();
-            }
-            return;
-        }
+        let options = std::iter::once(("en".to_owned(), "English".to_owned()))
+            .chain(
+                language::catalogs(&self.launcher.data.join("translations"))
+                    .into_keys()
+                    .map(|code| {
+                        let name = macos::language_name(&code);
+                        (code, name)
+                    }),
+            )
+            .collect::<Vec<_>>();
+        use crate::workspace::view::context_menu::{Item, Popup};
+        let current = self.get("Language", cx);
+        let items = options
+            .iter()
+            .map(|(code, name)| Item {
+                checked: *code == current,
+                ..Item::new(code.clone(), name.clone(), "language", true)
+            })
+            .collect();
+        self.popup_menu = Popup::open(
+            "language-menu",
+            translate("Choose Language…"),
+            at,
+            items,
+            window,
+            cx,
+            move |this, index, _, cx| {
+                this.set("Language", &options[index].0, cx);
+            },
+        );
+    }
+
+    pub(super) fn launcher_action(
+        &mut self,
+        id: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if id == "open-translations" {
             self.operation_error = open_folder(self.launcher.data.join("translations"))
                 .err()

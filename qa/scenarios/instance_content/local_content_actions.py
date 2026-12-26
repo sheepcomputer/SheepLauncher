@@ -348,10 +348,7 @@ def configured_tool(ui, app):
             ax = open_section(ui, app, "Worlds", browse=False)
             open_world_menu(ui, ax, "Tool Source")
             ax.get_by_id("world-tools").click()
-            # The configured tool choices use a native menu, outside the GPUI AX tree.
-            # With exactly one synthetic entry, choose it using the keyboard.
-            ui.key("down")
-            ui.key("enter")
+            ax.get_by_id("world-tools-menu/0", name="WoolMarker").click()
             guest_check(ui, base + """
                 for attempt in {1..30}; do
                     test ! -f saves/ToolSource/sheep-tool-ran || break

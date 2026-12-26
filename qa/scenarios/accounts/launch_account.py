@@ -4,7 +4,6 @@ import subprocess
 import time
 from contextlib import contextmanager
 
-from ax import AXError
 from .instance_profile import select_instance
 from ..instance_management.copy import fixture
 from ..instance_management import shortcut_game as game
@@ -69,20 +68,6 @@ def expect_mode(ui, base, *, ask=False):
         time.sleep(.25)
 
 
-def menu(ui, label):
-    # Native menus are hosted outside the focused GPUI window on some guests.
-    item = ui.ax("sheep").get_by_role("AXMenuItem", label)
-    try:
-        item.wait_until_actionable(1)
-    except AXError as exc:
-        if exc.reason not in ("missing", "unsupported", "window"):
-            raise
-        print(f"Sheep native menu uses visual input for {label} ({exc.reason})", flush=True)
-        ui.click(label, exact=True)
-    else:
-        item.click()
-
-
 def account_window(ui):
     ui.launch("sheep")
     ax = ui.ax("sheep")
@@ -105,9 +90,10 @@ def prepare_restore(ui, base, *, apply):
         raise RuntimeError("The original account is no longer selected")
     ax.get_by_id(f"account-profile/{original}").click()
     ax.get_by_id("account-options").click()
-    ui.wait("Set Default")
+    default = ax.get_by_id("account-options-menu/set-default", name="Set Default")
+    default.wait_until_visible()
     if apply:
-        menu(ui, "Set Default")
+        default.click()
         expect_mode(ui, base)
     else:
         ui.key("esc")

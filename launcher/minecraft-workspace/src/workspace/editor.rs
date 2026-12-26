@@ -365,6 +365,7 @@ pub(super) enum ConsoleWindowRequest {
 
 pub(super) struct Editor {
     focus: FocusHandle,
+    popup_menu: Option<super::view::context_menu::Popup<Self>>,
     instance: Instance,
     rename: rename::Rename,
     group: rename::Group,
@@ -526,7 +527,7 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_positioned_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Instance);
                 app.new(|cx| {
                     let mut show_mod_issues = owner.read(cx).sheep.show_mod_issues;
                     Editor::observe_resource_columns(cx);
@@ -646,6 +647,7 @@ impl Workspace {
                     let rename = rename::Rename::new(&instance, &owner, window, cx);
                     let mut editor = Editor {
                         focus,
+                        popup_menu: None,
                         rename,
                         group: rename::Group::new(cx),
                         instance,
@@ -802,6 +804,7 @@ impl Editor {
     }
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.popup_menu = None;
         let page = if !page.pack_supported(&self.instance) {
             Page::Overview
         } else if page == Page::Files(Section::DataPacks)
@@ -974,6 +977,11 @@ impl Render for Editor {
         .children(
             self.download_project_menu(cx)
                 .map(|menu| gpui::deferred(menu).with_priority(2)),
+        )
+        .children(
+            self.popup_menu
+                .as_ref()
+                .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
         )
         .children(self.version_notification_popup(cx).map(gpui::deferred))
         .children(self.settings_notification(cx).map(gpui::deferred))

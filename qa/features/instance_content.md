@@ -111,7 +111,7 @@
 | instance_content.world_icon_reset | Reset a world icon | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
 | instance_content.world_seed | Copy a world seed to the clipboard | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
 | instance_content.world_data_packs | Open data pack management for the selected world | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs` The selected-world view shares the installed pack table and Files section with Global Packs. | Present | Passed 2026-12-20 |
-| instance_content.world_external_tool | Launch a configured external tool for the selected world | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-21 |
+| instance_content.world_external_tool | Launch a configured external tool for the selected world | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Not run |
 | instance_content.world_refresh | Refresh the world list on demand | `ui/pages/instance/WorldListPage.cpp` | `gpui/workspace/editor/content.rs`, `gpui/workspace/view/loading.rs` Refresh rescans saves and preserves the filter. | Present | Not run |
 | instance_content.open_servers | Open Servers and list saved multiplayer servers | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs`, `gpui/workspace/view/loading.rs` | Present | Not run |
 | instance_content.server_add | Add a saved server | `ui/pages/instance/ServersPage.cpp` | `gpui/workspace/editor/content.rs` | Present | Passed 2026-12-20 |

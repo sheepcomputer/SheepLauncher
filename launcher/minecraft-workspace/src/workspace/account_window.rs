@@ -58,7 +58,7 @@ impl Workspace {
                 ..size_options
             },
             move |window, app| {
-                macos::configure_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Accounts);
                 app.new(|cx| {
                     let mut view = AccountsWindow::new(owner, window, cx);
                     if let Some(request) = recovery {
@@ -85,6 +85,7 @@ impl Workspace {
 pub(super) struct AccountsWindow {
     background: Option<gpui::WindowBackgroundAppearance>,
     focus: FocusHandle,
+    popup_menu: Option<super::view::context_menu::Popup<Self>>,
     page: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
@@ -124,6 +125,7 @@ impl AccountsWindow {
             confirm_removal: false,
             background: None,
             focus,
+            popup_menu: None,
             page: Page::SignIn,
             back: Vec::new(),
             forward: Vec::new(),
@@ -160,6 +162,7 @@ impl AccountsWindow {
     }
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.popup_menu = None;
         if page != Page::SignIn {
             self.dismiss_sign_in(cx);
         }
@@ -228,6 +231,11 @@ impl Render for AccountsWindow {
                 }
             }))
             .child(self.account_sidebar(cx))
+            .children(
+                self.popup_menu
+                    .as_ref()
+                    .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
+            )
             .child(self.account_content(window, cx))
     }
 }

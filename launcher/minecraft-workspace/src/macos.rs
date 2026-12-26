@@ -57,6 +57,7 @@ unsafe extern "C" {
         text_color: u32,
         border: u32,
     ) -> bool;
+    fn mw_remember_settings_position(view: *mut c_void, key: *const libc::c_char);
     fn mw_configure_settings_window(
         view: *mut c_void,
         position_titlebar_buttons: bool,
@@ -71,6 +72,7 @@ unsafe extern "C" {
     fn mw_frontmost_pid() -> libc::pid_t;
     fn mw_yield_to_game(pid: libc::pid_t);
     fn mw_fullscreen_chrome(tab_height: f64, hover: *mut bool, inset: *mut f64) -> bool;
+    fn mw_minimize_fullscreen_window();
     fn mw_set_overview_pane_insets(left: f64, top: f64, right: f64, bottom: f64);
     fn mw_set_pane_content_opacity(active: libc::pid_t, inactive: f32);
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
@@ -93,16 +95,7 @@ unsafe extern "C" {
         choose_directory: bool,
         on_path: &Block<dyn Fn(*const libc::c_char)>,
     );
-    fn mw_show_context_menu(
-        view: *mut c_void,
-        x: f32,
-        y: f32,
-        titles: *const *const std::ffi::c_char,
-        enabled: *const bool,
-        count: usize,
-        checked: usize,
-        on_select: &Block<dyn Fn(usize)>,
-    );
+
 }
 
 fn native_view(window: &Window) -> Option<*mut c_void> {
@@ -254,19 +247,34 @@ pub(crate) fn settings_window_options(
     }
 }
 
-pub(crate) fn configure_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, false);
+pub(crate) enum SettingsWindow {
+    Launcher,
+    Instance,
+    CreateInstance,
+    Accounts,
+    ThemeEditor,
+    AddPlayer,
+    JavaDetection,
 }
 
-pub(crate) fn configure_positioned_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, true);
-}
-
-fn configure_settings_window_chrome(window: &Window, position_titlebar_buttons: bool) {
-    if let Some(view) = native_view(window) {
-        unsafe {
-            mw_configure_settings_window(view, position_titlebar_buttons, SETTINGS_MAX_WIDTH)
-        };
+pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
+    let Some(view) = native_view(window) else {
+        return;
+    };
+    let (key, position_buttons) = match kind {
+        SettingsWindow::Launcher => (c"Launcher", true),
+        SettingsWindow::Instance => (c"Instance", true),
+        SettingsWindow::CreateInstance => (c"CreateInstance", false),
+        SettingsWindow::Accounts => (c"Accounts", false),
+        SettingsWindow::ThemeEditor => (c"ThemeEditor", false),
+        SettingsWindow::AddPlayer => (c"AddPlayer", true),
+        SettingsWindow::JavaDetection => (c"JavaDetection", false),
+    };
+    unsafe {
+        mw_remember_settings_position(view, key.as_ptr());
+        if !matches!(kind, SettingsWindow::JavaDetection) {
+            mw_configure_settings_window(view, position_buttons, SETTINGS_MAX_WIDTH);
+        }
     }
 }
 
@@ -331,52 +339,15 @@ fn pick_paths_in(
     Ok(receive)
 }
 
-pub fn show_context_menu(
-    window: &Window,
-    at: Point<Pixels>,
-    items: &[(&str, bool)],
-) -> Option<Receiver<usize>> {
-    show_checked_context_menu(window, at, items, None)
-}
-
-pub(crate) fn show_checked_context_menu(
-    window: &Window,
-    at: Point<Pixels>,
-    items: &[(&str, bool)],
-    checked: Option<usize>,
-) -> Option<Receiver<usize>> {
-    let view = native_view(window)?;
-    let titles: Vec<_> = items
-        .iter()
-        .map(|(title, _)| CString::new(*title))
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let title_pointers: Vec<_> = titles.iter().map(|title| title.as_ptr()).collect();
-    let enabled: Vec<_> = items.iter().map(|(_, enabled)| *enabled).collect();
-    let (sender, selection) = async_channel::bounded(1);
-    let on_select = RcBlock::new(move |index| {
-        let _ = sender.try_send(index);
-    });
-    unsafe {
-        mw_show_context_menu(
-            view,
-            at.x.into(),
-            at.y.into(),
-            title_pointers.as_ptr(),
-            enabled.as_ptr(),
-            items.len(),
-            checked.unwrap_or(usize::MAX),
-            &on_select,
-        );
-    }
-    Some(selection)
-}
-
 pub fn fullscreen_chrome(tab_height: f32) -> Option<(bool, f32)> {
     let mut hover = false;
     let mut inset = 0.0;
     unsafe { mw_fullscreen_chrome(tab_height.into(), &mut hover, &mut inset) }
         .then_some((hover, inset as f32))
+}
+
+pub fn minimize_fullscreen_window() {
+    unsafe { mw_minimize_fullscreen_window() }
 }
 
 pub fn reduce_motion() -> bool {

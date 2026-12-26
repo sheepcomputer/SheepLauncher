@@ -2,6 +2,7 @@
 
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
+| launcher_settings.window_position | Move and close a settings window, reopen it at its last position, and check independent positions across restarts and display changes | `ui/pagedialog/PageDialog.cpp`, `ui/dialogs/NewInstanceDialog.cpp` | `gpui/macos.m`, `gpui/macos.rs` Sheep remembers each window type’s top-left point and uses its normal opening size. | Different | Not run |
 | launcher_settings.notification_position | Select a popup position in Notifications, verify it after restart, and check that only dismissal fades with motion enabled | — Sheep-specific Settings notifications | `gpui/workspace/notification.rs`, `gpui/workspace/preferences/notifications.rs` | Different | Not run |
 | launcher_settings.general | Open General launcher settings | `ui/pages/global/LauncherPage.h` | `gpui/workspace/preferences/general.rs` | Present | Passed 2026-12-24 |
 | launcher_settings.shortcuts | Edit a shortcut in place or record an additional binding in a new row | — | `gpui/workspace/preferences/shortcuts.rs`, `gpui/keybindings.rs` | Different | Not run |
