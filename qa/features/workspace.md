@@ -3,7 +3,7 @@
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
 | workspace.main_window | Open the main library window and navigate to launcher settings | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/keybindings.rs` · Open Settings with ⌘, | Present | Not run |
-| workspace.library_background_menu | Open New Instance, New Environment or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · The library pane keeps its appearance when Shift+F10 becomes available through keyboard focus. | Different | Passed 2026-12-24 |
+| workspace.library_background_menu | Open New Instance, New Environment or New Group from the library background and confirm an empty group | `ui/MainWindow.cpp` · Background creation; standalone empty groups are specific to Sheep. | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/creation_window.rs`, `sheep/Library.cpp` · Customize Background opens a floating editor at the bottom right of the selected library pane. Shift+F10 opens the same menu. | Different | Not run |
 | workspace.close_window | Close the current launcher or auxiliary window | `Application.cpp` | `gpui/main.rs` | Present | Not run |
 | workspace.quit | Quit with Settings open and reopen the launcher | `ui/MainWindow.cpp` | `gpui/main.rs`, `gpui/macos.m` | Present | Not run |
 | workspace.window_drag | Drag the launcher from the top edge, empty toolbar space and top pane headers | — Native window chrome | `gpui/workspace/view.rs`, `gpui/workspace/panes/header.rs` · Pane titles keep their pane movement gesture. | Different | Passed 2026-12-25 |
@@ -110,7 +110,7 @@
 | workspace.game_pane | Display and interact with the Minecraft process in a workspace pane | — | `gpui/game_window_agent.m` | Different | Not run |
 | workspace.game_sidebar | Toggle the sidebar alongside a game pane and check that the game follows the sidebar during the transition and that player controls target the selected environment session | — | `gpui/workspace/view/instance_sidebar.rs`, `gpui/workspace/instance_actions.rs`, `gpui/workspace/pane_animation.rs`, `gpui/workspace/panes.rs` | Different | Not run |
 | workspace.concurrent_game_panes | Display multiple running game panes in the same workspace | — | `gpui/workspace/panes.rs` | Different | Not run |
-| workspace.fullscreen | Use the macOS full-screen window controls and confirm Minimize is disabled in windowed and full-screen mode | `ui/MainWindow.cpp` · Sheep disables Minimize. | `gpui/main.rs`, `gpui/workspace/view.rs`, `gpui/workspace/preferences/shell.rs` | Different | Not run |
+| workspace.fullscreen | Use Minimize in windowed and full-screen mode and confirm settings windows disable it | `ui/MainWindow.cpp` · Sheep exits full screen before minimizing. | `gpui/main.rs`, `gpui/workspace/view.rs`, `gpui/macos.rs`, `gpui/macos.m`, `gpui/workspace/preferences/shell.rs` | Different | Not run |
 | workspace.fullscreen_tab_bar | Reveal the workspace tabs and controls while in full screen | — | `gpui/workspace/view.rs` | Different | Not run |
 | workspace.macos_only | Run the launcher on Windows or Linux | `Application.cpp` | `gpui/main.rs` · Sheep workspace requires macOS | Unavailable | Not run |
 | workspace.open_workspace_folder | Open the Sheep workspace folder from Settings | — | `gpui/workspace/preferences/launcher.rs` | Different | Not run |

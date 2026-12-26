@@ -57,6 +57,7 @@ unsafe extern "C" {
         text_color: u32,
         border: u32,
     ) -> bool;
+    fn mw_remember_settings_position(view: *mut c_void, key: *const libc::c_char);
     fn mw_configure_settings_window(
         view: *mut c_void,
         position_titlebar_buttons: bool,
@@ -71,6 +72,7 @@ unsafe extern "C" {
     fn mw_frontmost_pid() -> libc::pid_t;
     fn mw_yield_to_game(pid: libc::pid_t);
     fn mw_fullscreen_chrome(tab_height: f64, hover: *mut bool, inset: *mut f64) -> bool;
+    fn mw_minimize_fullscreen_window();
     fn mw_set_overview_pane_insets(left: f64, top: f64, right: f64, bottom: f64);
     fn mw_set_pane_content_opacity(active: libc::pid_t, inactive: f32);
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
@@ -94,16 +96,7 @@ unsafe extern "C" {
         choose_directory: bool,
         on_path: &Block<dyn Fn(*const libc::c_char)>,
     );
-    fn mw_show_context_menu(
-        view: *mut c_void,
-        x: f32,
-        y: f32,
-        titles: *const *const std::ffi::c_char,
-        enabled: *const bool,
-        count: usize,
-        checked: usize,
-        on_select: &Block<dyn Fn(usize)>,
-    );
+
 }
 
 fn native_view(window: &Window) -> Option<*mut c_void> {
@@ -255,19 +248,34 @@ pub(crate) fn settings_window_options(
     }
 }
 
-pub(crate) fn configure_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, false);
+pub(crate) enum SettingsWindow {
+    Launcher,
+    Instance,
+    CreateInstance,
+    Accounts,
+    ThemeEditor,
+    AddPlayer,
+    JavaDetection,
 }
 
-pub(crate) fn configure_positioned_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, true);
-}
-
-fn configure_settings_window_chrome(window: &Window, position_titlebar_buttons: bool) {
-    if let Some(view) = native_view(window) {
-        unsafe {
-            mw_configure_settings_window(view, position_titlebar_buttons, SETTINGS_MAX_WIDTH)
-        };
+pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
+    let Some(view) = native_view(window) else {
+        return;
+    };
+    let (key, position_buttons) = match kind {
+        SettingsWindow::Launcher => (c"Launcher", true),
+        SettingsWindow::Instance => (c"Instance", true),
+        SettingsWindow::CreateInstance => (c"CreateInstance", false),
+        SettingsWindow::Accounts => (c"Accounts", false),
+        SettingsWindow::ThemeEditor => (c"ThemeEditor", false),
+        SettingsWindow::AddPlayer => (c"AddPlayer", true),
+        SettingsWindow::JavaDetection => (c"JavaDetection", false),
+    };
+    unsafe {
+        mw_remember_settings_position(view, key.as_ptr());
+        if !matches!(kind, SettingsWindow::JavaDetection) {
+            mw_configure_settings_window(view, position_buttons, SETTINGS_MAX_WIDTH);
+        }
     }
 }
 
@@ -332,52 +340,15 @@ fn pick_paths_in(
     Ok(receive)
 }
 
-pub fn show_context_menu(
-    window: &Window,
-    at: Point<Pixels>,
-    items: &[(&str, bool)],
-) -> Option<Receiver<usize>> {
-    show_checked_context_menu(window, at, items, None)
-}
-
-pub(crate) fn show_checked_context_menu(
-    window: &Window,
-    at: Point<Pixels>,
-    items: &[(&str, bool)],
-    checked: Option<usize>,
-) -> Option<Receiver<usize>> {
-    let view = native_view(window)?;
-    let titles: Vec<_> = items
-        .iter()
-        .map(|(title, _)| CString::new(*title))
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let title_pointers: Vec<_> = titles.iter().map(|title| title.as_ptr()).collect();
-    let enabled: Vec<_> = items.iter().map(|(_, enabled)| *enabled).collect();
-    let (sender, selection) = async_channel::bounded(1);
-    let on_select = RcBlock::new(move |index| {
-        let _ = sender.try_send(index);
-    });
-    unsafe {
-        mw_show_context_menu(
-            view,
-            at.x.into(),
-            at.y.into(),
-            title_pointers.as_ptr(),
-            enabled.as_ptr(),
-            items.len(),
-            checked.unwrap_or(usize::MAX),
-            &on_select,
-        );
-    }
-    Some(selection)
-}
-
 pub fn fullscreen_chrome(tab_height: f32) -> Option<(bool, f32)> {
     let mut hover = false;
     let mut inset = 0.0;
     unsafe { mw_fullscreen_chrome(tab_height.into(), &mut hover, &mut inset) }
         .then_some((hover, inset as f32))
+}
+
+pub fn minimize_fullscreen_window() {
+    unsafe { mw_minimize_fullscreen_window() }
 }
 
 pub fn reduce_motion() -> bool {
@@ -966,5 +937,68 @@ pub fn language_name(code: &str) -> String {
             .into_owned();
         libc::free(pointer.cast());
         name
+    }
+}
+
+pub(crate) struct PaperPreview(*mut c_void);
+
+unsafe extern "C" {
+    fn mw_background_preview(
+        html: *const libc::c_char,
+        handler: &Block<dyn Fn(*const libc::c_char)>,
+    ) -> *mut c_void;
+    fn mw_background_draw(handle: *mut c_void, params: *const libc::c_char, has_source: bool);
+    fn mw_background_anchor(
+        handle: *mut c_void,
+        view: *mut c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    );
+    fn mw_background_release(handle: *mut c_void);
+}
+
+impl PaperPreview {
+    pub(crate) fn new(html: &str, sender: async_channel::Sender<String>) -> io::Result<Self> {
+        let html = CString::new(html)?;
+        let handler = RcBlock::new(move |response: *const libc::c_char| {
+            let response = unsafe { std::ffi::CStr::from_ptr(response) }.to_string_lossy();
+            let _ = sender.try_send(response.into_owned());
+        });
+        Ok(Self(unsafe {
+            mw_background_preview(html.as_ptr(), &handler)
+        }))
+    }
+
+    pub(crate) fn draw(&self, params: &serde_json::Value) {
+        if let Ok(json) = CString::new(params.to_string()) {
+            unsafe { mw_background_draw(self.0, json.as_ptr(), params.get("source").is_some()) };
+        }
+    }
+
+    pub(crate) fn position(&self, window: &Window, bounds: Bounds<Pixels>) {
+        if let Some(view) = native_view(window) {
+            unsafe {
+                mw_background_anchor(
+                    self.0,
+                    view,
+                    bounds.origin.x.into(),
+                    bounds.origin.y.into(),
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                )
+            };
+        }
+    }
+
+    pub(crate) fn hide(&self) {
+        unsafe { mw_background_anchor(self.0, std::ptr::null_mut(), 0., 0., 0., 0.) };
+    }
+}
+
+impl Drop for PaperPreview {
+    fn drop(&mut self) {
+        unsafe { mw_background_release(self.0) };
     }
 }

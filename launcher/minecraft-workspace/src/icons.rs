@@ -22,12 +22,10 @@ pub(crate) const THEMES: &[&str] = &["workspace", KUBAI_LINE, KUBAI_TWO_TONE, KU
 type PreviewGroup = (&'static str, &'static [(&'static str, &'static str)]);
 
 pub(crate) fn preview_groups() -> impl Iterator<Item = PreviewGroup> {
-    const INSTANCE_ARTWORK: PreviewGroup =
-        ("Instance artwork", &[(INSTANCE_GRASS, "Default instance")]);
     registry::PREVIEW_GROUPS
         .iter()
         .copied()
-        .chain(std::iter::once(INSTANCE_ARTWORK))
+        .filter(|(group, _)| *group != "Pack providers")
 }
 
 #[derive(Debug)]
@@ -305,7 +303,7 @@ pub(crate) fn gradient_label(key: &str) -> Option<&'static str> {
         .map(|(_, label, _)| *label)
 }
 
-const INSTANCE_GRASS: &str = "instances/grass";
+pub(crate) const INSTANCE_GRASS: &str = "instances/grass";
 const DEFAULT_SHEEP_ARTWORK: &[u8] = include_bytes!("../resources/grass.png");
 pub(crate) const CONSOLE_TAB_ARTWORK: &str = "tabs/console.png";
 

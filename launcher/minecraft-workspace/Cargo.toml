@@ -22,7 +22,8 @@ linux-lint = [
 
 [dependencies]
 gpui = "0.3.0"
-uuid = { version = "1", features = ["v4"] }
+gpui-component = "=1.1.0"
+uuid = { version = "1", features = ["v4", "serde"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

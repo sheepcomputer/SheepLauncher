@@ -194,7 +194,7 @@ impl Workspace {
         ];
         let has_undo = self.sheep.can_undo_trash;
         let visible = actions.len() - usize::from(!has_undo);
-        let items: Vec<_> = actions
+        let mut items: Vec<_> = actions
             .into_iter()
             .take(visible)
             .filter(|(key, ..)| {
@@ -207,6 +207,19 @@ impl Workspace {
                 action: Rc::new(move |workspace, _, cx| run(workspace, cx)),
             })
             .collect();
+        items.insert(
+            items.len() - 1 - usize::from(has_undo),
+            MenuItem {
+                key: "customize-background".into(),
+                label: "Customize Background",
+                icon: Some("appearance"),
+                action: Rc::new(move |workspace, _, cx| {
+                    if let Err(error) = workspace.open_background_editor(pane, cx) {
+                        workspace.report_error(error.to_string(), cx);
+                    }
+                }),
+            },
+        );
         let height = context_menu::ROW_HEIGHT * items.len() as f32 + 10.;
         let position = gpui::point(
             at.x.min((bounds.right() - px(MENU_WIDTH)).max(bounds.origin.x)),

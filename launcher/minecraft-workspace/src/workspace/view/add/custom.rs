@@ -125,10 +125,10 @@ impl Workspace {
         let hidden = version
             .as_ref()
             .is_some_and(|v| !filtered.iter().any(|&i| &versions[i].version == v));
-        let status = if count == 0 {
-            Some(translate(if *loading {
-                "Loading Minecraft versions…"
-            } else if searching {
+        let status = if *loading && count == 0 {
+            None
+        } else if count == 0 {
+            Some(translate(if searching {
                 "No versions match your search."
             } else {
                 "No versions match the selected filters."
@@ -200,6 +200,13 @@ impl Workspace {
             .flex_none()
             .min_h(height + px(30.))
             .when(count == 0, |d| d.items_center().justify_center())
+            .when(count == 0 && *loading, |d| {
+                d.child(crate::workspace::view::loading::centered_loading(
+                    "creation-versions-status",
+                    translate("Loading Minecraft versions…"),
+                    cx,
+                ))
+            })
             .when(count > 0, |panel| {
                 panel.child(version_list::table(
                     count,
@@ -273,7 +280,7 @@ impl Workspace {
         let filtered = filtered_loader_versions(state, cx);
         let count = filtered.len();
         let status = if state.fetching {
-            Some(translate("Loading…"))
+            None
         } else if state.loader.is_none() {
             Some(translate("No mod loader is selected."))
         } else if !has_game {
@@ -302,6 +309,13 @@ impl Workspace {
                 panel
                     .items_center()
                     .justify_center()
+                    .when(state.fetching, |panel| {
+                        panel.child(crate::workspace::view::loading::centered_loading(
+                            "creation-loader-status",
+                            translate("Loading mod loader versions…"),
+                            cx,
+                        ))
+                    })
                     .children(notice.take())
             })
             .when(count > 0, |panel| {

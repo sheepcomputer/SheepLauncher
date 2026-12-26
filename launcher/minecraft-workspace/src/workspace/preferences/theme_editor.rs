@@ -399,7 +399,10 @@ impl Preferences {
                         ..size_options
                     },
                     move |window, app| {
-                        crate::macos::configure_settings_window(window);
+                        crate::macos::configure_settings_window(
+                            window,
+                            crate::macos::SettingsWindow::ThemeEditor,
+                        );
                         app.new(|cx| {
                             let editor = cx.weak_entity();
                             window.on_window_should_close(cx, move |_, app| {

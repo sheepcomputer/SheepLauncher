@@ -1660,61 +1660,68 @@ impl Editor {
         let generation = self.content.generation;
         cx.spawn_in(window, async move |view, cx| {
             let result = backend.request("settings.get", json!({})).await;
-            let menu = cx
-                .update(|window, app| {
-                    view.update(app, |editor, cx| {
-                        if editor.page != Page::Files(Worlds)
-                            || !editor.content.current_world(&id, generation)
-                            || !editor.editable()
-                        {
-                            return None;
-                        }
-                        let command_map = match result {
-                            Ok(result) => result["values"]["WorldTools"]
-                                .as_str()
-                                .and_then(|value| {
-                                    serde_json::from_str::<BTreeMap<String, String>>(value).ok()
-                                })
-                                .unwrap_or_default(),
-                            Err(error) => {
-                                editor.content.notice = Some(error);
-                                cx.notify();
-                                return None;
-                            }
-                        };
-                        let names: Vec<_> = command_map
-                            .into_iter()
-                            .filter(|(name, command)| {
-                                !name.trim().is_empty() && !command.trim().is_empty()
-                            })
-                            .map(|(name, _)| name)
-                            .collect();
-                        editor.content.no_world_tools = names.is_empty();
-                        cx.notify();
-                        if names.is_empty() {
-                            return None;
-                        }
-                        let entries: Vec<_> =
-                            names.iter().map(|name| (name.as_str(), true)).collect();
-                        let choice = crate::macos::show_context_menu(window, position, &entries)?;
-                        Some((choice, names))
-                    })
-                    .ok()
-                    .flatten()
-                })
-                .ok()
-                .flatten();
-            if let Some((choice, names)) = menu
-                && let Ok(index) = choice.recv().await
-                && let Some(name) = names.get(index)
-            {
-                let _ = view.update(cx, |editor, cx| {
-                    if editor.content.current_world(&id, generation) {
-                        editor
-                            .change_files(json!({"action":"launchTool", "id":id, "tool":name}), cx);
+            let _ = cx.update(|window, app| {
+                view.update(app, |editor, cx| {
+                    if editor.page != Page::Files(Worlds)
+                        || !editor.content.current_world(&id, generation)
+                        || !editor.editable()
+                    {
+                        return;
                     }
-                });
-            }
+                    let command_map = match result {
+                        Ok(result) => result["values"]["WorldTools"]
+                            .as_str()
+                            .and_then(|value| {
+                                serde_json::from_str::<BTreeMap<String, String>>(value).ok()
+                            })
+                            .unwrap_or_default(),
+                        Err(error) => {
+                            editor.content.notice = Some(error);
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let names: Vec<_> = command_map
+                        .into_iter()
+                        .filter(|(name, command)| {
+                            !name.trim().is_empty() && !command.trim().is_empty()
+                        })
+                        .map(|(name, _)| name)
+                        .collect();
+                    editor.content.no_world_tools = names.is_empty();
+                    cx.notify();
+                    if names.is_empty() {
+                        return;
+                    }
+                    use crate::workspace::view::context_menu::{Item, Popup};
+                    let items = names
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| {
+                            Item::new(index.to_string(), name.clone(), "external-tools", true)
+                        })
+                        .collect();
+                    editor.popup_menu = Popup::open(
+                        "world-tools-menu",
+                        translate("World Tools…"),
+                        position,
+                        items,
+                        window,
+                        cx,
+                        move |editor, index, _, cx| {
+                            if editor.editable()
+                                && editor.page == Page::Files(Worlds)
+                                && editor.content.current_world(&id, generation)
+                            {
+                                editor.change_files(
+                                    json!({"action":"launchTool", "id":id, "tool":names[index]}),
+                                    cx,
+                                );
+                            }
+                        },
+                    );
+                })
+            });
         })
         .detach();
     }
@@ -2077,7 +2084,7 @@ impl Editor {
                     }
                 }),
             );
-        Some(super::versions::version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     fn select_file(
@@ -3461,7 +3468,7 @@ impl Editor {
                 .justify_center()
                 .child(dialog)
         } else {
-            super::versions::version_modal(dialog)
+            super::modal(dialog)
         })
     }
 
@@ -3667,8 +3674,6 @@ impl Editor {
             )
             .gap_3()
             .cursor_pointer()
-            .border_b_1()
-            .border_color(color("controls.divider"))
             .when(selected, |row| row.bg(color("window.selection")))
             .when(
                 !selected && (!c.section.is_resource() || c.section.uses_file_table()),
@@ -5033,11 +5038,23 @@ impl Editor {
         );
         let show_saving = c.show_saving() && !(section == Screenshots && screenshot_upload_busy);
         let replacing_rows = c.loading || show_saving;
-        let body = if visible.is_empty() || replacing_rows {
+        let body = if c.loading && !show_saving {
+            let id = match section {
+                Worlds => "instance-worlds-status",
+                Mods | CoreMods | NilMods => "installed-mods-loading",
+                ResourcePacks | TexturePacks | ShaderPacks | DataPacks => "resource-count",
+                Screenshots => "instance-screenshots-loading",
+                Servers => "instance-servers-loading",
+                Logs => "archived-logs-status",
+            };
+            body.child(crate::workspace::view::loading::centered_loading(
+                id,
+                format!("Loading {}…", section.info().0.to_lowercase()).into(),
+                cx,
+            ))
+        } else if visible.is_empty() || replacing_rows {
             let text = if show_saving {
                 "Saving changes…".into()
-            } else if c.loading {
-                "Loading…".into()
             } else if !c.listing.items.is_empty() {
                 "No matching items".into()
             } else if (section.is_resource() || section == Screenshots) && change {
@@ -5109,8 +5126,14 @@ impl Editor {
                         range
                             .filter_map(|position| {
                                 let &index = visible.get(position)?;
-                                (index < editor.content.listing.items.len())
-                                    .then(|| editor.file_row(index, position, cx))
+                                (index < editor.content.listing.items.len()).then(|| {
+                                    editor.file_row(index, position, cx).when(
+                                        position + 1 < visible_count,
+                                        |row| {
+                                            row.border_b_1().border_color(color("controls.divider"))
+                                        },
+                                    )
+                                })
                             })
                             .collect::<Vec<_>>()
                     }),

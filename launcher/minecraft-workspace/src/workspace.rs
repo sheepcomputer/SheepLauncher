@@ -1,4 +1,5 @@
 mod account_window;
+mod background;
 mod console_pane;
 mod copy;
 mod creation;
@@ -358,6 +359,8 @@ pub struct Workspace {
     pack_drop_errors: Vec<String>,
     preferences: Option<WindowHandle<preferences::Preferences>>,
     opening_preferences: bool,
+    background: background::Background,
+    background_editor: Option<(u64, gpui::Entity<background::BackgroundEditor>)>,
     onboarding: Option<onboarding::Onboarding>,
     editors: std::collections::HashMap<String, Option<gpui::WindowHandle<editor::Editor>>>,
     console_panes: std::collections::HashMap<PathBuf, gpui::Entity<console_pane::ConsolePane>>,
@@ -646,6 +649,8 @@ impl Workspace {
             pack_drop_errors: Vec::new(),
             preferences: None,
             opening_preferences: false,
+            background: Default::default(),
+            background_editor: None,
             onboarding: None,
             editors: Default::default(),
             console_window_requests: Default::default(),

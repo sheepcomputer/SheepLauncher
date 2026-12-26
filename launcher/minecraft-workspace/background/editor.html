@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
+<style>
+body, #photo, #picture > div { position: absolute; inset: 0; margin: 0; overflow: hidden }
+#picture { position: absolute; left: 50%; top: 50%; transform-origin: center }
+#photo { width: 100%; height: 100%; object-fit: cover }
+</style>
+<img id="photo" hidden alt="">
+<div id="picture"></div>
+<script>/*VENDOR*/</script>
+<script>/*EDITOR*/</script>

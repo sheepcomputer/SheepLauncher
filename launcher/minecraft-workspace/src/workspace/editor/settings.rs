@@ -1986,12 +1986,18 @@ impl Editor {
                         ),
                     ),
             )
-            .when(!loaded, |d| {
-                let label = if s.loading {
-                    "Loading instance settings…"
-                } else {
-                    "Settings unavailable"
-                };
+            .when(!loaded && s.loading, |d| {
+                d.child(
+                    crate::workspace::view::loading::centered_loading(
+                        "instance-settings-state",
+                        translate("Loading instance settings…"),
+                        cx,
+                    )
+                    .min_h(px(180.)),
+                )
+            })
+            .when(!loaded && !s.loading, |d| {
+                let label = "Settings unavailable";
                 d.child(
                     muted(label)
                         .id("instance-settings-state")

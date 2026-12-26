@@ -1,25 +1,14 @@
 use super::*;
+use crate::workspace::view::loading::loading_indicator;
 use crate::workspace::{
     creation::{PackLogo, PackMenu},
     preferences::translate,
 };
-use gpui::{Animation, AnimationExt, relative};
-use std::time::Duration;
 mod filters;
 
 impl Workspace {
     pub(super) fn pack_browser(&self, state: &Creation, compact: bool, cx: &Context<Self>) -> Div {
         let modrinth = state.source == "modrinth";
-        let heading = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_none()
-            .h(px(30.))
-            .child(
-                crate::workspace::editor::section_title("Modpacks")
-                    .accessibility_id("pack-heading"),
-            );
         let bar = div()
             .flex()
             .items_center()
@@ -43,49 +32,33 @@ impl Workspace {
                         .aria_expanded(state.pack_filters_open),
                 )
             });
-        let status = state.message.as_deref().filter(|message| {
-            !state.fetching
-                && (self.creation_window.is_none() || *message == "No matching modpacks.")
-        });
-        let retry = !state.fetching
-            && state
-                .message
-                .as_deref()
-                .is_some_and(|message| message != "No matching modpacks.");
+        let status = state.message.as_deref().filter(|_| !state.fetching);
+        let retry = status.is_some_and(|message| message != "No matching modpacks.");
         let feedback = div()
             .flex()
+            .flex_col()
             .items_center()
+            .justify_center()
             .gap_2()
             .min_w_0()
-            .flex_1()
+            .max_w_full()
+            .when(!state.projects.is_empty() && retry, |body| {
+                body.bg(color("controls.card"))
+                    .rounded(px(10.))
+                    .px_3()
+                    .py_2()
+            })
             .when(state.fetching, |body| {
-                let fill = div().h_full().rounded_full().bg(color("window.accent"));
-                let fill = if cx.reduce_motion() {
-                    fill.w_full().into_any_element()
-                } else {
-                    fill.w(relative(0.25))
-                        .with_animation(
-                            "pack-loading-pulse",
-                            Animation::new(Duration::from_millis(1400)).repeat(),
-                            |fill, t| {
-                                let position = 1. - (2. * t - 1.).abs();
-                                fill.relative().left(relative(position * 0.75))
-                            },
-                        )
-                        .into_any_element()
-                };
-                body.child(
-                    div()
-                        .id("pack-loading")
-                        .accessibility_id("pack-loading")
-                        .role(Role::ProgressIndicator)
-                        .aria_label(translate("Loading modpacks"))
-                        .w(px(42.))
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(color("controls.divider"))
-                        .child(fill),
-                )
+                body.child(loading_indicator(
+                    "pack-loading",
+                    translate("Loading modpacks"),
+                    px(if compact || !state.projects.is_empty() {
+                        44.
+                    } else {
+                        80.
+                    }),
+                    cx,
+                ))
             })
             .when_some(status, |body, message| {
                 body.child(
@@ -95,7 +68,7 @@ impl Workspace {
                         .role(Role::Status)
                         .aria_label(message.to_owned())
                         .min_w_0()
-                        .truncate()
+                        .text_center()
                         .text_color(color("window.mutedText"))
                         .child(message.to_owned()),
                 )
@@ -117,26 +90,36 @@ impl Workspace {
                     ),
                 )
             });
-        let heading = if compact {
-            (state.fetching || status.is_some() || retry).then_some(feedback)
-        } else {
-            Some(heading.child(feedback))
-        };
+        let results = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .when(compact, |body| body.flex_none())
+            .when(compact && state.projects.is_empty(), |body| {
+                body.h(px(172.))
+            })
+            .children(self.pack_results(state, compact, cx))
+            .when(state.fetching || status.is_some(), |body| {
+                body.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(feedback),
+                )
+            });
         let panel = div()
             .flex()
             .gap_3()
             .min_w_0()
             .when(compact, |d| d.flex_col())
             .when(!compact, |d| d.flex_1().min_h_0())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex_1()
-                    .children(self.pack_results(state, compact, cx)),
-            )
+            .child(results)
             .when(modrinth && (!compact || state.pack_filters_open), |d| {
                 d.child(self.pack_filter_panel(state, compact, cx))
             });
@@ -146,7 +129,6 @@ impl Workspace {
             .gap_3()
             .min_w_0()
             .when(!compact, |d| d.flex_1().min_h_0())
-            .children(heading)
             .child(bar.flex_none())
             .child(panel)
     }

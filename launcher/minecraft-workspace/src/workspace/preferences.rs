@@ -178,6 +178,7 @@ pub(super) struct Preferences {
     back: Vec<&'static PageSpec>,
     forward: Vec<&'static PageSpec>,
     focus: FocusHandle,
+    popup_menu: Option<super::view::context_menu::Popup<Self>>,
     search: Entity<TextInput>,
     scroll: editor::SectionScroll,
     navigation: ScrollHandle,
@@ -287,7 +288,7 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_positioned_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Launcher);
                 app.new(|cx| {
                     if let Some(workspace) = owner.upgrade() {
                         cx.observe(&workspace, |prefs: &mut Preferences, workspace, cx| {
@@ -475,6 +476,7 @@ impl Workspace {
                         owner,
                         environments: None,
                         focus,
+                        popup_menu: None,
                         search,
                         scroll: editor::SectionScroll::default(),
                         navigation: ScrollHandle::new(),
@@ -861,6 +863,7 @@ impl Preferences {
     }
 
     fn prepare_page(&mut self, cx: &mut Context<Self>) {
+        self.popup_menu = None;
         if self.page.label != ENVIRONMENTS_PAGE.label {
             self.environments = None;
         } else if self.environments.is_none() {
@@ -1103,6 +1106,36 @@ impl Preferences {
                 );
                 let layout = toolbar::Layout::parse(&self.get(toolbar::LAYOUT_KEY, cx));
                 return super::view::tab_icon_preview(prefs, layout).into_any_element();
+            }
+            Field::Custom("Customize Background") => {
+                let id = "preferences-customize-background";
+                return shell::action(
+                    shell::setting_row()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(translate(label))
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .active(|row| row.opacity(0.55))
+                        .focus_visible(|row| row.underline())
+                        .child(translate(label))
+                        .child(crate::icons::inherited_glyph("chevron-right").size(px(16.))),
+                    id,
+                    true,
+                    cx,
+                    |prefs, _, cx| {
+                        let result = prefs.owner.update(cx, |workspace, cx| {
+                            workspace.show_background_from_settings(cx)
+                        });
+                        prefs.operation_error = result
+                            .map_err(|err| err.to_string())
+                            .and_then(|result| result.map_err(|err| err.to_string()))
+                            .err();
+                        cx.notify();
+                    },
+                )
+                .into_any_element();
             }
             Field::Custom("console-preview") => return self.console_preview(cx),
             Field::Custom("sheep-java") => return self.sheep_java_control(cx).into_any_element(),
@@ -1555,7 +1588,9 @@ impl Render for Preferences {
                     }
                     section.child(shell::preferences_card().children(
                         visible.iter().enumerate().map(|(idx, &field)| {
-                            shell::card_row(idx > 0)
+                            let divided = idx > 0
+                                && !matches!(visible[idx - 1], Field::Custom("tab-icon-preview"));
+                            shell::card_row(divided)
                                 .id(("preference-control", idx))
                                 .child(self.control(field, window, cx))
                         }),
@@ -1696,6 +1731,11 @@ impl Render for Preferences {
                 body,
                 background,
             ))
+            .children(
+                self.popup_menu
+                    .as_ref()
+                    .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
+            )
             .when(!status.is_empty(), |root| {
                 root.child(self.status_popup(status, cx))
             })

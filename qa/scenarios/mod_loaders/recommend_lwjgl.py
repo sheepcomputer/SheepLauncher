@@ -41,7 +41,7 @@ JSON
             if not {"AXButton", "id", "AXPress"}.issubset(actions.inspect()):
                 raise AssertionError("Expected an actionable component menu.")
             actions.click()
-            ax.get_by_role("AXMenuItem", name="Change Version…").click()
+            ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
             print("Opened the component catalog.", flush=True)
             full_page = component == "org.lwjgl3"
             refresh = ax.get_by_id("refresh-component-catalog", name="Refresh")
@@ -138,7 +138,7 @@ JSON
                     ax.get_by_id("editor-nav-Version", name="Version").click()
                     ax.get_by_id("instance-version-component/org.lwjgl3").click()
                     ax.get_by_id("instance-version-component-actions/org.lwjgl3").click()
-                    ax.get_by_role("AXMenuItem", name="Change Version…").click()
+                    ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
                     ax.get_by_id("refresh-component-catalog").wait_until_actionable(45)
                     ax.get_by_id("instance-version-catalog-search").fill(recommended)
                     pick = ax.get_by_id(row + recommended)

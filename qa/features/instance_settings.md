@@ -2,7 +2,7 @@
 
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
-| instance_settings.settings | Open an instance’s Settings page | `ui/pages/instance/InstanceSettingsPage.h` | `gpui/workspace/editor.rs`, `gpui/workspace/editor/settings.rs` | Present | Not run |
+| instance_settings.settings | Open an instance’s Settings page | `ui/pages/instance/InstanceSettingsPage.h` | `gpui/workspace/editor.rs`, `gpui/workspace/editor/settings.rs`, `gpui/workspace/view/loading.rs` | Present | Not run |
 | instance_settings.general_tab | Open the instance’s general game settings | `ui/widgets/MinecraftSettingsWidget.ui` | `gpui/workspace/editor/settings.rs` | Present | Not run |
 | instance_settings.tweaks_tab | Open per-instance tweaks for legacy, native libraries, commands and environment | `ui/widgets/MinecraftSettingsWidget.ui` | `gpui/workspace/editor/settings.rs` Sheep puts these groups within Minecraft settings. | Different | Not run |
 | instance_settings.help | Open context-sensitive instance settings help | `ui/pages/instance/InstanceSettingsPage.h`, `ui/widgets/PageContainer.cpp`, `ui/pages/global/MinecraftPage.h`, `ui/pages/global/JavaPage.h` | `gpui/workspace/editor/settings.rs`, `sheep/InstanceSettings.cpp` Sheep opens the corresponding Minecraft or Java help page because the generic instance settings link returns 404. | Different | Not run |
@@ -22,7 +22,7 @@
 | instance_settings.hide_launcher | Hide the launcher when this instance starts | `ui/widgets/MinecraftSettingsWidget.cpp`, `minecraft/MinecraftInstance.cpp`, `minecraft/launch/LauncherPartLaunch.cpp` | `sheep/LaunchSession.cpp`, `sheep/InstanceSettings.cpp`, `gpui/workspace/editor/settings.rs`, `gpui/workspace/preferences.rs`, `gpui/workspace/view.rs`, `gpui/workspace.rs` Sheep hides launcher controls after the embedded client appears and offers Show Launcher in the same window. | Different | Not run |
 | instance_settings.quit_launcher | Quit the launcher after this instance stops | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs`, `sheep/LaunchSession.cpp` | Present | Not run |
 | instance_settings.console_override | Override the default console behavior for this instance | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs`, `sheep/InstanceSettings.cpp` | Present | Not run |
-| instance_settings.console_open | Show this instance’s console when the game launches | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs` | Present | Not run |
+| instance_settings.console_open | Show this instance’s console when the game launches | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs`, `gpui/workspace/view/loading.rs`, `gpui/workspace/editor/live_console.rs` | Present | Not run |
 | instance_settings.console_error | Show this instance’s console when the game fails | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs` | Present | Not run |
 | instance_settings.console_auto_close | Close this instance’s console when the game stops normally | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs` | Present | Not run |
 | instance_settings.playtime_override | Override the default playtime settings for this instance | `ui/widgets/MinecraftSettingsWidget.cpp` | `gpui/workspace/editor/settings.rs`, `sheep/InstanceSettings.cpp` | Present | Not run |

@@ -172,9 +172,11 @@ impl Editor {
             count,
             cx.processor(move |editor, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|row| visible.get(row).copied())
-                    .filter(|&index| index < editor.content.listing.items.len())
-                    .map(|index| editor.archived_log_row(index, cx))
+                    .filter_map(|position| {
+                        let &index = visible.get(position)?;
+                        (index < editor.content.listing.items.len())
+                            .then(|| editor.archived_log_row(index, position + 1 < count, cx))
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -221,12 +223,15 @@ impl Editor {
                 .border_0()
                 .mr(gutter),
             )
-            .when(count == 0, |table| {
-                let message = if c.loading {
-                    "Loading logs…"
-                } else {
-                    "No logs found."
-                };
+            .when(count == 0 && c.loading, |table| {
+                table.child(crate::workspace::view::loading::centered_loading(
+                    "archived-logs-status",
+                    translate("Loading logs…"),
+                    cx,
+                ))
+            })
+            .when(count == 0 && !c.loading, |table| {
+                let message = "No logs found.";
                 table.child(
                     muted(translate(message))
                         .id("archived-logs-status")
@@ -248,7 +253,7 @@ impl Editor {
             })
     }
 
-    fn archived_log_row(&self, index: usize, cx: &Context<Self>) -> Div {
+    fn archived_log_row(&self, index: usize, has_next: bool, cx: &Context<Self>) -> Div {
         use crate::workspace::table;
         let c = &self.content;
         let item = &c.listing.items[index];
@@ -268,8 +273,9 @@ impl Editor {
         table::row(cx, [])
             .w_full()
             .h(table::row_size(cx, 42., 36.))
-            .border_b_1()
-            .border_color(color("controls.divider"))
+            .when(has_next, |row| {
+                row.border_b_1().border_color(color("controls.divider"))
+            })
             .gap_0()
             .when(selected, |row| row.bg(color("window.selection")))
             .child(self.resource_selection_checkbox(Some(index), cx))

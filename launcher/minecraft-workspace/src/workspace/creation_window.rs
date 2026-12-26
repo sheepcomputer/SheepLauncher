@@ -271,7 +271,7 @@ impl Workspace {
                 size(px(850.), px(565.)),
             ),
             move |window, app| {
-                macos::configure_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::CreateInstance);
                 app.new(|cx| CreationWindow::new(owner, input, window, cx))
             },
         );

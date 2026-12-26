@@ -1,6 +1,6 @@
 use gpui::{
-    AccessibleAction, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, PromptLevel,
-    Role, SharedString, Stateful, Window, div, img, prelude::*, px,
+    AccessibleAction, Context, Div, ElementId, FontWeight, MouseButton, PromptLevel, Role,
+    SharedString, Stateful, Window, div, img, prelude::*, px,
 };
 
 use super::{
@@ -11,7 +11,6 @@ use super::{
 use crate::{
     backend::Account,
     icons::{glyph, icon},
-    macos,
     workspace::{
         drag_preview::{DragWithGrab, Grab, insertion_line},
         editor::{button, history_buttons},
@@ -415,12 +414,7 @@ impl AccountsWindow {
         let has_options = selected_id.is_some();
         let can_navigate = self.session.can_navigate();
         let enabled = !self.session.busy && self.session.sign_in.is_none();
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(42.))
-            .flex_none()
+        shell::header_row()
             .child(history_buttons(
                 can_navigate && !self.back.is_empty(),
                 can_navigate && !self.forward.is_empty(),
@@ -430,7 +424,6 @@ impl AccountsWindow {
             .child(
                 div()
                     .id("accounts-heading")
-                    .mt(px(6.))
                     .flex_none()
                     .role(Role::Heading)
                     .font_weight(FontWeight::BOLD)
@@ -489,22 +482,29 @@ impl AccountsWindow {
                 )
             })
             .when(has_options, |row| {
-                row.child(
+                row.child(crate::workspace::view::context_menu::trigger(
                     tool(
                         "account-options",
                         "Account Options",
                         Symbol::More,
                         false,
                         enabled,
-                    )
-                    .accessibility_id("account-options")
-                    .when(!enabled, crate::workspace::view::disabled_control)
-                    .when(enabled, |b| b.on_click(cx.listener(Self::account_options))),
-                )
+                    ),
+                    "account-options",
+                    enabled,
+                    self.popup_menu.is_some(),
+                    cx,
+                    Self::account_options,
+                ))
             })
     }
 
-    fn account_options(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn account_options(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self.selected_profile() else {
             return;
         };
@@ -512,40 +512,43 @@ impl AccountsWindow {
         let profile_name = profile.name.clone();
         let checked = id == self.session.active_id();
         let can_set_default = profile.owns_minecraft && !checked;
-        let default = translate("Set Default");
-        let sign_out = translate("Sign Out…");
-        let items = [
-            (default.as_ref(), can_set_default),
-            ("", false),
-            (sign_out.as_ref(), true),
+        use crate::workspace::view::context_menu::{Item, Popup};
+        let items = vec![
+            Item {
+                checked,
+                ..Item::new(
+                    "set-default",
+                    translate("Set Default"),
+                    None,
+                    can_set_default,
+                )
+            },
+            Item::new("sign-out", translate("Sign Out…"), None, true),
         ];
-        let Some(menu) = macos::show_checked_context_menu(
-            window,
-            event.position(),
-            &items,
-            checked.then_some(0),
-        ) else {
-            return;
-        };
         let page = self.page.clone();
-        cx.spawn_in(window, async move |view, cx| {
-            let Ok(choice) = menu.recv().await else {
-                return;
-            };
-            let _ = cx.update(|window, app| {
-                view.update(app, |this, cx| {
-                    if this.page != page || this.session.busy {
-                        return;
-                    }
-                    match choice {
-                        0 if can_set_default => this.select_account(&id, cx),
-                        2 => this.confirm_sign_out(id, &profile_name, window, cx),
-                        _ => {}
-                    }
-                })
-            });
-        })
-        .detach();
+        self.popup_menu = Popup::open(
+            "account-options-menu",
+            translate("Account Options"),
+            at,
+            items,
+            window,
+            cx,
+            move |this, choice, window, cx| {
+                if this.page != page
+                    || this.session.busy
+                    || !this
+                        .selected_profile()
+                        .is_some_and(|profile| profile.id == id)
+                {
+                    return;
+                }
+                match choice {
+                    0 if can_set_default => this.select_account(&id, cx),
+                    1 => this.confirm_sign_out(id.clone(), &profile_name, window, cx),
+                    _ => {}
+                }
+            },
+        );
     }
 
     fn confirm_sign_out(

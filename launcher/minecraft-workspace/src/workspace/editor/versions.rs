@@ -1,11 +1,11 @@
 mod managed;
 
-use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf, time::Duration};
 
 use gpui::{
     AccessibleAction, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, KeyDownEvent,
     PathPromptOptions, PromptLevel, Render, Role, ScrollHandle, SharedString,
-    UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -78,19 +78,6 @@ impl Render for RowDragPreview {
                 .child(self.name.clone()),
         )
     }
-}
-
-pub(super) fn version_modal(dialog: impl IntoElement) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(gpui::rgba(0x00000066))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p_4()
-        .child(dialog)
 }
 
 fn component_table_row(
@@ -1463,28 +1450,37 @@ impl Editor {
     fn choose_local_component(
         &mut self,
         at: gpui::Point<gpui::Pixels>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.editable() || self.versions.busy {
             return;
         }
-        let entries = LocalVersionAction::ALL.map(|action| (action.label(), true));
-        let Some(reply) = crate::macos::show_context_menu(window, at, &entries) else {
-            return;
-        };
-        cx.spawn_in(window, async move |editor, cx| {
-            if let Ok(index) = reply.recv().await
-                && let Some(&action) = LocalVersionAction::ALL.get(index)
-            {
-                let _ = cx.update(|window, app| {
-                    editor.update(app, |editor, cx| {
-                        editor.start_local_component(action, window, cx)
-                    })
-                });
-            }
-        })
-        .detach();
+        use crate::workspace::view::context_menu::{Item, Popup};
+        let items = LocalVersionAction::ALL
+            .iter()
+            .map(|action| {
+                let symbol = match action {
+                    LocalVersionAction::Empty => "new-tab",
+                    LocalVersionAction::Json => "import",
+                    LocalVersionAction::JarMod => "mods",
+                    LocalVersionAction::Replacement => "refresh",
+                    LocalVersionAction::Agent => "java",
+                };
+                Item::new(action.rpc(), super::translate(action.label()), symbol, true)
+            })
+            .collect();
+        self.popup_menu = Popup::open(
+            "import-components-menu",
+            super::translate("Import Components"),
+            at,
+            items,
+            window,
+            cx,
+            |editor, index, window, cx| {
+                editor.start_local_component(LocalVersionAction::ALL[index], window, cx);
+            },
+        );
     }
 
     fn start_local_component(
@@ -1729,7 +1725,7 @@ impl Editor {
                         ),
                     ),
             );
-        Some(version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     pub(super) fn version_notification_popup(&self, cx: &Context<Self>) -> Option<Div> {
@@ -1869,25 +1865,28 @@ impl Editor {
         } else if let Some(profile) = &self.versions.profile {
             self.version_components(profile, cx)
         } else {
-            div()
+            table::card()
                 .mx_5()
                 .child(
-                    table::card().child(
-                        table::toolbar()
-                            .child(
-                                shell::search_field(self.versions.component_search.clone())
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(self.reload_components_button(cx))
-                            .child(table::padding_button("instance-components", cx)),
-                    ),
+                    table::toolbar()
+                        .child(
+                            shell::search_field(self.versions.component_search.clone())
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(self.reload_components_button(cx))
+                        .child(table::padding_button("instance-components", cx)),
                 )
-                .child(div().p_3().child(if self.versions.busy {
-                    "Loading components…"
-                } else {
-                    "No component data available."
-                }))
+                .when(self.versions.busy, |body| {
+                    body.child(crate::workspace::view::loading::centered_loading(
+                        "instance-components-loading",
+                        crate::workspace::preferences::translate("Loading components…"),
+                        cx,
+                    ))
+                })
+                .when(!self.versions.busy, |body| {
+                    body.child(div().p_3().child("No component data available."))
+                })
         };
         div()
             .flex_1()
@@ -2133,7 +2132,7 @@ impl Editor {
                     ),
 
             );
-        Some(version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     fn choose_loader_conflict(
@@ -2738,80 +2737,76 @@ impl Editor {
         action: impl Fn(&mut Self, &'static str, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> gpui::Stateful<Div> {
         let enabled = entries.iter().any(|(_, _, enabled)| *enabled);
-        let anchor = Rc::new(Cell::new(point(px(0.), px(0.))));
-        let target = anchor.clone();
+        let open = self
+            .popup_menu
+            .as_ref()
+            .is_some_and(|menu| menu.id == "component-actions-menu" && menu.label == label);
         let control = div()
             .id(id.clone())
-            .relative()
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .flex_none()
             .size(px(24.))
             .rounded(px(5.))
             .flex()
             .items_center()
             .justify_center()
-            .when(enabled, |button| {
-                button.hover(|button| button.bg(color("controls.buttonHover")))
-            })
-            .child(crate::icons::inherited_glyph("more").size(px(14.)))
-            .child(
-                canvas(
-                    move |bounds, _, _| target.set(bounds.bottom_left()),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-        shell::dropdown_action(control, id, enabled, false, cx, move |_, window, cx| {
-            cx.stop_propagation();
-            let labels = entries
-                .iter()
-                .map(|(_, label, _)| super::translate(label))
-                .collect::<Vec<_>>();
-            let items = entries
-                .iter()
-                .zip(&labels)
-                .map(|((_, _, enabled), label)| (label.as_ref(), *enabled))
-                .collect::<Vec<_>>();
-            let Some(menu) = crate::macos::show_context_menu(window, anchor.get(), &items) else {
-                return;
-            };
-            let entries = entries.clone();
-            let action = action.clone();
-            cx.spawn_in(window, async move |editor, cx| {
-                if let Ok(index) = menu.recv().await
-                    && let Some(&(key, _, true)) = entries.get(index)
-                {
-                    let _ = cx.update(|window, app| {
-                        editor.update(app, |editor, cx| action(editor, key, window, cx))
-                    });
-                }
-            })
-            .detach();
-        })
+            .child(crate::icons::inherited_glyph("more").size(px(14.)));
+        crate::workspace::view::context_menu::trigger(
+            control,
+            id,
+            enabled,
+            open,
+            cx,
+            move |editor, at, window, cx| {
+                use crate::workspace::view::context_menu::{Item, Popup};
+                cx.stop_propagation();
+                let items = entries
+                    .iter()
+                    .map(|&(key, label, enabled)| {
+                        let symbol = match key {
+                            "version" => "version",
+                            "customize" => "settings",
+                            "disable" => "close-tab",
+                            "enable" => "check",
+                            "open-override" => "folder",
+                            "revert" => "undo-2",
+                            _ => "delete",
+                        };
+                        Item::new(key, super::translate(label), symbol, enabled)
+                    })
+                    .collect();
+                let entries = entries.clone();
+                let action = action.clone();
+                editor.popup_menu = Popup::open(
+                    "component-actions-menu",
+                    label.clone(),
+                    at,
+                    items,
+                    window,
+                    cx,
+                    move |editor, index, window, cx| action(editor, entries[index].0, window, cx),
+                );
+            },
+        )
     }
 
     fn import_component_button(&self, enabled: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let id = "local-version-component";
-        let editor = cx.weak_entity();
-        button(id, "Import Components", enabled)
-            .accessibility_id(id)
-            .when(self.version_controls_pending(), |button| button.opacity(1.))
-            .when(!enabled, super::super::view::disabled_control)
-            .on_click(cx.listener(|editor, event: &gpui::ClickEvent, window, cx| {
-                editor.choose_local_component(event.position(), window, cx);
-            }))
-            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                let center = window.viewport_size();
-                let _ = editor.update(cx, |editor, cx| {
-                    editor.choose_local_component(
-                        point(center.width * 0.5, center.height * 0.5),
-                        window,
-                        cx,
-                    );
-                });
-            })
+        let open = self
+            .popup_menu
+            .as_ref()
+            .is_some_and(|menu| menu.id == "import-components-menu");
+        let control = button(id, "Import Components", enabled)
+            .when(self.version_controls_pending(), |button| button.opacity(1.));
+        crate::workspace::view::context_menu::trigger(
+            control,
+            id,
+            enabled,
+            open,
+            cx,
+            Self::choose_local_component,
+        )
     }
 
     fn component_problem_details(&self, component: &Component) -> gpui::Stateful<Div> {

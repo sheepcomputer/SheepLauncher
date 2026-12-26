@@ -210,6 +210,7 @@ fn main() {
             }
             std::process::exit(0);
         };
+        gpui_component::init(cx);
         cx.set_reduce_motion(macos::reduce_motion());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|_| {
@@ -230,7 +231,7 @@ fn main() {
                         px(15.0),
                     )),
                 }),
-                is_minimizable: false,
+                is_minimizable: true,
                 app_owns_titlebar_drag: true,
                 ..Default::default()
             },

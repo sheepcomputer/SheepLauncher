@@ -18,6 +18,7 @@ mod launch_account;
 mod launch_progress;
 mod library_keyboard;
 mod library_menu;
+pub(super) mod loading;
 mod profiler;
 mod side_toolbar_resize;
 pub(super) use library_keyboard::LibraryKeyboard;
@@ -856,7 +857,7 @@ impl FullscreenControl {
     fn run(self, window: &mut Window) {
         match self {
             Self::Close => window.remove_window(),
-            Self::Minimize => (),
+            Self::Minimize => macos::minimize_fullscreen_window(),
             Self::ExitFullscreen => window.toggle_fullscreen(),
         }
     }
@@ -864,7 +865,7 @@ impl FullscreenControl {
     fn button(self) -> Stateful<Div> {
         let (id, label, fill) = match self {
             Self::Close => ("fullscreen-close", "Close Window", 0xff5f57),
-            Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0x777780),
+            Self::Minimize => ("fullscreen-minimize", "Minimize Window", 0xfebc2e),
             Self::ExitFullscreen => ("fullscreen-exit", "Exit Full Screen", 0x28c840),
         };
         let button = div()
@@ -878,9 +879,6 @@ impl FullscreenControl {
             .size(px(14.0))
             .rounded_full()
             .bg(gpui::rgb(fill));
-        if matches!(self, Self::Minimize) {
-            return disabled_control(button.opacity(theme::DISABLED_OPACITY));
-        }
         button
             .focusable()
             .tab_stop(true)
@@ -913,7 +911,10 @@ impl FullscreenControl {
                         path.move_to(at(6.5, 1.5));
                         path.line_to(at(1.5, 6.5));
                     }
-                    Self::Minimize => return,
+                    Self::Minimize => {
+                        path.move_to(at(1.0, 4.0));
+                        path.line_to(at(7.0, 4.0));
+                    }
                     Self::ExitFullscreen => {
                         path.move_to(at(1.0, 1.0));
                         path.line_to(at(3.0, 3.0));
