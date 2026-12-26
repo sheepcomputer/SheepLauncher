@@ -320,6 +320,39 @@ static void mw_place_settings_titlebar_buttons(NSWindow* window) {
     setButtonGroupOffset(window, setOffset, CGSizeMake(offset.width + 20.0 - NSMinX(buttonFrame), 0.0));
 }
 
+void mw_remember_settings_position(void *nativeView, const char *key) {
+    NSWindow *window = ((__bridge NSView *)nativeView).window;
+    if (!window) return;
+
+    NSString *name = [@"Sheep.SettingsPosition." stringByAppendingString:@(key)];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *saved = [defaults stringForKey:name];
+    if (saved) {
+        NSPoint topLeft = NSPointFromString(saved);
+        // Use the screen containing the title bar, even when it has negative coordinates.
+        for (NSScreen *screen in NSScreen.screens) {
+            if (!NSPointInRect(NSMakePoint(topLeft.x, topLeft.y - 1), screen.frame)) continue;
+            NSRect visible = screen.visibleFrame;
+            NSSize size = window.frame.size;
+            topLeft.x = MAX(NSMinX(visible), MIN(topLeft.x, NSMaxX(visible) - size.width));
+            topLeft.y = MIN(NSMaxY(visible), MAX(topLeft.y, NSMinY(visible) + size.height));
+            [window setFrameTopLeftPoint:topLeft];
+            break;
+        }
+    }
+
+    // Save only after a real close, including programmatic closes. A cancelled close changes nothing.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block __weak id observer;
+    observer = [center addObserverForName:NSWindowWillCloseNotification object:window queue:nil
+        usingBlock:^(NSNotification *note) {
+            NSRect frame = [note.object frame];
+            NSPoint topLeft = NSMakePoint(NSMinX(frame), NSMaxY(frame));
+            [defaults setObject:NSStringFromPoint(topLeft) forKey:name];
+            [NSNotificationCenter.defaultCenter removeObserver:observer];
+        }];
+}
+
 void mw_configure_settings_window(void* nativeView, bool positionTitlebarButtons, double maxWidth) {
     NSView* view = (__bridge NSView*)nativeView;
     NSWindow* window = view.window;

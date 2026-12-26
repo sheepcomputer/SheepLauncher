@@ -57,6 +57,7 @@ unsafe extern "C" {
         text_color: u32,
         border: u32,
     ) -> bool;
+    fn mw_remember_settings_position(view: *mut c_void, key: *const libc::c_char);
     fn mw_configure_settings_window(
         view: *mut c_void,
         position_titlebar_buttons: bool,
@@ -246,19 +247,34 @@ pub(crate) fn settings_window_options(
     }
 }
 
-pub(crate) fn configure_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, false);
+pub(crate) enum SettingsWindow {
+    Launcher,
+    Instance,
+    CreateInstance,
+    Accounts,
+    ThemeEditor,
+    AddPlayer,
+    JavaDetection,
 }
 
-pub(crate) fn configure_positioned_settings_window(window: &Window) {
-    configure_settings_window_chrome(window, true);
-}
-
-fn configure_settings_window_chrome(window: &Window, position_titlebar_buttons: bool) {
-    if let Some(view) = native_view(window) {
-        unsafe {
-            mw_configure_settings_window(view, position_titlebar_buttons, SETTINGS_MAX_WIDTH)
-        };
+pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
+    let Some(view) = native_view(window) else {
+        return;
+    };
+    let (key, position_buttons) = match kind {
+        SettingsWindow::Launcher => (c"Launcher", true),
+        SettingsWindow::Instance => (c"Instance", true),
+        SettingsWindow::CreateInstance => (c"CreateInstance", false),
+        SettingsWindow::Accounts => (c"Accounts", false),
+        SettingsWindow::ThemeEditor => (c"ThemeEditor", false),
+        SettingsWindow::AddPlayer => (c"AddPlayer", true),
+        SettingsWindow::JavaDetection => (c"JavaDetection", false),
+    };
+    unsafe {
+        mw_remember_settings_position(view, key.as_ptr());
+        if !matches!(kind, SettingsWindow::JavaDetection) {
+            mw_configure_settings_window(view, position_buttons, SETTINGS_MAX_WIDTH);
+        }
     }
 }
 

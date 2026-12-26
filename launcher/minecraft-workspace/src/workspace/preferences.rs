@@ -288,7 +288,7 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_positioned_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Launcher);
                 app.new(|cx| {
                     if let Some(workspace) = owner.upgrade() {
                         cx.observe(&workspace, |prefs: &mut Preferences, workspace, cx| {

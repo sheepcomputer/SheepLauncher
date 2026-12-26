@@ -58,7 +58,7 @@ impl Workspace {
                 ..size_options
             },
             move |window, app| {
-                macos::configure_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Accounts);
                 app.new(|cx| {
                     let mut view = AccountsWindow::new(owner, window, cx);
                     if let Some(request) = recovery {

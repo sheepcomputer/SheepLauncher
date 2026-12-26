@@ -514,7 +514,7 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_positioned_settings_window(window);
+                macos::configure_settings_window(window, macos::SettingsWindow::Instance);
                 app.new(|cx| {
                     let mut show_mod_issues = owner.read(cx).sheep.show_mod_issues;
                     Editor::observe_resource_columns(cx);

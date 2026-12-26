@@ -103,7 +103,7 @@ impl Workspace {
         let options =
             shell::standard_settings_options(translate("Add Player"), px(620.), px(420.), cx);
         let pending = cx.open_window(options, move |window, app| {
-            macos::configure_positioned_settings_window(window);
+            macos::configure_settings_window(window, macos::SettingsWindow::AddPlayer);
             app.new(|cx| {
                 let mut editor = EnvironmentWindow::new(owner, cx.focus_handle(), cx);
                 editor.edit(env, DraftMode::Player, window, cx);
