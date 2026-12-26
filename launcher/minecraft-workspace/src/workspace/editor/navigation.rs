@@ -348,7 +348,9 @@ impl Editor {
                 })
                 .map(|s| s.backend_id.clone())
         });
-        let control = button(key, label, launch_id.is_some()).accessibility_id(key);
+        let control = button(key, label, launch_id.is_some())
+            .occlude()
+            .accessibility_id(key);
         let Some(launch_id) = launch_id else {
             return crate::workspace::view::disabled_control(control);
         };
@@ -418,7 +420,7 @@ impl Editor {
             |row| {
                 let enabled = self.available && !applying;
                 row.child(shell::action(
-                    button("editor-refresh", "Refresh", enabled),
+                    button("editor-refresh", "Refresh", enabled).occlude(),
                     "editor-refresh",
                     enabled,
                     cx,
@@ -435,7 +437,7 @@ impl Editor {
                 "editor-launch",
                 if self.running { "Show Game" } else { "Launch" },
                 launch,
-            ),
+            ).occlude(),
             "editor-launch",
             launch,
             cx,

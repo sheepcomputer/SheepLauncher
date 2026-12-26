@@ -260,6 +260,7 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
         .border_1()
         .border_color(color("controls.divider"))
         .bg(color("controls.navigation"))
+        .occlude()
         .children([false, true].map(|forward| {
             let enabled = if forward { can_forward } else { can_back };
             let title = if forward { "Forward" } else { "Back" };
@@ -811,7 +812,7 @@ impl Render for Editor {
         let loader_conflicts = self.loader_conflict_popup(window, cx);
         let mod_popup = self.mod_content_popup(window, cx);
         shell::shortcuts(
-            shell::root(&self.focus).relative(),
+            shell::settings_root(&self.focus).relative(),
             cx,
             if matches!(self.page, Page::Logs | Page::ArchivedLog(_)) {
                 self.displayed_log().search.clone()

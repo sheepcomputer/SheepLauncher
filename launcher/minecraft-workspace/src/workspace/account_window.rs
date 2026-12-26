@@ -230,6 +230,9 @@ impl Render for AccountsWindow {
                     cx.stop_propagation();
                 }
             }))
+            .child(super::preferences::shell::titlebar(
+                super::preferences::shell::HEADER_HEIGHT,
+            ))
             .child(self.account_sidebar(cx))
             .children(
                 self.popup_menu

@@ -34,7 +34,7 @@ def click_point(ui, point):
 
 
 def exercise(ui, app, *, page):
-    with fixture(ui, app, "open_global") as root:
+    with fixture(ui, app, "open_global", unique=True) as root:
         base = root + '''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cfg=WoolSource/instance.cfg

@@ -1398,10 +1398,12 @@ impl Preferences {
 impl Preferences {
     fn settings_root(&self, search: Entity<TextInput>, cx: &Context<Self>) -> Div {
         shell::shortcuts(
-            shell::root(&self.focus).relative().bg(theme::preset_color(
-                "settings.background",
-                "window.settingsBackground",
-            )),
+            shell::settings_root(&self.focus)
+                .relative()
+                .bg(theme::preset_color(
+                    "settings.background",
+                    "window.settingsBackground",
+                )),
             cx,
             search,
             Self::navigate_history,
@@ -1782,7 +1784,7 @@ impl Render for Preferences {
                         ),
                     )
                     .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
-                        header.child(self.icon_theme_menu(cx))
+                        header.child(self.icon_theme_menu(cx).occlude())
                     })
                     .id("launcher-settings-page")
                     .accessibility_id("launcher-settings-page")

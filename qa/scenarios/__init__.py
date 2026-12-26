@@ -6,7 +6,7 @@ from functools import partial
 from typing import Callable
 
 from . import accounts, instance_settings, java, launcher_settings, launching, mod_loaders, modpacks, workspace
-from .workspace import launcher_logs
+from .workspace import custom_title, launcher_logs
 from .instance_management import copy_options, groups, library, creation_flow
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
@@ -522,6 +522,8 @@ CASES = (
     Scenario("workspace.launcher_logs_folder", "Open the launcher log directory from Launcher Settings in Finder", launcher_logs.folder, manages_app=True),
     Scenario("workspace.window_geometry", "Restore the moved and resized launcher across close and quit with workspace restoration off",
              pane_regression.window_geometry, manages_app=True),
+    Scenario("workspace.custom_title_drag", "Move custom title regions without dragging history or action buttons",
+             custom_title.exercise, manages_app=True),
     Scenario("workspace.window_drag", "Move the launcher from the top edge, sidebar toolbar and both top pane headers, and reject a lower header",
              pane_regression.window_drag, manages_app=True),
     Scenario("workspace.pane_float", "Float, drag, constrain and dock a Library pane, alone and in a split",

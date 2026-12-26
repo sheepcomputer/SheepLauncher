@@ -54,7 +54,8 @@ int main(int argc, const char **argv) {
         BOOL prefsClose = !strcmp(argv[1], "prefs-close");
         BOOL editorClose = !strcmp(argv[1], "editor-close");
         BOOL preferences = strcmp(argv[1], "preferences") == 0;
-        if (prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
+        BOOL front = !strcmp(argv[1], "sheep-front");
+        if (front || prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
             pid = sheepPID();
         }
         if (pid <= 0) return 3;
@@ -74,6 +75,11 @@ int main(int argc, const char **argv) {
                 [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             CGRect rect;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) continue;
+            if (front && [window[(id)kCGWindowLayer] intValue] == 0 &&
+                rect.size.width >= 500 && rect.size.height >= 300) {
+                printf("%.0f %.0f %.0f %.0f\n", rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+                return 0;
+            }
             if (preferences && rect.size.width == 1010) editor = rect;
             // Instance editors now use the shared 900-point settings window.
             if (editorClose && rect.size.width == 900) {
@@ -86,6 +92,7 @@ int main(int argc, const char **argv) {
                 prefsID = [window[(id)kCGWindowNumber] intValue];
             }
         }
+        if (front) return 12;
         if (prefsClose) {
             if (CGRectIsEmpty(prefs)) return 10;
             printf("%.0f %.0f\n", prefs.origin.x+14, prefs.origin.y+14);

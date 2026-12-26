@@ -25,7 +25,9 @@ impl Workspace {
         else {
             return root;
         };
-        let root = root.child(self.creation_navigation(state, cx));
+        let root = root
+            .child(shell::titlebar(48.))
+            .child(self.creation_navigation(state, cx));
         if state.source == "curseforge" {
             return root.child(shell::page(
                 div()
@@ -35,14 +37,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .child(self.creation_history(cx))
-                    .child(
-                        div()
-                            .h_full()
-                            .flex_1()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.start_window_move()
-                            }),
-                    ),
+                    .child(div().h_full().flex_1()),
                 div()
                     .px_4()
                     .flex_1()
@@ -234,8 +229,7 @@ impl Workspace {
                     .h_full()
                     .flex()
                     .items_center()
-                    .px_2()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
+                    .px_2(),
             )
             .child(
                 control(
@@ -247,11 +241,13 @@ impl Workspace {
                     "Cancel",
                     true,
                 )
-                .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx)),
+                .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx))
+                .occlude(),
             )
             .child(
                 primary(action_id, action_label, !self.busy && enabled)
-                    .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx)),
+                    .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx))
+                    .occlude(),
             );
         let body = if browsing {
             div()
@@ -323,6 +319,7 @@ impl Workspace {
             .border_1()
             .border_color(color("controls.divider"))
             .bg(color("controls.navigation"))
+            .occlude()
             .children([false, true].map(|forward| {
                 let (id, title, icon) = if forward {
                     ("creation-forward", "Forward", "chevron-right")
@@ -369,6 +366,7 @@ impl Workspace {
                 div()
                     .h(px(50.))
                     .flex_none()
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .child(caption("Create From"));

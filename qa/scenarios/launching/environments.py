@@ -140,8 +140,9 @@ def overview(ax, *, name="Wool QA", group="Ungrouped", running=False, detailed=F
         raise AssertionError("Overview must be the first 48-point navigation row")
     action = control(ax, "environment-overview-launch", "Show Games" if running else "Launch")
     title = ax.get_by_id("environment-overview-name", name=name).wait_until_visible()
-    field = ax.get_by_id("environment-name", name="Environment name").wait_until_actionable()
+    field = ax.get_by_id("environment-name", name="Environment name").wait_until_visible()
     field.run("value", value=name)
+    field.fill(name)
     if not {"AXTextField", "id"}.issubset(field.inspect()):
         raise AssertionError("Expected an editable Overview title")
     if not detailed:
