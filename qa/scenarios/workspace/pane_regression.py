@@ -123,7 +123,8 @@ def window_drag(ui, app):
         first.expect_checked()
         ui.stop(app, menu=False)
         guest_check(ui, base + r"""
-            sed -i '' '/^ToolbarLayout=/d' "$localcfg"
+            # Use the default rail width independently of any previous customized layout.
+            sed -Ei '' '/^(ToolbarLayout|LeftToolbarWidth)=/d' "$localcfg"
             printf '%s\n' 'ToolbarLayout=left' >> "$localcfg"
         """, "Could not set the sidebar toolbar layout")
         ax = start(ui, app)
@@ -135,11 +136,14 @@ def window_drag(ui, app):
         button(ax, 0, *CONTROLS[0]).click()
         library(ax, 2).wait_until_visible()
 
+        print("Drag fixture window and left rail", native_frame(ui),
+              ax.get_by_id("workspace-toolbar").frame(), flush=True)
+
         def blank_header(index):
             title = ax.get_by_id(f"pane-drag-handle/{index}").frame()
             controls = button(ax, index, *CONTROLS[0]).frame()
             if controls[0] - right(title) < 10:
-                raise AssertionError("Pane header has no usable blank space")
+                raise AssertionError(f"Pane {index} has no usable blank space between {title} and {controls}")
             return (right(title) + controls[0]) // 2, center(title)[1]
 
         ordered = sorted(range(3), key=lambda index: blank_header(index)[1])
@@ -382,6 +386,47 @@ def check_float_resize(ui, ax, baseline):
     print("Escape restored bounds, 96-point minimum and padded right/bottom clamps verified", flush=True)
 
 
+def sample_float_release(ui, host, body, baseline, start, phase):
+    x, y = start
+    ui.screen.mouseMove(x, y)
+    ui.screen.mouseDown(1)
+    try:
+        for step in range(1, 13):
+            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
+                                y + (bottom(host) - y - 2) * step // 12)
+            time.sleep(.03)
+        time.sleep(.3)
+        held = body.frame()
+        # The library body is inset by its border. The held pane may cross
+        # the Comfortable padding, but never the sidebar or window edge.
+        dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
+        if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
+            raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
+        edge = red_bounds(ui, held)[1]
+        # Vary the release phase relative to the guest display refresh.
+        time.sleep(phase)
+    finally:
+        ui.screen.mouseUp(1)
+    deadline = time.monotonic() + .6
+    samples = []
+    while time.monotonic() < deadline:
+        # Keep VNC updating when the pointer would otherwise remain parked
+        # against the window corner after release. No button is held here.
+        ui.screen.mouseMove(right(host) - 24 - len(samples) % 12, bottom(host) - 25)
+        samples.append(edge - red_bounds(ui, held)[1])
+        if abs(samples[-1] - dy) <= 1 and (any(0 < d < dy - 1 for d in samples) or len(samples) >= 6):
+            # The VNC server may hold the next request on a stationary screen.
+            break
+    if not samples or min(samples) < -1 or max(samples) > dy + 2:
+        raise AssertionError("Floating pane escaped the workspace or jumped on release")
+    time.sleep(.3)
+    settled = body.frame()
+    if not near((right(settled), bottom(settled)), (right(baseline), bottom(baseline)), tolerance=1):
+        raise AssertionError("Floating pane did not settle back at the padded inset")
+    print("Held padding traversal and release samples (px)", dx, dy, samples, flush=True)
+    return held, any(0 < d < dy - 1 for d in samples)
+
+
 def float_drag(ui, ax, baseline):
     title = ax.get_by_id("pane-drag-handle/0")
     body = library(ax, 0)
@@ -398,43 +443,14 @@ def float_drag(ui, ax, baseline):
     if not near(body.frame(), initial):
         raise AssertionError("Cancelling a floating drag changed its position")
 
-    ui.screen.mouseMove(x, y)
-    ui.screen.mouseDown(1)
-    try:
-        for step in range(1, 13):
-            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
-                                y + (bottom(host) - y - 2) * step // 12)
-            time.sleep(.03)
-        time.sleep(.3)
-        held = body.frame()
-        # The library body is inset by its border. The held pane may cross
-        # the Comfortable padding, but never the sidebar or window edge.
-        dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
-        if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
-            raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
-        edge = red_bounds(ui, held)[1]
-    finally:
-        ui.screen.mouseUp(1)
-    deadline = time.monotonic() + .6
-    samples = []
-    while time.monotonic() < deadline:
-        # Keep VNC updating when the pointer would otherwise remain parked
-        # against the window corner after release. No button is held here.
-        ui.screen.mouseMove(right(host) - 24 - len(samples) % 12, bottom(host) - 25)
-        samples.append(edge - red_bounds(ui, held)[1])
-        print("Return to padding samples", samples, flush=True)
-        if abs(samples[-1] - dy) <= 1 and any(0 < d < dy - 1 for d in samples):
-            # The VNC server may hold the next request on a stationary screen.
+    # VNC can coalesce every intermediate animation frame. Retry the physical
+    # release only after the previous attempt verified both endpoint bounds.
+    for phase in (0, .012, .025):
+        held, sampled = sample_float_release(ui, host, body, baseline, center(title.frame()), phase)
+        if sampled:
             break
-    if not samples or min(samples) < -1 or max(samples) > dy + 2:
-        raise AssertionError("Floating pane escaped the workspace or jumped on release")
-    time.sleep(.3)
-    settled = body.frame()
-    if not near((right(settled), bottom(settled)), (right(baseline), bottom(baseline)), tolerance=1):
-        raise AssertionError("Floating pane did not settle back at the padded inset")
-    if not any(0 < d < dy - 1 for d in samples):
+    else:
         raise AssertionError("No intermediate frame sampled during the return to padding")
-    print("Held padding traversal and release samples (px)", dx, dy, samples, flush=True)
 
     # Stay just below the Above toolbar to avoid creating a new tab.
     drag(ui, center(title.frame()), (host[0] + 2, baseline[1] - 32))

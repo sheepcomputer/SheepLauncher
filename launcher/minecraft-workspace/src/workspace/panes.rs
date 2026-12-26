@@ -336,8 +336,27 @@ impl Workspace {
     }
 
     pub(super) fn game_occlusions(&self, games: &[(u32, [f32; 4])]) -> Vec<macos::PaneOcclusion> {
-        if games.is_empty() || self.game_only.is_some() || self.tabs.is_zoomed() {
-            return Vec::new();
+        let mut cutouts = Vec::new();
+        if games.is_empty() || self.game_only.is_some() {
+            return cutouts;
+        }
+        if let Some([left, top, right, bottom]) = self.toolbar_overlay {
+            for &(pid, [x, y, width, height]) in games {
+                let x0 = x.max(left);
+                let y0 = y.max(top);
+                let x1 = (x + width).min(right);
+                let y1 = (y + height).min(bottom);
+                if x1 > x0 && y1 > y0 {
+                    cutouts.push(macos::PaneOcclusion {
+                        pid,
+                        bounds: [x0, y0, x1 - x0, y1 - y0],
+                        pointer_only: false,
+                    });
+                }
+            }
+        }
+        if self.tabs.is_zoomed() {
+            return cutouts;
         }
         let [w, h] = self.content_size();
         let [edge, top_edge] = frame_insets(self.pane_appearance);
@@ -347,7 +366,6 @@ impl Workspace {
             0.
         };
         let layout = self.tabs.layout(w, h);
-        let mut cutouts = Vec::new();
         let mut higher_panes: Vec<[f32; 4]> = Vec::new();
         for &(pane, rect) in layout.panes.iter().rev() {
             let preview = self.float_preview(pane);

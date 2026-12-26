@@ -89,7 +89,6 @@ const TAB_BAR_HEIGHT: f32 = 44.0;
 const TAB_RAIL_WIDTH: f32 = 164.;
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
-const TAB_REVEAL_EDGE: f32 = 8.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
 
 #[derive(Clone, Copy)]
@@ -374,12 +373,12 @@ pub struct Workspace {
     pane_motion: pane_animation::Motion,
     pane_highlight: pane_highlight::Highlight,
     tab_icon_preferences: tab_icons::Preferences,
-    toolbar_hovered: bool,
     side_toolbar_open: Option<bool>,
     left_toolbar_width: f32,
     right_toolbar_width: f32,
     side_toolbar_resize: Option<f32>,
     toolbar_revealed: bool,
+    toolbar_overlay: Option<[f32; 4]>,
     pane_insets: [f32; 4],
     palette: Option<palette::CommandPalette>,
     window_background: Option<gpui::WindowBackgroundAppearance>,
@@ -662,12 +661,12 @@ impl Workspace {
             pane_motion: Default::default(),
             pane_highlight: Default::default(),
             tab_icon_preferences: tab_icons::Preferences::default(),
-            toolbar_hovered: false,
             side_toolbar_open: None,
             left_toolbar_width: TAB_RAIL_WIDTH,
             right_toolbar_width: TAB_RAIL_WIDTH,
             side_toolbar_resize: None,
             toolbar_revealed: true,
+            toolbar_overlay: None,
             pane_insets: [0., TAB_BAR_HEIGHT, 0., 0.],
             palette: None,
             window_background: None,
@@ -1204,7 +1203,6 @@ impl Workspace {
         }
         self.side_toolbar_open = None;
         self.side_toolbar_resize = None;
-        self.toolbar_hovered = false;
         self.toolbar_keyboard_reveal = false;
         cx.notify();
     }

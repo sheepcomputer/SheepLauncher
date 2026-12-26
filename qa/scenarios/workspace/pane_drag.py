@@ -7,7 +7,7 @@ import time
 from PIL import ImageChops, ImageStat
 
 from . import pointer_scale, window_controls
-from .pane_regression import CONTROLS, button, center, configure, divider, library, start
+from .pane_regression import CONTROLS, button, center, configure, divider, guest_pixels, library, start
 from ..launcher_settings.interface import frame, red_edge_rows
 from ..launcher_settings.sorting import preferences
 from ..launching.stop import preserve_workspace
@@ -291,6 +291,8 @@ def title_drag(ui, app):
         if not (tx < x < tx+tw and ty < y < ty+th):
             raise AssertionError("Destination label outside the tab")
         x = tx + tw - 20
+        sx, sy, sw, sh = handle(ax, 1).frame()
+        sibling = (sx, sy, sx+sw, sy+sh)
         with dragging(ui, origin, (x, y)):
             time.sleep(.6)
             # Leave before the first deadline and return. The original timer
@@ -300,13 +302,28 @@ def title_drag(ui, app):
             time.sleep(.5)
             ui.screen.mouseMove(x, y)
             entered = time.monotonic()
-            tint = blue_change(before, frame(ui), (tx+8, y-10, tx+98, y+6))
+            # Avoid OCR latency inside the two-second tab switch deadline.
+            time.sleep(.35)
+            tint = blue_change(before, guest_pixels(ui), (tx+8, y-10, tx+98, y+6))
             if tint < 6:
                 raise AssertionError(f"Destination tab did not highlight ({tint:.1f})")
-            time.sleep(max(0, entered + 1.55 - time.monotonic()))
+            # LaunchServices may take longer than the 450ms left after the
+            # early sample. Probe AX first, then sample the source tab's
+            # right-hand title directly at 1.55s, before the 2s deadline.
             library(ax, 0).wait_until_visible(0)
+            time.sleep(max(0, entered + 1.55 - time.monotonic()))
+            early = guest_pixels(ui).crop(sibling)
+            sampled = time.monotonic() - entered
+            if sampled >= 2:
+                raise AssertionError("Missed the pre-switch frame deadline")
             time.sleep(max(0, entered + 2.25 - time.monotonic()))
             library(ax, 2).wait_until_visible(1)
+            late = guest_pixels(ui).crop(sibling)
+            old_error = sum(ImageStat.Stat(ImageChops.difference(early, before.crop(sibling))).mean)
+            new_error = sum(ImageStat.Stat(ImageChops.difference(early, late)).mean)
+            print("Tab dwell sample seconds and source/destination errors", sampled, old_error, new_error, flush=True)
+            if old_error + 5 >= new_error:
+                raise AssertionError("Source split did not remain visible through the reset dwell interval")
             library(ax, 3).wait_until_visible()
             library(ax, 0).expect_absent()
             ui.key("esc")

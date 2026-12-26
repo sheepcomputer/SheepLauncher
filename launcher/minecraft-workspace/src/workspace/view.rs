@@ -44,10 +44,10 @@ use std::{
 use crate::workspace::theme::{self, color, number};
 use gpui::{
     AccessibleAction, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div,
-    ElementId, FontWeight, HoverListenerMode, ImageSource, IntoElement, KeyDownEvent, MouseButton,
-    PathBuilder, Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation,
-    SpringConfig, SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, point,
-    prelude::*, px, rgba,
+    ElementId, FontWeight, ImageSource, IntoElement, KeyDownEvent, MouseButton, PathBuilder,
+    Pixels, Point, Render, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
+    SpringPlayback, Stateful, Window, WindowBackgroundAppearance, canvas, div, point, prelude::*,
+    px, rgba,
 };
 
 use crate::{
@@ -61,8 +61,8 @@ use crate::{
 };
 
 use super::{
-    CloseTab, Dialog, FocusTabBar, NewTab, OpenCommandPalette, TAB_BAR_HEIGHT, TAB_REVEAL_EDGE,
-    Tab, WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
+    CloseTab, Dialog, FocusTabBar, NewTab, OpenCommandPalette, TAB_BAR_HEIGHT, Tab,
+    WINDOW_CHROME_HEIGHT, WINDOW_CONTROLS_LEFT, Workspace,
     instance_actions::InstanceAction,
     scrollbar::{self, with_scrollbar},
     toolbar::{Behavior, Button as ToolbarButton, Layout},
@@ -142,8 +142,8 @@ fn instance_panel_content() -> Div {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let position = self.sync_window_controls(window);
         if self.onboarding.is_some() {
+            self.sync_window_controls(window, true);
             return self.render_onboarding(window, cx);
         }
         self.dismiss_unavailable_library_menu(window, cx);
@@ -201,7 +201,6 @@ impl Render for Workspace {
             .and_then(|session| session.game.as_ref())
             .map(super::RunningGame::id);
         macos::set_pane_content_opacity(active_game, self.pane_appearance.content_alpha(game_only));
-        let show_window_controls = fullscreen.is_some_and(|(reveal, _)| reveal);
         let toolbar_has_focus = self.tab_bar_focus.is_focused(window)
             || self.toolbar_focus.contains_focused(window, cx);
         self.toolbar_keyboard_reveal &= toolbar_has_focus;
@@ -210,60 +209,65 @@ impl Render for Workspace {
             && window.is_window_active();
         let toolbar_behavior =
             super::toolbar::effective_behavior(self.toolbar, self.side_toolbar_open);
-        let visible_toolbar = toolbar_behavior == Behavior::Always
+        let reveal = toolbar_behavior == Behavior::Always
+            || (self.toolbar_menu.is_some() && self.toolbar_revealed)
             || focus_toolbar
-            || self.tab_drag.is_some()
-            || self.side_toolbar_resize.is_some()
-            || self.tab_preview.is_some()
-            || (toolbar_behavior == Behavior::Hover
-                && (self.toolbar_hovered
-                    || self.moving_pane.is_some()
-                    || self.floating_drag.is_some()));
-        if visible_toolbar && !self.toolbar_revealed {
+            || ((!self.vertical_tab_bar() || self.toolbar_revealed)
+                && (self.tab_drag.is_some()
+                    || self.side_toolbar_resize.is_some()
+                    || self.tab_preview.is_some()));
+        if reveal && !self.toolbar_revealed {
             self.scroll_to_selected_tab();
         }
-        self.toolbar_revealed = visible_toolbar;
+        self.toolbar_revealed = reveal;
         let left_layout = !game_only && self.toolbar.layout == Layout::Left;
         let right_layout = !game_only && self.toolbar.layout == Layout::Right;
         let side_layout = left_layout || right_layout;
+        let hidden = !game_only && self.toolbar.behavior == Behavior::Hidden;
+        let overlay = hidden && !side_layout;
+        let visible_toolbar =
+            reveal || (hidden && side_layout && self.side_toolbar_open != Some(false));
+        let controls_visible = !hidden || reveal;
+        let position = self.sync_window_controls(window, controls_visible);
+        let show_window_controls = controls_visible && fullscreen.is_some_and(|(reveal, _)| reveal);
+        let shared_controls = below_layout || (overlay && self.toolbar.layout == Layout::Above);
         let side_rail_open = side_layout && visible_toolbar;
         let max_side_width = super::toolbar::max_side_width(
             window.viewport_size().width.into(),
             self.toolbar.layout,
         );
         let side_width = self.side_toolbar_width(self.toolbar.layout, max_side_width);
-        let mut insets = toolbar_insets(
-            self.toolbar.layout,
-            toolbar_behavior,
-            visible_toolbar,
-            game_only,
-            side_width,
-        );
-        if below_layout || side_layout {
+        let mut insets =
+            toolbar_insets(self.toolbar.layout, visible_toolbar, game_only, side_width);
+        if overlay {
+            insets = [0.; 4];
+        }
+        if shared_controls || side_layout {
             insets[1] = self.pane_chrome_top_inset();
         }
-        let compact_header_fits =
-            if (below_layout || side_layout) && self.pane_appearance.header_height() == 0. {
-                false
-            } else if below_layout {
-                let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
-                self.pane_headers_fit(area, [below_chrome_width, 0.])
-            } else {
-                !side_layout
-                    || self.compact_side_header_fits(
-                        window,
-                        fullscreen_inset,
-                        right_layout,
-                        max_side_width,
-                    )
-            };
+        let compact_header_fits = if hidden && right_layout {
+            true
+        } else if (shared_controls || side_layout) && self.pane_appearance.header_height() == 0. {
+            false
+        } else if shared_controls {
+            let area = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+            self.pane_headers_fit(area, [below_chrome_width, 0.])
+        } else {
+            !side_layout
+                || self.compact_side_header_fits(
+                    window,
+                    fullscreen_inset,
+                    right_layout,
+                    max_side_width,
+                )
+        };
         let compact_header_inset = if compact_header_fits {
             0.
         } else {
             pane_chrome_height
         };
         insets[1] += compact_header_inset;
-        if compact_bottom_bar && visible_toolbar {
+        if compact_bottom_bar && visible_toolbar && !overlay {
             insets[3] += BELOW_TAB_BAR_OVERLAP;
         }
         let strip = if game_only {
@@ -273,6 +277,35 @@ impl Render for Workspace {
         };
         let strip_height = strip.as_ref().map_or(0., |(_, height)| *height);
         insets[1] += strip_height;
+        let overlay_extent = if !overlay || !visible_toolbar {
+            0.
+        } else if below_layout {
+            BELOW_TAB_BAR_HEIGHT
+        } else {
+            TAB_BAR_HEIGHT
+        };
+        let coverage = if hidden && right_layout && controls_visible {
+            let [width, height] = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+            Some([
+                0.,
+                0.,
+                left_chrome_width / width,
+                (pane_chrome_height - insets[1] + strip_height) / height,
+            ])
+        } else if overlay_extent > 0. {
+            let [_, height] = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
+            if below_layout {
+                Some([0., 1. - (overlay_extent - insets[3]) / height, 1., 1.])
+            } else {
+                Some([0., 0., 1., (overlay_extent - insets[1]) / height])
+            }
+        } else {
+            None
+        };
+        if self.toolbar_overlay != coverage {
+            self.toolbar_overlay = coverage;
+            self.placement_pending = true;
+        }
         self.update_pane_size(window, fullscreen_inset, insets);
         self.advance_sidebar(window);
         if self.placement_pending {
@@ -284,9 +317,9 @@ impl Render for Workspace {
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
         }
-        let header_space = if compact_header_inset == 0. {
+        let header_space = if controls_visible && compact_header_inset == 0. {
             [
-                if below_layout {
+                if shared_controls {
                     below_chrome_width
                 } else if left_layout && !side_rail_open {
                     left_chrome_width - insets[0]
@@ -593,7 +626,7 @@ impl Render for Workspace {
                     0.,
                 ))
             })
-            .when(!game_only && self.toolbar.layout == Layout::Above, |root| {
+            .when(!game_only && !overlay && self.toolbar.layout == Layout::Above, |root| {
                 root.child(self.toolbar_slot(
                     visible_toolbar,
                     show_window_controls,
@@ -611,7 +644,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .relative()
                     .when(left_layout, |row| row.flex_row_reverse())
-                    .when(side_layout || below_layout, |row| {
+                    .when(side_layout || shared_controls, |row| {
                         row.child(
                             div()
                                 .absolute()
@@ -629,7 +662,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(side_layout || below_layout, |row| row.mt(px(insets[1] - strip_height)))
+                            .when(side_layout || shared_controls, |row| row.mt(px(insets[1] - strip_height)))
                             .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
@@ -652,7 +685,7 @@ impl Render for Workspace {
                                     cx,
                                 ))
                                 .children(self.instance_sidebar(
-                                    right_layout && compact_header_inset == 0.,
+                                    right_layout && controls_visible && compact_header_inset == 0.,
                                     window,
                                     cx,
                                 ))
@@ -702,7 +735,7 @@ impl Render for Workspace {
                             .when(right_layout, |header| header.right_0()),
                         )
                     })
-                    .when(below_layout, |row| {
+                    .when(below_layout && controls_visible, |row| {
                         row.child(
                             inset_window_chrome(
                                 show_window_controls.then_some(position),
@@ -721,14 +754,14 @@ impl Render for Workspace {
                             .left_0(),
                         )
                     })
-                    .when(right_layout, |row| {
+                    .when(right_layout && controls_visible, |row| {
                         let drag = ToolbarDrag::default();
                         row.child(
                             inset_window_chrome(
                                 show_window_controls.then_some(position),
                                 pane_chrome_height,
                             )
-                            .bg(gpui::transparent_black())
+                            .when(!hidden, |header| header.bg(gpui::transparent_black()))
                             .w(px(left_chrome_width))
                             .pl(px(TRAFFIC_LIGHTS_SPACE + inset))
                             .pr(px(LEFT_TOOLBAR_END_PADDING))
@@ -746,12 +779,29 @@ impl Render for Workspace {
                         )
                     }),
             )
-            .when(below_layout, |root| {
+            .when(below_layout && !overlay, |root| {
                 root.child(
                     self.toolbar_slot(visible_toolbar, false, dim_chrome, side_width, cx)
                         .when(visible_toolbar && !compact_bottom_bar, |slot| {
                             slot.mt(px(-BELOW_TAB_BAR_OVERLAP))
                         }),
+                )
+            })
+            .when(overlay, |root| {
+                let slot = self.toolbar_slot(
+                    visible_toolbar,
+                    show_window_controls && !below_layout,
+                    dim_chrome,
+                    side_width,
+                    cx,
+                );
+                root.child(
+                    div().absolute().flex().flex_col().left_0().right_0().h(px(overlay_extent))
+                        .when(!below_layout, |layer| layer.top(px(fullscreen_inset)))
+                        .when(below_layout, |layer| layer.bottom_0())
+                        .child(slot.size_full().occlude().when(visible_toolbar, |slot| {
+                            slot.bg(theme::launcher_color().alpha(0.88))
+                        })),
                 )
             })
             .when(!is_fullscreen, |root| {
@@ -926,27 +976,16 @@ pub(super) fn fullscreen_window_controls(position: Point<Pixels>) -> Stateful<Di
         )
 }
 
-fn toolbar_insets(
-    layout: Layout,
-    behavior: Behavior,
-    visible: bool,
-    game_only: bool,
-    side_width: f32,
-) -> [f32; 4] {
+fn toolbar_insets(layout: Layout, visible: bool, game_only: bool, side_width: f32) -> [f32; 4] {
     if game_only {
         return [0., TAB_BAR_HEIGHT, 0., 0.];
     }
-    let collapsed = if behavior == Behavior::Hover {
-        TAB_REVEAL_EDGE
-    } else {
-        0.
-    };
-    let horizontal = if visible { TAB_BAR_HEIGHT } else { collapsed };
-    let vertical = if visible { side_width } else { collapsed };
+    let horizontal = if visible { TAB_BAR_HEIGHT } else { 0. };
+    let vertical = if visible { side_width } else { 0. };
     match layout {
         Layout::Above => [0., horizontal.max(WINDOW_CHROME_HEIGHT), 0., 0.],
         Layout::Left => [
-            if visible { side_width } else { collapsed },
+            if visible { side_width } else { 0. },
             SIDE_PANE_TOP_OFFSET,
             0.,
             0.,
@@ -959,7 +998,7 @@ fn toolbar_insets(
             if visible {
                 BELOW_TAB_BAR_HEIGHT - BELOW_TAB_BAR_OVERLAP
             } else {
-                collapsed
+                0.
             },
         ],
     }
@@ -1171,12 +1210,7 @@ impl Workspace {
                 return false;
             }
         }
-        let edge = if right {
-            [0., 0., TAB_REVEAL_EDGE, 0.]
-        } else {
-            [TAB_REVEAL_EDGE, 0., 0., 0.]
-        };
-        let collapsed = Self::pane_area(viewport, edge, fullscreen_inset);
+        let collapsed = Self::pane_area(viewport, [0.; 4], fullscreen_inset);
         let leading = if !right || self.sidebar_width_for(collapsed[0]) == 0. {
             left_chrome_width
         } else {
@@ -1234,8 +1268,7 @@ impl Workspace {
             .aria_expanded(visible)
             .opacity(if dim { 0.64 } else { 1. }),
             move |this, window, cx| {
-                this.side_toolbar_open = Some(!visible);
-                this.toolbar_hovered = false;
+                this.side_toolbar_open = visible.then_some(false);
                 this.toolbar_keyboard_reveal = false;
                 if visible {
                     window.focus(&this.focus, cx);
@@ -1250,9 +1283,9 @@ impl Workspace {
         RIGHT_TOOLBAR_COLLAPSED_WIDTH - window_controls_inset(self.pane_appearance) - 2.
     }
 
-    fn sync_window_controls(&mut self, _window: &mut Window) -> Point<Pixels> {
+    fn sync_window_controls(&mut self, _window: &mut Window, _visible: bool) -> Point<Pixels> {
         #[cfg(target_os = "macos")]
-        let hide_native_controls = _window.is_fullscreen();
+        let hide_native_controls = !_visible || _window.is_fullscreen();
         #[cfg(target_os = "macos")]
         if hide_native_controls != self.native_titlebar_hidden {
             _window.set_native_titlebar_visibility(!hide_native_controls);
@@ -1286,7 +1319,7 @@ impl Workspace {
 
     pub(super) fn compact_frame_extension(&self) -> f32 {
         if self.pane_appearance.style == super::pane_appearance::Style::Compact
-            && self.toolbar.layout != Layout::Above
+            && (self.toolbar.layout != Layout::Above || self.toolbar.behavior != Behavior::Always)
             && self.pane_insets[1] == self.pane_chrome_top_inset()
         {
             self.pane_insets[1]
@@ -1379,6 +1412,7 @@ impl Workspace {
                 ToolbarAction::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab)
             )
         }));
+        let overlay = expanded && self.toolbar.behavior != Behavior::Always;
         let drag = ToolbarDrag::default();
         let button = |action: &ToolbarAction| {
             self.toolbar_action(*action, cx)
@@ -1393,6 +1427,20 @@ impl Workspace {
             self.pane_chrome_height(),
         )
         .w(px(width))
+        .when(overlay, |header| {
+            header.bg(gpui::transparent_black()).when(!right, |header| {
+                header.child(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .top(px(controls_center_y(self.pane_appearance) - 14.))
+                        .w(px(74. + window_controls_inset(self.pane_appearance)))
+                        .h(px(28.))
+                        .rounded_full()
+                        .bg(color("controls.button")),
+                )
+            })
+        })
         .when(!expanded, |header| header.bg(gpui::transparent_black()))
         .when(right, |header| {
             header
@@ -1418,6 +1466,7 @@ impl Workspace {
         ))
         .child(
             self.side_toolbar_button(expanded, dim, cx)
+                .when(overlay, |b| b.rounded_full().bg(color("controls.button")))
                 .size(size)
                 .relative()
                 .child(drag.exclude()),
@@ -1431,7 +1480,19 @@ impl Workspace {
                     .child(drag.exclude()),
             )
         })
-        .children(navigation.iter().map(button))
+        .when(!overlay, |header| {
+            header.children(navigation.iter().map(button))
+        })
+        .when(overlay && !navigation.is_empty(), |header| {
+            header.child(
+                div()
+                    .flex()
+                    .rounded_full()
+                    .bg(color("controls.button"))
+                    .when(right, |group| group.flex_row_reverse())
+                    .children(navigation.iter().map(button)),
+            )
+        })
     }
 
     fn side_toolbar_overflow(
@@ -1505,8 +1566,6 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let vertical = self.vertical_tab_bar();
-        let above = self.toolbar.layout == Layout::Above;
-        let behavior = super::toolbar::effective_behavior(self.toolbar, self.side_toolbar_open);
         let workspace = cx.weak_entity();
         let anchor = Rc::new(Cell::new(Point::default()));
         let bounds_anchor = anchor.clone();
@@ -1530,15 +1589,6 @@ impl Workspace {
             .flex()
             .flex_none()
             .when(!vertical, |slot| slot.flex_col())
-            .when(behavior == Behavior::Hover, |slot| {
-                slot.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if this.toolbar_hovered != *hovered {
-                            this.toolbar_hovered = *hovered;
-                            cx.notify();
-                        }
-                    }))
-            })
             .map(|slot| {
                 if visible {
                     slot.track_focus(&self.toolbar_focus)
@@ -1557,22 +1607,6 @@ impl Workspace {
                             }
                         }))
                         .child(self.tab_bar(show_window_controls, dim, side_width, cx))
-                } else if above {
-                    slot.child(
-                        window_chrome(
-                            show_window_controls
-                                .then(|| window_controls_position(self.pane_appearance)),
-                        )
-                        .child(window_drag_space()),
-                    )
-                } else if behavior == Behavior::Hover {
-                    slot.child(div().bg(theme::launcher_color()).map(|edge| {
-                        if vertical {
-                            edge.w(px(TAB_REVEAL_EDGE)).h_full()
-                        } else {
-                            edge.h(px(TAB_REVEAL_EDGE)).w_full()
-                        }
-                    }))
                 } else {
                     slot
                 }
@@ -1717,6 +1751,15 @@ impl Workspace {
         };
         let drag = ToolbarDrag::default();
         let is_top_bar = above && !vertical;
+        let overlay = !vertical && self.toolbar.behavior == Behavior::Hidden;
+        let pill = |group: Div| {
+            group
+                .h(px(tab_motion::PILL_HEIGHT))
+                .rounded_full()
+                .bg(color("controls.button"))
+                .border_1()
+                .border_color(color("tabs.activeBorder"))
+        };
         let show_new = self.toolbar_buttons.visible(ToolbarButton::NewTab);
         let new_tab_slot = || {
             div()
@@ -1895,7 +1938,20 @@ impl Workspace {
                         .px(px(INSTANCE_PANEL_INSET + 1.))
                 }
             })
-            .when(above || vertical, |bar| bar.bg(theme::launcher_color()))
+            .when(!overlay && (above || vertical), |bar| {
+                bar.bg(theme::launcher_color())
+            })
+            .when(overlay && above, |bar| {
+                bar.child(pill(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .w(px(76. + window_controls_inset(self.pane_appearance)))
+                        .top(px(
+                            controls_center_y(self.pane_appearance) - tab_motion::PILL_HEIGHT / 2.
+                        )),
+                ))
+            })
             .when(is_top_bar, |bar| {
                 let slots = self.tab_scroll_handle.clone();
                 let tab_count = self.tabs.iter().count();
@@ -1920,7 +1976,7 @@ impl Workspace {
                     });
                 bar.child(surface)
             })
-            .when(!above && !vertical, |bar| {
+            .when(!overlay && !above && !vertical, |bar| {
                 bar.child(
                     div()
                         .absolute()
@@ -1945,14 +2001,28 @@ impl Workspace {
                 )
             })
             .when(vertical, |bar| {
-                bar.child(self.side_toolbar_header(true, show_window_controls, dim, side_width, cx))
+                if self.toolbar.behavior == Behavior::Hidden && !self.toolbar_revealed {
+                    bar.pt(px(INSTANCE_PANEL_INSET + 1.))
+                } else {
+                    bar.child(self.side_toolbar_header(
+                        true,
+                        show_window_controls,
+                        dim,
+                        side_width,
+                        cx,
+                    ))
+                }
             })
             .when(
                 !vertical && self.toolbar_buttons.visible(ToolbarButton::Navigation),
                 |bar| {
-                    bar.child(self.tab_navigation(dim, cx).when(is_top_bar, |navigation| {
-                        navigation.relative().child(drag.exclude())
-                    }))
+                    bar.child(
+                        self.tab_navigation(dim, cx)
+                            .when(overlay, pill)
+                            .when(is_top_bar, |navigation| {
+                                navigation.relative().child(drag.exclude())
+                            }),
+                    )
                 },
             )
             .child(
@@ -1970,7 +2040,9 @@ impl Workspace {
                     })
                     .items_center()
                     .child(tabs)
-                    .when(!vertical && show_new, |row| row.child(new_tab_slot()))
+                    .when(!vertical && !overlay && show_new, |row| {
+                        row.child(new_tab_slot())
+                    })
                     .when(!vertical, |row| {
                         row.child(if is_top_bar {
                             div().flex_1().min_w(px(16.)).h_full().into_any_element()
@@ -1985,6 +2057,10 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .opacity(controls_opacity)
+                    .when(overlay && !vertical, pill)
+                    .when(overlay && !vertical && show_new, |controls| {
+                        controls.child(new_tab_slot())
+                    })
                     .when(is_top_bar, |controls| {
                         controls.relative().child(drag.exclude())
                     })
