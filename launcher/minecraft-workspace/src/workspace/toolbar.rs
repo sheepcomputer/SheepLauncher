@@ -64,20 +64,14 @@ impl Layout {
 pub(super) enum Behavior {
     #[default]
     Always,
-    Hover,
     Hidden,
 }
 
 impl Behavior {
-    pub const OPTIONS: &[(&str, &str)] = &[
-        ("always", "Always show"),
-        ("hover", "Show on hover"),
-        ("hidden", "Hidden"),
-    ];
+    pub const OPTIONS: &[(&str, &str)] = &[("always", "Always show"), ("hidden", "Hidden")];
 
     pub fn parse(value: &str) -> Self {
         match value {
-            "hover" => Self::Hover,
             "hidden" => Self::Hidden,
             _ => Self::Always,
         }
@@ -86,7 +80,6 @@ impl Behavior {
     pub fn value(self) -> &'static str {
         match self {
             Self::Always => "always",
-            Self::Hover => "hover",
             Self::Hidden => "hidden",
         }
     }

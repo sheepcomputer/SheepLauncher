@@ -78,6 +78,7 @@ unsafe extern "C" {
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
     fn mw_prepare_window_drag();
     fn mw_selection_changed(behind_palette: bool);
+    fn mw_set_live_pane_drag(pid: libc::pid_t);
     fn mw_game_pane_is_visible(pid: libc::pid_t) -> bool;
     fn mw_game_pane_is_above_host(pid: libc::pid_t) -> bool;
     fn mw_pane_resize_cursor(cursor: PaneResizeCursor);
@@ -391,6 +392,10 @@ pub fn game_pane_pointer() -> (Option<u32>, Option<gpui::Point<gpui::Pixels>>) {
     ((pid > 0).then_some(pid as u32), position)
 }
 
+pub(crate) fn set_live_pane_drag(pid: Option<u32>) {
+    unsafe { mw_set_live_pane_drag(pid.unwrap_or_default() as libc::pid_t) }
+}
+
 pub fn yield_to_game(pid: u32) {
     unsafe { mw_yield_to_game(pid as libc::pid_t) }
 }
@@ -472,6 +477,13 @@ pub struct TabTarget {
     pub selection_path: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PaneOcclusion {
+    pub pid: u32,
+    pub bounds: [f32; 4],
+    pub pointer_only: bool,
+}
+
 pub struct TabSelection {
     published_layout: String,
     directory: TempDir,
@@ -484,7 +496,7 @@ pub struct TabSelection {
     mode: PaneSelectionMode,
     round_game_top: bool,
     game_corner_radius: f32,
-    pane_occlusions: Vec<(u32, [f32; 4])>,
+    pane_occlusions: Vec<PaneOcclusion>,
     header_hover_pids: Vec<u32>,
     header_underlay_pids: Vec<u32>,
     header_restoring: HashMap<u32, Instant>,
@@ -753,7 +765,7 @@ impl TabSelection {
         self.header_hover_pids.contains(&pid) || self.header_restoring.contains_key(&pid)
     }
 
-    pub(crate) fn set_pane_occlusions(&mut self, occlusions: &[(u32, [f32; 4])]) {
+    pub(crate) fn set_pane_occlusions(&mut self, occlusions: &[PaneOcclusion]) {
         if self.pane_occlusions != occlusions {
             self.pane_occlusions.clear();
             self.pane_occlusions.extend_from_slice(occlusions);
@@ -884,9 +896,15 @@ impl TabSelection {
                 let underlay = u8::from(self.header_underlay_pids.contains(&pane_pid));
                 let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height} {underlay}");
             }
-            for &(pane_pid, [x, y, width, height]) in &self.pane_occlusions {
+            for &PaneOcclusion {
+                pid: pane_pid,
+                bounds: [x, y, width, height],
+                pointer_only,
+            } in &self.pane_occlusions
+            {
                 if panes.iter().any(|(pid, _)| *pid == pane_pid) {
-                    let _ = write!(data, "\ncutout {pane_pid} {x} {y} {width} {height}");
+                    let kind = if pointer_only { "grip" } else { "cutout" };
+                    let _ = write!(data, "\n{kind} {pane_pid} {x} {y} {width} {height}");
                 }
             }
         }
