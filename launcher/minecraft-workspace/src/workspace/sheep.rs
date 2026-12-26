@@ -92,14 +92,14 @@ impl Workspace {
             return;
         }
         cx.notify();
-        let root = match WorkspaceStore::root_path() {
+        let support = match WorkspaceStore::application_support() {
             Ok(root) => root,
             Err(error) => {
                 self.pending_errors.push_back(error.to_string());
                 return;
             }
         };
-        let preferences = match WorkspaceStore::open_at(root.join("Sheep").join("workspace")) {
+        let preferences = match WorkspaceStore::open(&support) {
             Ok(preferences) => preferences,
             Err(error) => {
                 self.pending_errors
@@ -108,7 +108,7 @@ impl Workspace {
             }
         };
         let config =
-            match backend::Configuration::detect(&root, self.sheep.data_override.as_deref()) {
+            match backend::Configuration::detect(&support, self.sheep.data_override.as_deref()) {
                 Ok(config) => config,
                 Err(error) => {
                     self.pending_errors.push_back(error);

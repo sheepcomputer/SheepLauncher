@@ -584,8 +584,8 @@ mod tests {
     #[test]
     fn first_run_resumes_until_finished_and_skip_discards_draft() {
         let root = tempfile::tempdir().unwrap();
-        let store = WorkspaceStore::open_at(root.path().join("workspace")).unwrap();
-        let data = root.path();
+        let store = WorkspaceStore::open(root.path()).unwrap();
+        let data = store.root.parent().unwrap();
         let mut flow = Onboarding::first_run(&store, data).unwrap().unwrap();
         assert_eq!(flow.values["ColorScheme"], "auto");
         std::fs::write(data.join("sheeplauncher.cfg"), "").unwrap();
@@ -605,8 +605,8 @@ mod tests {
     #[test]
     fn existing_installations_keep_their_settings() {
         let root = tempfile::tempdir().unwrap();
-        let store = WorkspaceStore::open_at(root.path().join("workspace")).unwrap();
-        let data = root.path();
+        let store = WorkspaceStore::open(root.path()).unwrap();
+        let data = store.root.parent().unwrap();
         std::fs::write(data.join("sheeplauncher.cfg"), "").unwrap();
         assert!(Onboarding::first_run(&store, data).unwrap().is_none());
         std::fs::remove_file(data.join("sheeplauncher.cfg")).unwrap();

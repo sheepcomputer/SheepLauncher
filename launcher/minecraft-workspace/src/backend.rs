@@ -60,19 +60,12 @@ impl Configuration {
         Ok(executable)
     }
 
-    pub fn detect(root: &Path, override_data: Option<&Path>) -> Result<Self, String> {
+    pub fn detect(support: &Path, override_data: Option<&Path>) -> Result<Self, String> {
         let executable = Self::backend_executable()?;
         let data = override_data
             .map(Path::to_path_buf)
             .or_else(|| env::var_os("SHEEP_DATA_DIR").map(PathBuf::from))
-            .unwrap_or_else(|| {
-                let previous = root.join("Sheep").join("prism");
-                if previous.is_dir() {
-                    previous
-                } else {
-                    root.with_file_name("SheepLauncher")
-                }
-            });
+            .unwrap_or_else(|| support.join("SheepLauncher"));
         if !data.is_absolute()
             || data
                 .components()
@@ -84,20 +77,21 @@ impl Configuration {
     }
 
     fn prepare_data(&self) -> Result<PathBuf, String> {
+        let support = crate::client::WorkspaceStore::application_support()
+            .map_err(|error| error.to_string())?;
+        self.prepare_data_in(&support)
+    }
+
+    fn prepare_data_in(&self, support: &Path) -> Result<PathBuf, String> {
         let data = resolved_path(&self.data)?;
-        let home = crate::client::WorkspaceStore::root_path().map_err(|error| error.to_string())?;
-        let legacy = resolved_path(&home.join("library"))?;
-        let home = resolved_path(&home)?;
-        let prism = resolved_path(
-            &home
-                .parent()
-                .expect("Application Support directory")
-                .join("PrismLauncher"),
-        )?;
-        let workspace = resolved_path(&home.join("Sheep/workspace"))?;
-        if paths_overlap(&data, &legacy)
-            || paths_overlap(&data, &prism)
-            || paths_overlap(&data, &workspace)
+        let legacy = resolved_path(&support.join("Minecraft Workspace/library"))?;
+        let prism = resolved_path(&support.join("PrismLauncher"))?;
+        let sheep = resolved_path(&support.join("SheepLauncher"))?;
+        let workspace = resolved_path(&sheep.join("workspace"))?;
+        if [legacy, prism]
+            .iter()
+            .any(|reserved| paths_overlap(&data, reserved) || paths_overlap(&sheep, reserved))
+            || (data != sheep && paths_overlap(&data, &workspace))
         {
             return Err("SHEEP_DATA_DIR must use a separate Sheep data directory.".into());
         }

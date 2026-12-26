@@ -34,7 +34,7 @@ def saved_console_preferences(ui, app):
         cd "$HOME/SheepQA"
         test -f .guest-only
         backend="$PWD/sheep/sheeplauncher.cfg"
-        local_cfg="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/library/launcher.cfg"
+        local_cfg="$HOME/Library/Application Support/SheepLauncher/workspace/library/launcher.cfg"
         backup="/tmp/$token"
         test -f "$backend"
         test ! -L "$backend"
