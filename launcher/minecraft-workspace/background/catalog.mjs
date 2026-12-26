@@ -10,5 +10,6 @@ for (const name of Object.keys(shaders).filter(key => key.endsWith("Presets")).s
     maxColors: shaders[effect + "Meta"]?.maxColorCount ?? 8,
   };
 }
+effects.imageDithering.presets[0].params.originalColors = true;
 const options = Object.fromEntries(Object.entries(choices).map(([key, values]) => [key, Object.keys(values)]));
 writeFileSync("catalog.json", JSON.stringify({ effects, options }, null, 2) + "\n");

@@ -1224,6 +1224,11 @@ impl Workspace {
         self.tabs
             .set_compact(prefs.style == pane_appearance::Style::Compact);
         self.hovered_pane_header = None;
+        if self.pane_appearance.style != prefs.style
+            && let Some((_, editor)) = &self.background_editor
+        {
+            editor.update(cx, |_, cx| cx.notify());
+        }
         self.pane_appearance = prefs;
         self.pane_highlight = Default::default();
         self.update_game_placement();

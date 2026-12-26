@@ -1395,7 +1395,7 @@
             "type": "8x8",
             "size": 2,
             "colorSteps": 2,
-            "originalColors": false,
+            "originalColors": true,
             "inverted": false
           }
         },
