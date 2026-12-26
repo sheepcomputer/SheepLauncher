@@ -877,13 +877,14 @@ impl Workspace {
             })
             .child(body)
             .when_some(studio, |pane, editor| {
+                let inset = ((geometry.bounds[3] - 90.) / 2.).clamp(0., 14.);
                 pane.child(
                     div()
                         .absolute()
-                        .bottom(px(14.))
+                        .bottom(px(inset))
                         .right(px(14.))
                         .w(px((geometry.bounds[2] - 28.).clamp(1., 368.)))
-                        .h(px((geometry.bounds[3] - 28.).clamp(1., 590.)))
+                        .h(px((geometry.bounds[3] - 2. * inset).clamp(1., 590.)))
                         .child(editor),
                 )
             });

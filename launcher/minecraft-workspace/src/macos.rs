@@ -326,24 +326,30 @@ pub(crate) fn pick_files_in(
     multiple: bool,
 ) -> io::Result<Receiver<Vec<PathBuf>>> {
     fs::create_dir_all(directory)?;
-    pick_paths_in(window, directory, multiple, false)
+    pick_paths_in(window, Some(directory), multiple, false)
 }
 
 pub(crate) fn pick_directory_in(
     window: &Window,
     directory: &Path,
 ) -> io::Result<Receiver<Vec<PathBuf>>> {
-    pick_paths_in(window, directory, false, true)
+    pick_paths_in(window, Some(directory), false, true)
+}
+
+pub(crate) fn pick_download_file(window: &Window) -> io::Result<Receiver<Vec<PathBuf>>> {
+    pick_paths_in(window, None, false, false)
 }
 
 fn pick_paths_in(
     window: &Window,
-    directory: &Path,
+    directory: Option<&Path>,
     multiple: bool,
     choose_directory: bool,
 ) -> io::Result<Receiver<Vec<PathBuf>>> {
     let view = native_view(window).ok_or_else(|| io::Error::other("No active window."))?;
-    let directory = CString::new(directory.as_os_str().as_bytes())?;
+    let directory = directory
+        .map(|path| CString::new(path.as_os_str().as_bytes()))
+        .transpose()?;
     let (send, receive) = async_channel::bounded(1);
     let paths = std::cell::RefCell::new(Vec::new());
     let on_path = RcBlock::new(move |path: *const libc::c_char| {
@@ -359,7 +365,9 @@ fn pick_paths_in(
     unsafe {
         mw_pick_paths(
             view,
-            directory.as_ptr(),
+            directory
+                .as_ref()
+                .map_or(std::ptr::null(), |path| path.as_ptr()),
             multiple,
             choose_directory,
             &on_path,

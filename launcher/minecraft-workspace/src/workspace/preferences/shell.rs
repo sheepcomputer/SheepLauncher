@@ -611,7 +611,7 @@ pub(in crate::workspace) fn titled_dialog(
     .p_4()
 }
 
-fn header_fade(background: Rgba) -> impl IntoElement {
+pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
