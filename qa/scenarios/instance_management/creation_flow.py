@@ -70,7 +70,7 @@ def fixture(ui, app, *, group=False, refresh=False):
         test -f ../.guest-only && test -f instances/Seed/instance.cfg || exit 61
         test ! -L instances && test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 62
         guard="../runtime/$prefix"
-        settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         test ! -L "$guard" && test ! -L "$settings" && test ! -L meta || exit 63
     '''
     guest(ui, base + r'''

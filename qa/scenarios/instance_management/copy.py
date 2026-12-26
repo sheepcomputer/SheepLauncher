@@ -105,7 +105,7 @@ def copy_fixture(ui, app, mode):
             yield root
             return
         setup = root + r'''
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             backup="WoolSource/settings-$tag"
             test -f "WoolSource/$tag" && test ! -L "$settings" || exit 71
         '''

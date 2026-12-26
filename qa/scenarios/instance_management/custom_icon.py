@@ -54,7 +54,7 @@ def exercise(ui, app, *, remove):
             src="/tmp/$key.png"
             dest="../icons/$key.png"
             cfg=WoolSource/instance.cfg
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             test -f "WoolSource/$tag" && test ! -L ../icons || exit 70
         '''
         ui.shell(base + r'''

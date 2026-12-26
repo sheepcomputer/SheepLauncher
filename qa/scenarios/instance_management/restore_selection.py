@@ -41,7 +41,7 @@ def exercise(ui, app):
         umask 077
         cd "$HOME/SheepQA/sheep/instances"
         test -f ../../.guest-only
-        settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         backup="$settings.$tag"
         session="../workspace-session-v1.json"
         session_backup="$session.$tag"

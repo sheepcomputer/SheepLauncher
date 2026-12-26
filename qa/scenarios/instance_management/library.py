@@ -271,7 +271,7 @@ def rename_fixture(ui, app, *, physical):
         base += r"""
             guard="../.$tag"
             groups=../instgroups.json
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             cfg="${settings%/*}/library/launcher.cfg"
             test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings" || exit 60
             test -f "$cfg" && test ! -L "$cfg" || exit 61

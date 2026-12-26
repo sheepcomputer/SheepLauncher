@@ -436,6 +436,29 @@ fn fixture_backend(executable: &Path, root: &Path) -> (Companion, Backend, Recei
 }
 
 #[test]
+fn workspace_paths_are_reserved_but_the_default_data_root_is_allowed() {
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().canonicalize().unwrap();
+    let sheep = root.join("SheepLauncher");
+    let mut config = Configuration {
+        data: sheep.clone(),
+        executable: PathBuf::new(),
+    };
+    assert_eq!(config.prepare_data_in(&root).unwrap(), sheep);
+    for path in [
+        sheep.join("workspace"),
+        sheep.join("workspace/library"),
+        root.join("PrismLauncher"),
+    ] {
+        config.data = path;
+        assert!(config.prepare_data_in(&root).is_err());
+        assert!(!config.data.exists());
+    }
+    config.data = root.join("other");
+    assert_eq!(config.prepare_data_in(&root).unwrap(), config.data);
+}
+
+#[test]
 fn single_instance_helper_routes_requests_to_the_matching_data_directory() {
     let Some(executable) = env::var_os("SHEEP_TEST_BACKEND") else {
         eprintln!("Set SHEEP_TEST_BACKEND to run the single-instance transport test");
@@ -820,24 +843,41 @@ fn check_environment_players(
         ("playerId", json!("../../outside")),
         ("profileId", json!("")),
         ("rememberAccount", json!(true)),
-        ("quickPlay", json!({"type": "world", "value": "World"})),
-        (
-            "quickPlay",
-            json!({"type": "server", "value": "example.invalid:65536"}),
-        ),
     ] {
         let mut params = player("invalid", FIRST);
         params[field] = value;
         assert!(complete(backend.request("launch.start", params)).is_err());
     }
 
+    let update_source_quick_play = |changes| {
+        complete(backend.request(
+            "instances.settings.update",
+            json!({"instanceId": "Seed", "changes": changes}),
+        ))
+    };
+    assert!(
+        update_source_quick_play(json!({
+            "JoinServerOnLaunch": true, "JoinWorldOnLaunch": "World"
+        }))
+        .is_err()
+    );
+    update_source_quick_play(json!({
+        "JoinServerOnLaunch": true, "JoinServerOnLaunchAddress": "example.invalid:65536"
+    }))
+    .unwrap();
+    assert!(complete(backend.request("launch.start", player("invalid", FIRST))).is_err());
+
     for (launch, id) in [("first", FIRST), ("second", SECOND), ("again", FIRST)] {
-        let mut params = player(launch, id);
         if id == SECOND {
-            params["quickPlay"] = json!({"type": "server", "value": "example.invalid:25565"});
+            update_source_quick_play(json!({
+                "JoinServerOnLaunch": true, "JoinServerOnLaunchAddress": "example.invalid:25565"
+            }))
+            .unwrap();
+        } else {
+            update_source_quick_play(json!({"JoinServerOnLaunch": false})).unwrap();
         }
         assert_eq!(
-            request(backend, "launch.start", params),
+            request(backend, "launch.start", player(launch, id)),
             json!({"launchId": launch})
         );
         let Ok(Event::Launch(event)) = complete(events.recv()) else {

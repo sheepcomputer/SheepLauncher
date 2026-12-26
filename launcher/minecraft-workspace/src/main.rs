@@ -169,9 +169,10 @@ fn main() {
         std::process::exit(1)
     }
     let mut invocation = Invocation::from_args().unwrap_or_else(|e| fail(e));
-    let root = client::WorkspaceStore::root_path().unwrap_or_else(|e| fail(e.to_string()));
+    let support =
+        client::WorkspaceStore::application_support().unwrap_or_else(|e| fail(e.to_string()));
     let mut config =
-        Configuration::detect(&root, invocation.data.as_deref()).unwrap_or_else(|e| fail(e));
+        Configuration::detect(&support, invocation.data.as_deref()).unwrap_or_else(|e| fail(e));
     let owner = config
         .claim_frontend(&mut invocation)
         .unwrap_or_else(|e| fail(e));
