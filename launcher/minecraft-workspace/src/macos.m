@@ -329,7 +329,6 @@ void mw_remember_settings_position(void *nativeView, const char *key) {
     NSString *saved = [defaults stringForKey:name];
     if (saved) {
         NSPoint topLeft = NSPointFromString(saved);
-        // Use the screen containing the title bar, even when it has negative coordinates.
         for (NSScreen *screen in NSScreen.screens) {
             if (!NSPointInRect(NSMakePoint(topLeft.x, topLeft.y - 1), screen.frame)) continue;
             NSRect visible = screen.visibleFrame;
@@ -341,7 +340,6 @@ void mw_remember_settings_position(void *nativeView, const char *key) {
         }
     }
 
-    // Save only after a real close, including programmatic closes. A cancelled close changes nothing.
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     __block __weak id observer;
     observer = [center addObserverForName:NSWindowWillCloseNotification object:window queue:nil
