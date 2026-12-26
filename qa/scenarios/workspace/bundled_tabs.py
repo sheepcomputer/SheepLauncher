@@ -23,7 +23,7 @@ def local_cards(ui):
         umask 077
         cd "$HOME/SheepQA"
         test -f .guest-only && test -f sheep/instances/Seed/instance.cfg || exit 71
-        root="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace"
+        root="$HOME/Library/Application Support/SheepLauncher/workspace"
         settings="$root/launcher-settings.json"
         localroot="$root/tab-icons"
         guard="$PWD/runtime/$tag"

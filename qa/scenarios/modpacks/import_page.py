@@ -42,7 +42,7 @@ def fixture(ui, app):
         [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]]
         dir="/tmp/$tag"
         groups=instgroups.json
-        prefs="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         group="${tag}group"
         restore() {
             [[ ! -L "$2" ]]

@@ -239,7 +239,7 @@ def library_icon(ui, app):
     from ..launcher_settings import general
     setup = r'''
         set -eu
-        cd "$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/library"
+        cd "$HOME/Library/Application Support/SheepLauncher/workspace/library"
         test ! -L launcher.cfg && test -f launcher.cfg || exit 61
     ''' + "backup=.qa-theme-" + uuid.uuid4().hex + "\n"
     ui.shell(setup + 'test ! -e "$backup" && test ! -L "$backup" && cp -p launcher.cfg "$backup"')

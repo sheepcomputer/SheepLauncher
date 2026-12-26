@@ -23,7 +23,7 @@ if [[ ! -e "$instance/instance.cfg" ]]; then
 fi
 
 # Preserve existing Sheep settings.
-prefs="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/library"
+prefs="$HOME/Library/Application Support/SheepLauncher/workspace/library"
 mkdir -p "$prefs"
 if [[ ! -e "$prefs/launcher.cfg" ]]; then
   printf 'InstRenamingMode=MetadataOnly\n' > "$prefs/launcher.cfg"

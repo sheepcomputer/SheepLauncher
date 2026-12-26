@@ -69,16 +69,19 @@ pub struct WorkspaceStore {
 }
 
 impl WorkspaceStore {
-    pub(crate) fn root_path() -> io::Result<PathBuf> {
+    pub(crate) fn application_support() -> io::Result<PathBuf> {
         let home = env::home_dir()
             .filter(|home| home.is_absolute())
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, "Couldn’t locate the home folder.")
             })?;
-        Ok(home.join("Library/Application Support/Minecraft Workspace"))
+        Ok(home.join("Library/Application Support"))
     }
 
-    pub(crate) fn open_at(root: PathBuf) -> io::Result<Self> {
+    pub(crate) fn open(support: &Path) -> io::Result<Self> {
+        let sheep = support.join("SheepLauncher");
+        existing_directory(&sheep)?;
+        let root = sheep.join("workspace");
         if !existing_directory(&root)? {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -247,4 +250,27 @@ fn encode(value: &str) -> String {
         .replace('#', "\\#")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_is_created_under_sheep_and_reused_on_reopen() {
+        let support = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::open(support.path()).unwrap();
+        assert_eq!(store.root, support.path().join("SheepLauncher/workspace"));
+        assert_eq!(store.data, store.root.join("library"));
+        assert!(store.data.is_dir());
+        assert!(!store.has_existing_settings());
+
+        fs::write(store.root.join(SETTINGS), "{}").unwrap();
+        let reopened = WorkspaceStore::open(support.path()).unwrap();
+        assert!(reopened.has_existing_settings());
+        assert_eq!(
+            fs::read_to_string(reopened.root.join(SETTINGS)).unwrap(),
+            "{}"
+        );
+    }
 }

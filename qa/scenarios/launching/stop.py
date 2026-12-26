@@ -13,7 +13,7 @@ from ..instance_management import shortcut_game as game
 def preserve_workspace(ui, app, *, playable=True):
     with fixture(ui, app, "shortcut_game" if playable else "shortcut") as root:
         root += r'''
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             safe="WoolSource/settings-$tag"
             test ! -L "$settings" && test -f "WoolSource/$tag" || exit 70
         '''

@@ -19,7 +19,7 @@ def creation_fixture(ui, *, key_prefix="woolart"):
         test -f ../../.guest-only && test -f Seed/instance.cfg && test ! -L ../icons || exit 61
         guard="../../runtime/$prefix"
         icon="../icons/$key.png"
-        settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         test ! -L "$settings" && test ! -L "$guard" || exit 62
     '''
     ui.shell(base + r'''

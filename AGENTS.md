@@ -10,6 +10,13 @@ Support local FTB App imports and the current FTB catalog. Omit FTB Legacy,
 including its catalog, pack installation and private pack codes. Keep those
 workflows marked unavailable in QA inventories and out of the parity backlog.
 
+## Pre-release compatibility
+
+Sheep Launcher has no public releases yet. Use the current storage layout
+and settings format directly. Skip migrations, legacy path fallbacks and
+compatibility code for earlier development builds unless explicitly requested.
+Revisit this policy before the first public release.
+
 ## Branch ownership and immediate testing
 
 `main` stays the default branch and the target for new PRs. Feature and GUI
