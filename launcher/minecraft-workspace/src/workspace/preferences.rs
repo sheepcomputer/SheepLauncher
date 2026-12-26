@@ -1552,7 +1552,9 @@ impl Render for Preferences {
                     }
                     section.child(shell::preferences_card().children(
                         visible.iter().enumerate().map(|(idx, &field)| {
-                            shell::card_row(idx > 0)
+                            let divided = idx > 0
+                                && !matches!(visible[idx - 1], Field::Custom("tab-icon-preview"));
+                            shell::card_row(divided)
                                 .id(("preference-control", idx))
                                 .child(self.control(field, window, cx))
                         }),

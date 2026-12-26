@@ -3674,8 +3674,6 @@ impl Editor {
             )
             .gap_3()
             .cursor_pointer()
-            .border_b_1()
-            .border_color(color("controls.divider"))
             .when(selected, |row| row.bg(color("window.selection")))
             .when(
                 !selected && (!c.section.is_resource() || c.section.uses_file_table()),
@@ -5128,8 +5126,14 @@ impl Editor {
                         range
                             .filter_map(|position| {
                                 let &index = visible.get(position)?;
-                                (index < editor.content.listing.items.len())
-                                    .then(|| editor.file_row(index, position, cx))
+                                (index < editor.content.listing.items.len()).then(|| {
+                                    editor.file_row(index, position, cx).when(
+                                        position + 1 < visible_count,
+                                        |row| {
+                                            row.border_b_1().border_color(color("controls.divider"))
+                                        },
+                                    )
+                                })
                             })
                             .collect::<Vec<_>>()
                     }),
