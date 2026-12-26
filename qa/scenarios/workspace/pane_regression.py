@@ -96,6 +96,81 @@ def native_frame(ui, owner="sheep"):
     return tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} {owner} frame").split()))
 
 
+def window_geometry(ui, app):
+    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        domain = "local.sheeplauncher.SheepLauncher"
+        key = "Sheep.OverviewFrame"
+        backup = base + f"""
+            domain={domain}
+            key={key}
+            saved="$backup/overview-frame"
+        """
+        ui.shell(backup + r"""
+            if defaults read "$domain" "$key" > "$saved" 2>/dev/null; then
+                defaults delete "$domain" "$key"
+            fi
+            sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+            printf '\nRestoreWorkspace=false\n' >> "$localcfg"
+        """)
+        try:
+            start(ui, app)
+            initial = native_frame(ui)
+            x, y, width, height = initial
+            point = (x + 3 * width // 4, y + 8)
+            drag(ui, point, (point[0] + 45, point[1] + 32))
+            moved = native_frame(ui)
+            if moved[:2] == initial[:2] or moved[2:] != initial[2:]:
+                raise AssertionError(f"Expected a move without resizing: {initial} to {moved}")
+            x, y, width, height = moved
+            corner = (x + width - 2, y + height - 2)
+            drag(ui, corner, (corner[0] - 88, corner[1] - 56))
+            expected = native_frame(ui)
+            if expected[2] == width or expected[3] == height:
+                raise AssertionError(f"Resize did not change both dimensions: {moved} to {expected}")
+            print("Window frames before, moved, resized", initial, moved, expected, flush=True)
+            ui.screen.mouseMove(expected[0] + 20, expected[1] + 15)
+            ui.screen.mousePress(1)
+            ui.process.wait(timeout=15)
+            ui.stop(app)
+            for route in ("close", "quit"):
+                start(ui, app)
+                actual = native_frame(ui)
+                print(f"After {route}: {actual}", flush=True)
+                if any(abs(a - b) > 1 for a, b in zip(expected, actual)):
+                    raise AssertionError(f"Window frame after {route}: expected {expected}, got {actual}")
+                if route == "close":
+                    x, y, width, _ = actual
+                    point = (x + 3 * width // 4, y + 8)
+                    drag(ui, point, (point[0] - 36, point[1] - 24))
+                    expected = native_frame(ui)
+                    if expected[:2] == actual[:2]:
+                        raise AssertionError("Window did not move before quitting")
+                ui.stop(app, menu=False)
+            ui.shell(backup + """defaults write "$domain" "$key" -string '{{50000, 50000}, {8000, 8000}}'""")
+            start(ui, app)
+            x, y, width, height = native_frame(ui)
+            screen_width, screen_height = map(int, ui.shell(f"{WINDOW_BOUNDS} screen").split())
+            visible = tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} visible").split()))
+            if (width, height) != visible or not (
+                0 <= x and 0 <= y and x + width <= screen_width and y + height <= screen_height
+            ):
+                raise AssertionError("Oversized offscreen frame was not fitted to the screen")
+            ui.stop(app, menu=False)
+        finally:
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            ui.shell(backup + r"""
+                if test -s "$saved"; then
+                    defaults write "$domain" "$key" -string "$(cat "$saved")"
+                    defaults read "$domain" "$key" | cmp -s - "$saved"
+                elif defaults read "$domain" "$key" >/dev/null 2>&1; then
+                    defaults delete "$domain" "$key"
+                fi
+                rm -f -- "$saved"
+            """)
+
+
 def window_drag(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
