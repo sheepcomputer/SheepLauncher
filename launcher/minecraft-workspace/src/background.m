@@ -79,7 +79,6 @@ void *mw_background_preview(const char *html, SheepBackgroundHandler handler) {
     SheepPaperPreview *preview = [SheepPaperPreview new];
     preview.handler = handler;
     preview.wantsLayer = YES;
-    preview.layer.cornerRadius = 8;
     preview.layer.masksToBounds = YES;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -97,7 +96,7 @@ void mw_background_draw(void *handle, const char *params, bool hasSource) {
     [preview draw:[NSString stringWithUTF8String:params] hasSource:hasSource];
 }
 
-void mw_background_anchor(void *handle, void *view, float x, float y, float width, float height) {
+void mw_background_anchor(void *handle, void *view, float x, float y, float width, float height, bool visible, float radius) {
     SheepPaperPreview *preview = (__bridge SheepPaperPreview *)handle;
     NSView *host = (__bridge NSView *)view;
     if (!host || width <= 0 || height <= 0) {
@@ -106,6 +105,8 @@ void mw_background_anchor(void *handle, void *view, float x, float y, float widt
     }
     NSRect area = NSMakeRect(x, host.isFlipped ? y : NSHeight(host.bounds) - y - height, width, height);
     if (preview.superview != host) [host addSubview:preview positioned:NSWindowAbove relativeTo:nil];
+    preview.layer.cornerRadius = radius;
+    preview.alphaValue = visible ? 1.0 : 0.001;
     if (!NSEqualRects(preview.frame, area)) {
         preview.frame = area;
         CGFloat scale = MAX(width / 1000., height / 640.);
