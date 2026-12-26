@@ -19,7 +19,7 @@ pub enum QuickPlay {
     Server(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Instance {
     pub uuid: String,
     pub id: String,

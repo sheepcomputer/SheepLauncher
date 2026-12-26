@@ -6,6 +6,7 @@ from functools import partial
 from typing import Callable
 
 from . import accounts, instance_settings, java, launcher_settings, launching, mod_loaders, modpacks, workspace
+from .workspace import launcher_logs
 from .instance_management import copy_options, groups, library, creation_flow
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
@@ -151,6 +152,8 @@ CASES = (
     *(Scenario(f"launching.legacy_live_{mode}", "Probe the shipped legacy handler against the live " + mode + " service",
                partial(legacy_live.exercise, mode=mode), manages_app=True, game=True)
       for mode in ("skin", "cape", "join")),
+    Scenario("launching.console_pane", "Persist the General console preference and open both kinds of archived log in a workspace pane or inline",
+             launcher_logs.routing, manages_app=True),
     Scenario("launching.console_in_game_crash", "Verify console policy after Minecraft’s in-game debug crash",
              real_game.in_game_crash, manages_app=True, game=True),
     Scenario("launching.console_show_on_launch", "Verify automatic Logs visibility during a held launch",
@@ -515,6 +518,8 @@ CASES = (
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
+    Scenario("workspace.launcher_log", "Filter and view launcher logs, follow updates, cancel upload and trash a synthetic archive", launcher_logs.exercise, manages_app=True),
+    Scenario("workspace.launcher_logs_folder", "Open the launcher log directory from Launcher Settings in Finder", launcher_logs.folder, manages_app=True),
     Scenario("workspace.window_geometry", "Restore the moved and resized launcher across close and quit with workspace restoration off",
              pane_regression.window_geometry, manages_app=True),
     Scenario("workspace.window_drag", "Move the launcher from the top edge, sidebar toolbar and both top pane headers, and reject a lower header",

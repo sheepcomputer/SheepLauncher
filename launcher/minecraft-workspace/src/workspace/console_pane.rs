@@ -1,47 +1,50 @@
 use super::{
     Tab, Workspace,
-    editor::live_console::{Hit, find_match, measure_line},
+    editor::live_console::{LogView, find_match},
     input::TextInput,
-    scrollbar, theme,
+    theme,
 };
-use crate::backend::LogLevel;
 use crate::launch::console;
-use gpui::{
-    ClipboardItem, Context, Div, Entity, IndentAdjustment, LineFragment,
-    ListHorizontalSizingBehavior, Pixels, Render, Role, SharedString, Task,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
-};
+use gpui::{ClipboardItem, Context, Div, Pixels, Render, Role, Task, Window, div, prelude::*, px};
 use serde_json::json;
 use std::{
-    ops::Range,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 pub(super) const KEY: &str = "ConsoleAsPane";
 
+#[derive(PartialEq, Eq)]
+enum FileState {
+    Initial,
+    Loading,
+    Ready,
+    Refreshing,
+}
+
+enum Source {
+    Live(PathBuf),
+    File {
+        backend: std::sync::Arc<crate::backend::Backend>,
+        instance: Option<String>,
+        id: String,
+        state: FileState,
+        notice: Option<String>,
+    },
+}
+
 pub(super) struct ConsolePane {
-    path: PathBuf,
-    text: String,
-    lines: Vec<Range<usize>>,
-    levels: Vec<LogLevel>,
-    widest: usize,
+    source: Source,
+    log: LogView,
     revision: Option<u64>,
     has_live_log: bool,
-    rows: Vec<(usize, Range<usize>)>,
     width: Pixels,
-    layout: Option<(SharedString, f32, Pixels)>,
-    search: Entity<TextInput>,
     query: String,
-    hit: Option<Hit>,
-    reveal_hit: bool,
-    following: bool,
-    scroll: UniformListScrollHandle,
     _refresh: Task<()>,
 }
 
 impl ConsolePane {
-    fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn new(source: Source, cx: &mut Context<Self>) -> Self {
         let pane_id = cx.entity_id().as_u64();
         let search = cx.new(|cx| {
             TextInput::new("", "Find in console", cx)
@@ -53,130 +56,116 @@ impl ConsolePane {
             let query = search.read(cx).value().to_owned();
             if pane.query != query {
                 pane.query = query;
-                pane.hit = None;
+                pane.log.hit = None;
                 pane.find(false, cx);
             }
         })
         .detach();
+        let interval = match &source {
+            Source::Live(_) => Duration::from_millis(350),
+            Source::File { .. } => Duration::from_secs(2),
+        };
         let refresh = cx.spawn(async move |view, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
+                cx.background_executor().timer(interval).await;
                 if view.update(cx, |view, cx| view.refresh(cx)).is_err() {
                     break;
                 }
             }
         });
         let mut pane = Self {
-            rows: Vec::new(),
+            log: LogView::with_search(search, cx.focus_handle(), false),
             width: px(1.),
-            layout: None,
-            search,
             query: String::new(),
-            hit: None,
-            reveal_hit: false,
-            path,
-            text: String::new(),
-            lines: Vec::new(),
-            levels: Vec::new(),
-            widest: 0,
+            source,
             revision: None,
             has_live_log: false,
-            following: true,
-            scroll: Default::default(),
             _refresh: refresh,
         };
         pane.refresh(cx);
         pane
     }
 
-    fn load_text(&mut self, text: String, levels: Vec<LogLevel>) {
-        if self.text != text {
-            self.lines.clear();
-            let mut start = 0;
-            for line in text.split_inclusive('\n') {
-                let len = line.trim_end_matches(['\r', '\n']).len();
-                self.lines.push(start..start + len);
-                start += line.len();
-            }
-            self.widest = self
-                .lines
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, line)| line.len())
-                .map_or(0, |(index, _)| index);
-            let match_index = self
-                .hit
-                .as_ref()
-                .filter(|_| text.starts_with(&self.text))
-                .map(|hit| hit.index);
-            self.text = text;
-            self.layout = None;
-            self.hit = match_index
-                .and_then(|index| find_match(&self.text, &self.query, index.checked_sub(1), false));
-        }
-        self.levels = levels;
-    }
-
     fn find(&mut self, reverse: bool, cx: &mut Context<Self>) {
-        self.hit = find_match(
-            &self.text,
+        self.log.hit = find_match(
+            &self.log.text,
             &self.query,
-            self.hit.as_ref().map(|hit| hit.index),
+            self.log.hit.as_ref().map(|hit| hit.index),
             reverse,
         );
-        if self.hit.is_some() {
-            self.following = false;
-            self.reveal_hit = true;
+        if self.log.hit.is_some() {
+            self.log.set_following(false);
+            self.log.reveal_pending = true;
         }
         cx.notify();
     }
 
-    fn update_layout(&mut self, font: SharedString, points: f32, wrap: bool, cx: &Context<Self>) {
-        let width = if wrap { self.width } else { px(0.) };
-        let layout = (font.clone(), points, width);
-        if self.layout.as_ref() == Some(&layout) {
-            return;
-        }
-        self.layout = Some(layout);
-        self.rows.clear();
-        let mut wrapper = cx.text_system().line_wrapper(gpui::font(font), px(points));
-        for (line, range) in self.lines.iter().enumerate() {
-            let mut start = range.start;
-            if wrap {
-                for boundary in wrapper.wrap_line(
-                    &[LineFragment::text(&self.text[range.clone()])],
-                    width,
-                    IndentAdjustment::NoIndent,
-                ) {
-                    let end = range.start + boundary.ix;
-                    self.rows.push((line, start..end));
-                    start = end;
-                }
-            }
-            self.rows.push((line, start..range.end));
-        }
-        if self.following {
-            self.scroll_to_end();
-        }
-    }
-
-    fn scroll_to_end(&self) {
-        if let Some(index) = self.rows.len().checked_sub(1) {
-            self.scroll
-                .scroll_to_item(index, gpui::ScrollStrategy::Bottom);
-        }
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(snapshot) = console::snapshot_changed(&self.path, self.revision) else {
+        let path = match &mut self.source {
+            Source::Live(path) => path,
+            Source::File {
+                backend,
+                instance,
+                id,
+                state,
+                ..
+            } => {
+                if matches!(state, FileState::Refreshing | FileState::Loading)
+                    || !self.log.following()
+                {
+                    return;
+                }
+                *state = if *state == FileState::Initial {
+                    FileState::Loading
+                } else {
+                    FileState::Refreshing
+                };
+                let backend = backend.clone();
+                let mut params = json!({"section":"logs","id":id});
+                let method = if let Some(instance) = instance {
+                    params["instanceId"] = json!(instance);
+                    "instances.content"
+                } else {
+                    "launcher.logs"
+                };
+                cx.spawn(async move |view, cx| {
+                    let result = backend.request(method, params).await;
+                    let _ = view.update(cx, |pane, cx| {
+                        let Source::File { state, notice, .. } = &mut pane.source else {
+                            return;
+                        };
+                        let initial = *state == FileState::Loading;
+                        *state = FileState::Ready;
+                        match result {
+                            Ok(data) => {
+                                let truncated = data["truncated"] == true;
+                                let next = truncated.then(|| "Log truncated".to_owned());
+                                let text = data["text"].as_str().unwrap_or_default();
+                                if !initial && *notice == next && text == pane.log.text {
+                                    return;
+                                }
+                                *notice = next;
+                                pane.log.set_text(text.to_owned(), false, Vec::new(), cx);
+                            }
+                            Err(error) => {
+                                *notice = Some(error);
+                                pane.log.set_following(false);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
+        };
+        let Some(snapshot) = console::snapshot_changed(path, self.revision) else {
             return;
         };
         self.revision = Some(snapshot.revision);
         self.has_live_log = !snapshot.show_saved_log;
         if self.has_live_log {
-            self.load_text(snapshot.text, snapshot.levels);
+            self.log.set_text(snapshot.text, false, snapshot.levels, cx);
         }
         cx.notify();
     }
@@ -188,92 +177,16 @@ impl Render for ConsolePane {
             editor::button,
             preferences::{shell, translate},
         };
-        let (font, points) = theme::console_font();
-        let display = console::display();
-        self.update_layout(font.clone(), points, display.wrap, cx);
-        if std::mem::take(&mut self.reveal_hit)
-            && let Some(hit) = &self.hit
-        {
-            let index = self
-                .rows
-                .partition_point(|(_, range)| range.end <= hit.range.start);
-            self.scroll
-                .scroll_to_item(index, gpui::ScrollStrategy::Center);
-            if !display.wrap
-                && let Some((_, range)) = self.rows.get(index)
-            {
-                let layout = measure_line(
-                    window.text_system(),
-                    &self.text[range.clone()],
-                    &gpui::font(font.clone()),
-                    points,
-                );
-                let x = layout.x_for_index(hit.range.start - range.start);
-                let scroll = &self.scroll.0.borrow().base_handle;
-                scroll.set_offset(gpui::point(-x, scroll.offset().y));
-            }
-        }
-        let height = px(points + 8.);
-        let ready = !self.lines.is_empty();
         let pane_id = cx.entity_id().as_u64();
-        let rows = uniform_list(
-            "console-pane-lines",
-            self.rows.len(),
-            cx.processor(move |pane, indices: Range<usize>, _, _| {
-                indices
-                    .filter_map(|index| {
-                        let (line_index, range) = pane.rows.get(index)?;
-                        let line = &pane.text[range.clone()];
-                        let (foreground, background) = if display.colors {
-                            theme::live_log_colors(
-                                &pane.text[pane.lines[*line_index].clone()],
-                                pane.levels.get(*line_index).copied().unwrap_or_default(),
-                            )
-                        } else {
-                            (None, None)
-                        };
-                        let matched = pane.hit.as_ref().and_then(|hit| {
-                            let start = range.start.max(hit.range.start);
-                            let end = range.end.min(hit.range.end);
-                            (start < end).then(|| start - range.start..end - range.start)
-                        });
-                        let text = gpui::StyledText::new(line.to_owned()).with_highlights(
-                            matched.map(|range| {
-                                (
-                                    range,
-                                    gpui::HighlightStyle {
-                                        background_color: Some(
-                                            theme::color("controls.switchActive").into(),
-                                        ),
-                                        color: Some(theme::color("window.background").into()),
-                                        ..Default::default()
-                                    },
-                                )
-                            }),
-                        );
-                        Some(
-                            div()
-                                .h(height)
-                                .line_height(height)
-                                .px_2()
-                                .whitespace_nowrap()
-                                .when_some(foreground, |row, color| row.text_color(color))
-                                .when_some(background, |row, color| row.bg(color))
-                                .child(text),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .when(!display.wrap, |rows| {
-            rows.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(Some(self.widest))
-        })
-        .track_scroll(&self.scroll)
-        .size_full()
-        .font_family(font)
-        .text_size(px(points));
-        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let ready = !self.log.text.is_empty();
+        let output = self.log.output(
+            self.width,
+            matches!(self.source, Source::File { .. }),
+            Some(pane_id),
+            window,
+            cx,
+            |pane| &mut pane.log,
+        );
         let searchable = ready && !self.query.trim().is_empty();
         let find = |id, label, reverse| {
             shell::action(
@@ -303,10 +216,10 @@ impl Render for ConsolePane {
                     .gap_2()
                     .p_2()
                     .child(
-                        shell::search_field(self.search.clone())
+                        shell::search_field(self.log.search.clone())
                             .flex_1()
                             .min_w(px(90.))
-                            .when_some(self.hit.as_ref(), |field, hit| {
+                            .when_some(self.log.hit.as_ref(), |field, hit| {
                                 field.child(div().text_size(px(11.)).child(format!(
                                     "{}/{}",
                                     hit.index + 1,
@@ -316,7 +229,7 @@ impl Render for ConsolePane {
                             .on_key_down(cx.listener(
                                 |pane, event: &gpui::KeyDownEvent, window, cx| {
                                     if event.keystroke.key == "enter"
-                                        && !pane.search.read(cx).is_composing()
+                                        && !pane.log.search.read(cx).is_composing()
                                     {
                                         pane.find(event.keystroke.modifiers.shift, cx);
                                         window.prevent_default();
@@ -332,15 +245,15 @@ impl Render for ConsolePane {
                         shell::toggle(
                             "launcher-console-follow",
                             translate("Follow"),
-                            self.following,
+                            self.log.following(),
                         ),
                         format!("launcher-console-follow-{pane_id}"),
                         true,
                         cx,
                         |pane, _, cx| {
-                            pane.following = !pane.following;
-                            if pane.following {
-                                pane.scroll_to_end();
+                            pane.log.set_following(!pane.log.following());
+                            if pane.log.following() {
+                                pane.refresh(cx);
                             }
                             cx.notify();
                         },
@@ -358,44 +271,47 @@ impl Render for ConsolePane {
                         ready,
                         cx,
                         |pane, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(pane.text.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(pane.log.text.clone()));
                         },
                     )),
             )
-            .when_else(
-                ready,
-                |pane| {
-                    if display.wrap {
-                        return pane.child(
-                            scrollbar::with_scrollbar("launcher-console-scrollbar", &scroll, rows)
-                                .flex_1()
-                                .min_h_0(),
-                        );
-                    }
-                    pane.child(
-                        scrollbar::horizontal_viewport(
-                            &scroll,
-                            scrollbar::with_scrollbar("launcher-console-scrollbar", &scroll, rows),
-                        )
-                        .flex_1()
-                        .min_h_0(),
-                    )
-                    .child(scrollbar::horizontal_track(
-                        "launcher-console-horizontal-scrollbar",
-                        &scroll,
-                    ))
+            .when_some(
+                match &self.source {
+                    Source::File { notice, .. } => notice.clone(),
+                    _ => None,
                 },
-                |pane| {
+                |pane, notice| {
                     pane.child(
                         div()
-                            .id("launcher-console-empty")
-                            .accessibility_id(format!("launcher-console-empty-{pane_id}"))
+                            .id("console-file-notice")
+                            .accessibility_id(format!("console-file-notice-{pane_id}"))
                             .role(Role::Status)
-                            .p_3()
-                            .child(translate("No console output available.")),
+                            .px_2()
+                            .text_color(theme::color("window.danger"))
+                            .child(notice),
                     )
                 },
             )
+            .when(ready, |pane| pane.child(output))
+            .when(!ready, |pane| {
+                pane.child(
+                    div()
+                        .id("launcher-console-empty")
+                        .accessibility_id(format!("launcher-console-empty-{pane_id}"))
+                        .role(Role::Status)
+                        .p_3()
+                        .child(translate(match &self.source {
+                            Source::File {
+                                state: FileState::Loading,
+                                ..
+                            } => "Loading…",
+                            Source::File {
+                                notice: Some(_), ..
+                            } => "",
+                            _ => "No console output available.",
+                        })),
+                )
+            })
     }
 }
 
@@ -406,6 +322,44 @@ impl Workspace {
             .and_then(|launcher| launcher.read_preferences().ok())
             .and_then(|config| crate::client::setting(&config, KEY))
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    }
+
+    pub(super) fn open_file_console(
+        &mut self,
+        path: PathBuf,
+        instance: Option<String>,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pane = Tab::Console(path.clone());
+        if self.tabs.tab_id(&pane).is_some() {
+            self.select_tab(pane, cx);
+            return true;
+        }
+        let Some(backend) = self.sheep_backend().cloned() else {
+            return false;
+        };
+        let target = instance
+            .as_ref()
+            .and_then(|id| self.instances.iter().find(|i| &i.id == id))
+            .map(|i| Tab::Game(i.path.clone()))
+            .unwrap_or_else(|| self.tabs.selected().clone());
+        let view = cx.new(|cx| {
+            ConsolePane::new(
+                Source::File {
+                    backend,
+                    instance,
+                    id,
+                    state: FileState::Initial,
+                    notice: None,
+                },
+                cx,
+            )
+        });
+        self.console_panes.insert(path, view);
+        self.tabs.open_console(pane, &target);
+        self.tab_selected(cx);
+        true
     }
 
     pub(super) fn open_console_pane(&mut self, id: &str, focus: bool, cx: &mut Context<Self>) {
@@ -425,7 +379,7 @@ impl Workspace {
             return;
         }
 
-        let view = cx.new(|cx| ConsolePane::new(path.clone(), cx));
+        let view = cx.new(|cx| ConsolePane::new(Source::Live(path.clone()), cx));
         if let Some(backend) = self.sheep_backend().cloned() {
             let view = view.downgrade();
             let id = id.to_owned();
@@ -442,7 +396,7 @@ impl Workspace {
                         && let Some(text) = details["latestLog"].as_str()
                         && !text.is_empty()
                     {
-                        pane.load_text(text.to_owned(), Vec::new());
+                        pane.log.set_text(text.to_owned(), false, Vec::new(), cx);
                         cx.notify();
                     }
                 });

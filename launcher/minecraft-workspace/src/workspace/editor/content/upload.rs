@@ -76,9 +76,14 @@ impl Editor {
         let generation = self.content.generation;
         self.content.saving = true;
         self.content.upload = Upload::Preparing(section);
+        let method = if self.content.launcher_logs {
+            "launcher.logs.uploadOptions"
+        } else {
+            "instances.content.uploadOptions"
+        };
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.content.uploadOptions", params.clone())
+                .request(method, params.clone())
                 .await
                 .and_then(|value| {
                     if section == Screenshots && value["available"] == false {
@@ -154,8 +159,13 @@ impl Editor {
         let generation = self.content.generation;
         let params = params.clone();
         self.content.upload = Upload::Publishing(section);
+        let method = if self.content.launcher_logs {
+            "launcher.logs.upload"
+        } else {
+            "instances.content.upload"
+        };
         cx.spawn(async move |editor, cx| {
-            let result = backend.request("instances.content.upload", params).await;
+            let result = backend.request(method, params).await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.content.generation != generation || !editor.showing_upload_source(section)
                 {

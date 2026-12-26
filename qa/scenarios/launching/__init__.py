@@ -12,7 +12,8 @@ def expect_console_diagnostic(ax, message, *, wool_source_ui=None):
     ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
     expect_quiet_abort(ax)
     if wool_source_ui is None:
-        ax.get_by_id("sidebar-logs").click()
+        ax.get_by_id("sidebar-overview", name="Edit Instance").click()
+        ax.get_by_id("editor-nav-Console", name="Console").click()
     else:
         from .account import open_menu
         open_menu(wool_source_ui, ax)

@@ -183,12 +183,22 @@ def native_libraries(ui, app):
 def create_world(ui):
     # Embedded Minecraft can consume the first press to take focus. Keep
     # trying the title action while the fresh frame still shows the title.
+    from io import BytesIO
+    from PIL import Image
     from ..modpacks.import_launch import click
 
     deadline = time.monotonic() + 60
     stage = "title"
+    origin = None
     while time.monotonic() < deadline:
         words = ui.words() + ui.enlarged_words()
+        if origin is not None:
+            # A fresh client can render small, low-contrast setup labels. Read the
+            # center column of the same framebuffer around the last title button.
+            with Image.open(BytesIO(ui.frame)) as frame:
+                x, y = origin
+                left, right = max(0, x - 350), min(frame.width, x + 350)
+                words.extend(ui.enlarged_words((left, 0, right, frame.height)))
         labels = [(re.sub(r'[^a-z0-9 ]', '', label.casefold()).strip().replace("worid", "world"), x, y)
                   for label, x, y in words]
         def matches(label):
@@ -196,8 +206,11 @@ def create_world(ui):
 
         singleplayer = matches("singleplayer") or matches("single player")
         if singleplayer and matches("quit game"):
-            click(ui, singleplayer[0])
-            time.sleep(.6)
+            origin = singleplayer[0]
+            click(ui, origin)
+            time.sleep(.8)
+            # Move off the button so the next fresh frame is not highlighted.
+            ui.screen.mouseMove(origin[0], max(1, origin[1] - 80))
             continue
         cancel = matches("cancel")
         create = matches("create new world")
@@ -216,6 +229,12 @@ def create_world(ui):
                     if 40 < right - center < 260 and row - top > 80:
                         click(ui, (2 * center - right, row))
                         return
+            # The footer may read correctly while the Cancel label does not.
+            # Require both the World setup tab/name and a lower creation action.
+            for x, y in sorted(create, key=lambda point: point[1], reverse=True):
+                if any(top + 100 < y for _, top in name) and tab:
+                    click(ui, (x, y))
+                    return
         elif create and matches("select world"):
             stage = "world picker"
             click(ui, max(create, key=lambda point: point[1]))

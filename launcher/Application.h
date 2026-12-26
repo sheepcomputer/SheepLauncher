@@ -42,6 +42,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QFile>
 #include <QFlag>
 #include <QIcon>
 #include <QMutex>
@@ -57,7 +58,6 @@ class InstanceWindow;
 class MainWindow;
 class ViewLogWindow;
 class GenericPageProvider;
-class QFile;
 class HttpMetaCache;
 class SettingsObject;
 class InstanceList;
@@ -110,7 +110,7 @@ class Application : public QApplication {
 
    public:
     enum class Mode { Desktop, Backend };
-    Application(int& argc, char** argv, Mode mode = Mode::Desktop);
+    Application(int& argc, char** argv, Mode mode = Mode::Desktop, std::unique_ptr<QFile> backendLog = {});
     ~Application() override;
 
     bool event(QEvent* event) override;

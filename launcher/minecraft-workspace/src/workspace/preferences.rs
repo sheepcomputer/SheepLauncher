@@ -126,6 +126,12 @@ impl Field {
     }
 }
 
+static LAUNCHER_LOGS_PAGE: PageSpec = PageSpec {
+    label: "Launcher Logs",
+    icon: "logs",
+    sections: &[],
+};
+
 static ENVIRONMENTS_PAGE: PageSpec = PageSpec {
     label: "Environments",
     icon: "workflow",
@@ -151,6 +157,7 @@ const PAGE_GROUPS: &[&[&PageSpec]] = &[
         &services::SERVICES_PAGE,
         &services::TOOLS_PAGE,
         &services::PROXY_PAGE,
+        &LAUNCHER_LOGS_PAGE,
     ],
 ];
 
@@ -172,6 +179,7 @@ pub(super) struct Preferences {
     profiler_checks: BTreeMap<&'static str, services::ProfilerCheck>,
     global: global::GlobalState,
     owner: WeakEntity<Workspace>,
+    launcher_logs: Option<Entity<editor::Editor>>,
     environments: Option<Entity<EnvironmentWindow>>,
     launcher: WorkspaceStore,
     page: &'static PageSpec,
@@ -474,6 +482,7 @@ impl Workspace {
                         java_busy: false,
                         launcher,
                         owner,
+                        launcher_logs: None,
                         environments: None,
                         focus,
                         popup_menu: None,
@@ -837,6 +846,9 @@ impl Preferences {
     }
 
     fn select(&mut self, page: &'static PageSpec, section: Option<usize>, cx: &mut Context<Self>) {
+        if page.label == LAUNCHER_LOGS_PAGE.label {
+            self.launcher_logs = None;
+        }
         if self.page.label != page.label && !self.finish_environments(cx) {
             return;
         }
@@ -864,6 +876,9 @@ impl Preferences {
 
     fn prepare_page(&mut self, cx: &mut Context<Self>) {
         self.popup_menu = None;
+        if self.page.label != LAUNCHER_LOGS_PAGE.label {
+            self.launcher_logs = None;
+        }
         if self.page.label != ENVIRONMENTS_PAGE.label {
             self.environments = None;
         } else if self.environments.is_none() {
@@ -884,6 +899,12 @@ impl Preferences {
     }
 
     fn navigate_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(logs) = &self.launcher_logs
+            && logs.read(cx).logs_history(forward)
+        {
+            logs.update(cx, |logs, cx| logs.logs_navigate(forward, window, cx));
+            return;
+        }
         if let Some(editor) = &self.environments
             && editor.read(cx).editing()
         {
@@ -1166,6 +1187,7 @@ impl Preferences {
                         | "ShowModIncompat"
                         | "SkipModpackUpdatePrompt"
                         | "DownloadGameFilesDuringInstanceCreation"
+                        | crate::workspace::console_pane::KEY
                         | "ConsoleOverflowStop"
                         | "ResourceManagement"
                         | "MuteBackgroundInstances"
@@ -1518,7 +1540,21 @@ impl Render for Preferences {
                 })
                 .into_any_element();
         }
-        let body = if let Some(download) = download {
+        if self.page.label == LAUNCHER_LOGS_PAGE.label
+            && self.launcher_logs.is_none()
+            && let Some(owner) = self.owner.upgrade()
+        {
+            let logs =
+                cx.new(|cx| editor::Editor::launcher_logs(&owner, self.focus.clone(), window, cx));
+            cx.observe(&logs, |_, _, cx| cx.notify()).detach();
+            self.launcher_logs = Some(logs);
+        }
+        let mut upload_dialog = None;
+        let body = if let Some(logs) = &self.launcher_logs {
+            let (body, dialog) = logs.update(cx, |logs, cx| logs.logs_view(window, cx));
+            upload_dialog = dialog;
+            body.into_any_element()
+        } else if let Some(download) = download {
             download.into_any_element()
         } else {
             let sections = self.page.sections;
@@ -1603,8 +1639,28 @@ impl Render for Preferences {
             )
             .into_any_element()
         };
-        self.settings_root(self.search.clone(), cx)
+        let reader = self
+            .launcher_logs
+            .as_ref()
+            .and_then(|logs| logs.read(cx).reader_search());
+        let title = if reader.is_some() {
+            "Log Details"
+        } else {
+            self.page.label
+        };
+        self.settings_root(reader.unwrap_or_else(|| self.search.clone()), cx)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.platform
+                    && key.key == "g"
+                    && let Some(logs) = &this.launcher_logs
+                    && logs.read(cx).reader_search().is_some()
+                {
+                    logs.update(cx, |logs, cx| logs.reader_find(key.modifiers.shift, cx));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.open_choice == Some("icon-theme-more") {
                     this.icon_menu_key(event, window, cx);
                     return;
@@ -1709,10 +1765,18 @@ impl Render for Preferences {
             .child(shell::page_with_background(
                 theme::dim_inactive_chrome(
                     shell::header(
-                        translate(self.page.label),
+                        translate(title),
                         editor::history_buttons(
-                            !self.back.is_empty(),
-                            !self.forward.is_empty(),
+                            !self.back.is_empty()
+                                || self
+                                    .launcher_logs
+                                    .as_ref()
+                                    .is_some_and(|logs| logs.read(cx).logs_history(false)),
+                            !self.forward.is_empty()
+                                || self
+                                    .launcher_logs
+                                    .as_ref()
+                                    .is_some_and(|logs| logs.read(cx).logs_history(true)),
                             cx,
                             Self::navigate_history,
                         ),
@@ -1723,7 +1787,7 @@ impl Render for Preferences {
                     .id("launcher-settings-page")
                     .accessibility_id("launcher-settings-page")
                     .role(gpui::Role::Group)
-                    .aria_label(translate(self.page.label)),
+                    .aria_label(translate(title)),
                     window,
                     background,
                     0.,
@@ -1731,6 +1795,7 @@ impl Render for Preferences {
                 body,
                 background,
             ))
+            .children(upload_dialog.map(gpui::deferred))
             .children(
                 self.popup_menu
                     .as_ref()

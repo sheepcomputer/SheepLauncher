@@ -1055,9 +1055,14 @@ impl Workspace {
             .collect()
     }
 
-    fn tab_title(&self, tab: &Tab) -> &str {
+    fn tab_title<'a>(&'a self, tab: &'a Tab) -> &'a str {
         match tab {
             Tab::Library(_) => LAUNCHER_TITLE,
+            Tab::Console(path) if !self.instances.iter().any(|instance| instance.path == *path) => {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Console")
+            }
             Tab::Console(_) => "Console",
             Tab::Game(key) => self
                 .sessions

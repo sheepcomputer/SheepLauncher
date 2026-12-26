@@ -194,7 +194,7 @@ impl Editor {
         }
     }
 
-    fn can_navigate_history(&self, forward: bool) -> bool {
+    pub(super) fn can_navigate_history(&self, forward: bool) -> bool {
         let history = if forward { &self.forward } else { &self.back };
         history
             .last()
