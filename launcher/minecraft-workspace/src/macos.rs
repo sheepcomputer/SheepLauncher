@@ -929,7 +929,7 @@ unsafe extern "C" {
         html: *const libc::c_char,
         handler: &Block<dyn Fn(*const libc::c_char)>,
     ) -> *mut c_void;
-    fn mw_background_draw(handle: *mut c_void, params: *const libc::c_char);
+    fn mw_background_draw(handle: *mut c_void, params: *const libc::c_char, has_source: bool);
     fn mw_background_anchor(
         handle: *mut c_void,
         view: *mut c_void,
@@ -955,7 +955,7 @@ impl PaperPreview {
 
     pub(crate) fn draw(&self, params: &serde_json::Value) {
         if let Ok(json) = CString::new(params.to_string()) {
-            unsafe { mw_background_draw(self.0, json.as_ptr()) };
+            unsafe { mw_background_draw(self.0, json.as_ptr(), params.get("source").is_some()) };
         }
     }
 

@@ -7,7 +7,9 @@ typedef void (^SheepBackgroundHandler)(const char *);
 @property(nonatomic, strong) WKWebView *browser;
 @property(nonatomic, copy) SheepBackgroundHandler handler;
 @property(nonatomic, copy) NSString *pending;
+@property(nonatomic, copy) NSString *pendingSource;
 @property(nonatomic) BOOL ready;
+@property(nonatomic) NSUInteger drawRevision;
 @end
 
 @implementation SheepPaperPreview
@@ -16,23 +18,52 @@ typedef void (^SheepBackgroundHandler)(const char *);
     return nil;
 }
 
-- (void)draw:(NSString *)params {
+- (void)fail {
+    self.pending = nil;
+    self.pendingSource = nil;
+    self.handler("");
+}
+
+- (void)draw:(NSString *)params hasSource:(BOOL)hasSource {
     if (!self.ready) {
+        if (hasSource) self.pendingSource = params;
         self.pending = params;
         return;
     }
-    NSString *script = [NSString stringWithFormat:@"drawBackground(%@)", params];
-    [self.browser evaluateJavaScript:script completionHandler:nil];
+    NSString *script = [NSString stringWithFormat:@"void drawBackground(%@)", params];
+    NSUInteger revision = ++self.drawRevision;
+    __weak SheepPaperPreview *weakSelf = self;
+    [self.browser evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        (void)result;
+        if (error && weakSelf.drawRevision == revision) [weakSelf fail];
+    }];
 }
 
 - (void)webView:(WKWebView *)browser didFinishNavigation:(WKNavigation *)navigation {
-    (void)browser;
-    (void)navigation;
     self.ready = YES;
     if (self.pending) {
-        [self draw:self.pending];
+        NSString *params = self.pending;
+        if (self.pendingSource && self.pendingSource != self.pending) {
+            params = [NSString stringWithFormat:@"{...%@,...%@}", self.pendingSource, self.pending];
+        }
+        self.pendingSource = nil;
         self.pending = nil;
+        [self draw:params hasSource:NO];
     }
+}
+
+- (void)webView:(WKWebView *)browser didFailProvisionalNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    [self fail];
+}
+
+- (void)webView:(WKWebView *)browser didFailNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    [self fail];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)browser {
+    [self fail];
 }
 
 - (void)userContentController:(WKUserContentController *)controller
@@ -61,9 +92,9 @@ void *mw_background_preview(const char *html, SheepBackgroundHandler handler) {
     return (__bridge_retained void *)preview;
 }
 
-void mw_background_draw(void *handle, const char *params) {
+void mw_background_draw(void *handle, const char *params, bool hasSource) {
     SheepPaperPreview *preview = (__bridge SheepPaperPreview *)handle;
-    [preview draw:[NSString stringWithUTF8String:params]];
+    [preview draw:[NSString stringWithUTF8String:params] hasSource:hasSource];
 }
 
 void mw_background_anchor(void *handle, void *view, float x, float y, float width, float height) {
