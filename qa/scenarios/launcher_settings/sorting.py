@@ -13,7 +13,7 @@ CARDS = (("WoolSource", "pack 2"), ("WoolHidden", "Pack 10"), ("WoolExcluded", "
 @contextmanager
 def preferences(ui, app, root):
     base = root + r"""
-        prefs="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/library"
+        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/library"
         localcfg="$prefs/launcher.cfg"
         test -d "$prefs" && test ! -L "$prefs" && test -f "$localcfg" && test ! -L "$localcfg"
         test -f "WoolSource/$tag"

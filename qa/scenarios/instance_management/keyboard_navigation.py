@@ -17,7 +17,7 @@ def navigation_fixture(ui, app, *, wrapped=False):
         test -f ../../.guest-only
         guard=".$prefix"
         groups=../instgroups.json
-        settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings"
     '''
     def group(*numbers):

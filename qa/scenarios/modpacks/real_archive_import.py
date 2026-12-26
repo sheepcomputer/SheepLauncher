@@ -53,7 +53,7 @@ def fixtures(ui, app):
         cd "$HOME/SheepQA/sheep"
         [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]]
         dir="/tmp/$tag"
-        prefs="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         groups=instgroups.json
         snapshot() { find instances -mindepth 1 -maxdepth 1 ! -name .tmp | sort; }
         stages() {

@@ -51,7 +51,7 @@ def fixture(ui, app):
         [[ ! -L instances && ! -L icons ]]
         cfg=sheeplauncher.cfg
         groups=instgroups.json
-        prefs="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         app_root="$HOME/Library/Application Support/.ftba"
         dir="/tmp/$tag"
         group="${tag}group"

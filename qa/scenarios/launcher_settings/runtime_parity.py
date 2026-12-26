@@ -33,7 +33,7 @@ def global_fixture(ui, app, seeds, *, mirrored=False):
         """, "Could not preserve the global preferences")
         if mirrored:
             local = base + f"""
-                local_cfg="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/library/launcher.cfg"
+                local_cfg="$HOME/Library/Application Support/SheepLauncher/workspace/library/launcher.cfg"
                 local_keys={shlex.quote("^(" + "|".join((*seeds, "PrismSettingsMigrated")) + ")=")}
                 test -f "$local_cfg" && test ! -L "$local_cfg"
             """

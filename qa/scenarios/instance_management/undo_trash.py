@@ -49,7 +49,7 @@ def exercise(ui, app):
             script="$bundle/Contents/MacOS/Run.command"
             cfg=WoolSource/instance.cfg
             groups=../instgroups.json
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         '''
         ui.shell(base + r'''
             [[ ! -e "$bundle" && ! -L "$bundle" ]] || exit 50

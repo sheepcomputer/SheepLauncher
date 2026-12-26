@@ -27,7 +27,7 @@ def timed_instances(ui, app):
             cfg=../sheeplauncher.cfg
             test -f "$cfg" && test ! -L "$cfg" && test "$(head -1 "$cfg")" = '[General]'
             keys='^(ShowGlobalGameTime|ShowGameTimeWithoutDays|InstanceDir|AdditionalInstanceDirs)='
-            settings="$HOME/Library/Application Support/Minecraft Workspace/Sheep/workspace/launcher-settings.json"
+            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             test ! -L "$settings"
             backup=WoolSource/time-prefs
             test ! -L "$backup"
