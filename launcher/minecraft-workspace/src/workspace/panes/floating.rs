@@ -44,6 +44,40 @@ fn return_fraction(t: f32) -> f32 {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn floating_game_gesture(&self) -> Option<u32> {
+        let pane = self
+            .floating_drag
+            .as_ref()
+            .map(|drag| &drag.pane)
+            .or_else(|| self.rebound.as_ref().map(|bounce| &bounce.pane))
+            .or_else(|| match &self.pane_resize.as_ref()?.kind {
+                super::ResizeKind::Float { pane, .. } => Some(pane),
+                _ => None,
+            })?;
+        if self.tabs.selected() != pane
+            || self.tabs.is_zoomed()
+            || self.tabs.floating_rect(pane).is_none()
+        {
+            return None;
+        }
+        Some(self.pane_session(pane)?.game.as_ref()?.id())
+    }
+
+    pub(super) fn preview_frame(&self, mut frame: PaneRect, preview: f32) -> PaneRect {
+        if preview > 0. {
+            let scale = 1. - 0.72 * preview;
+            let before = frame;
+            frame.width *= scale;
+            frame.height *= scale;
+            match self.toolbar.layout {
+                crate::workspace::toolbar::Layout::Right => frame.x += before.width - frame.width,
+                crate::workspace::toolbar::Layout::Below => frame.y += before.height - frame.height,
+                _ => {}
+            }
+        }
+        frame
+    }
+
     pub(super) fn toggle_float(&mut self, pane: &Tab, [w, h]: [f32; 2]) -> bool {
         self.stop_rebound();
         if self.tabs.floating_rect(pane).is_some() {
@@ -119,7 +153,7 @@ impl Workspace {
         (rect.x, drag.offset[0]) = axis(rect.x, rect.width, delta.x.into(), w, [edge, edge]);
         (rect.y, drag.offset[1]) = axis(rect.y, rect.height, delta.y.into(), h, [top, edge]);
         if self.tabs.set_floating_rect(&drag.pane, Some(rect)) {
-            self.update_game_placement();
+            self.placement_pending = true;
             cx.notify();
         }
     }
@@ -146,7 +180,11 @@ impl Workspace {
                 self.tabs.set_floating_rect(&drag.pane, Some(target));
             }
         }
-        self.publish_selection();
+        if self.rebound.is_some() && self.floating_game_gesture().is_some() {
+            self.update_game_placement();
+        } else {
+            self.publish_selection();
+        }
         cx.notify();
     }
 
@@ -193,7 +231,6 @@ impl Workspace {
         } else {
             1.
         };
-        let hidden = drag.preview == 1.;
         drag.preview = if t >= 1. {
             target
         } else {
@@ -201,9 +238,7 @@ impl Workspace {
             let eased = t * t * (3. - 2. * t);
             drag.hover_from + (target - drag.hover_from) * eased
         };
-        if hidden != (drag.preview == 1.) {
-            self.update_game_placement();
-        }
+        self.placement_pending = true;
     }
 
     pub(in crate::workspace) fn float_toolbar_pointer(&self) -> Option<Point<Pixels>> {
@@ -274,6 +309,10 @@ impl Workspace {
             });
         if t >= 1. || self.tabs.floating_rect(&bounce.pane).is_none() {
             self.stop_rebound();
+            if self.live_drag_pid.is_some() {
+                self.publish_selection();
+                return;
+            }
         } else {
             let strength = return_fraction(t);
             let mut rect = bounce.target;

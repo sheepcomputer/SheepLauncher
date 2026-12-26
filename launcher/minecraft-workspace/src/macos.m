@@ -50,6 +50,7 @@ static __weak NSWindow *boundOverview;
 static __weak NSView *boundOverviewView;
 static NSDictionary<NSNumber *, NSValue *> *selectedPanes;
 static NSDictionary<NSNumber *, NSArray<NSValue *> *> *paneCutouts;
+static NSDictionary<NSNumber *, NSArray<NSValue *> *> *panePointerZones;
 static BOOL overviewWasBound;
 static BOOL workspaceIsFrontmost;
 static pid_t backendPID;
@@ -295,7 +296,47 @@ static void scheduleSettingsWindowLevelsUpdate(void) {
     });
 }
 
-void mw_prepare_settings_windows_for_shutdown(void) {
+static NSString *const overviewFrameKey = @"Sheep.OverviewFrame";
+
+static void saveOverviewFrame(NSWindow *window) {
+    if (!window || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(window.frame) forKey:overviewFrameKey];
+}
+
+uint32_t mw_restore_overview_frame(double *bounds, double minWidth, double minHeight) {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:overviewFrameKey];
+    if (!saved) return 0;
+    NSRect frame = NSRectFromString(saved);
+    if (NSIsEmptyRect(frame) || !isfinite(NSMinX(frame)) || !isfinite(NSMinY(frame)) ||
+        !isfinite(NSWidth(frame)) || !isfinite(NSHeight(frame))) return 0;
+
+    NSScreen *target = nil;
+    CGFloat largestArea = 0;
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect overlap = NSIntersectionRect(frame, screen.frame);
+        CGFloat area = NSWidth(overlap) * NSHeight(overlap);
+        if (area > largestArea) {
+            target = screen;
+            largestArea = area;
+        }
+    }
+    if (!target) target = NSScreen.screens.firstObject;
+    if (!target) return 0;
+
+    NSRect visible = target.visibleFrame;
+    CGFloat width = MIN(MAX(NSWidth(frame), minWidth), NSWidth(visible));
+    CGFloat height = MIN(MAX(NSHeight(frame), minHeight), NSHeight(visible));
+    CGFloat left = MIN(MAX(NSMinX(frame), NSMinX(visible)), NSMaxX(visible) - width);
+    CGFloat top = MIN(MAX(NSMaxY(frame), NSMinY(visible) + height), NSMaxY(visible));
+    bounds[0] = left - NSMinX(target.frame);
+    bounds[1] = NSMaxY(target.frame) - top;
+    bounds[2] = width;
+    bounds[3] = height;
+    return [target.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+void mw_prepare_windows_for_shutdown(void) {
+    saveOverviewFrame(boundOverview);
     for (NSWindow *window in NSApp.windows) {
         MWSettingsWindowDelegate *delegate = objc_getAssociatedObject(window, &settingsWindowDelegateKey);
         [delegate detachFromWindow:window];
@@ -435,6 +476,20 @@ void mw_bind_overview_window(void *nativeView) {
     boundOverview = view.window;
     boundOverviewView = view;
     overviewWasBound = boundOverview != nil;
+    if (!boundOverview) return;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block __weak id enteringFullscreen;
+    __block __weak id closing;
+    enteringFullscreen = [center addObserverForName:NSWindowWillEnterFullScreenNotification
+        object:boundOverview queue:nil usingBlock:^(NSNotification *note) {
+            saveOverviewFrame(note.object);
+        }];
+    closing = [center addObserverForName:NSWindowWillCloseNotification
+        object:boundOverview queue:nil usingBlock:^(NSNotification *note) {
+            saveOverviewFrame(note.object);
+            [NSNotificationCenter.defaultCenter removeObserver:enteringFullscreen];
+            [NSNotificationCenter.defaultCenter removeObserver:closing];
+        }];
 }
 
 static NSWindow *overviewWindow(void) {
@@ -835,6 +890,8 @@ static NSArray *geometryObservers;
     CGImageRef preparedImage;
 }
 @property pid_t pid;
+@property BOOL floating;
+@property BOOL underlay;
 @property NSRect bounds;
 @property MWLivePanePhase phase;
 @property unsigned long long token;
@@ -860,10 +917,12 @@ static unsigned long long coldFenceTimeoutRevision;
 static CFTimeInterval retryColdFenceAfter;
 static BOOL windowDrag;
 static BOOL windowResize;
+static pid_t floatingDragPID;
 static BOOL pointerInDragRegion;
 static NSPoint prewarmPointer;
 
 static void publishOverviewGeometry(void);
+bool mw_game_pane_is_visible(pid_t pid);
 
 void mw_minimize_fullscreen_window(void) {
     NSWindow *window = geometryWindow ?: overviewWindow();
@@ -1049,20 +1108,26 @@ static void clearLivePanes(void) {
 static void readTabSelection(void) {
     NSMutableDictionary<NSNumber *, NSValue *> *panes = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *> *cutouts = [NSMutableDictionary dictionary];
-    tabSelection = mw_read_tab_selection(selectionFile.fileSystemRepresentation, ^(pid_t pid, CGRect bounds, bool __unused underlay) {
+    NSMutableDictionary *pointerZones = [NSMutableDictionary dictionary];
+    tabSelection = mw_read_tab_selection(selectionFile.fileSystemRepresentation, ^(pid_t pid, CGRect bounds, bool underlay) {
         panes[@(pid)] = [NSValue valueWithRect:bounds];
-    }, ^(pid_t pid, CGRect bounds) {
+        livePanes[@(pid)].underlay = underlay;
+    }, ^(pid_t pid, CGRect bounds, bool pointerOnly) {
+        if (!pointerZones[@(pid)]) pointerZones[@(pid)] = [NSMutableArray array];
+        [pointerZones[@(pid)] addObject:[NSValue valueWithRect:bounds]];
+        if (pointerOnly) return;
         if (!cutouts[@(pid)]) cutouts[@(pid)] = [NSMutableArray array];
         [cutouts[@(pid)] addObject:[NSValue valueWithRect:bounds]];
     }, NULL);
     selectedPanes = panes;
     paneCutouts = cutouts;
+    panePointerZones = pointerZones;
     updateSettingsWindowLevels();
 }
 
 static BOOL canShowLivePane(NSWindow *window) {
     return window.isVisible && window.isOnActiveSpace && !NSApp.isHidden && !window.isMiniaturized &&
-        !(window.styleMask & NSWindowStyleMaskFullScreen) && !window.attachedSheet;
+        !window.attachedSheet;
 }
 
 static BOOL pointerNearDragRegion(NSWindow *window, NSPoint mouse) {
@@ -1088,20 +1153,25 @@ static BOOL hasLivePaneInPhase(MWLivePanePhase phase) {
 
 static void beginLivePrewarm(CFTimeInterval now) {
     for (NSNumber *key in selectedPanes) {
-        if (livePanes[key]) continue;
-        NSString *path = [NSString stringWithFormat:@"%@.live-%d", selectionFile, key.intValue];
-        if (access(path.fileSystemRepresentation, F_OK) != 0) continue;
-        MWLivePresentation *pane = [MWLivePresentation new];
-        pane.pid = key.intValue;
-        pane.bounds = selectedPanes[key].rectValue;
-        pane.streamPath = path;
-        pane.resumePath = [NSString stringWithFormat:@"%@.resumed-%d", selectionFile, pane.pid];
+        if (floatingDragPID && key.intValue != floatingDragPID) continue;
+        MWLivePresentation *pane = livePanes[key];
+        if (pane && (!floatingDragPID || pane.phase != MWLivePaneResume)) continue;
+        if (!pane) {
+            NSString *path = [NSString stringWithFormat:@"%@.live-%d", selectionFile, key.intValue];
+            if (access(path.fileSystemRepresentation, F_OK) != 0) continue;
+            pane = [MWLivePresentation new];
+            pane.pid = key.intValue;
+            pane.bounds = selectedPanes[key].rectValue;
+            pane.streamPath = path;
+            pane.resumePath = [NSString stringWithFormat:@"%@.resumed-%d", selectionFile, pane.pid];
+            livePanes[key] = pane;
+        }
+        pane.floating = floatingDragPID != 0;
         do {
             pane.token = ++nextLiveToken;
         } while (!pane.token);
         pane.phase = MWLivePanePrewarm;
         pane.deadline = now + 0.55;
-        livePanes[key] = pane;
     }
 }
 
@@ -1118,7 +1188,7 @@ static void updateLiveImages(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (MWLivePresentation *pane in livePanes.objectEnumerator) {
-        if (!pane.view) continue;
+        if (!pane.view || pane.phase == MWLivePanePrewarm) continue;
         CGImageRef image = readLiveImage(pane);
         if (image) {
             pane.view.layer.contents = (__bridge id)image;
@@ -1248,7 +1318,7 @@ pid_t mw_game_pane_pointer(double *x, double *y) {
     for (NSNumber *pid in selectedPanes) {
         if (!NSMouseInRect(mouse, livePaneBounds(content, selectedPanes[pid].rectValue), content.isFlipped)) continue;
         BOOL covered = NO;
-        for (NSValue *cutout in paneCutouts[pid]) {
+        for (NSValue *cutout in panePointerZones[pid]) {
             if (NSMouseInRect(mouse, livePaneBounds(content, cutout.rectValue), content.isFlipped)) {
                 covered = YES;
                 break;
@@ -1263,16 +1333,20 @@ static BOOL showLivePane(NSWindow *window, MWLivePresentation *pane) {
     NSView *content = window.contentView;
     NSRect bounds = livePaneBounds(content, pane.bounds);
     if (!content || NSIsEmptyRect(bounds)) return NO;
-    MWLivePaneView *view = [[MWLivePaneView alloc] initWithFrame:bounds];
-    view.wantsLayer = YES;
-    mw_clip_pane_corners(view, tabSelection.gameCornerRadius, tabSelection.roundGameTop);
-    view.layer.contentsGravity = kCAGravityResize;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    MWLivePaneView *view = pane.view;
+    if (!view) {
+        view = [[MWLivePaneView alloc] initWithFrame:bounds];
+        view.wantsLayer = YES;
+        view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
+        view.layerContentsPlacement = NSViewLayerContentsPlacementScaleAxesIndependently;
+        [content addSubview:view positioned:NSWindowAbove relativeTo:nil];
+        pane.view = view;
+    }
+    mw_clip_pane_corners(view, tabSelection.gameCornerRadius, tabSelection.roundGameTop);
     view.layer.contents = (__bridge id)pane->preparedImage;
     view.layer.opacity = paneContentOpacity(pane.pid);
-    [content addSubview:view positioned:NSWindowAbove relativeTo:nil];
-    pane.view = view;
     maskLivePane(content, pane);
     [CATransaction commit];
     [CATransaction flush];
@@ -1303,26 +1377,33 @@ static void updateLivePanes(NSWindow *window) {
         return;
     }
     if (!(NSEvent.pressedMouseButtons & 1)) windowDrag = NO;
-    BOOL dragging = windowDrag || windowResize || window.inLiveResize;
+    BOOL fullScreen = (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    BOOL draggingWindow = !floatingDragPID && !fullScreen && (windowDrag || windowResize || window.inLiveResize);
     NSPoint mouse = NSEvent.mouseLocation;
-    BOOL near = pointerNearDragRegion(window, mouse);
+    BOOL near = !floatingDragPID && !fullScreen && pointerNearDragRegion(window, mouse);
     BOOL prewarm = near && (!pointerInDragRegion ||
         fabs(mouse.x - prewarmPointer.x) + fabs(mouse.y - prewarmPointer.y) > 6);
     pointerInDragRegion = near;
 
     CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (livePanes.count == 0 && (dragging || prewarm)) {
+    if (floatingDragPID || (livePanes.count == 0 && (draggingWindow || prewarm))) {
         prewarmPointer = mouse;
         beginLivePrewarm(now);
     }
     for (NSNumber *key in livePanes.allKeys) {
         MWLivePresentation *pane = livePanes[key];
-        if (kill(pane.pid, 0) != 0) {
+        if ((fullScreen && !pane.floating) || kill(pane.pid, 0) != 0) {
             [livePanes removeObjectForKey:key];
             continue;
         }
+        BOOL dragging = floatingDragPID == pane.pid || (draggingWindow && !pane.floating);
         if (pane.phase == MWLivePanePrewarm) {
-            if (!dragging && (!near || now >= pane.deadline)) {
+            if (!dragging && (pane.floating || !near || now >= pane.deadline)) {
+                if (pane.view) {
+                    pane.phase = MWLivePaneResume;
+                    pane.deadline = now + 1.5;
+                    continue;
+                }
                 prewarmPointer = mouse;
                 [livePanes removeObjectForKey:key];
                 continue;
@@ -1338,7 +1419,9 @@ static void updateLivePanes(NSWindow *window) {
         } else if (pane.phase == MWLivePaneShown && !dragging) {
             pane.phase = MWLivePaneResume;
             pane.deadline = now + 1.5;
-        } else if (pane.phase == MWLivePaneResume && (livePaneHasResumed(pane) || now >= pane.deadline)) {
+        } else if (pane.phase == MWLivePaneResume &&
+            (livePaneHasResumed(pane) || now >= pane.deadline ||
+             (pane.floating && pane.underlay && mw_game_pane_is_visible(pane.pid)))) {
             prewarmPointer = mouse;
             [livePanes removeObjectForKey:key];
         }
@@ -1351,10 +1434,10 @@ static void notifyPanePlacement(void) {
     notify_post(name.UTF8String);
 }
 
-static void writeOverviewGeometry(void) {
+static BOOL writeOverviewGeometry(void) {
     NSWindow *window = geometryWindow;
     if (!window || !geometryFile) {
-        return;
+        return NO;
     }
     NSRect frame = window.frame;
     frame.size.height -= fullScreenMenuInset(window);
@@ -1367,8 +1450,13 @@ static void writeOverviewGeometry(void) {
     } else {
         for (MWLivePresentation *pane in livePanes.objectEnumerator) {
             if (pane.view) {
-                pane.view.frame = livePaneBounds(window.contentView, pane.bounds);
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                NSRect bounds = livePaneBounds(window.contentView, pane.bounds);
+                if (!NSEqualRects(pane.view.frame, bounds)) pane.view.frame = bounds;
+                mw_clip_pane_corners(pane.view, tabSelection.gameCornerRadius, tabSelection.roundGameTop);
                 maskLivePane(window.contentView, pane);
+                [CATransaction commit];
             }
             [geometry appendFormat:@" %u %llu %d %llu", (unsigned)pane.phase,
                 pane.token, pane.pid, tabSelection.revision];
@@ -1377,11 +1465,14 @@ static void writeOverviewGeometry(void) {
     [geometry appendFormat:@"\ninsets %.3f %.3f %.3f %.3f\nopacity %d %.3f\n",
         paneLeftInset, paneTopInset, paneRightInset, paneBottomInset,
         activePanePID, inactivePaneOpacity];
+    if (floatingDragPID) [geometry appendFormat:@"floating %d\n", floatingDragPID];
     if (![geometry isEqualToString:lastGeometry] &&
         [geometry writeToFile:geometryFile atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
         lastGeometry = geometry;
         notifyPanePlacement();
+        return YES;
     }
+    return NO;
 }
 
 void mw_selection_changed(bool behindPalette) {
@@ -1399,7 +1490,10 @@ void mw_selection_changed(bool behindPalette) {
                 }
             }
         }
-        writeOverviewGeometry();
+        if (floatingDragPID && selectedPanes[@(floatingDragPID)] && !livePanes[@(floatingDragPID)]) {
+            updateLivePanes(geometryWindow);
+        }
+        if (writeOverviewGeometry()) return;
     }
     notifyPanePlacement();
 }
@@ -1410,6 +1504,22 @@ static void publishOverviewGeometry(void) {
         updateLivePanes(window);
         writeOverviewGeometry();
     }
+}
+
+void mw_set_live_pane_drag(pid_t pid) {
+    if (floatingDragPID == pid) return;
+    floatingDragPID = pid;
+    if (pid) {
+        for (NSNumber *key in livePanes.allKeys) {
+            MWLivePresentation *pane = livePanes[key];
+            if (pane.pid == pid) {
+                pane.floating = YES;
+            } else if (pane.phase == MWLivePanePrewarm) {
+                [livePanes removeObjectForKey:key];
+            }
+        }
+    }
+    publishOverviewGeometry();
 }
 
 static CGWindowID presentedLiveWindow(pid_t pid) {
@@ -1557,6 +1667,7 @@ static void stopTrackingOverview(void) {
     livePanes = nil;
     selectedPanes = nil;
     paneCutouts = nil;
+    panePointerZones = nil;
     tabSelection = (MWTabSelection){0};
     geometryWindow = nil;
     geometryFile = nil;
@@ -1564,6 +1675,7 @@ static void stopTrackingOverview(void) {
     lastGeometry = nil;
     windowDrag = NO;
     windowResize = NO;
+    floatingDragPID = 0;
     pointerInDragRegion = NO;
     coldFenceTimeoutRevision = 0;
     retryColdFenceAfter = 0;

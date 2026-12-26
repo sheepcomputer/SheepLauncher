@@ -161,9 +161,7 @@ fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<()
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn main() {
-    use gpui::{
-        Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
-    };
+    use gpui::{QuitMode, TitlebarOptions, WindowOptions, point, prelude::*, px};
 
     use backend::{Configuration, Invocation, OpenRequest};
     fn fail(error: String) -> ! {
@@ -214,15 +212,12 @@ fn main() {
         cx.set_reduce_motion(macos::reduce_motion());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|_| {
-            macos::prepare_settings_windows_for_shutdown();
+            macos::prepare_windows_for_shutdown();
             std::future::ready(())
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(420.0), px(320.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Workspace".into()),
                     appears_transparent: true,
@@ -233,7 +228,7 @@ fn main() {
                 }),
                 is_minimizable: true,
                 app_owns_titlebar_drag: true,
-                ..Default::default()
+                ..macos::overview_window_options(cx)
             },
             move |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, owner, invocation, requests, cx))

@@ -37,6 +37,7 @@ enum PaneResizeCursor {
 
 unsafe extern "C" {
     fn mw_bind_overview_window(view: *mut c_void);
+    fn mw_restore_overview_frame(bounds: *mut f64, min_width: f64, min_height: f64) -> u32;
     fn mw_copy_screenshots(paths: *const *const libc::c_char, count: usize, image: bool) -> bool;
     fn mw_set_backend_pid(pid: libc::pid_t);
     fn mw_set_tab_preview_bounds(x: f64, y: f64, width: f64, height: f64, radius: f64);
@@ -63,7 +64,7 @@ unsafe extern "C" {
         position_titlebar_buttons: bool,
         max_width: f64,
     );
-    fn mw_prepare_settings_windows_for_shutdown();
+    fn mw_prepare_windows_for_shutdown();
     fn mw_reduce_motion() -> bool;
     fn mw_system_accent() -> u32;
     fn mw_system_light() -> bool;
@@ -78,6 +79,7 @@ unsafe extern "C" {
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
     fn mw_prepare_window_drag();
     fn mw_selection_changed(behind_palette: bool);
+    fn mw_set_live_pane_drag(pid: libc::pid_t);
     fn mw_game_pane_is_visible(pid: libc::pid_t) -> bool;
     fn mw_game_pane_is_above_host(pid: libc::pid_t) -> bool;
     fn mw_pane_resize_cursor(cursor: PaneResizeCursor);
@@ -116,6 +118,33 @@ pub fn copy_screenshots(paths: &[PathBuf], image: bool) -> bool {
     };
     let pointers = strings.iter().map(|path| path.as_ptr()).collect::<Vec<_>>();
     unsafe { mw_copy_screenshots(pointers.as_ptr(), pointers.len(), image) }
+}
+
+pub(crate) fn overview_window_options(cx: &App) -> WindowOptions {
+    let minimum = size(px(600.), px(320.));
+    let mut frame = [0.; 4];
+    let display = unsafe {
+        mw_restore_overview_frame(
+            frame.as_mut_ptr(),
+            minimum.width.into(),
+            minimum.height.into(),
+        )
+    };
+    let bounds = if display == 0 {
+        Bounds::centered(None, size(px(960.), px(640.)), cx)
+    } else {
+        let [x, y, width, height] = frame;
+        Bounds::new(
+            gpui::point(px(x as f32), px(y as f32)),
+            size(px(width as f32), px(height as f32)),
+        )
+    };
+    WindowOptions {
+        display_id: (display != 0).then(|| gpui::DisplayId::new(display.into())),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(minimum),
+        ..Default::default()
+    }
 }
 
 pub fn bind_overview_window(window: &Window) {
@@ -278,8 +307,8 @@ pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
     }
 }
 
-pub(crate) fn prepare_settings_windows_for_shutdown() {
-    unsafe { mw_prepare_settings_windows_for_shutdown() };
+pub(crate) fn prepare_windows_for_shutdown() {
+    unsafe { mw_prepare_windows_for_shutdown() };
 }
 
 pub(crate) fn system_accent() -> Option<u32> {
@@ -399,6 +428,10 @@ pub fn game_pane_pointer() -> (Option<u32>, Option<gpui::Point<gpui::Pixels>>) {
     ((pid > 0).then_some(pid as u32), position)
 }
 
+pub(crate) fn set_live_pane_drag(pid: Option<u32>) {
+    unsafe { mw_set_live_pane_drag(pid.unwrap_or_default() as libc::pid_t) }
+}
+
 pub fn yield_to_game(pid: u32) {
     unsafe { mw_yield_to_game(pid as libc::pid_t) }
 }
@@ -480,6 +513,13 @@ pub struct TabTarget {
     pub selection_path: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PaneOcclusion {
+    pub pid: u32,
+    pub bounds: [f32; 4],
+    pub pointer_only: bool,
+}
+
 pub struct TabSelection {
     published_layout: String,
     directory: TempDir,
@@ -492,7 +532,7 @@ pub struct TabSelection {
     mode: PaneSelectionMode,
     round_game_top: bool,
     game_corner_radius: f32,
-    pane_occlusions: Vec<(u32, [f32; 4])>,
+    pane_occlusions: Vec<PaneOcclusion>,
     header_hover_pids: Vec<u32>,
     header_underlay_pids: Vec<u32>,
     header_restoring: HashMap<u32, Instant>,
@@ -761,7 +801,7 @@ impl TabSelection {
         self.header_hover_pids.contains(&pid) || self.header_restoring.contains_key(&pid)
     }
 
-    pub(crate) fn set_pane_occlusions(&mut self, occlusions: &[(u32, [f32; 4])]) {
+    pub(crate) fn set_pane_occlusions(&mut self, occlusions: &[PaneOcclusion]) {
         if self.pane_occlusions != occlusions {
             self.pane_occlusions.clear();
             self.pane_occlusions.extend_from_slice(occlusions);
@@ -892,9 +932,15 @@ impl TabSelection {
                 let underlay = u8::from(self.header_underlay_pids.contains(&pane_pid));
                 let _ = write!(data, "\n{pane_pid} {x} {y} {width} {height} {underlay}");
             }
-            for &(pane_pid, [x, y, width, height]) in &self.pane_occlusions {
+            for &PaneOcclusion {
+                pid: pane_pid,
+                bounds: [x, y, width, height],
+                pointer_only,
+            } in &self.pane_occlusions
+            {
                 if panes.iter().any(|(pid, _)| *pid == pane_pid) {
-                    let _ = write!(data, "\ncutout {pane_pid} {x} {y} {width} {height}");
+                    let kind = if pointer_only { "grip" } else { "cutout" };
+                    let _ = write!(data, "\n{kind} {pane_pid} {x} {y} {width} {height}");
                 }
             }
         }
