@@ -38,7 +38,7 @@ function composite(canvas) {
 }
 
 let latestId;
-window.drawBackground = async ({ id, effect, params, source, imageFilter }) => {
+async function renderBackground({ id, effect, params, source, imageFilter }) {
   clearTimeout(timer);
   latestId = id;
   if (source !== undefined) {
@@ -110,4 +110,9 @@ window.drawBackground = async ({ id, effect, params, source, imageFilter }) => {
     }
   };
   timer = setTimeout(capture, 100);
+}
+window.drawBackground = request => {
+  renderBackground(request).catch(() => {
+    if (request.id === latestId) publish(request.id, image || "", "Couldn’t render this filter.");
+  });
 };

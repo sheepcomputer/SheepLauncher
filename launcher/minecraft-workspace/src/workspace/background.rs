@@ -678,11 +678,24 @@ impl BackgroundEditor {
                     return;
                 }
             };
-            self.preview = Some(Rc::new(preview));
+            let preview = Rc::new(preview);
+            let source = Rc::downgrade(&preview);
+            self.preview = Some(preview);
             cx.spawn(async move |editor, cx| {
                 while let Ok(response) = recv.recv().await {
+                    let Some(source) = source.upgrade() else {
+                        break;
+                    };
                     if editor
-                        .update(cx, |editor, cx| editor.receive(&response, cx))
+                        .update(cx, |editor, cx| {
+                            if editor
+                                .preview
+                                .as_ref()
+                                .is_some_and(|active| Rc::ptr_eq(active, &source))
+                            {
+                                editor.receive(&response, cx);
+                            }
+                        })
                         .is_err()
                     {
                         break;
@@ -699,24 +712,37 @@ impl BackgroundEditor {
     }
 
     fn receive(&mut self, response: &str, cx: &mut Context<Self>) {
-        let Ok(frame) = serde_json::from_str::<Frame>(response) else {
-            return;
-        };
-        if frame.id != self.revision {
+        let frame = serde_json::from_str::<Frame>(response).ok();
+        if frame
+            .as_ref()
+            .is_some_and(|frame| frame.id != self.revision)
+        {
             return;
         }
         self.pending = false;
-        self.notice = (!frame.error.is_empty()).then_some(frame.error);
-        if frame.frame.is_empty() {
-            self.apply_frame(&[], cx);
-        } else if let Some(data) = frame.frame.strip_prefix("data:image/png;base64,")
-            && data.len() <= 24 * 1024 * 1024
-            && let Ok(bytes) = STANDARD.decode(data)
-        {
-            self.apply_frame(&bytes, cx);
+        if let Some(frame) = frame {
+            self.notice = (!frame.error.is_empty()).then_some(frame.error);
+            if frame.frame.is_empty() {
+                self.apply_frame(&[], cx);
+            } else if let Some(data) = frame.frame.strip_prefix("data:image/png;base64,")
+                && data.len() <= 24 * 1024 * 1024
+                && let Ok(bytes) = STANDARD.decode(data)
+            {
+                self.apply_frame(&bytes, cx);
+            } else {
+                self.notice = Some("Couldn’t display this background.".into());
+                cx.notify();
+            }
         } else {
+            self.preview = None;
             self.notice = Some("Couldn’t display this background.".into());
-            cx.notify();
+            let bytes = self
+                .library
+                .active()
+                .filter(|record| record.photo)
+                .and_then(|record| fs::read(self.path.join(format!("{}.png", record.id))).ok())
+                .unwrap_or_default();
+            self.apply_frame(&bytes, cx);
         }
         if self.closing {
             self.close(cx);
