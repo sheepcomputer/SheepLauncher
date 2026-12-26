@@ -9,6 +9,7 @@ typedef void (^SheepBackgroundHandler)(const char *);
 @property(nonatomic, copy) NSString *pending;
 @property(nonatomic, copy) NSString *pendingSource;
 @property(nonatomic) BOOL ready;
+@property(nonatomic) NSUInteger drawRevision;
 @end
 
 @implementation SheepPaperPreview
@@ -30,10 +31,11 @@ typedef void (^SheepBackgroundHandler)(const char *);
         return;
     }
     NSString *script = [NSString stringWithFormat:@"void drawBackground(%@)", params];
+    NSUInteger revision = ++self.drawRevision;
     __weak SheepPaperPreview *weakSelf = self;
     [self.browser evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         (void)result;
-        if (error) [weakSelf fail];
+        if (error && weakSelf.drawRevision == revision) [weakSelf fail];
     }];
 }
 
