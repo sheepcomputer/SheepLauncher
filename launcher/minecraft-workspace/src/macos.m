@@ -1817,7 +1817,9 @@ void mw_pick_paths(void *nativeView, const char *directory,
         onPath(NULL);
         return;
     }
-    panel.directoryURL = [NSURL fileURLWithFileSystemRepresentation:directory isDirectory:YES relativeToURL:nil];
+    panel.directoryURL = directory
+        ? [NSURL fileURLWithFileSystemRepresentation:directory isDirectory:YES relativeToURL:nil]
+        : [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
     panel.canChooseFiles = !chooseDirectory;
     panel.canChooseDirectories = chooseDirectory || multiple;
     if (chooseDirectory) {

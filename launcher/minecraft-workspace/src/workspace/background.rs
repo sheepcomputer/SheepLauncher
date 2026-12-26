@@ -27,6 +27,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, LazyLock},
+    time::Instant,
 };
 use uuid::Uuid;
 
@@ -98,6 +99,20 @@ impl Background {
         }
     }
 
+    fn image_layer(image: Arc<RenderImage>, radius: gpui::AbsoluteLength) -> Div {
+        div().absolute().inset_0().overflow_hidden().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let crop = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                    let corners = Corners::all(radius.to_pixels(window.rem_size()));
+                    let _ = window.paint_image(bounds, crop, corners, image, 0, false);
+                },
+            )
+            .size_full(),
+        )
+    }
+
     pub(super) fn layer(&self, radius: gpui::AbsoluteLength) -> Option<Div> {
         let image = self.image.clone()?;
         let tint = theme::preset_color("workspace.library", "sidebar.background").alpha(1.);
@@ -114,21 +129,7 @@ impl Background {
                 ))
         };
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .overflow_hidden()
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            let crop = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-                            let corners = Corners::all(radius.to_pixels(window.rem_size()));
-                            let _ = window.paint_image(bounds, crop, corners, image, 0, false);
-                        },
-                    )
-                    .size_full(),
-                )
+            Self::image_layer(image, radius)
                 .child(fade(0.8, 0.65).top_0().rounded_t(radius))
                 .child(fade(0.65, 1.).bottom_0().rounded_b(radius)),
         )
@@ -376,6 +377,9 @@ pub(super) struct BackgroundEditor {
     popup_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     confirming_delete: bool,
+    minimized: bool,
+    expansion: f32,
+    transition: Option<(Instant, f32)>,
 }
 
 impl Workspace {
@@ -384,8 +388,13 @@ impl Workspace {
         pane: u64,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        if let Some((target, _)) = &mut self.background_editor {
+        if let Some((target, editor)) = &mut self.background_editor {
             *target = pane;
+            editor.update(cx, |editor, cx| {
+                if editor.minimized {
+                    editor.toggle_minimized(cx);
+                }
+            });
             cx.notify();
             return Ok(());
         }
@@ -465,6 +474,9 @@ impl BackgroundEditor {
             popup_focus: cx.focus_handle(),
             return_focus: None,
             confirming_delete: false,
+            minimized: false,
+            expansion: 1.,
+            transition: None,
         }
     }
 
@@ -766,6 +778,33 @@ impl BackgroundEditor {
         self.save(cx);
     }
 
+    fn toggle_minimized(&mut self, cx: &mut Context<Self>) {
+        self.minimized = !self.minimized;
+        self.transition = Some((Instant::now(), self.expansion));
+        cx.notify();
+    }
+
+    fn advance_expansion(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let Some((start, from)) = self.transition else {
+            return;
+        };
+        let target = if self.minimized { 0. } else { 1. };
+        let progress = self.owner.upgrade().and_then(|owner| {
+            let motion = &owner.read(cx).pane_motion;
+            if !motion.enabled(macos::reduce_motion()) {
+                return None;
+            }
+            motion.progress_since(start, Instant::now())
+        });
+        if let Some(progress) = progress {
+            self.expansion = from + (target - from) * progress;
+            window.request_animation_frame();
+        } else {
+            self.expansion = target;
+            self.transition = None;
+        }
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.pending {
             self.closing = true;
@@ -784,10 +823,7 @@ impl BackgroundEditor {
         let Some(id) = self.library.active else {
             return;
         };
-        let Some(home) = std::env::home_dir() else {
-            return;
-        };
-        let Ok(files) = macos::pick_files_in(window, &home, false) else {
+        let Ok(files) = macos::pick_download_file(window) else {
             return;
         };
         cx.spawn(async move |editor, cx| {
@@ -845,7 +881,6 @@ impl BackgroundEditor {
 impl BackgroundEditor {
     fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.return_focus = window.focused(cx);
-        self.hide_preview();
         window.focus(&self.popup_focus, cx);
         cx.notify();
     }
@@ -883,17 +918,25 @@ impl BackgroundEditor {
         cx.stop_propagation();
     }
 
+    fn control_row(title: &str, control: impl IntoElement) -> Div {
+        shell::setting_row()
+            .child(div().flex_1().min_w_0().child(translate(title)))
+            .child(div().w(px(204.)).max_w(relative(0.62)).child(control))
+    }
+
     fn choice(
         &self,
         id: &str,
         title: &str,
         options: Vec<String>,
-        selected: usize,
+        selected: Option<usize>,
         cx: &Context<Self>,
         apply: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
         let key = format!("background-{id}");
-        let current = options.get(selected).cloned().unwrap_or_default();
+        let current = selected
+            .and_then(|index| options.get(index).cloned())
+            .unwrap_or_else(|| translate("Saved filter").to_string());
         let open = self.menu.as_deref() == Some(&key);
         let trigger = shell::dropdown_action(
             dropdown_trigger(key.clone(), title.to_owned().into(), current.into(), open),
@@ -909,7 +952,9 @@ impl BackgroundEditor {
                     } else {
                         editor.menu = Some(key.clone());
                         editor.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                        editor.menu_scroll.scroll_to_item(selected);
+                        if let Some(index) = selected {
+                            editor.menu_scroll.scroll_to_item(index);
+                        }
                         editor.open_popup(window, cx);
                     }
                 }
@@ -931,7 +976,7 @@ impl BackgroundEditor {
                     let id = format!("{key}-option-{index}");
                     let apply = apply.clone();
                     shell::dropdown_action(
-                        menu_choice(id.clone(), option.into(), index == selected),
+                        menu_choice(id.clone(), option.into(), Some(index) == selected),
                         id,
                         true,
                         false,
@@ -944,21 +989,12 @@ impl BackgroundEditor {
                 }));
             scrollbar::with_scrollbar("background-options-scroll", &self.menu_scroll, choices)
         });
-        let control = dropdown_menu(trigger, menu, 336., cx, |editor, cx| {
+        let control = dropdown_menu(trigger, menu, 204., cx, |editor, cx| {
             editor.menu = None;
             editor.return_focus = None;
             cx.notify();
         });
-        if matches!(id, "library" | "effect") {
-            control
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(title.to_owned())
-                .child(control)
-        }
+        Self::control_row(title, control)
     }
 
     fn parameter(&self, key: &str, value: &Value, cx: &Context<Self>) -> Div {
@@ -993,7 +1029,7 @@ impl BackgroundEditor {
             else {
                 return div();
             };
-            let selected = options.iter().position(|item| item == value).unwrap_or(0);
+            let selected = options.iter().position(|item| item == value).or(Some(0));
             let key = key.to_owned();
             return self.choice(
                 &key,
@@ -1070,7 +1106,8 @@ impl BackgroundEditor {
             );
         }
         if let Some(field) = self.numbers.get(key) {
-            return div().flex().flex_col().gap_1().child(title.clone()).child(
+            return Self::control_row(
+                &title,
                 div()
                     .flex()
                     .items_center()
@@ -1079,7 +1116,7 @@ impl BackgroundEditor {
                     .child(
                         Slider::new(&field.slider)
                             .accessibility_id(format!("background-slider-{key}"))
-                            .accessibility_label(title)
+                            .accessibility_label(title.clone())
                             .flex_1()
                             .min_w_0()
                             .bg(theme::color("window.accent"))
@@ -1206,8 +1243,7 @@ impl BackgroundEditor {
             .library
             .records
             .iter()
-            .position(|item| item.id == record.id)
-            .unwrap_or(0);
+            .position(|item| item.id == record.id);
         let names = self
             .library
             .records
@@ -1226,30 +1262,47 @@ impl BackgroundEditor {
                 }
             },
         ));
-        background.push(div().w_full().child(self.name.clone()));
-        let image = div().child(shell::action(
-            button(
+        background.push(Self::control_row("Name", self.name.clone()));
+        background.push(Self::control_row(
+            "Image",
+            shell::action(
+                button(
+                    "background-image",
+                    if record.photo {
+                        "Change image…"
+                    } else {
+                        "Choose image…"
+                    },
+                    true,
+                )
+                .w_full(),
                 "background-image",
-                if record.photo {
-                    "Change image…"
-                } else {
-                    "Choose image…"
-                },
                 true,
-            )
-            .w_full(),
-            "background-image",
-            true,
-            cx,
-            |editor, window, cx| editor.import(window, cx),
+                cx,
+                |editor, window, cx| editor.import(window, cx),
+            ),
         ));
         let effects = std::iter::once("none".to_string())
-            .chain(CATALOG.effects.keys().cloned())
+            .chain(
+                CATALOG
+                    .effects
+                    .keys()
+                    .filter(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "waves"
+                                | "smokeRing"
+                                | "colorPanels"
+                                | "spiral"
+                                | "gemSmoke"
+                                | "liquidMetal"
+                                | "pulsingBorder"
+                        )
+                    })
+                    .cloned(),
+            )
             .collect::<Vec<_>>();
-        let current = effects
-            .iter()
-            .position(|effect| effect == &record.effect)
-            .unwrap_or(0);
+        let current = effects.iter().position(|effect| effect == &record.effect);
         let titles = effects
             .iter()
             .map(|effect| {
@@ -1260,22 +1313,19 @@ impl BackgroundEditor {
                 }
             })
             .collect();
-        let filter = vec![
-            self.choice(
-                "effect",
-                "Filter",
-                titles,
-                current,
-                cx,
-                move |editor, index, cx| {
-                    if let Some(effect) = effects.get(index) {
-                        editor.library.enabled = true;
-                        editor.set_effect(effect.clone(), 0, cx);
-                    }
-                },
-            ),
-            image,
-        ];
+        let filter = self.choice(
+            "effect",
+            "Filter",
+            titles,
+            current,
+            cx,
+            move |editor, index, cx| {
+                if let Some(effect) = effects.get(index) {
+                    editor.library.enabled = true;
+                    editor.set_effect(effect.clone(), 0, cx);
+                }
+            },
+        );
         let presets = CATALOG
             .effects
             .get(&record.effect)
@@ -1367,9 +1417,11 @@ impl BackgroundEditor {
         rows.children(
             [
                 ("Background", background),
-                ("Filter", filter),
+                (
+                    "Appearance",
+                    vec![filter, Self::control_row("Fade", fade_row)],
+                ),
                 ("Presets", presets),
-                ("Fade", vec![fade_row]),
                 ("Layout", layout),
                 ("Colors", colors),
                 ("Parameters", filters),
@@ -1479,33 +1531,76 @@ fn sync_picker_theme(cx: &mut gpui::App) {
 
 impl Render for BackgroundEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.advance_expansion(window, cx);
         sync_picker_theme(cx);
         self.prepare_fields(window, cx);
         let picker_open = self.menu.is_some()
             || self.confirming_delete
             || self.colors.values().any(|field| field.read(cx).is_open());
-        if picker_open {
+        let show_live_preview = self.image.is_none() && !picker_open && !self.minimized;
+        if !show_live_preview {
             self.hide_preview();
         }
-        let preview = self.background();
-        let close = shell::action(
-            button("background-close", "", true)
-                .aria_label("Close")
-                .w(px(29.))
-                .px_0()
-                .child(crate::icons::inherited_glyph("pane-close").size(px(15.))),
-            "background-close",
+        let (label, icon) = if self.minimized {
+            ("Restore background editor", "chevron-right")
+        } else {
+            ("Minimize background editor", "chevron-down")
+        };
+        let header = shell::dropdown_action(
+            div()
+                .id("background-minimize")
+                .role(Role::Button)
+                .aria_label(translate(label))
+                .aria_expanded(!self.minimized)
+                .rounded_t(px(14.))
+                .when_else(
+                    self.minimized,
+                    |header| header.rounded_b(px(14.)),
+                    |header| {
+                        header
+                            .border_b_1()
+                            .border_color(theme::color("controls.divider"))
+                    },
+                )
+                .hover(|header| header.bg(theme::color("controls.controlHover")))
+                .w_full()
+                .h(px(45.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(translate("Customize Background")),
+                )
+                .child(
+                    div()
+                        .size(px(29.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme::color("window.mutedText"))
+                        .child(crate::icons::inherited_glyph(icon).size(px(16.))),
+                ),
+            "background-minimize",
             true,
+            false,
             cx,
-            |editor, _, cx| editor.close(cx),
+            |editor, _, cx| editor.toggle_minimized(cx),
         );
-        div()
+        let panel = div()
             .id("background-editor")
             .accessibility_id("background-editor")
             .role(Role::Dialog)
             .aria_label("Customize Background")
-            .relative()
-            .size_full()
+            .absolute()
+            .bottom_0()
+            .w_full()
+            .h(relative(self.expansion))
+            .min_h(px(45.))
             .flex()
             .flex_col()
             .rounded(px(14.))
@@ -1531,25 +1626,16 @@ impl Render for BackgroundEditor {
                     }
                 }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(translate("Customize Background")),
-                    )
-                    .child(close),
-            )
+            .child(header);
+        if self.minimized && self.transition.is_none() {
+            return panel;
+        }
+        panel
             .child(
                 div()
                     .relative()
                     .mx_4()
+                    .mt_3()
                     .aspect_ratio(2.)
                     .flex_none()
                     .rounded(px(8.))
@@ -1559,7 +1645,7 @@ impl Render for BackgroundEditor {
                     .items_center()
                     .justify_center()
                     .when_else(
-                        self.preview.is_some() && !picker_open,
+                        self.preview.is_some() && show_live_preview,
                         |slot| {
                             let preview = self.preview.clone().unwrap();
                             slot.child(
@@ -1572,16 +1658,13 @@ impl Render for BackgroundEditor {
                             )
                         },
                         |slot| {
-                            slot.children(preview.layer(px(8.).into())).when(
-                                preview.image.is_none(),
-                                |slot| {
-                                    slot.text_color(theme::color("window.mutedText"))
-                                        .text_size(px(12.))
-                                        .child(translate(
-                                            "Choose an image or a generated background",
-                                        ))
-                                },
-                            )
+                            if let Some(image) = self.image.clone() {
+                                slot.child(Background::image_layer(image, px(8.).into()))
+                            } else {
+                                slot.text_color(theme::color("window.mutedText"))
+                                    .text_size(px(12.))
+                                    .child(translate("Choose an image or a generated background"))
+                            }
                         },
                     ),
             )
@@ -1589,9 +1672,20 @@ impl Render for BackgroundEditor {
                 scrollbar::with_scrollbar(
                     "background-scroll",
                     &self.scroll,
-                    self.settings(cx)
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll),
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            self.settings(cx)
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll),
+                        )
+                        .child(shell::header_fade(theme::color("window.surface").alpha(1.))),
                 )
                 .flex_1()
                 .min_h_0(),
