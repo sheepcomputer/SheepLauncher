@@ -414,12 +414,7 @@ impl AccountsWindow {
         let has_options = selected_id.is_some();
         let can_navigate = self.session.can_navigate();
         let enabled = !self.session.busy && self.session.sign_in.is_none();
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(42.))
-            .flex_none()
+        shell::header_row()
             .child(history_buttons(
                 can_navigate && !self.back.is_empty(),
                 can_navigate && !self.forward.is_empty(),
@@ -429,7 +424,6 @@ impl AccountsWindow {
             .child(
                 div()
                     .id("accounts-heading")
-                    .mt(px(6.))
                     .flex_none()
                     .role(Role::Heading)
                     .font_weight(FontWeight::BOLD)

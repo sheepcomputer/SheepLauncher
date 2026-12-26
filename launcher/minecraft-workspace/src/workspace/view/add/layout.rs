@@ -216,7 +216,8 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_2()
-            .px_4()
+            .pl_4()
+            .pr_5()
             .child(self.creation_history(cx))
             .child(
                 div()
