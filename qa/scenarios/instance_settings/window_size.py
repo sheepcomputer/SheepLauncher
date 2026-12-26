@@ -40,8 +40,8 @@ def expect_inherited(override, width, height):
             raise
     else:
         raise AssertionError("The instance window override should be unchecked.")
-    width.expect_absent()
-    height.expect_absent()
+    for field in (width, height):
+        field.wait_until_visible().expect_disabled()
 
 
 def expect_saved_values(width, height):
@@ -49,10 +49,13 @@ def expect_saved_values(width, height):
     height.run("value", value=HEIGHT)
 
 
-def save(ax):
-    ax.get_by_id("save-settings").click()
-    ax.get_by_id("settings-feedback", name="Instance settings saved.").wait_until_visible()
-    ax.get_by_id("save-settings").expect_disabled()
+def wait_for_saved_settings(ui, base, condition):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if ui.shell(base + "\nif (\n" + condition + "\n); then echo saved; fi") == "saved":
+            return
+        time.sleep(.15)
+    raise AssertionError("The instance did not autosave the expected settings.")
 
 
 def verify_persisted(ui, base, overridden):
@@ -65,7 +68,7 @@ def verify_persisted(ui, base, overridden):
         if grep -iEq '^(OverrideWindow|OverrideMiscellaneous)=true$' "$cfg"; then exit 61; fi
         if grep -Eq '^(MinecraftWinWidth|MinecraftWinHeight)=' "$cfg"; then exit 62; fi
     '''
-    guest_check(ui, base + condition, "The synthetic instance did not persist the expected window settings")
+    wait_for_saved_settings(ui, base, condition)
 
 
 def verify_live_size(ui, base):
@@ -150,14 +153,12 @@ def exercise(ui, app):
         ax = select_instance(ui, app)
         override, width, height = open_settings(ax)
         override.expect_checked()
-        ax.get_by_id("save-settings").expect_disabled()
         for field, previous, value in ((width, "854", WIDTH), (height, "480", HEIGHT)):
             field.wait_until_visible()
             if field.inspect()[:2] != ["AXTextField", "id"]:
                 raise AssertionError("Expected an identified accessibility field for a dimension.")
             field.run("value", value=previous)
             field.fill(value)
-        save(ax)
         verify_persisted(ui, base, True)
 
         for field, key, bad_value in (
@@ -165,17 +166,15 @@ def exercise(ui, app):
             (height, "MinecraftWinHeight", "65537"),
         ):
             field.fill(bad_value)
-            ax.get_by_id("save-settings").click()
             ax.get_by_id(
                 "settings-feedback",
                 name=f"{key}: Enter a whole number between 1 and 65536 pixels.",
             ).wait_until_visible()
             verify_persisted(ui, base, True)
-            ax.get_by_id("revert-settings", name="Revert").click()
+            field.fill(WIDTH if field is width else HEIGHT)
             expect_saved_values(width, height)
-            ax.get_by_id("settings-feedback").expect_absent()
-            ax.get_by_id("save-settings").expect_disabled()
-        print("Out-of-range dimensions did not persist, and Revert restored both saved values.", flush=True)
+            ax.get_by_id("instance-settings-dismiss").click()
+        print("Out-of-range dimensions did not persist.", flush=True)
         ui.stop(app, menu=False)
 
         ax = select_instance(ui, app)
@@ -195,21 +194,19 @@ def exercise(ui, app):
         override.expect_checked()
         override.click()
         expect_inherited(override, width, height)
-        save(ax)
         ui.stop(app, menu=False)
         verify_persisted(ui, base, False)
 
         ax = select_instance(ui, app)
         override, width, height = open_settings(ax)
         expect_inherited(override, width, height)
-        ax.get_by_id("save-settings").expect_disabled()
         override.click()
         override.expect_checked()
         width.wait_until_visible()
         height.wait_until_visible()
-        ax.get_by_id("revert-settings", name="Revert").click()
+        override.wait_until_actionable().click()
         expect_inherited(override, width, height)
-        ax.get_by_id("save-settings").expect_disabled()
+        verify_persisted(ui, base, False)
         ui.stop(app, menu=False)
         verify_persisted(ui, base, False)
         print("Disabling the override cleared both stored dimensions and survived restart.", flush=True)
