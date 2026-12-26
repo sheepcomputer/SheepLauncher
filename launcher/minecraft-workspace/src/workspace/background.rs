@@ -1637,6 +1637,7 @@ impl Render for BackgroundEditor {
                     .mx_4()
                     .mt_3()
                     .aspect_ratio(2.)
+                    .max_h(relative(0.3))
                     .flex_none()
                     .rounded(px(8.))
                     .overflow_hidden()
@@ -1698,6 +1699,7 @@ impl Render for BackgroundEditor {
                     .px_4()
                     .py_2()
                     .gap_2()
+                    .flex_none()
                     .when_some(self.notice.clone(), |footer, notice| {
                         footer.child(
                             div()
