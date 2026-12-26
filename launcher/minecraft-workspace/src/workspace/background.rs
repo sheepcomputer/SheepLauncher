@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs, io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, LazyLock},
@@ -31,6 +32,7 @@ use std::{
 };
 use uuid::Uuid;
 
+const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=10.;
 const HTML: &str = include_str!("../../background/editor.html");
 const VENDOR: &str = include_str!("../../background/vendor/paper.js");
 const EDITOR: &str = include_str!("../../background/editor.js");
@@ -61,10 +63,20 @@ impl Library {
     }
 
     fn load(path: &Path) -> Self {
-        fs::read(path.join("library.json"))
+        let mut library: Self = fs::read(path.join("library.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for record in &mut library.records {
+            if record.effect == "imageDithering"
+                && let Some(size) = record.params["size"].as_f64()
+                && !IMAGE_DITHERING_SIZE.contains(&size)
+            {
+                record.params["size"] =
+                    json!(size.clamp(*IMAGE_DITHERING_SIZE.start(), *IMAGE_DITHERING_SIZE.end()));
+            }
+        }
+        library
     }
 }
 
@@ -212,7 +224,14 @@ impl NumberRange {
             ("colorPanels", "length") => (0., 3., 0.01),
             ("colorPanels", "blur") => (0., 0.5, 0.005),
             ("colorPanels", "density") => (0., 7., 0.01),
-            ("dithering" | "imageDithering", "size") => (0.1, 120., 0.1),
+            ("imageDithering", "size") => {
+                return Self {
+                    min: *IMAGE_DITHERING_SIZE.start() as f32,
+                    max: *IMAGE_DITHERING_SIZE.end() as f32,
+                    step: 0.1,
+                };
+            }
+            ("dithering", "size") => (0.1, 120., 0.1),
             ("dotGrid", "size" | "strokeWidth") => (0., 100., 0.5),
             ("dotGrid", "gapX" | "gapY") => (0., 1000., 1.),
             ("flutedGlass", "size") => (0.01, 1., 0.001),
@@ -1534,13 +1553,16 @@ impl Render for BackgroundEditor {
         self.advance_expansion(window, cx);
         sync_picker_theme(cx);
         self.prepare_fields(window, cx);
+        let compact = self.owner.upgrade().is_some_and(|owner| {
+            owner.read(cx).pane_appearance.style == super::pane_appearance::Style::Compact
+        });
+        let panel_radius = px(if compact { 0. } else { 14. });
+        let preview_radius = px(if compact { 0. } else { 8. });
         let picker_open = self.menu.is_some()
             || self.confirming_delete
             || self.colors.values().any(|field| field.read(cx).is_open());
-        let show_live_preview = self.image.is_none() && !picker_open && !self.minimized;
-        if !show_live_preview {
-            self.hide_preview();
-        }
+        let show_live_preview =
+            self.preview.is_some() && self.image.is_none() && !picker_open && !self.minimized;
         let (label, icon) = if self.minimized {
             ("Restore background editor", "chevron-right")
         } else {
@@ -1552,10 +1574,10 @@ impl Render for BackgroundEditor {
                 .role(Role::Button)
                 .aria_label(translate(label))
                 .aria_expanded(!self.minimized)
-                .rounded_t(px(14.))
+                .rounded_t(panel_radius)
                 .when_else(
                     self.minimized,
-                    |header| header.rounded_b(px(14.)),
+                    |header| header.rounded_b(panel_radius),
                     |header| {
                         header
                             .border_b_1()
@@ -1603,7 +1625,7 @@ impl Render for BackgroundEditor {
             .min_h(px(45.))
             .flex()
             .flex_col()
-            .rounded(px(14.))
+            .rounded(panel_radius)
             .overflow_hidden()
             .occlude()
             .bg(theme::color("window.surface").alpha(1.))
@@ -1628,6 +1650,7 @@ impl Render for BackgroundEditor {
             )
             .child(header);
         if self.minimized && self.transition.is_none() {
+            self.hide_preview();
             return panel;
         }
         let content = div()
@@ -1644,35 +1667,37 @@ impl Render for BackgroundEditor {
                     .aspect_ratio(2.)
                     .max_h(relative(0.35))
                     .flex_none()
-                    .rounded(px(8.))
+                    .rounded(preview_radius)
                     .overflow_hidden()
                     .bg(theme::color("controls.insetInput"))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when_else(
-                        self.preview.is_some() && show_live_preview,
-                        |slot| {
-                            let preview = self.preview.clone().unwrap();
-                            slot.child(
-                                canvas(
-                                    |bounds, _, _| bounds,
-                                    move |bounds, _, window, _| preview.position(window, bounds),
-                                )
-                                .absolute()
-                                .inset_0(),
+                    .when_some(self.preview.clone(), |slot, preview| {
+                        slot.child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, window, _| {
+                                    preview.position(
+                                        window,
+                                        bounds,
+                                        show_live_preview,
+                                        preview_radius,
+                                    )
+                                },
                             )
-                        },
-                        |slot| {
-                            if let Some(image) = self.image.clone() {
-                                slot.child(Background::image_layer(image, px(8.).into()))
-                            } else {
-                                slot.text_color(theme::color("window.mutedText"))
-                                    .text_size(px(12.))
-                                    .child(translate("Choose an image or a generated background"))
-                            }
-                        },
-                    ),
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
+                    .when_some(self.image.clone(), |slot, image| {
+                        slot.child(Background::image_layer(image, preview_radius.into()))
+                    })
+                    .when(self.image.is_none() && !show_live_preview, |slot| {
+                        slot.text_color(theme::color("window.mutedText"))
+                            .text_size(px(12.))
+                            .child(translate("Choose an image or a generated background"))
+                    }),
             )
             .child(
                 scrollbar::with_scrollbar(

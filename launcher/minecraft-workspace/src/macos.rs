@@ -991,6 +991,8 @@ unsafe extern "C" {
         y: f32,
         width: f32,
         height: f32,
+        visible: bool,
+        radius: f32,
     );
     fn mw_background_release(handle: *mut c_void);
 }
@@ -1013,7 +1015,13 @@ impl PaperPreview {
         }
     }
 
-    pub(crate) fn position(&self, window: &Window, bounds: Bounds<Pixels>) {
+    pub(crate) fn position(
+        &self,
+        window: &Window,
+        bounds: Bounds<Pixels>,
+        visible: bool,
+        radius: gpui::Pixels,
+    ) {
         if let Some(view) = native_view(window) {
             unsafe {
                 mw_background_anchor(
@@ -1023,13 +1031,15 @@ impl PaperPreview {
                     bounds.origin.y.into(),
                     bounds.size.width.into(),
                     bounds.size.height.into(),
+                    visible,
+                    radius.into(),
                 )
             };
         }
     }
 
     pub(crate) fn hide(&self) {
-        unsafe { mw_background_anchor(self.0, std::ptr::null_mut(), 0., 0., 0., 0.) };
+        unsafe { mw_background_anchor(self.0, std::ptr::null_mut(), 0., 0., 0., 0., false, 0.) };
     }
 }
 
