@@ -551,6 +551,7 @@ impl Workspace {
             |area| area.overflow_hidden(),
         );
         let mut active_frame = None;
+        let mut studio_visible = false;
         for (leaf, rect, geometry) in layout.panes() {
             let floating = self.tabs.floating_rect(leaf).is_some() && !self.tabs.is_zoomed();
             let preview = self.float_preview(leaf);
@@ -740,6 +741,12 @@ impl Workspace {
                     |header| header.bg(gpui::transparent_black()),
                 )
             };
+            let studio = self
+                .background_editor
+                .as_ref()
+                .filter(|(id, _)| leaf == &Tab::Library(*id))
+                .map(|(_, editor)| editor.clone());
+            studio_visible |= studio.is_some();
             let card = pane_frame(
                 frame,
                 transparent || pid.is_some(),
@@ -767,10 +774,36 @@ impl Workspace {
             })
             .id(id)
             .group("workspace-pane")
+            .when(matches!(leaf, Tab::Library(_)), |pane| {
+                let compact =
+                    self.pane_appearance.style == pane_appearance::Style::Compact && !floating;
+                let radius = if compact {
+                    0.
+                } else {
+                    (super::theme::number("sidebar.borderRadius") - BORDER).max(0.)
+                };
+                let inset = gpui::rems(BORDER / 16.);
+                let background = self
+                    .background
+                    .layer(gpui::rems(radius / 16.).into())
+                    .map(|layer| layer.top(inset).bottom(inset).left(inset).right(inset));
+                pane.children(background)
+            })
             .when(header_height > 0., |pane| {
                 pane.child(header().opacity(opacity))
             })
-            .child(body);
+            .child(body)
+            .when_some(studio, |pane, editor| {
+                pane.child(
+                    div()
+                        .absolute()
+                        .bottom(px(14.))
+                        .right(px(14.))
+                        .w(px((geometry.bounds[2] - 28.).clamp(1., 368.)))
+                        .h(px((geometry.bounds[3] - 28.).clamp(1., 590.)))
+                        .child(editor),
+                )
+            });
             if floating {
                 floats.push(card.opacity(1. - preview).into_any_element());
                 if let Some(header) = float_header {
@@ -779,6 +812,11 @@ impl Workspace {
             } else {
                 area = area.child(card);
             }
+        }
+        if let Some((_, editor)) = &self.background_editor
+            && !studio_visible
+        {
+            editor.read(cx).hide_preview();
         }
         let active_float =
             self.tabs.floating_rect(self.tabs.selected()).is_some() && !self.tabs.is_zoomed();

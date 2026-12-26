@@ -1101,6 +1101,36 @@ impl Preferences {
                 let layout = toolbar::Layout::parse(&self.get(toolbar::LAYOUT_KEY, cx));
                 return super::view::tab_icon_preview(prefs, layout).into_any_element();
             }
+            Field::Custom("Customize Background") => {
+                let id = "preferences-customize-background";
+                return shell::action(
+                    shell::setting_row()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(translate(label))
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .active(|row| row.opacity(0.55))
+                        .focus_visible(|row| row.underline())
+                        .child(translate(label))
+                        .child(crate::icons::inherited_glyph("chevron-right").size(px(16.))),
+                    id,
+                    true,
+                    cx,
+                    |prefs, _, cx| {
+                        let result = prefs.owner.update(cx, |workspace, cx| {
+                            workspace.show_background_from_settings(cx)
+                        });
+                        prefs.operation_error = result
+                            .map_err(|err| err.to_string())
+                            .and_then(|result| result.map_err(|err| err.to_string()))
+                            .err();
+                        cx.notify();
+                    },
+                )
+                .into_any_element();
+            }
             Field::Custom("console-preview") => return self.console_preview(cx),
             Field::Custom("sheep-java") => return self.sheep_java_control(cx).into_any_element(),
             Field::Custom(_) | Field::SectionNotice(..) => return div().into_any_element(),

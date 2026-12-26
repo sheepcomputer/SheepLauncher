@@ -921,3 +921,66 @@ pub fn language_name(code: &str) -> String {
         name
     }
 }
+
+pub(crate) struct PaperPreview(*mut c_void);
+
+unsafe extern "C" {
+    fn mw_background_preview(
+        html: *const libc::c_char,
+        handler: &Block<dyn Fn(*const libc::c_char)>,
+    ) -> *mut c_void;
+    fn mw_background_draw(handle: *mut c_void, params: *const libc::c_char);
+    fn mw_background_anchor(
+        handle: *mut c_void,
+        view: *mut c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    );
+    fn mw_background_release(handle: *mut c_void);
+}
+
+impl PaperPreview {
+    pub(crate) fn new(html: &str, sender: async_channel::Sender<String>) -> io::Result<Self> {
+        let html = CString::new(html)?;
+        let handler = RcBlock::new(move |response: *const libc::c_char| {
+            let response = unsafe { std::ffi::CStr::from_ptr(response) }.to_string_lossy();
+            let _ = sender.try_send(response.into_owned());
+        });
+        Ok(Self(unsafe {
+            mw_background_preview(html.as_ptr(), &handler)
+        }))
+    }
+
+    pub(crate) fn draw(&self, params: &serde_json::Value) {
+        if let Ok(json) = CString::new(params.to_string()) {
+            unsafe { mw_background_draw(self.0, json.as_ptr()) };
+        }
+    }
+
+    pub(crate) fn position(&self, window: &Window, bounds: Bounds<Pixels>) {
+        if let Some(view) = native_view(window) {
+            unsafe {
+                mw_background_anchor(
+                    self.0,
+                    view,
+                    bounds.origin.x.into(),
+                    bounds.origin.y.into(),
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                )
+            };
+        }
+    }
+
+    pub(crate) fn hide(&self) {
+        unsafe { mw_background_anchor(self.0, std::ptr::null_mut(), 0., 0., 0., 0.) };
+    }
+}
+
+impl Drop for PaperPreview {
+    fn drop(&mut self) {
+        unsafe { mw_background_release(self.0) };
+    }
+}

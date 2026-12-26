@@ -80,19 +80,6 @@ impl Render for RowDragPreview {
     }
 }
 
-pub(super) fn version_modal(dialog: impl IntoElement) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(gpui::rgba(0x00000066))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p_4()
-        .child(dialog)
-}
-
 fn component_table_row(
     name: impl Into<SharedString>,
     version: impl Into<SharedString>,
@@ -1738,7 +1725,7 @@ impl Editor {
                         ),
                     ),
             );
-        Some(version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     pub(super) fn version_notification_popup(&self, cx: &Context<Self>) -> Option<Div> {
@@ -2145,7 +2132,7 @@ impl Editor {
                     ),
 
             );
-        Some(version_modal(dialog))
+        Some(super::modal(dialog))
     }
 
     fn choose_loader_conflict(

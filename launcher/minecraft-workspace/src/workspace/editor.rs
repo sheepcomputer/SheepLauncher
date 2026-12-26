@@ -36,6 +36,19 @@ use super::{
     theme::{self, color},
 };
 
+pub(super) fn modal(dialog: impl IntoElement) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(gpui::rgba(0x00000066))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .child(dialog)
+}
+
 pub(super) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

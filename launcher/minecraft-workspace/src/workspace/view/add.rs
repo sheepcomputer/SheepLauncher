@@ -173,7 +173,7 @@ impl Workspace {
 }
 
 pub(in crate::workspace) fn dropdown_trigger(
-    id: &'static str,
+    id: impl Into<SharedString>,
     title: SharedString,
     value: SharedString,
     open: bool,
@@ -182,14 +182,15 @@ pub(in crate::workspace) fn dropdown_trigger(
 }
 
 pub(in crate::workspace) fn dropdown_trigger_content(
-    id: &'static str,
+    id: impl Into<SharedString>,
     title: SharedString,
     value: SharedString,
     open: bool,
     contents: impl IntoElement,
 ) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
         .accessibility_id(id)
         .role(Role::Button)
         .aria_label(title)
