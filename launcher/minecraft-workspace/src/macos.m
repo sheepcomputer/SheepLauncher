@@ -295,7 +295,47 @@ static void scheduleSettingsWindowLevelsUpdate(void) {
     });
 }
 
-void mw_prepare_settings_windows_for_shutdown(void) {
+static NSString *const overviewFrameKey = @"Sheep.OverviewFrame";
+
+static void saveOverviewFrame(NSWindow *window) {
+    if (!window || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(window.frame) forKey:overviewFrameKey];
+}
+
+uint32_t mw_restore_overview_frame(double *bounds, double minWidth, double minHeight) {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:overviewFrameKey];
+    if (!saved) return 0;
+    NSRect frame = NSRectFromString(saved);
+    if (NSIsEmptyRect(frame) || !isfinite(NSMinX(frame)) || !isfinite(NSMinY(frame)) ||
+        !isfinite(NSWidth(frame)) || !isfinite(NSHeight(frame))) return 0;
+
+    NSScreen *target = nil;
+    CGFloat largestArea = 0;
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect overlap = NSIntersectionRect(frame, screen.frame);
+        CGFloat area = NSWidth(overlap) * NSHeight(overlap);
+        if (area > largestArea) {
+            target = screen;
+            largestArea = area;
+        }
+    }
+    if (!target) target = NSScreen.screens.firstObject;
+    if (!target) return 0;
+
+    NSRect visible = target.visibleFrame;
+    CGFloat width = MIN(MAX(NSWidth(frame), minWidth), NSWidth(visible));
+    CGFloat height = MIN(MAX(NSHeight(frame), minHeight), NSHeight(visible));
+    CGFloat left = MIN(MAX(NSMinX(frame), NSMinX(visible)), NSMaxX(visible) - width);
+    CGFloat top = MIN(MAX(NSMaxY(frame), NSMinY(visible) + height), NSMaxY(visible));
+    bounds[0] = left - NSMinX(target.frame);
+    bounds[1] = NSMaxY(target.frame) - top;
+    bounds[2] = width;
+    bounds[3] = height;
+    return [target.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+void mw_prepare_windows_for_shutdown(void) {
+    saveOverviewFrame(boundOverview);
     for (NSWindow *window in NSApp.windows) {
         MWSettingsWindowDelegate *delegate = objc_getAssociatedObject(window, &settingsWindowDelegateKey);
         [delegate detachFromWindow:window];
@@ -435,6 +475,20 @@ void mw_bind_overview_window(void *nativeView) {
     boundOverview = view.window;
     boundOverviewView = view;
     overviewWasBound = boundOverview != nil;
+    if (!boundOverview) return;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block __weak id enteringFullscreen;
+    __block __weak id closing;
+    enteringFullscreen = [center addObserverForName:NSWindowWillEnterFullScreenNotification
+        object:boundOverview queue:nil usingBlock:^(NSNotification *note) {
+            saveOverviewFrame(note.object);
+        }];
+    closing = [center addObserverForName:NSWindowWillCloseNotification
+        object:boundOverview queue:nil usingBlock:^(NSNotification *note) {
+            saveOverviewFrame(note.object);
+            [NSNotificationCenter.defaultCenter removeObserver:enteringFullscreen];
+            [NSNotificationCenter.defaultCenter removeObserver:closing];
+        }];
 }
 
 static NSWindow *overviewWindow(void) {

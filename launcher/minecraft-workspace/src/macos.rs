@@ -37,6 +37,7 @@ enum PaneResizeCursor {
 
 unsafe extern "C" {
     fn mw_bind_overview_window(view: *mut c_void);
+    fn mw_restore_overview_frame(bounds: *mut f64, min_width: f64, min_height: f64) -> u32;
     fn mw_copy_screenshots(paths: *const *const libc::c_char, count: usize, image: bool) -> bool;
     fn mw_set_backend_pid(pid: libc::pid_t);
     fn mw_set_tab_preview_bounds(x: f64, y: f64, width: f64, height: f64, radius: f64);
@@ -63,7 +64,7 @@ unsafe extern "C" {
         position_titlebar_buttons: bool,
         max_width: f64,
     );
-    fn mw_prepare_settings_windows_for_shutdown();
+    fn mw_prepare_windows_for_shutdown();
     fn mw_reduce_motion() -> bool;
     fn mw_system_accent() -> u32;
     fn mw_system_light() -> bool;
@@ -116,6 +117,33 @@ pub fn copy_screenshots(paths: &[PathBuf], image: bool) -> bool {
     };
     let pointers = strings.iter().map(|path| path.as_ptr()).collect::<Vec<_>>();
     unsafe { mw_copy_screenshots(pointers.as_ptr(), pointers.len(), image) }
+}
+
+pub(crate) fn overview_window_options(cx: &App) -> WindowOptions {
+    let minimum = size(px(420.), px(320.));
+    let mut frame = [0.; 4];
+    let display = unsafe {
+        mw_restore_overview_frame(
+            frame.as_mut_ptr(),
+            minimum.width.into(),
+            minimum.height.into(),
+        )
+    };
+    let bounds = if display == 0 {
+        Bounds::centered(None, size(px(960.), px(640.)), cx)
+    } else {
+        let [x, y, width, height] = frame;
+        Bounds::new(
+            gpui::point(px(x as f32), px(y as f32)),
+            size(px(width as f32), px(height as f32)),
+        )
+    };
+    WindowOptions {
+        display_id: (display != 0).then(|| gpui::DisplayId::new(display.into())),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(minimum),
+        ..Default::default()
+    }
 }
 
 pub fn bind_overview_window(window: &Window) {
@@ -278,8 +306,8 @@ pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
     }
 }
 
-pub(crate) fn prepare_settings_windows_for_shutdown() {
-    unsafe { mw_prepare_settings_windows_for_shutdown() };
+pub(crate) fn prepare_windows_for_shutdown() {
+    unsafe { mw_prepare_windows_for_shutdown() };
 }
 
 pub(crate) fn system_accent() -> Option<u32> {

@@ -511,6 +511,8 @@ CASES = (
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
+    Scenario("workspace.window_geometry", "Restore the moved and resized launcher across close and quit with workspace restoration off",
+             pane_regression.window_geometry, manages_app=True),
     Scenario("workspace.window_drag", "Move the launcher from the top edge, sidebar toolbar and both top pane headers, and reject a lower header",
              pane_regression.window_drag, manages_app=True),
     Scenario("workspace.pane_float", "Float, drag, constrain and dock a Library pane, alone and in a split",
