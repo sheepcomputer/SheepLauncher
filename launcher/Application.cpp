@@ -513,12 +513,13 @@ Application::Application(int& argc, char** argv, Mode mode, std::unique_ptr<QFil
 
     // init the logger
     {
+        bool logReady = logFile && logFile->isOpen();
         if (!backend) {
             static const QString s_baseLogFile = BuildConfig.LAUNCHER_NAME + "-%0.log";
             static const QString s_logBase = FS::PathCombine("logs", s_baseLogFile);
             if (FS::ensureFolderPathExists("logs")) {  // if this did not fail
                 for (auto i = 0; i <= 4; i++) {
-                    if (auto oldName = s_baseLogFile.arg(i);
+                    if (const auto oldName = s_baseLogFile.arg(i);
                         QFile::exists(oldName)) {  // do not pointlessly delete new files if the old ones are not there
                         FS::move(oldName, s_logBase.arg(i));
                     }
@@ -530,9 +531,9 @@ Application::Application(int& argc, char** argv, Mode mode, std::unique_ptr<QFil
             }
 
             logFile = std::make_unique<QFile>(s_logBase.arg(0));
-            logFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate);
+            logReady = logFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate);
         }
-        if (!logFile || !logFile->isOpen()) {
+        if (!logReady) {
             showFatalErrorMessage("The launcher data folder is not writable!",
                                   QString("The launcher couldn't create a log file - %1.\n"
                                           "\n"
