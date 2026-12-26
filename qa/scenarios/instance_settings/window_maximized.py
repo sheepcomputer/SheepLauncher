@@ -4,7 +4,7 @@
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
 from .window_layout_guards import fixture_paths, launch, quit_game, screen_bounds, set_dimensions, wait_display_fit
-from .window_size import guest_check, launcher_bounds, open_settings, save
+from .window_size import guest_check, launcher_bounds, open_settings, wait_for_saved_settings
 
 
 WARNING = "This Minecraft version approximates maximized mode using the available screen size."
@@ -35,9 +35,9 @@ def exercise(ui, app):
             raise AssertionError("Expected a read-only maximized compatibility warning.")
         control.click()
         warning.expect_absent()
-        ax.get_by_id("save-settings").expect_disabled()
+        control.wait_until_actionable()
         control.click()
-        save(ax)
+        wait_for_saved_settings(ui, base, 'grep -iqx LaunchMaximized=true "$cfg"')
         control.expect_checked()
         width.run("value", value="700")
         height.run("value", value="440")

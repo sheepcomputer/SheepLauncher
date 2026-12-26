@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from ..instance_management.copy import fixture
 from .command_variables import guest_check
+from .window_size import wait_for_saved_settings
 
 def exercise(ui, app):
     with fixture(ui, app, "environment_clear", unique=True) as root:
@@ -34,8 +35,6 @@ def exercise(ui, app):
 
         ax = open_settings()
         clear = ax.get_by_id("instance-environment-clear", name="Clear All")
-        save = ax.get_by_id("save-settings")
-        save.expect_disabled()
         clear.wait_until_actionable()
         print("Environment clear available.", flush=True)
         for index in range(2):
@@ -49,24 +48,7 @@ def exercise(ui, app):
         for text in ("QA_ONE", "alpha", "QA_TWO", "beta"):
             ax.get_by_role("AXTextField", name=text).expect_absent()
         ax.get_by_id("instance-env-remove/0").expect_absent()
-        save.wait_until_actionable()
-        guest_check(ui, base + '''
-            grep -q '^Env=.*QA_ONE.*QA_TWO' "$cfg"
-        ''', "Draft clearing persisted prematurely")
-        ax.get_by_id("revert-settings", name="Revert").click()
-        clear.wait_until_actionable()
-        save.expect_disabled()
-        clear.wait_until_actionable()
-        print("Environment clear available.", flush=True)
-        for index in range(2):
-            ax.get_by_id(f"instance-env-edit/{index}", name="Edit").wait_until_actionable()
-            ax.get_by_id(f"instance-env-remove/{index}", name="Remove").wait_until_actionable()
-        if not {"AXButton", "id", "AXPress"}.issubset(clear.inspect()):
-            raise AssertionError("Expected an identified Clear All button with AXPress.")
-        print("Environment rows and clear action verified.", flush=True)
-        clear.click()
-        save.click()
-        ax.get_by_id("settings-feedback", name="Instance settings saved.").wait_until_visible()
+        wait_for_saved_settings(ui, base, '''grep -Fqx 'Env={}' "$cfg"''')
         ui.stop(app, menu=False)
         guest_check(ui, base + '''
             grep -iqx 'OverrideEnv=true' "$cfg"
@@ -74,7 +56,6 @@ def exercise(ui, app):
         ''', "Expected an empty instance override")
         ax = open_settings()
         ax.get_by_id("instance-environment-clear").expect_disabled()
-        ax.get_by_id("save-settings").expect_disabled()
         ax.get_by_id("instance-env-remove/0").expect_absent()
         print("Environment empty override survived restart.", flush=True)
         ui.stop(app, menu=False)
@@ -85,4 +66,4 @@ def exercise(ui, app):
         """, "Could not prepare inherited environment")
         open_settings(enabled=False)
         ui.stop(app, menu=False)
-        print("Environment inherited controls absent.", flush=True)
+        print("Inherited environment controls are visible and disabled.", flush=True)

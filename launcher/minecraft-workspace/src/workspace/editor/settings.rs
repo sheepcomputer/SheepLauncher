@@ -440,6 +440,16 @@ impl Settings {
                 }
             }
         }
+        self.reset_environment(cx);
+        self.data = data;
+        self.java_detection = JavaDetection::default();
+        self.java_download = java_download::InstanceJavaDownload::default();
+        if let Some((tab, query)) = self.pending_reveal.take() {
+            self.reveal(tab, &query);
+        }
+    }
+
+    fn reset_environment(&mut self, cx: &mut Context<Editor>) {
         self.env.clear();
         self.env_editing = None;
         if let Some(env) = self.draft.get("Env").and_then(Value::as_object) {
@@ -455,12 +465,6 @@ impl Settings {
                     ),
                 ));
             }
-        }
-        self.data = data;
-        self.java_detection = JavaDetection::default();
-        self.java_download = java_download::InstanceJavaDownload::default();
-        if let Some((tab, query)) = self.pending_reveal.take() {
-            self.reveal(tab, &query);
         }
     }
 
@@ -819,14 +823,23 @@ impl Editor {
                                 let Some(value) = data.values.get(key) else {
                                     continue;
                                 };
-                                if !e
-                                    .settings
-                                    .value(key, label, cx)
-                                    .is_ok_and(|current| current == *expected)
+                                let inherited = GROUPS.iter().any(|group| {
+                                    group.tab == Minecraft
+                                        && changes.get(group.key) == Some(&Value::Bool(false))
+                                        && group.fields.iter().any(|&(field, _)| field == key)
+                                });
+                                if !inherited
+                                    && !e
+                                        .settings
+                                        .value(key, label, cx)
+                                        .is_ok_and(|current| current == *expected)
                                 {
                                     continue;
                                 }
                                 e.settings.draft.insert(key.into(), value.clone());
+                                if inherited && key == "Env" {
+                                    e.settings.reset_environment(cx);
+                                }
                                 if let Some(input) = e.settings.inputs.get(key) {
                                     let text = value
                                         .as_str()
