@@ -244,6 +244,65 @@ impl Workspace {
         self.open_settings(Some(&ENVIRONMENTS_PAGE), Some(target), cx);
     }
 
+    fn track_environment_editor(
+        &mut self,
+        previous: gpui::WindowHandle<Preferences>,
+        editor: Entity<EnvironmentWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        self.environment_preferences = Some(previous);
+        cx.observe(&editor, move |workspace, editor, cx| {
+            if editor.read(cx).editing() || workspace.environment_preferences != Some(previous) {
+                return;
+            }
+            if workspace
+                .preferences
+                .is_none_or(|settings| settings.read(cx).is_err())
+            {
+                workspace.environment_preferences = None;
+                workspace.preferences = Some(previous);
+                return;
+            }
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                let closed = previous.update(cx, |prefs, window, cx| {
+                    if !prefs.try_close(window, cx) {
+                        return false;
+                    }
+                    window.remove_window();
+                    true
+                });
+                let _ = owner.update(cx, |workspace, cx| {
+                    if workspace.environment_preferences == Some(previous)
+                        && !matches!(closed, Ok(false))
+                    {
+                        workspace.environment_preferences = None;
+                        if matches!(closed, Ok(true)) {
+                            workspace.open_preferences_page(Some(&ENVIRONMENTS_PAGE), cx);
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn focus_environment_editor(&self, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = self
+            .environment_preferences
+            .filter(|handle| handle.read(cx).is_ok())
+        else {
+            return false;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                cx.activate(true);
+                window.activate_window();
+            });
+        });
+        true
+    }
+
     fn open_settings(
         &mut self,
         target: Option<&'static PageSpec>,
@@ -253,8 +312,18 @@ impl Workspace {
         if self.onboarding.is_some() || self.opening_preferences {
             return;
         }
-        if let Some(handle) = self.preferences
-            && handle.read(cx).is_ok()
+        let current = environment
+            .as_ref()
+            .and(self.environment_preferences)
+            .filter(|handle| handle.read(cx).is_ok())
+            .or(self.preferences)
+            .filter(|handle| handle.read(cx).is_ok());
+        let draft = current.and_then(|handle| {
+            let editor = handle.read(cx).ok()?.environments.as_ref()?;
+            editor.read(cx).editing().then(|| (handle, editor.clone()))
+        });
+        if let Some(handle) = current
+            && (environment.is_some() || draft.is_none())
         {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |prefs, window, cx| {
@@ -530,7 +599,12 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.opening_preferences = false;
                 match result {
-                    Ok(handle) => workspace.preferences = Some(handle),
+                    Ok(handle) => {
+                        workspace.preferences = Some(handle);
+                        if let Some((previous, editor)) = draft {
+                            workspace.track_environment_editor(previous, editor, cx);
+                        }
+                    }
                     Err(error) => workspace.report_error(error.to_string(), cx),
                 }
             });
@@ -1006,6 +1080,14 @@ impl Preferences {
                 true,
                 cx,
                 move |this, _, cx| {
+                    if destination.label == ENVIRONMENTS_PAGE.label
+                        && this
+                            .owner
+                            .update(cx, |workspace, cx| workspace.focus_environment_editor(cx))
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
                     this.select(destination, matching_section, cx);
                     this.navigation.scroll_to_item(index);
                 },
@@ -1398,10 +1480,12 @@ impl Preferences {
 impl Preferences {
     fn settings_root(&self, search: Entity<TextInput>, cx: &Context<Self>) -> Div {
         shell::shortcuts(
-            shell::root(&self.focus).relative().bg(theme::preset_color(
-                "settings.background",
-                "window.settingsBackground",
-            )),
+            shell::settings_root(&self.focus)
+                .relative()
+                .bg(theme::preset_color(
+                    "settings.background",
+                    "window.settingsBackground",
+                )),
             cx,
             search,
             Self::navigate_history,
@@ -1782,7 +1866,7 @@ impl Render for Preferences {
                         ),
                     )
                     .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
-                        header.child(self.icon_theme_menu(cx))
+                        header.child(self.icon_theme_menu(cx).occlude())
                     })
                     .id("launcher-settings-page")
                     .accessibility_id("launcher-settings-page")

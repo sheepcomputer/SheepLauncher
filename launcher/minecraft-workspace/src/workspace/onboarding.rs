@@ -113,7 +113,12 @@ impl Workspace {
         if self.opening_preferences || self.busy || self.dialog.is_some() {
             return;
         }
-        if let Some(handle) = self.preferences.take() {
+        let environment = self.environment_preferences.is_some();
+        if let Some(handle) = self
+            .environment_preferences
+            .take()
+            .or_else(|| self.preferences.take())
+        {
             let home = self.home;
             cx.defer(move |cx| {
                 let closed = handle.update(cx, |prefs, window, cx| {
@@ -126,7 +131,11 @@ impl Workspace {
                 });
                 let _ = home.update(cx, |workspace, window, cx| {
                     if matches!(closed, Ok(false)) {
-                        workspace.preferences = Some(handle);
+                        if environment {
+                            workspace.environment_preferences = Some(handle);
+                        } else {
+                            workspace.preferences = Some(handle);
+                        }
                     } else {
                         workspace.open_onboarding(window, cx);
                     }

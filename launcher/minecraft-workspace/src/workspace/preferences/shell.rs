@@ -334,6 +334,27 @@ fn positioned_settings_options(title: SharedString, size_options: WindowOptions)
     }
 }
 
+pub(in crate::workspace) const HEADER_HEIGHT: f32 = 42.;
+
+pub(in crate::workspace) fn titlebar(height: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(height))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            if !window.is_fullscreen() {
+                cx.stop_propagation();
+                window.start_window_move();
+            }
+        })
+}
+
+pub(in crate::workspace) fn settings_root(focus: &FocusHandle) -> Div {
+    root(focus).child(titlebar(HEADER_HEIGHT))
+}
+
 pub(in crate::workspace) fn root(focus: &FocusHandle) -> Div {
     div()
         .size_full()
@@ -422,6 +443,7 @@ fn sidebar_content(
             div()
                 .h(px(50.))
                 .flex_none()
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
         )
         .child(search_field(search).mx(px(10.)).bg(search_fill))
@@ -529,7 +551,7 @@ fn nav_row(
 
 pub(in crate::workspace) fn header_row() -> Div {
     div()
-        .h(px(42.))
+        .h(px(HEADER_HEIGHT))
         .flex_none()
         .pt(px(6.))
         .flex()
@@ -553,12 +575,7 @@ pub(in crate::workspace) fn header(
                 .text_size(px(15.))
                 .child(title.into()),
         )
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
-        )
+        .child(div().flex_1().h_full())
 }
 
 pub(in crate::workspace) fn page(header: impl IntoElement, body: impl IntoElement) -> Div {

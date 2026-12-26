@@ -145,6 +145,7 @@ impl AccountsWindow {
                 div()
                     .h(px(ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT))
                     .flex_none()
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .child(with_scrollbar(
@@ -437,7 +438,6 @@ impl AccountsWindow {
                     .h_full()
                     .flex()
                     .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     .when_some(notice, |area, (text, error)| {
                         area.child(
                             div()
@@ -472,7 +472,8 @@ impl AccountsWindow {
                                 Symbol::Refresh,
                                 true,
                                 can_refresh,
-                            ),
+                            )
+                            .occlude(),
                             "refresh-account",
                             can_refresh,
                             cx,
@@ -489,7 +490,8 @@ impl AccountsWindow {
                         Symbol::More,
                         false,
                         enabled,
-                    ),
+                    )
+                    .occlude(),
                     "account-options",
                     enabled,
                     self.popup_menu.is_some(),

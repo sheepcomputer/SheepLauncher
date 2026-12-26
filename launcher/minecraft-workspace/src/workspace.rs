@@ -358,6 +358,7 @@ pub struct Workspace {
     pending_pack_drops: VecDeque<PathBuf>,
     pack_drop_errors: Vec<String>,
     preferences: Option<WindowHandle<preferences::Preferences>>,
+    environment_preferences: Option<WindowHandle<preferences::Preferences>>,
     opening_preferences: bool,
     background: background::Background,
     background_editor: Option<(u64, gpui::Entity<background::BackgroundEditor>)>,
@@ -648,6 +649,7 @@ impl Workspace {
             pending_pack_drops: VecDeque::new(),
             pack_drop_errors: Vec::new(),
             preferences: None,
+            environment_preferences: None,
             opening_preferences: false,
             background: Default::default(),
             background_editor: None,
@@ -909,6 +911,9 @@ impl Workspace {
             && self.dialog.is_none()
             && !self.has_open_editors(cx)
             && !self.opening_preferences
+            && self
+                .environment_preferences
+                .is_none_or(|window| window.read(cx).is_err())
             && self
                 .preferences
                 .is_none_or(|window| window.read(cx).is_err())

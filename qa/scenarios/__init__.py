@@ -6,13 +6,14 @@ from functools import partial
 from typing import Callable
 
 from . import accounts, instance_settings, java, launcher_settings, launching, mod_loaders, modpacks, workspace
-from .workspace import launcher_logs
+from .workspace import custom_title, launcher_logs
 from .instance_management import copy_options, groups, library, creation_flow
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
 from . import settings_scroll
 from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
+from .launcher_settings import environment_routing
 from .launching import environments, environment_menus, environment_sharing
 from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, platform_archives, real_archive_import
 from .accounts import avatar, offline, skins
@@ -209,6 +210,8 @@ CASES = (
       for key, mode in (("name", "Name"), ("last_launch", "LastLaunch"), ("playtime", "Playtime"))),
     Scenario("launcher_settings.application_theme", "Select and reload Sheep colors and reject foreign definitions", partial(appearance_packs.exercise, icons=False), manages_app=True),
     Scenario("launcher_settings.icon_theme", "Apply Sheep icon themes on selection, verify restart and reject foreign packs", partial(appearance_packs.exercise, icons=True), manages_app=True),
+    Scenario("launcher_settings.environment_routing", "Open and reuse Settings without replacing a New Environment draft",
+             environment_routing.exercise, manages_app=True),
     Scenario("launcher_settings.general", "Open sorting and rename preferences", launcher_settings.general),
     Scenario("launcher_settings.mods_and_modpacks_toggles", "Verify all seven Mods and Modpacks settings switches and preference persistence", mods_toggles.exercise, manages_app=True),
     *(Scenario(f"launcher_settings.{mode}", description, partial(network_settings.exercise, mode=mode),
@@ -522,6 +525,8 @@ CASES = (
     Scenario("workspace.launcher_logs_folder", "Open the launcher log directory from Launcher Settings in Finder", launcher_logs.folder, manages_app=True),
     Scenario("workspace.window_geometry", "Restore the moved and resized launcher across close and quit with workspace restoration off",
              pane_regression.window_geometry, manages_app=True),
+    Scenario("workspace.custom_title_drag", "Move custom title regions without dragging history or action buttons",
+             custom_title.exercise, manages_app=True),
     Scenario("workspace.window_drag", "Move the launcher from the top edge, sidebar toolbar and both top pane headers, and reject a lower header",
              pane_regression.window_drag, manages_app=True),
     Scenario("workspace.pane_float", "Float, drag, constrain and dock a Library pane, alone and in a split",

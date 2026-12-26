@@ -1768,7 +1768,7 @@ impl EnvironmentWindow {
             && self.page == Page::Overview
             && editing
         {
-            header = header.child(self.overview_launch(draft, cx));
+            header = header.child(self.overview_launch(draft, cx).occlude());
         } else if let Some(draft) = &self.draft
             && draft.mode == DraftMode::Create
         {
@@ -1779,15 +1779,18 @@ impl EnvironmentWindow {
                 && self.validate(&draft.value(cx), cx).is_ok();
             let id = "environment-create";
             header = header
-                .child(self.action(
-                    "environment-create-cancel",
-                    "Cancel",
-                    false,
-                    cx,
-                    Self::cancel,
-                ))
+                .child(
+                    self.action(
+                        "environment-create-cancel",
+                        "Cancel",
+                        false,
+                        cx,
+                        Self::cancel,
+                    )
+                    .occlude(),
+                )
                 .child(shell::dropdown_action(
-                    primary(id, "Create Environment", enabled),
+                    primary(id, "Create Environment", enabled).occlude(),
                     id,
                     enabled,
                     false,
@@ -1799,38 +1802,48 @@ impl EnvironmentWindow {
             .as_ref()
             .is_some_and(|draft| draft.mode == DraftMode::Import)
         {
-            header = header.child(self.action(
-                "environment-accept-import",
-                "Import",
-                true,
-                cx,
-                |this, _, cx| {
-                    this.baseline = None;
-                    this.autosave(cx);
-                },
-            ));
+            header = header.child(
+                self.action(
+                    "environment-accept-import",
+                    "Import",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        this.baseline = None;
+                        this.autosave(cx);
+                    },
+                )
+                .occlude(),
+            );
         } else if self.draft.is_none() {
             header = header
                 .child(
                     self.action("environment-import", "Import", false, cx, |this, w, cx| {
                         this.import(w, cx)
-                    }),
+                    })
+                    .occlude(),
                 )
-                .child(self.action(
-                    "environment-new",
-                    "New Environment",
+                .child(
+                    self.action(
+                        "environment-new",
+                        "New Environment",
+                        true,
+                        cx,
+                        |this, w, cx| this.edit(Environment::default(), DraftMode::Create, w, cx),
+                    )
+                    .occlude(),
+                );
+        } else if !editing {
+            header = header.child(
+                self.action(
+                    "environment-save",
+                    "Launch Player",
                     true,
                     cx,
-                    |this, w, cx| this.edit(Environment::default(), DraftMode::Create, w, cx),
-                ));
-        } else if !editing {
-            header = header.child(self.action(
-                "environment-save",
-                "Launch Player",
-                true,
-                cx,
-                |this, w, cx| this.launch_player(w, cx),
-            ));
+                    |this, w, cx| this.launch_player(w, cx),
+                )
+                .occlude(),
+            );
         }
         let content = div()
             .flex()
@@ -1886,7 +1899,7 @@ impl EnvironmentWindow {
 impl Render for EnvironmentWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::sync_background(window, &mut self.background);
-        Self::bind_escape(shell::root(&self.focus), cx)
+        Self::bind_escape(shell::settings_root(&self.focus), cx)
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if this.try_close(cx) {
                     w.remove_window();

@@ -3,7 +3,7 @@
 | ID | Behavior | Prism | Sheep | Implementation | Verification |
 | --- | --- | --- | --- | --- | --- |
 | accounts.open_manager | Open the account manager with Add Account and Add Offline Profile in its sidebar | `ui/MainWindow.cpp` | `gpui/workspace/account_window.rs` | Present | Not run |
-| accounts.saved_session | Load previously saved Microsoft sessions and restore the default account | `minecraft/auth/AccountList.cpp` | `sheep/Accounts.cpp` | Present | Passed 2026-12-25 |
+| accounts.saved_session | Load previously saved Microsoft sessions and restore the default account | `minecraft/auth/AccountList.cpp` | `sheep/Accounts.cpp` | Present | Passed 2026-12-26 |
 | accounts.microsoft_sign_in | Start Microsoft device-code sign-in and enroll the resulting Minecraft profile | `ui/dialogs/MSALoginDialog.cpp` | `gpui/workspace/account_window/login.rs` Opens in a dedicated sign-in window. | Present | Not run |
 | accounts.open_login_page | Open the Microsoft device verification page | `ui/dialogs/MSALoginDialog.cpp` | `gpui/workspace/account_window/login.rs` Sheep presents the device verification URL through the scannable QR code. | Different | Not run |
 | accounts.copy_device_code | Copy the device code from the sign-in UI | `ui/dialogs/MSALoginDialog.cpp` | `gpui/workspace/account_window/login.rs` An accessible copy icon sits next to the current code. | Present | Not run |
@@ -12,7 +12,7 @@
 | accounts.restart_sign_in | Retry a failed or expired device challenge without closing the account manager | — | `gpui/workspace/account_window/session.rs` | Different | Not run |
 | accounts.profile_setup | Set a Minecraft Java profile name when the Microsoft account owns Minecraft but lacks a profile | `ui/dialogs/ProfileSetupDialog.cpp` | — | Missing | Not run |
 | accounts.list_profiles | Display saved Microsoft profiles and account statuses | `ui/pages/global/AccountListPage.cpp` | `gpui/workspace/account_window/view.rs` | Present | Not run |
-| accounts.account_avatar | Display profile-head avatars in the launcher account control and its popup | `ui/MainWindow.cpp`, `minecraft/auth/MinecraftAccount.cpp` | `gpui/workspace/view/account_manager.rs`, `gpui/workspace/preferences/toolbar_menu.rs`, `gpui/backend.rs`, `sheep/Accounts.cpp` | Present | Not run |
+| accounts.account_avatar | Display profile-head avatars in the launcher account control and its popup | `ui/MainWindow.cpp`, `minecraft/auth/MinecraftAccount.cpp` | `gpui/workspace/view/account_manager.rs`, `gpui/workspace/preferences/toolbar_menu.rs`, `gpui/backend.rs`, `sheep/Accounts.cpp` | Present | Passed 2026-12-26 |
 | accounts.default_account | Set a saved profile as the default account | `ui/pages/global/AccountListPage.cpp` | `gpui/workspace/account_window/view.rs` | Present | Not run |
 | accounts.quick_switch | Switch default accounts from the themed toolbar menu with avatars, a checked choice and keyboard navigation | `ui/MainWindow.cpp` | `gpui/workspace/view/account_manager.rs`, `gpui/workspace/preferences/toolbar_menu.rs` | Present | Not run |
 | accounts.clear_default | Clear the default with Ask Each Time in the toolbar popup, cancel the picker and check pin precedence | `ui/MainWindow.cpp`, `ui/pages/global/AccountListPage.cpp` | `gpui/workspace/account_window/view.rs`, `gpui/workspace/view/account_manager.rs`, `gpui/workspace/preferences/toolbar_menu.rs`, `sheep/Accounts.cpp` | Present | Not run |

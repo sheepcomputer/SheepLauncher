@@ -19,10 +19,10 @@ def picker(ui, app):
 
 def choose(ui, control, source, *, button="instance-icon-add"):
     control(button).click()
-    time.sleep(1)
+    time.sleep(3 if button == "creation-icon-import" else 1)
     if source is None:
         ui.key("esc")
-        control("instance-icon-add").wait_until_actionable()
+        control(button).wait_until_actionable()
         return
     ui.key("meta-shift-g")
     time.sleep(.4)
