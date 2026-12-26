@@ -843,24 +843,41 @@ fn check_environment_players(
         ("playerId", json!("../../outside")),
         ("profileId", json!("")),
         ("rememberAccount", json!(true)),
-        ("quickPlay", json!({"type": "world", "value": "World"})),
-        (
-            "quickPlay",
-            json!({"type": "server", "value": "example.invalid:65536"}),
-        ),
     ] {
         let mut params = player("invalid", FIRST);
         params[field] = value;
         assert!(complete(backend.request("launch.start", params)).is_err());
     }
 
+    let update_source_quick_play = |changes| {
+        complete(backend.request(
+            "instances.settings.update",
+            json!({"instanceId": "Seed", "changes": changes}),
+        ))
+    };
+    assert!(
+        update_source_quick_play(json!({
+            "JoinServerOnLaunch": true, "JoinWorldOnLaunch": "World"
+        }))
+        .is_err()
+    );
+    update_source_quick_play(json!({
+        "JoinServerOnLaunch": true, "JoinServerOnLaunchAddress": "example.invalid:65536"
+    }))
+    .unwrap();
+    assert!(complete(backend.request("launch.start", player("invalid", FIRST))).is_err());
+
     for (launch, id) in [("first", FIRST), ("second", SECOND), ("again", FIRST)] {
-        let mut params = player(launch, id);
         if id == SECOND {
-            params["quickPlay"] = json!({"type": "server", "value": "example.invalid:25565"});
+            update_source_quick_play(json!({
+                "JoinServerOnLaunch": true, "JoinServerOnLaunchAddress": "example.invalid:25565"
+            }))
+            .unwrap();
+        } else {
+            update_source_quick_play(json!({"JoinServerOnLaunch": false})).unwrap();
         }
         assert_eq!(
-            request(backend, "launch.start", params),
+            request(backend, "launch.start", player(launch, id)),
             json!({"launchId": launch})
         );
         let Ok(Event::Launch(event)) = complete(events.recv()) else {
