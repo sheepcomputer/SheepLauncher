@@ -22,12 +22,10 @@ pub(crate) const THEMES: &[&str] = &["workspace", KUBAI_LINE, KUBAI_TWO_TONE, KU
 type PreviewGroup = (&'static str, &'static [(&'static str, &'static str)]);
 
 pub(crate) fn preview_groups() -> impl Iterator<Item = PreviewGroup> {
-    const INSTANCE_ARTWORK: PreviewGroup =
-        ("Instance artwork", &[(INSTANCE_GRASS, "Default instance")]);
     registry::PREVIEW_GROUPS
         .iter()
         .copied()
-        .chain(std::iter::once(INSTANCE_ARTWORK))
+        .filter(|(group, _)| *group != "Pack providers")
 }
 
 #[derive(Debug)]

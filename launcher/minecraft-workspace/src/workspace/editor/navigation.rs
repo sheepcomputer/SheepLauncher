@@ -416,24 +416,31 @@ impl Editor {
         .when(
             matches!(page, Page::Files(section) if !section.is_mod() && section != Section::Screenshots),
             |row| {
-                row.child(
-                    button("editor-refresh", "Refresh", self.available && !applying)
-                        .on_click(cx.listener(move |editor, _, _, cx| editor.select(page, cx))),
-                )
+                let enabled = self.available && !applying;
+                row.child(shell::action(
+                    button("editor-refresh", "Refresh", enabled),
+                    "editor-refresh",
+                    enabled,
+                    cx,
+                    move |editor, _, cx| editor.select(page, cx),
+                ))
             },
         )
         .when(self.running, |bar| {
             bar.child(self.session_button(InstanceAction::Restart, cx))
                 .child(self.session_button(InstanceAction::Stop, cx))
         })
-        .child(
+        .child(shell::action(
             primary(
                 "editor-launch",
                 if self.running { "Show Game" } else { "Launch" },
                 launch,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.play(None, cx))),
-        )
+            ),
+            "editor-launch",
+            launch,
+            cx,
+            |this, _, cx| this.play(None, cx),
+        ))
     }
 
     pub(super) fn overview(&self, cx: &Context<Self>) -> Div {

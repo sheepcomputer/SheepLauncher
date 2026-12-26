@@ -527,22 +527,27 @@ fn nav_row(
         })
 }
 
+pub(in crate::workspace) fn header_row() -> Div {
+    div()
+        .h(px(42.))
+        .flex_none()
+        .pt(px(6.))
+        .flex()
+        .items_center()
+        .gap_3()
+}
+
 pub(in crate::workspace) fn header(
     title: impl Into<SharedString>,
     history: impl IntoElement,
 ) -> Div {
-    div()
-        .h(px(42.))
-        .flex_none()
-        .px_4()
-        .flex()
-        .items_center()
-        .gap_3()
+    header_row()
+        .pl_4()
+        .pr_5()
         .child(history)
         .child(
             div()
                 .min_w_0()
-                .mt(px(6.))
                 .truncate()
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(15.))

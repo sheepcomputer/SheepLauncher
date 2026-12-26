@@ -862,7 +862,7 @@ impl EnvironmentWindow {
                     .text_center()
                     .text_color(color("controls.secondary"))
                     .child(translate(
-                        "Create an environment to launch multiple players together.",
+                        "Create an environment to launch multiple instances together.",
                     )),
             );
         }

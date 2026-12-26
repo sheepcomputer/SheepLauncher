@@ -242,8 +242,6 @@ pub(in crate::workspace) fn history_buttons<V: 'static>(
         .flex()
         .items_center()
         .flex_none()
-        .self_start()
-        .mt(px(7.))
         .h(px(34.))
         .rounded_full()
         .border_1()
