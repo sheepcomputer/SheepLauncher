@@ -90,7 +90,6 @@ const TAB_BAR_HEIGHT: f32 = 44.0;
 const TAB_RAIL_WIDTH: f32 = 164.;
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
-const TAB_REVEAL_EDGE: f32 = 8.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
 
 #[derive(Clone, Copy)]
@@ -377,12 +376,12 @@ pub struct Workspace {
     pane_motion: pane_animation::Motion,
     pane_highlight: pane_highlight::Highlight,
     tab_icon_preferences: tab_icons::Preferences,
-    toolbar_hovered: bool,
     side_toolbar_open: Option<bool>,
     left_toolbar_width: f32,
     right_toolbar_width: f32,
     side_toolbar_resize: Option<f32>,
     toolbar_revealed: bool,
+    toolbar_overlay: Option<[f32; 4]>,
     pane_insets: [f32; 4],
     palette: Option<palette::CommandPalette>,
     window_background: Option<gpui::WindowBackgroundAppearance>,
@@ -401,6 +400,8 @@ pub struct Workspace {
     hovered_tab: Option<u64>,
     tooltip: Option<view::Tooltip>,
     floating_drag: Option<panes::FloatDrag>,
+    placement_pending: bool,
+    live_drag_pid: Option<u32>,
     rebound: Option<panes::Rebound>,
     moving_pane: Option<Tab>,
     pane_tab_timer: Option<(u64, Task<()>)>,
@@ -409,7 +410,7 @@ pub struct Workspace {
     tab_landing: Option<(u64, gpui::Point<Pixels>)>,
     tab_close_pending: bool,
     pane_size: [f32; 2],
-    dragging_divider: Option<panes::PaneDrag>,
+    pane_resize: Option<panes::PaneDrag>,
     hovered_game: Option<u32>,
     _pane_focus: Option<Task<()>>,
     tab_scroll_handle: ScrollHandle,
@@ -503,6 +504,7 @@ impl Workspace {
                         || (workspace.tabs.has_split() && !workspace.tabs.is_zoomed()))
                         && workspace.game_only.is_none()
                         && !workspace.game_overlay_open()
+                        && workspace.live_drag_pid.is_none()
                         && workspace
                             .selection
                             .as_ref()
@@ -528,9 +530,7 @@ impl Workspace {
                     let mut header_pids = Vec::new();
                     if watch_game_hover_header {
                         let next = pointer
-                            .filter(|_| {
-                                !cx.has_active_drag() && workspace.dragging_divider.is_none()
-                            })
+                            .filter(|_| !cx.has_active_drag() && workspace.pane_resize.is_none())
                             .and_then(|position| workspace.pane_header_at(position));
                         let zones = workspace.pane_header_hover_zones.borrow();
                         if watch_games {
@@ -666,12 +666,12 @@ impl Workspace {
             pane_motion: Default::default(),
             pane_highlight: Default::default(),
             tab_icon_preferences: tab_icons::Preferences::default(),
-            toolbar_hovered: false,
             side_toolbar_open: None,
             left_toolbar_width: TAB_RAIL_WIDTH,
             right_toolbar_width: TAB_RAIL_WIDTH,
             side_toolbar_resize: None,
             toolbar_revealed: true,
+            toolbar_overlay: None,
             pane_insets: [0., TAB_BAR_HEIGHT, 0., 0.],
             palette: None,
             window_background: None,
@@ -690,6 +690,8 @@ impl Workspace {
             hovered_tab: None,
             tooltip: None,
             floating_drag: None,
+            placement_pending: false,
+            live_drag_pid: None,
             rebound: None,
             moving_pane: None,
             pane_tab_timer: None,
@@ -698,7 +700,7 @@ impl Workspace {
             tab_landing: None,
             tab_close_pending: false,
             pane_size: [1., 1.],
-            dragging_divider: None,
+            pane_resize: None,
             hovered_game: None,
             _pane_focus: pane_focus,
             tab_scroll_handle: ScrollHandle::new(),
@@ -1032,7 +1034,7 @@ impl Workspace {
         let Ok(selection) = &self.selection else {
             return Vec::new();
         };
-        if !self.game_overlay_open() {
+        if !self.requires_game_underlay() {
             return self
                 .visible_games()
                 .into_iter()
@@ -1130,7 +1132,12 @@ impl Workspace {
             .selected_session()
             .and_then(|session| session.game.as_ref())
             .map(RunningGame::id);
-        let overlay = self.game_overlay_open();
+        self.placement_pending = false;
+        let overlay = self.requires_game_underlay();
+        if !overlay && self.floating_game_gesture().is_some() {
+            self.hovered_pane_header = None;
+            self.publish_game_header_chrome(&[]);
+        }
         if self.game_only != pid || overlay {
             self.game_only = None;
         }
@@ -1149,6 +1156,7 @@ impl Workspace {
                     .select_layout(pid, &panes, overlay, activate_game)
                     .map_err(|error| error.to_string())
             });
+        self.sync_live_drag();
         if let Err(error) = result {
             if !overlay && activate_game && pid.is_some() {
                 self.pending_errors
@@ -1162,7 +1170,18 @@ impl Workspace {
         }
     }
 
+    fn sync_live_drag(&mut self) {
+        let pid = self
+            .floating_game_gesture()
+            .filter(|_| !self.requires_game_underlay());
+        if self.live_drag_pid != pid {
+            self.live_drag_pid = pid;
+            macos::set_live_pane_drag(pid);
+        }
+    }
+
     fn update_game_placement(&mut self) {
+        self.placement_pending = false;
         let panes = self.visible_games();
         let cutouts = self.game_occlusions(&panes);
         if let Ok(selection) = &mut self.selection
@@ -1189,7 +1208,6 @@ impl Workspace {
         }
         self.side_toolbar_open = None;
         self.side_toolbar_resize = None;
-        self.toolbar_hovered = false;
         self.toolbar_keyboard_reveal = false;
         cx.notify();
     }

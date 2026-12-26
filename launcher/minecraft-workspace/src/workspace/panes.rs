@@ -1,3 +1,4 @@
+mod float_resize;
 mod floating;
 pub(super) use floating::{FloatDrag, Rebound};
 mod header;
@@ -35,18 +36,44 @@ struct ResizeTarget {
     secondary: Option<Divider>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct PaneDrag {
-    target: ResizeTarget,
     start: gpui::Point<gpui::Pixels>,
-    snapped: [bool; 2],
+    cursor: CursorStyle,
+    kind: ResizeKind,
+}
+
+enum ResizeKind {
+    Split {
+        target: ResizeTarget,
+        snapped: [bool; 2],
+    },
+    Float {
+        pane: Tab,
+        original: PaneRect,
+        grip: float_resize::Grip,
+    },
 }
 
 impl PaneDrag {
     fn resize(&mut self, tabs: &mut Tabs, [w, h]: [f32; 2], event: &MouseMoveEvent) -> bool {
         let delta = event.position - self.start;
+        let (target, snapped) = match &mut self.kind {
+            ResizeKind::Float {
+                pane,
+                original,
+                grip,
+            } => {
+                if tabs.is_zoomed() || tabs.selected() != pane || tabs.floating_rect(pane).is_none()
+                {
+                    return false;
+                }
+                let rect = grip.resize(*original, [w, h], [delta.x.into(), delta.y.into()]);
+                return tabs.set_floating_rect(pane, Some(rect));
+            }
+            ResizeKind::Split { target, snapped } => (target, snapped),
+        };
         let mut resized = false;
-        for (i, divider) in [Some(self.target.primary), self.target.secondary]
+        for (i, divider) in [Some(target.primary), target.secondary]
             .into_iter()
             .flatten()
             .enumerate()
@@ -56,9 +83,8 @@ impl PaneDrag {
                 rect.x + rect.width / 2. + f32::from(delta.x) / w,
                 rect.y + rect.height / 2. + f32::from(delta.y) / h,
             );
-            self.snapped[i] =
-                !event.modifiers.alt && divider.snap_ratio(ratio, [w, h], self.snapped[i]);
-            let ratio = if self.snapped[i] {
+            snapped[i] = !event.modifiers.alt && divider.snap_ratio(ratio, [w, h], snapped[i]);
+            let ratio = if snapped[i] {
                 Divider::SNAP_RATIO
             } else {
                 ratio
@@ -239,21 +265,31 @@ impl Workspace {
     }
 
     pub(super) fn game_overlay_open(&self) -> bool {
+        self.floating_drag.is_some() || self.pane_resize.is_some() || self.requires_game_underlay()
+    }
+
+    pub(super) fn requires_game_underlay(&self) -> bool {
         self.moving_pane.is_some()
-            || self.floating_drag.is_some()
             || self.toolbar_menu.is_some()
             || self.sidebar_menu.is_some()
             || self.customizing_sidebar
-            || self.toolbar_menu_blocked()
+            || self.modal_blocks_toolbar()
+            || matches!(
+                self.pane_resize.as_ref().map(|drag| &drag.kind),
+                Some(ResizeKind::Split { .. })
+            )
     }
 
     pub(super) fn toolbar_menu_blocked(&self) -> bool {
+        self.pane_resize.is_some() || self.modal_blocks_toolbar()
+    }
+
+    fn modal_blocks_toolbar(&self) -> bool {
         self.onboarding.is_some()
             || self.palette.is_some()
             || self.tab_overlay_open()
             || self.tab_close_pending
             || self.sheep.prompt_open
-            || self.dragging_divider.is_some()
             || self.dialog.is_some()
     }
 
@@ -277,20 +313,50 @@ impl Workspace {
         };
         layout
             .panes()
-            .filter_map(|(pane, _, geometry)| {
-                if self.float_preview(pane) >= 1. {
+            .filter_map(|(pane, rect, geometry)| {
+                let preview = self.float_preview(pane);
+                if preview >= 1. {
                     return None;
                 }
                 let pid = self.pane_session(pane)?.game.as_ref()?.id();
+                let geometry = if preview > 0. {
+                    resolve_pane(
+                        self.preview_frame(rect, preview),
+                        self.content_size(),
+                        self.pane_appearance,
+                        true,
+                    )
+                } else {
+                    geometry
+                };
                 let placement = geometry.native_rect(self.pane_size, left_sidebar);
                 (placement[2] > 0. && placement[3] > 0.).then_some((pid, placement))
             })
             .collect()
     }
 
-    pub(super) fn game_occlusions(&self, games: &[(u32, [f32; 4])]) -> Vec<(u32, [f32; 4])> {
-        if games.is_empty() || self.game_only.is_some() || self.tabs.is_zoomed() {
-            return Vec::new();
+    pub(super) fn game_occlusions(&self, games: &[(u32, [f32; 4])]) -> Vec<macos::PaneOcclusion> {
+        let mut cutouts = Vec::new();
+        if games.is_empty() || self.game_only.is_some() {
+            return cutouts;
+        }
+        if let Some([left, top, right, bottom]) = self.toolbar_overlay {
+            for &(pid, [x, y, width, height]) in games {
+                let x0 = x.max(left);
+                let y0 = y.max(top);
+                let x1 = (x + width).min(right);
+                let y1 = (y + height).min(bottom);
+                if x1 > x0 && y1 > y0 {
+                    cutouts.push(macos::PaneOcclusion {
+                        pid,
+                        bounds: [x0, y0, x1 - x0, y1 - y0],
+                        pointer_only: false,
+                    });
+                }
+            }
+        }
+        if self.tabs.is_zoomed() {
+            return cutouts;
         }
         let [w, h] = self.content_size();
         let [edge, top_edge] = frame_insets(self.pane_appearance);
@@ -300,12 +366,13 @@ impl Workspace {
             0.
         };
         let layout = self.tabs.layout(w, h);
-        let mut cutouts = Vec::new();
         let mut higher_panes: Vec<[f32; 4]> = Vec::new();
         for &(pane, rect) in layout.panes.iter().rev() {
-            if self.float_preview(pane) >= 1. {
+            let preview = self.float_preview(pane);
+            if preview >= 1. {
                 continue;
             }
+            let rect = self.preview_frame(rect, preview);
             if let Some(pid) = self
                 .pane_session(pane)
                 .and_then(|session| session.game.as_ref())
@@ -313,13 +380,36 @@ impl Workspace {
                 && let Some(&(_, game)) = games.iter().find(|entry| entry.0 == pid)
             {
                 let [left, top, width, height] = game;
+                if self.tabs.floating_rect(pane).is_some() {
+                    let [pw, ph] = self.pane_size;
+                    for grip in float_resize::GRIPS {
+                        let zone = grip.zone(rect, [w, h]);
+                        let x = ((sidebar + edge + zone.x * w) / pw).max(left);
+                        let y = ((top_edge + zone.y * h) / ph).max(top);
+                        let right =
+                            ((sidebar + edge + (zone.x + zone.width) * w) / pw).min(left + width);
+                        let bottom =
+                            ((top_edge + (zone.y + zone.height) * h) / ph).min(top + height);
+                        if right > x && bottom > y {
+                            cutouts.push(macos::PaneOcclusion {
+                                pid,
+                                bounds: [x, y, right - x, bottom - y],
+                                pointer_only: true,
+                            });
+                        }
+                    }
+                }
                 for &[x, y, w, h] in &higher_panes {
                     let x0 = left.max(x);
                     let y0 = top.max(y);
                     let x1 = (left + width).min(x + w);
                     let y1 = (top + height).min(y + h);
                     if x1 > x0 && y1 > y0 {
-                        cutouts.push((pid, [x0, y0, x1 - x0, y1 - y0]));
+                        cutouts.push(macos::PaneOcclusion {
+                            pid,
+                            bounds: [x0, y0, x1 - x0, y1 - y0],
+                            pointer_only: false,
+                        });
                     }
                 }
             }
@@ -538,7 +628,7 @@ impl Workspace {
             self.pane_motion.clear();
             layout.targets()
         };
-        let resizing = self.dragging_divider.is_some();
+        let resizing = self.pane_resize.is_some();
         let hover_headers =
             self.pane_appearance.header_behavior == pane_appearance::HeaderBehavior::Hover;
         let mut headers = Vec::new();
@@ -558,17 +648,10 @@ impl Workspace {
             if preview >= 1. {
                 continue;
             }
-            let mut frame = progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t));
-            if preview > 0. {
-                let scale = 1. - 0.72 * preview;
-                frame.width *= scale;
-                frame.height *= scale;
-                match self.toolbar.layout {
-                    super::toolbar::Layout::Right => frame.x += rect.width - frame.width,
-                    super::toolbar::Layout::Below => frame.y += rect.height - frame.height,
-                    _ => {}
-                }
-            }
+            let frame = self.preview_frame(
+                progress.map_or(rect, |t| self.pane_motion.rect(leaf, rect, t)),
+                preview,
+            );
             let key = leaf.clone();
             let focused = leaf == self.tabs.selected();
             if focused
@@ -809,6 +892,9 @@ impl Workspace {
                 if let Some(header) = float_header {
                     floats.push(header.opacity(opacity * (1. - preview)).into_any_element());
                 }
+                if progress.is_none() && !self.game_overlay_open() && self.rebound.is_none() {
+                    self.float_resize_handles(leaf, frame, [w, h], &mut floats, cx);
+                }
             } else {
                 area = area.child(card);
             }
@@ -881,7 +967,7 @@ impl Workspace {
                         }
                     })
                     .on_hover(cx.listener(move |this, inside: &bool, _, _| {
-                        if this.dragging_divider.is_none() {
+                        if this.pane_resize.is_none() {
                             macos::pane_resize_cursor(inside.then_some(cursor));
                         }
                     }))
@@ -891,10 +977,13 @@ impl Workspace {
                             if event.click_count == 2 {
                                 this.tabs.balance();
                             } else {
-                                this.dragging_divider = Some(PaneDrag {
-                                    target,
+                                this.pane_resize = Some(PaneDrag {
+                                    cursor,
                                     start: event.position,
-                                    snapped: [false; 2],
+                                    kind: ResizeKind::Split {
+                                        target,
+                                        snapped: [false; 2],
+                                    },
                                 });
                                 this.hovered_game = None;
                                 macos::pane_resize_cursor(Some(cursor));
@@ -906,7 +995,7 @@ impl Workspace {
                     ),
             );
         }
-        if split {
+        if split || !floats.is_empty() || resizing {
             area = area.child(self.resize_events(cx));
         }
         if hover_headers {
@@ -1031,7 +1120,7 @@ impl Workspace {
     }
 
     fn set_accessible_pane_size(&mut self, id: u64, percent: f64, cx: &mut Context<Self>) {
-        if !percent.is_finite() || self.game_overlay_open() || self.dragging_divider.is_some() {
+        if !percent.is_finite() || self.game_overlay_open() || self.pane_resize.is_some() {
             return;
         }
         let [width, height] = self.content_size();
@@ -1051,23 +1140,23 @@ impl Workspace {
 
     fn resize_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
-        let drag = self.dragging_divider;
+        let cursor = self.pane_resize.as_ref().map(|drag| drag.cursor);
         canvas(
             |_, _, _| (),
             move |_, (), window, _| {
-                if let Some(drag) = drag {
-                    window.set_window_cursor_style(drag.target.cursor);
+                if let Some(cursor) = cursor {
+                    window.set_window_cursor_style(cursor);
                 }
                 let owner = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase != DispatchPhase::Capture
-                        || (drag.is_none() && event.pressed_button.is_none())
+                        || (cursor.is_none() && event.pressed_button.is_none())
                     {
                         return;
                     }
                     let _ = owner.update(cx, |this, cx| {
-                        if this.dragging_divider.is_some() {
-                            this.drag_pane_divider(event, cx);
+                        if this.pane_resize.is_some() {
+                            this.drag_pane_resize(event, cx);
                             cx.stop_propagation();
                         }
                     });
@@ -1075,7 +1164,7 @@ impl Workspace {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = view.update(cx, |this, cx| {
-                            if this.dragging_divider.is_some() {
+                            if this.pane_resize.is_some() {
                                 this.end_pane_drag(cx);
                                 cx.stop_propagation();
                             }
@@ -1088,28 +1177,28 @@ impl Workspace {
         .inset_0()
     }
 
-    fn drag_pane_divider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag_pane_resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.end_pane_drag(cx);
             return;
         }
         let size = self.content_size();
-        if let Some(drag) = &mut self.dragging_divider {
-            macos::pane_resize_cursor(Some(drag.target.cursor));
+        if let Some(drag) = &mut self.pane_resize {
+            macos::pane_resize_cursor(Some(drag.cursor));
             if drag.resize(&mut self.tabs, size, event) {
-                self.publish_launcher_focus();
+                self.placement_pending = true;
                 cx.notify();
             }
         }
     }
 
     pub(super) fn cancel_pane_resize(&mut self) {
-        self.dragging_divider = None;
+        self.pane_resize = None;
         macos::pane_resize_cursor(None);
     }
 
     fn end_pane_drag(&mut self, cx: &mut Context<Self>) {
-        if self.dragging_divider.is_some() {
+        if self.pane_resize.is_some() {
             self.cancel_pane_resize();
             self.publish_launcher_focus();
             cx.notify();

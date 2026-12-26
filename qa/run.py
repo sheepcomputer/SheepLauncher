@@ -456,9 +456,10 @@ def main():
             pack_drops = ("workspace.drop_resource", "modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project")
             library_bounds = {
                 *pack_drops,
-                "workspace.window_geometry", "workspace.window_drag",
+                "workspace.window_geometry",
+                "launcher_settings.toolbar_layout", "launcher_settings.toolbar_behavior",
                 "launcher_settings.toolbar_menu", "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
-                "workspace.pane_float", "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
+                "workspace.window_drag", "workspace.tab_preview", "workspace.reorder_tab", "workspace.pane_float", "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
                 "workspace.quit", "launching.environment_menus", "launching.environment_sharing", "launching.environment_definitions", "launching.environment_library", "launching.environment_players", "launching.console_auto_close", "launching.console_in_game_crash",
                 "instance_management.restore_selection", "instance_management.total_playtime",
                 "launcher_settings.minecraft_use_system_glfw",

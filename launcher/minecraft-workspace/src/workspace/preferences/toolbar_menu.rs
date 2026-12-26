@@ -198,11 +198,7 @@ impl Workspace {
             layout,
             toolbar::BEHAVIOR_KEY,
             self.toolbar.behavior.value(),
-            &[
-                ("always", "Always Show", ""),
-                ("hover", "Show on Hover", ""),
-                ("hidden", "Hidden", ""),
-            ],
+            &[("always", "Always Show", ""), ("hidden", "Hidden", "")],
         );
         let style = menu.submenu(view, "Pane Style");
         menu.choices(
@@ -501,9 +497,14 @@ impl Workspace {
                     return;
                 }
             };
-            self.toolbar_buttons = toolbar::Buttons::from_config(&config);
-            self.set_toolbar_preferences(toolbar::Preferences::from_config(&config), cx);
-            self.set_pane_appearance(pane_appearance::Preferences::from_config(&config), cx);
+            if toolbar::is_key(key) {
+                self.side_toolbar_open = None;
+                self.set_toolbar_preferences(toolbar::Preferences::from_config(&config), cx);
+            } else if pane_appearance::is_key(key) {
+                self.set_pane_appearance(pane_appearance::Preferences::from_config(&config), cx);
+            } else {
+                self.toolbar_buttons = toolbar::Buttons::from_config(&config);
+            }
         }
         cx.notify();
     }

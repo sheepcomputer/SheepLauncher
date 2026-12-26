@@ -198,7 +198,8 @@ def window_drag(ui, app):
         first.expect_checked()
         ui.stop(app, menu=False)
         guest_check(ui, base + r"""
-            sed -i '' '/^ToolbarLayout=/d' "$localcfg"
+            # Use the default rail width independently of any previous customized layout.
+            sed -Ei '' '/^(ToolbarLayout|LeftToolbarWidth)=/d' "$localcfg"
             printf '%s\n' 'ToolbarLayout=left' >> "$localcfg"
         """, "Could not set the sidebar toolbar layout")
         ax = start(ui, app)
@@ -210,11 +211,14 @@ def window_drag(ui, app):
         button(ax, 0, *CONTROLS[0]).click()
         library(ax, 2).wait_until_visible()
 
+        print("Drag fixture window and left rail", native_frame(ui),
+              ax.get_by_id("workspace-toolbar").frame(), flush=True)
+
         def blank_header(index):
             title = ax.get_by_id(f"pane-drag-handle/{index}").frame()
             controls = button(ax, index, *CONTROLS[0]).frame()
             if controls[0] - right(title) < 10:
-                raise AssertionError("Pane header has no usable blank space")
+                raise AssertionError(f"Pane {index} has no usable blank space between {title} and {controls}")
             return (right(title) + controls[0]) // 2, center(title)[1]
 
         ordered = sorted(range(3), key=lambda index: blank_header(index)[1])
@@ -301,6 +305,10 @@ def header_width(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         for style in ("comfortable", "compact"):
             configure(ui, base, style, "always")
+            ui.shell(base + r"""
+                sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+                printf '\nRestoreWorkspace=false\n' >> "$localcfg"
+            """)
             ax = start(ui, app)
             button(ax, 0, *CONTROLS[0]).click()
             library(ax, 1).wait_until_visible()
@@ -365,11 +373,12 @@ def toggle_float(ax, index, *, dock=False):
     time.sleep(.5)
 
 
-def red_bounds(ui):
+def red_bounds(ui, held):
     # Capture in memory without an OCR pass so the release motion can be sampled.
     buffer = BytesIO()
     buffer.name = "frame.bmp"
-    ui.screen.captureScreen(buffer)
+    # Encode only the bottom edge strip so frame processing fits between animation ticks.
+    ui.screen.captureRegion(buffer, held[0], bottom(held) - 24, held[2], 25)
     r, g, b = Image.open(buffer).convert("RGB").split()
     mask = ImageChops.subtract(r, ImageChops.lighter(g, b)).point(lambda channel: 255 if channel > 105 else 0)
     # Ignore isolated red artwork. Each horizontal stroke spans most of a pane.
@@ -378,6 +387,119 @@ def red_bounds(ui):
     if not rows:
         raise AssertionError("Missing focused pane outline")
     return min(rows), max(rows)
+
+
+FLOAT_SIDES = ("left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right")
+
+
+def float_grip(ax, pane, side):
+    return ax.get_by_id(f"float-resize-{pane}-{side}", name="Resize floating pane " + side.replace("-", " "))
+
+
+def resize_float(ui, ax, pane, side, dx, dy, *, dwell=.3):
+    grip = float_grip(ax, pane, side)
+    grip.run("visible", role="AXSlider")
+    x, y = center(grip.frame())
+    # Let the native game window observe pointer entry before mouse-down.
+    ui.screen.mouseMove(x, y)
+    time.sleep(dwell)
+    drag(ui, (x, y), (x + dx, y + dy))
+
+
+def check_float_resize(ui, ax, baseline):
+    from .pane_drag import dragging
+
+    body = library(ax, 0)
+    initial = body.frame()
+    x, y, w, h = initial
+    # Comfortable, Always, zero content padding: two borders and a 34-point header.
+    outer = (w + 2, h + 36)
+
+    def expect(expected):
+        actual = body.frame()
+        if not near(actual, expected, tolerance=1):
+            raise AssertionError(f"Floating body {actual} did not match anchored bounds {expected}")
+
+    for side in FLOAT_SIDES:
+        left, top = "left" in side, "top" in side
+        dx = 24 if left else -24 if "right" in side else 0
+        dy = 20 if top else -20 if "bottom" in side else 0
+        expected = x + dx*left, y + dy*top, w - abs(dx), h - abs(dy)
+        resize_float(ui, ax, 0, side, dx, dy)
+        expect(expected)
+        if "-" in side:
+            resize_float(ui, ax, 0, side, -dx, -dy)
+        else:
+            float_grip(ax, 0, side).run("fill", value=str(outer[0 if dx else 1]))
+        expect(initial)
+    print("All eight resize grips preserved opposite anchors, four AX writes restored size", flush=True)
+
+    corner = float_grip(ax, 0, "bottom-right")
+    corner.run("fill", value=str(outer[0]-20))
+    expect((x, y, w-20, h-20))
+    corner.run("fill", value="1")
+    shrink = min(outer) - 96
+    expect((x, y, w-shrink, h-shrink))
+    corner.run("fill", value=str(outer[0]))
+    expect(initial)
+    print("Diagonal AX resize stopped at the first minimum and restored both dimensions", flush=True)
+
+    start = center(corner.frame())
+    with dragging(ui, start, (start[0]-35, start[1]-28)):
+        expect((x, y, w-35, h-28))
+        ui.key("esc")
+    expect(initial)
+
+    # Drag past the allowed minimum, then use that same corner to reach both padded edges.
+    resize_float(ui, ax, 0, "bottom-right", 50 - outer[0], 50 - outer[1])
+    expect((x, y, 94, 60))
+    host = native_frame(ui)
+    drag(ui, center(float_grip(ax, 0, "bottom-right").frame()), (right(host)-2, bottom(host)-2))
+    expect((x, y, right(baseline)-x, bottom(baseline)-y))
+    resize_float(ui, ax, 0, "bottom-right", right(initial)-right(baseline), bottom(initial)-bottom(baseline))
+    expect(initial)
+    print("Escape restored bounds, 96-point minimum and padded right/bottom clamps verified", flush=True)
+
+
+def sample_float_release(ui, host, body, baseline, start, phase):
+    x, y = start
+    ui.screen.mouseMove(x, y)
+    ui.screen.mouseDown(1)
+    try:
+        for step in range(1, 13):
+            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
+                                y + (bottom(host) - y - 2) * step // 12)
+            time.sleep(.03)
+        time.sleep(.3)
+        held = body.frame()
+        # The library body is inset by its border. The held pane may cross
+        # the Comfortable padding, but never the sidebar or window edge.
+        dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
+        if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
+            raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
+        edge = red_bounds(ui, held)[1]
+        # Vary the release phase relative to the guest display refresh.
+        time.sleep(phase)
+    finally:
+        ui.screen.mouseUp(1)
+    deadline = time.monotonic() + .6
+    samples = []
+    while time.monotonic() < deadline:
+        # Keep VNC updating when the pointer would otherwise remain parked
+        # against the window corner after release. No button is held here.
+        ui.screen.mouseMove(right(host) - 24 - len(samples) % 12, bottom(host) - 25)
+        samples.append(edge - red_bounds(ui, held)[1])
+        if abs(samples[-1] - dy) <= 1 and (any(0 < d < dy - 1 for d in samples) or len(samples) >= 6):
+            # The VNC server may hold the next request on a stationary screen.
+            break
+    if not samples or min(samples) < -1 or max(samples) > dy + 2:
+        raise AssertionError("Floating pane escaped the workspace or jumped on release")
+    time.sleep(.3)
+    settled = body.frame()
+    if not near((right(settled), bottom(settled)), (right(baseline), bottom(baseline)), tolerance=1):
+        raise AssertionError("Floating pane did not settle back at the padded inset")
+    print("Held padding traversal and release samples (px)", dx, dy, samples, flush=True)
+    return held, any(0 < d < dy - 1 for d in samples)
 
 
 def float_drag(ui, ax, baseline):
@@ -396,39 +518,14 @@ def float_drag(ui, ax, baseline):
     if not near(body.frame(), initial):
         raise AssertionError("Cancelling a floating drag changed its position")
 
-    ui.screen.mouseMove(x, y)
-    ui.screen.mouseDown(1)
-    try:
-        for step in range(1, 13):
-            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
-                                y + (bottom(host) - y - 2) * step // 12)
-            time.sleep(.03)
-        time.sleep(.3)
-        held = body.frame()
-        # The library body is inset by its border. The held pane may cross
-        # the Comfortable padding, but never the sidebar or window edge.
-        dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
-        if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
-            raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
-        edge = red_bounds(ui)[1]
-    finally:
-        ui.screen.mouseUp(1)
-    deadline = time.monotonic() + .6
-    samples = []
-    while time.monotonic() < deadline:
-        samples.append(edge - red_bounds(ui)[1])
-        if abs(samples[-1] - dy) <= 1 and any(0 < d < dy - 1 for d in samples):
-            # The VNC server may hold the next request on a stationary screen.
+    # VNC can coalesce every intermediate animation frame. Retry the physical
+    # release only after the previous attempt verified both endpoint bounds.
+    for phase in (0, .012, .025):
+        held, sampled = sample_float_release(ui, host, body, baseline, center(title.frame()), phase)
+        if sampled:
             break
-    if not samples or min(samples) < -1 or max(samples) > dy + 2:
-        raise AssertionError("Floating pane escaped the workspace or jumped on release")
-    time.sleep(.3)
-    settled = body.frame()
-    if not near((right(settled), bottom(settled)), (right(baseline), bottom(baseline)), tolerance=1):
-        raise AssertionError("Floating pane did not settle back at the padded inset")
-    if not any(0 < d < dy - 1 for d in samples):
+    else:
         raise AssertionError("No intermediate frame sampled during the return to padding")
-    print("Held padding traversal and release samples (px)", dx, dy, samples, flush=True)
 
     # Stay just below the Above toolbar to avoid creating a new tab.
     drag(ui, center(title.frame()), (host[0] + 2, baseline[1] - 32))
@@ -441,8 +538,8 @@ def floating(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
         ui.shell(base + r"""
-            sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|PaneAnimation)=/d' "$localcfg"
-            printf '\nPaneActiveEdges=true\nPaneHighlightColor=red\nPaneHighlightOpacity=100\nPaneAnimation=natural\n' >> "$localcfg"
+            sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|PaneAnimation|RestoreWorkspace)=/d' "$localcfg"
+            printf '\nPaneActiveEdges=true\nPaneHighlightColor=red\nPaneHighlightOpacity=100\nPaneAnimation=natural\nRestoreWorkspace=false\n' >> "$localcfg"
         """)
         ax = start(ui, app)
         original = library(ax, 0).frame()
@@ -457,6 +554,7 @@ def floating(ui, app):
         toggle_float(ax, 0)
         ui.screen.mouseMove(*center(button(ax, 0, "toggle_float_pane", "Dock Pane").frame()))
         ui.wait("Dock Pane", timeout=5)
+        check_float_resize(ui, ax, original)
         float_drag(ui, ax, original)
         host = native_frame(ui)
         drag(ui, (right(host) - 2, center(host)[1]), (host[0] + 470, center(host)[1]))
@@ -465,6 +563,8 @@ def floating(ui, app):
             raise AssertionError("Floating pane was not contained after launcher shrink")
         drag(ui, (right(small) - 2, center(small)[1]), (right(host) - 2, center(small)[1]))
         toggle_float(ax, 0, dock=True)
+        for side in FLOAT_SIDES:
+            float_grip(ax, 0, side).expect_absent(0)
         if not near(native_frame(ui), host) or not all(
                 near(library(ax, i).frame(), frame) for i, frame in enumerate(initial_pair)):
             raise AssertionError("Docking did not restore the original pair")
@@ -661,7 +761,7 @@ def wait_frames(ui, owners, predicate):
         if predicate(frames):
             return frames
         time.sleep(.3)
-    raise AssertionError("Native game frames did not reach the expected two-pane presentation")
+    raise AssertionError(f"Native game frames did not reach the expected two-pane presentation: {frames}")
 
 
 def launch_game(ui, ax, base, tile, *, second=False):
@@ -676,6 +776,75 @@ def launch_game(ui, ax, base, tile, *, second=False):
     return live_owner(ui, base)
 
 
+def guest_pixels(ui):
+    buffer = BytesIO()
+    buffer.name = "frame.bmp"
+    ui.screen.captureScreen(buffer)
+    return Image.open(buffer).convert("RGB")
+
+
+def live_float_drag(ui, ax, owners, back, front, *, resize, cancel):
+    """Match the foreground client's title artwork while the mouse remains down."""
+    x, y, w, h = front
+    grip = float_grip(ax, 1, "bottom-right") if resize else ax.get_by_id("pane-drag-handle/1")
+    start = center(grip.frame())
+    ui.screen.mouseMove(*start)
+    time.sleep(.3)
+    reference = guest_pixels(ui).crop((x, y, x+w, y+h)).convert("L")
+    source = (w//2-82, 25, w//2+82, 81)
+    if ImageStat.Stat(reference.crop(source)).stddev[0] < 25:
+        raise AssertionError("The floating game did not show the expected title artwork")
+
+    def match(image, rect):
+        # The host live layer scales the window; a native redraw keeps the logo centered.
+        left, top, width, height = rect
+        rendered = image.crop((left, top, left+width, top+height)).convert("L")
+        native = rendered.crop((width//2-82, 25, width//2+82, 81))
+        scaled = rendered.resize((w, h)).crop(source)
+        candidates = (native, scaled)
+        expected = reference.crop(source).resize((41, 14))
+        return min(ImageStat.Stat(ImageChops.difference(
+            actual.resize(expected.size), expected)).mean[0] for actual in candidates)
+
+    scores = []
+    started = time.monotonic()
+    ui.screen.mouseDown(1)
+    try:
+        for step in range(1, 13):
+            dx, dy = (-5*step, -4*step) if resize else (-14*step, 2*step)
+            ui.screen.mouseMove(start[0]+dx, start[1]+dy)
+            time.sleep(.025)
+            if step % 4:
+                continue
+            expected = (x, y, w+dx, h+dy) if resize else (x+dx, y+dy, w, h)
+            time.sleep(.1)
+            image = guest_pixels(ui)
+            score = match(image, expected)
+            stale = match(image, front)
+            scores.append((round((time.monotonic()-started)*1000), round(score, 1), round(stale, 1)))
+            if score > 30 or score + 3 >= stale:
+                raise AssertionError(f"Game pixels did not track held {resize=}, expected/stale errors {scores}")
+        # A second held sample detects a frozen panorama independently of geometry.
+        left, top, width, height = expected
+        panorama = (left+15, top+height-85, left+width-15, top+height-35)
+        time.sleep(.45)
+        latest = guest_pixels(ui)
+        motion = ImageStat.Stat(ImageChops.difference(image.crop(panorama), latest.crop(panorama)))
+        print("Held panorama mean RGB delta after 450ms", round(max(motion.mean), 2), flush=True)
+        if max(motion.mean) < 2:
+            raise AssertionError("Game panorama stayed static during the held gesture")
+        if match(latest, expected) > 30:
+            raise AssertionError("Game image disappeared while holding the gesture")
+        if cancel:
+            ui.key("esc")
+    finally:
+        ui.screen.mouseUp(1)
+    target = front if cancel else expected
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], target))
+    print("Held game resize" if resize else "Held game move", "elapsed ms and expected/stale image errors", scores,
+          "cancelled" if cancel else "released", flush=True)
+
+
 def verify_game_float(ui, ax, owners, initial):
     toggle_float(ax, 1)
 
@@ -686,6 +855,26 @@ def verify_game_float(ui, ax, owners, initial):
                 and right(front) <= right(back) + 3 and bottom(front) <= bottom(back) + 3)
 
     back, front = wait_frames(ui, owners, overlap)
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=True)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=True)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=False)
+    resize_float(ui, ax, 1, "bottom-right", 60, 48)
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
+    # Move the native front surface's lower corner without disturbing its sibling.
+    print("Native float before resize", back, front, float_grip(ax, 1, "bottom-right").frame(), flush=True)
+    resize_float(ui, ax, 1, "bottom-right", -45, -35)
+    reduced = (*front[:2], front[2]-45, front[3]-35)
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], reduced))
+    resize_float(ui, ax, 1, "bottom-right", 45, 35)
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
+    print("Floating native game shrank and recovered with sibling frame unchanged", flush=True)
+    resize_float(ui, ax, 1, "right", -30, 0, dwell=.065)
+    narrower = (*front[:2], front[2]-30, front[3])
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], narrower))
+    resize_float(ui, ax, 1, "right", 30, 0, dwell=.065)
+    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
+    print("Native right edge responded after 65 ms of pointer dwell", flush=True)
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=False)
     # Drag the front game down and left, then check the overlapping native
     # regions receive clicks in the correct process, even after focus changes.
     title = ax.get_by_id("pane-drag-handle/1").frame()
@@ -751,6 +940,9 @@ def overlay_games(ui, app, *, check_surface=False):
                 sed -Ei '' '/^(InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
                 printf '\nInactivePaneContentOpacity=100\nInactivePaneSurfaceOpacity=0\n' >> "$localcfg"
             """, "Could not configure inactive game headers")
+        if not check_surface:
+            # Avoid the intermittent HotSpot 17 C2 crash seen in Tart with paired games.
+            ui.shell(base + r"""printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\n' >> WoolSource/instance.cfg""")
         left_base = fixture_paths(base)
         set_dimensions(ui, left_base, 800, 500)
         follower = "WoolPane" + uuid.uuid4().hex[:10]

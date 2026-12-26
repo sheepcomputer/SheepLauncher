@@ -637,6 +637,12 @@ impl Preferences {
     }
 
     fn set(&mut self, key: &'static str, value: &str, cx: &mut Context<Self>) {
+        if key == toolbar::BEHAVIOR_KEY && self.initial[key] == value {
+            let _ = self.owner.update(cx, |workspace, cx| {
+                workspace.side_toolbar_open = None;
+                cx.notify();
+            });
+        }
         if key == "ProxyType" {
             self.prepare_proxy_type(value, cx);
         }
