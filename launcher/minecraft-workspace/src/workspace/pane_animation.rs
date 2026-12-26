@@ -108,7 +108,7 @@ impl Motion {
         self.progress_since(transition.start, now)
     }
 
-    fn progress_since(&self, start: Instant, now: Instant) -> Option<f32> {
+    pub(super) fn progress_since(&self, start: Instant, now: Instant) -> Option<f32> {
         let duration = self.style.duration()?;
         let elapsed = now.saturating_duration_since(start);
         if elapsed >= duration {
