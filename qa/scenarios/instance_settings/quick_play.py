@@ -204,7 +204,7 @@ def exercise(ui, app):
         print("Quick QA verify server", flush=True)
         check_settings(ui, base, "server")
         enable.click()
-        ax.get_by_id(ADDRESS).expect_absent()
+        ax.get_by_id(ADDRESS).wait_until_visible().expect_disabled()
         check_settings(ui, base, None)
         ui.stop(app, menu=False)
 

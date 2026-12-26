@@ -27,6 +27,14 @@ fn setting_input_id(key: Key) -> Option<Key> {
         "MinecraftWinHeight" => Some("instance-window-height"),
         "JavaPath" => Some("instance-java-executable"),
         "JoinServerOnLaunchAddress" => Some("instance-quick-play-server-address"),
+        "GlobalDataPacksPath" => Some("instance-global-data-packs-path"),
+        "CustomGLFWPath" => Some("instance-glfw-path"),
+        "CustomOpenALPath" => Some("instance-openal-path"),
+        "CustomSDLPath" => Some("instance-sdl-path"),
+        "PreLoadCommand" => Some("instance-pre-load-command"),
+        "PreLaunchCommand" => Some("instance-pre-launch-command"),
+        "WrapperCommand" => Some("instance-wrapper-command"),
+        "PostExitCommand" => Some("instance-post-exit-command"),
         _ => None,
     }
 }
@@ -432,6 +440,16 @@ impl Settings {
                 }
             }
         }
+        self.reset_environment(cx);
+        self.data = data;
+        self.java_detection = JavaDetection::default();
+        self.java_download = java_download::InstanceJavaDownload::default();
+        if let Some((tab, query)) = self.pending_reveal.take() {
+            self.reveal(tab, &query);
+        }
+    }
+
+    fn reset_environment(&mut self, cx: &mut Context<Editor>) {
         self.env.clear();
         self.env_editing = None;
         if let Some(env) = self.draft.get("Env").and_then(Value::as_object) {
@@ -447,12 +465,6 @@ impl Settings {
                     ),
                 ));
             }
-        }
-        self.data = data;
-        self.java_detection = JavaDetection::default();
-        self.java_download = java_download::InstanceJavaDownload::default();
-        if let Some((tab, query)) = self.pending_reveal.take() {
-            self.reveal(tab, &query);
         }
     }
 
@@ -811,14 +823,23 @@ impl Editor {
                                 let Some(value) = data.values.get(key) else {
                                     continue;
                                 };
-                                if !e
-                                    .settings
-                                    .value(key, label, cx)
-                                    .is_ok_and(|current| current == *expected)
+                                let inherited = GROUPS.iter().any(|group| {
+                                    group.tab == Minecraft
+                                        && changes.get(group.key) == Some(&Value::Bool(false))
+                                        && group.fields.iter().any(|&(field, _)| field == key)
+                                });
+                                if !inherited
+                                    && !e
+                                        .settings
+                                        .value(key, label, cx)
+                                        .is_ok_and(|current| current == *expected)
                                 {
                                     continue;
                                 }
                                 e.settings.draft.insert(key.into(), value.clone());
+                                if inherited && key == "Env" {
+                                    e.settings.reset_environment(cx);
+                                }
                                 if let Some(input) = e.settings.inputs.get(key) {
                                     let text = value
                                         .as_str()
@@ -897,7 +918,9 @@ impl Editor {
     }
 
     fn pick_destination(&mut self, cx: &mut Context<Self>) {
-        if self.settings_locked() || self.settings.loading_destinations.is_some() {
+        if !self.setting_enabled("JoinServerOnLaunchAddress")
+            || self.settings.loading_destinations.is_some()
+        {
             return;
         }
         if !self.settings.destinations.is_empty() {
@@ -974,7 +997,7 @@ impl Editor {
         let s = &self.settings;
         let world = key == "JoinWorldOnLaunch";
         let loading = s.loading_destinations.is_some();
-        let enabled = !self.settings_locked() && !loading;
+        let enabled = self.setting_enabled(key) && !loading;
         let id = if world {
             "instance-quick-play-choose-world"
         } else {
@@ -1012,6 +1035,7 @@ impl Editor {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .when(!enabled, |label| label.opacity(theme::DISABLED_OPACITY))
                             .child(if selected.is_empty() {
                                 translate("No world selected")
                             } else {
@@ -1132,6 +1156,23 @@ impl Editor {
             || self.settings.java_download.installing()
     }
 
+    fn setting_enabled(&self, key: Key) -> bool {
+        let s = &self.settings;
+        if self.settings_locked()
+            || GROUPS.iter().any(|group| {
+                !s.enabled(group.key) && group.fields.iter().any(|&(field, _)| field == key)
+            })
+        {
+            return false;
+        }
+        match key {
+            "CustomGLFWPath" => s.enabled("UseNativeGLFW"),
+            "CustomOpenALPath" => s.enabled("UseNativeOpenAL"),
+            "CustomSDLPath" => s.enabled("UseNativeSDL"),
+            _ => true,
+        }
+    }
+
     fn setting_switch(&self, key: Key, label: Key, cx: &Context<Self>) -> Stateful<Div> {
         let on = self.settings.enabled(key);
         let (id, accessible_label) = match key {
@@ -1151,9 +1192,10 @@ impl Editor {
             "GlobalDataPacksEnabled" => (Some("instance-global-data-packs"), label),
             _ => (None, label),
         };
-        let control = shell::toggle(key, translate(accessible_label), on);
+        let enabled = self.setting_enabled(key);
+        let control = shell::launcher_toggle(key, translate(accessible_label), on, enabled);
         let toggle = move |editor: &mut Self, cx: &mut Context<Self>| {
-            if editor.settings_locked() {
+            if !editor.setting_enabled(key) {
                 return;
             }
             let on = editor.settings.enabled(key);
@@ -1165,6 +1207,9 @@ impl Editor {
             if key == "JoinServerOnLaunch" {
                 editor.settings.close_destinations();
             }
+            if key == "UseLatestMinecraftVersion" {
+                editor.settings.open_choice = None;
+            }
             if key == "OverrideEnv" && on {
                 editor.settings.env_editing = None;
             }
@@ -1172,7 +1217,7 @@ impl Editor {
             cx.notify();
         };
         let control = control.accessibility_id(id.unwrap_or(key));
-        if self.settings_locked() {
+        if !enabled {
             return crate::workspace::view::disabled_control(control.tab_stop(false));
         }
         let editor = cx.weak_entity();
@@ -1196,7 +1241,7 @@ impl Editor {
 
         let selected = options.iter().position(|&(value, _)| value == current);
         let value = selected.map_or(current, |index| options[index].1);
-        let enabled = !self.settings_locked();
+        let enabled = self.setting_enabled(id);
         let highlighted = self.settings.open_choice.filter(|_| enabled);
         let open = highlighted.is_some();
         let trigger = shell::dropdown_action(
@@ -1291,7 +1336,7 @@ impl Editor {
     }
 
     fn env_rows(&self, cx: &Context<Self>) -> Div {
-        let enabled = !self.settings_locked();
+        let enabled = self.setting_enabled("Env");
         let can_clear = enabled && !self.settings.env.is_empty();
         let rows = self
             .settings
@@ -1424,29 +1469,31 @@ impl Editor {
         field: &Entity<TextInput>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(id) = setting_input_id(key).filter(|_| self.settings_locked()) else {
+        let Some(id) = setting_input_id(key).filter(|_| !self.setting_enabled(key)) else {
             return field.clone().into_any_element();
         };
         let value = field.read(cx).value().to_owned();
         crate::workspace::view::disabled_control(
-            div()
+            preferences_shell::environment_cell(value.clone())
+                .opacity(theme::DISABLED_OPACITY)
                 .id(id)
                 .accessibility_id(id)
                 .role(Role::TextInput)
                 .aria_label(translate(label))
-                .aria_value(value.clone())
-                .h(px(29.))
-                .px_2()
-                .flex()
-                .items_center()
-                .child(value),
+                .aria_value(value),
         )
         .into_any_element()
     }
 
     fn setting_field(&self, key: Key, label: Key, cx: &Context<Self>) -> Div {
         let s = &self.settings;
-        let row = setting_row().child(div().min_w_0().child(translate(label)));
+        let enabled = self.setting_enabled(key);
+        let row = setting_row().child(
+            div()
+                .min_w_0()
+                .when(!enabled, |label| label.opacity(theme::DISABLED_OPACITY))
+                .child(translate(label)),
+        );
         match key {
             "Env" => self.env_rows(cx),
             "JoinWorldOnLaunch" | "JoinServerOnLaunchAddress" => {
@@ -1458,7 +1505,6 @@ impl Editor {
                     let selected = s.draft[key]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|v| v == &id));
-                    let enabled = !self.settings_locked();
                     let control_id = format!("instance-loader-filter/{index}");
                     preferences_shell::action(
                         button(control_id.clone(), l.label.clone(), enabled)
@@ -1471,7 +1517,7 @@ impl Editor {
                         enabled,
                         cx,
                         move |e, _, cx| {
-                            if !e.settings_locked()
+                            if e.setting_enabled(key)
                                 && let Some(choices) =
                                     e.settings.draft.get_mut(key).and_then(Value::as_array_mut)
                             {
@@ -1516,13 +1562,13 @@ impl Editor {
                         fallback: s.draft[key].as_str().unwrap_or(&fallback),
                         bounds: crate::workspace::preferences::shell::WINDOW_DIMENSION_BOUNDS,
                         step: 1,
-                        editable: !self.settings_locked(),
+                        editable: enabled,
                     }
                     .render(
                         self.settings_text_input(key, label, field, cx),
                         cx,
                         move |editor, value, cx| {
-                            if !editor.settings_locked() {
+                            if editor.setting_enabled(key) {
                                 editor.settings.inputs[key]
                                     .update(cx, |input, cx| input.set_value(value.to_string(), cx));
                             }
@@ -1556,12 +1602,14 @@ impl Editor {
                             ))
                     })
                     .when(browse && !runtime, |r| {
-                        r.child(
-                            button(SharedString::from(format!("pick-{key}")), "Browse…", true)
-                                .on_click(
-                                    cx.listener(move |e, _, _, cx| e.pick_setting_path(key, cx)),
-                                ),
-                        )
+                        let id = SharedString::from(format!("pick-{key}"));
+                        r.child(preferences_shell::action(
+                            button(id.clone(), "Browse…", enabled),
+                            id,
+                            enabled,
+                            cx,
+                            move |e, _, cx| e.pick_setting_path(key, cx),
+                        ))
                     });
                 div()
                     .flex()
@@ -1799,10 +1847,10 @@ impl Editor {
             ("instance-quick-play-server", "Server")
         };
         let selected = self.settings.world == world;
-        let enabled = !self.settings_locked();
+        let enabled = self.setting_enabled("JoinServerOnLaunchAddress");
         let editor = cx.weak_entity();
         let select = move |e: &mut Self, cx: &mut Context<Self>| {
-            if !e.settings_locked() && e.settings.world != world {
+            if e.setting_enabled("JoinServerOnLaunchAddress") && e.settings.world != world {
                 e.settings.world = world;
                 e.settings.close_destinations();
                 e.settings.notice = None;
@@ -1879,10 +1927,12 @@ impl Editor {
                         }),
                 ),
             )
-            .when(on, |card| {
+            .when(on || g.tab == Tab::Minecraft, |card| {
                 card.when(g.key == "JoinServerOnLaunch" && s.world_supported(), |card| {
                     card.child(card_row(true).child(
-                        setting_row().child(translate("Destination")).child(
+                        setting_row().child(
+                            div().when(!on, |label| label.opacity(theme::DISABLED_OPACITY)).child(translate("Destination"))
+                        ).child(
                             div()
                                 .flex()
                                 .gap_2()
@@ -1900,12 +1950,9 @@ impl Editor {
                         "JoinServerOnLaunchAddress" => !s.world,
                         "EnableFeralGamemode" => cap["gameMode"] == true,
                         "EnableMangoHud" => cap["mangoHud"] == true,
-                        "CustomGLFWPath" => s.enabled("UseNativeGLFW"),
-                        "CustomOpenALPath" => s.enabled("UseNativeOpenAL"),
-                        "CustomSDLPath" => s.enabled("UseNativeSDL"),
                         _ => true,
                     };
-                    let show_maximized_warning = key == "LaunchMaximized"
+                    let show_maximized_warning = on && key == "LaunchMaximized"
                         && s.enabled("LaunchMaximized")
                         && s.data.capabilities["legacyWindowMaximize"] != true;
                     (visible && s.draft.contains_key(key)).then(|| {

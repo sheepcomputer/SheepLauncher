@@ -6,7 +6,7 @@ import time
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
 from .window_layout_guards import fixture_paths, launch, quit_game, set_dimensions
-from .window_size import guest_check, launcher_bounds, open_settings, save
+from .window_size import guest_check, launcher_bounds, open_settings, wait_for_saved_settings
 
 
 def check_running_layout(ui, base, expected_host):
@@ -45,11 +45,7 @@ def check_local(ui, app):
             raise AssertionError("Expected an identified, actionable Hide Launcher switch.")
         hide.click()
         hide.expect_checked()
-        ax.get_by_id("revert-settings", name="Revert").click()
-        ax.get_by_id("save-settings").expect_disabled()
-        hide.click()
-        hide.expect_checked()
-        save(ax)
+        wait_for_saved_settings(ui, base, 'grep -iqx CloseAfterLaunch=true "$cfg"')
         ui.stop(app, menu=False)
         guest_check(ui, base + 'grep -iqx CloseAfterLaunch=true "$cfg"', "Hide Launcher was not persisted")
 
@@ -64,7 +60,7 @@ def check_local(ui, app):
         override.expect_checked()
         hide.expect_checked()
         width.fill("713")
-        save(ax)
+        wait_for_saved_settings(ui, base, 'grep -qx MinecraftWinWidth=713 "$cfg"')
         ui.stop(app, menu=False)
         ui.shell(base + r'''
             grep -iqx 'OverrideWindow=true' "$cfg"
