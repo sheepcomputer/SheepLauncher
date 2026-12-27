@@ -3,8 +3,8 @@
 #include <QObject>
 
 #include "QObjectPtr.h"
-#include "net/NetJob.h"
 #include "minecraft/auth/AccountData.h"
+#include "net/NetJob.h"
 
 /**
  * Enum for describing the state of the current task.

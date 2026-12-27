@@ -482,7 +482,8 @@ class Server final : public QObject {
                     error(id, -32005, failure);
                     return;
                 }
-            } else if (method == "accounts.select" || method == "accounts.remove" || method == "accounts.refresh" || method == "accounts.cancelRefresh") {
+            } else if (method == "accounts.select" || method == "accounts.remove" || method == "accounts.refresh" ||
+                       method == "accounts.cancelRefresh") {
                 const auto value = params.value("accountId");
                 if (!value.isString() || (method != "accounts.select" && value.toString().isEmpty())) {
                     error(id, -32602, "Specify an account ID");

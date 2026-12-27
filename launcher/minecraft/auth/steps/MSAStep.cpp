@@ -38,8 +38,8 @@
 
 #include <QAbstractOAuth2>
 #include <QHostAddress>
-#include <QNetworkReply>
 #include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QOAuthOobReplyHandler>
 
