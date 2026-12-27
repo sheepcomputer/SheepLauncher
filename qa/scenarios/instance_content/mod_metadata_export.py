@@ -29,10 +29,9 @@ def exercise(ui, app):
 
         def copy_as(format_key, shell_check):
             print("Export QA copy " + format_key, flush=True)
+            control("format", "Format").click()
             control(f"format-{format_key}").click()
-            title = {"markdown":"Markdown", "text":"Plain Text", "json":"JSON", "csv":"CSV"}[format_key]
-            control(f"format-{format_key}", title + ", selected").wait_until_actionable()
-            control("status", "Preview ready.").wait_until_visible()
+            control("copy", "Copy").wait_until_actionable()
             control("copy", "Copy").click()
             control("status", "Mod metadata copied.").wait_until_visible()
             guest_check(ui, base + shell_check, f"{format_key} clipboard output did not match")
@@ -42,12 +41,18 @@ def exercise(ui, app):
             raise AssertionError("Expected an accessible export button")
         launch.click()
         ax.get_by_id("mod-metadata-export", name="Export mod metadata").wait_until_visible()
-        control("status", "Preview ready.").wait_until_visible()
+        control("copy", "Copy").wait_until_actionable()
         for field in ("version", "authors", "url", "filename"):
             if not {"AXCheckBox", "AXPress", "id"}.issubset(control("field-" + field).inspect()):
                 raise AssertionError("Missing export checkbox")
-        control("format-html", "HTML, selected").wait_until_actionable()
-        for key in ("copy", "preview", "save"):
+        control("count", "2 mods").wait_until_visible()
+        control("status").expect_absent()
+        control("format", "Format").click()
+        control("format-html", "HTML").expect_checked()
+        ui.key("esc")
+        control("format-options").expect_absent()
+        control("preview").expect_absent()
+        for key in ("copy", "save"):
             if not {"AXButton", "AXPress", "id"}.issubset(control(key).inspect()):
                 raise AssertionError("Missing export action")
         print("Export QA default", flush=True)
@@ -60,7 +65,7 @@ def exercise(ui, app):
         print("Export QA links", flush=True)
         control("field-url").click()
         control("field-url").expect_checked()
-        control("status", "Preview ready.").wait_until_visible()
+        control("copy", "Copy").wait_until_actionable()
         control("copy", "Copy").click()
         control("status", "Mod metadata copied.").wait_until_visible()
         guest_check(ui, base + r"""
@@ -76,7 +81,8 @@ def exercise(ui, app):
 
         ax.get_by_id("mod-row/0", name="Wool, Juniper").click()
         launch.click()
-        control("status", "Preview ready.").wait_until_visible()
+        control("copy", "Copy").wait_until_actionable()
+        control("count", "1 mod").wait_until_visible()
         control("field-version", "Version").click()
         control("field-version", "Version").expect_checked()
         copy_as("markdown", r'''test "$(/usr/bin/pbpaste)" = '- Wool, Juniper [1\.0]' ''' + "\n")
@@ -92,14 +98,17 @@ def exercise(ui, app):
         for key in ("authors", "filename"):
             control("field-" + key).click()
             control("field-" + key).expect_checked()
-            control("status", "Preview ready.").wait_until_visible()
+            control("copy", "Copy").wait_until_actionable()
         copy_as("text", r"""test "$(/usr/bin/pbpaste)" = 'Wool, Juniper [1.0] by Wool Tester (Juniper.jar)' """ + "\n")
         print("Export QA custom", flush=True)
+        control("format", "Format").click()
         control("format-custom", "Custom Template").click()
-        control("status", "Preview ready.").wait_until_visible()
+        control("copy", "Copy").wait_until_actionable()
         template = control("template", "Export template")
-        control("format-custom", "Custom Template, selected").wait_until_actionable()
+        control("preview", "Refresh Preview").wait_until_actionable()
         template.fill("x" * 4097)
+        control("copy").expect_disabled()
+        control("save").expect_disabled()
         control("preview").click()
         control("status", "The export template is too long.").wait_until_visible()
         control("copy").expect_disabled()
@@ -108,8 +117,8 @@ def exercise(ui, app):
         template.fill("{mod_id},{version},{filename}")
         control("save", "Save…").expect_disabled()
         control("copy", "Copy").expect_disabled()
-        control("preview", "Preview").click()
-        control("status", "Preview ready.").wait_until_visible()
+        control("preview", "Refresh Preview").click()
+        control("copy", "Copy").wait_until_actionable()
         control("save", "Save…").click()
         print("Export QA native cancel", flush=True)
         ax.get_by_role("AXButton", name="Save").wait_until_actionable()
@@ -133,6 +142,6 @@ def exercise(ui, app):
             ax.get_by_id(prefix + "-tab").click()
             ax.get_by_id(prefix + "-row/0").wait_until_visible()
             launch.click()
-            control("status", "Preview ready.").wait_until_visible()
+            control("copy", "Copy").wait_until_actionable()
             control("output").wait_until_visible()
             ax.get_by_id("history-back").click()
