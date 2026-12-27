@@ -417,7 +417,7 @@ JSON
 def recovery_fixture(ui, app, action):
     from ..modpacks.archives import single_pane
 
-    mode = "shortcut" if action == "refresh" else "shortcut_game"
+    mode = "shortcut" if action in ("refresh", "profile") else "shortcut_game"
     with single_pane(ui, app), fixture(ui, app, mode) as base:
         relay = Path(__file__).with_name("recovery.pl").read_text()
         start = base + r'''
@@ -477,6 +477,46 @@ def recovery(ui, app, action):
         ui.shell(base + 'test ! -e WoolSource/.minecraft/logs/latest.log')
 
 
+def profile_setup(ui, app):
+    """Exercise the name popup against a synthetic account with no profile."""
+    with recovery_fixture(ui, app, "profile") as (ax, base):
+        ax.get_by_id("account-manager").click(45)
+        ax.within("account-manager/menu").get_by_id("account-manager/manage", name="Manage Accounts").click()
+        for cancel in (True, False):
+            button(ax, "add-account", "Add Account").wait_until_actionable().click()
+            ax.get_by_id("profile-setup", name="Choose Minecraft name").wait_until_visible()
+            ax.get_by_id("sign-in-heading").expect_absent()
+            name = ax.get_by_id("profile-setup-name", name="Minecraft name")
+            confirm = ax.get_by_id("profile-setup-confirm", name="OK")
+            confirm.expect_disabled()
+            for value, message in (
+                ("ab", "Use 3–16 letters, numbers or underscores."),
+                ("WoolTaken", "This Minecraft name is already taken."),
+                ("WoolDenied", "This Minecraft name is not allowed."),
+            ):
+                name.run("value", value=value)
+                ax.get_by_id("profile-setup-status", name=message).wait_until_visible()
+                confirm.expect_disabled()
+            name.run("value", value="WoolNew")
+            confirm.wait_until_actionable()
+            if cancel:
+                button(ax, "profile-setup-cancel", "Cancel").click()
+                ax.get_by_id("account-profile/0").expect_absent()
+            else:
+                confirm.click()
+                ax.get_by_id("account-profile/0", name="Signed In, Default Account").wait_until_visible()
+            ax.get_by_id("profile-setup").expect_absent()
+            ax.get_by_id("accounts-error").expect_absent()
+            ax.get_by_id("accounts-status").expect_absent()
+        ui.key("cmd+w")
+        ax.get_by_id("accounts-heading").expect_absent()
+        ax.get_by_id("account-manager").click()
+        ax.within("account-manager/menu").get_by_id("account-manager/manage", name="Manage Accounts").click()
+        ax.get_by_id("account-profile/0", name="Signed In, Default Account").wait_until_visible()
+        ui.stop(app, menu=False)
+        ui.shell(base + 'test -d "WoolSource/profile-created-$tag" && test -d "WoolSource/profile-cancelled-$tag"')
+
+
 def refresh_recovery(ui, app):
     """Drive the real account window against two synthetic account snapshots."""
     with recovery_fixture(ui, app, "refresh") as (ax, base):
@@ -509,10 +549,10 @@ def refresh_recovery(ui, app):
             default.wait_until_visible()
 
         refresh.click()
-        ax.get_by_id("accounts-status", name="Refreshing account…").wait_until_visible()
+        ax.get_by_id("accounts-status").expect_absent()
         refresh.expect_disabled()
         button(ax, "cancel-account-refresh", "Cancel Refresh").click()
-        ax.get_by_id("accounts-status", name="Account refresh cancelled.").wait_until_visible()
+        ax.get_by_id("accounts-status").expect_absent()
         ax.get_by_id("cancel-account-refresh").expect_absent()
         refresh.wait_until_actionable().click()
 
@@ -522,6 +562,9 @@ def refresh_recovery(ui, app):
             ("Could not refresh this account.", True),
         ):
             state(message)
+            ax.get_by_id("accounts-error", name="Synthetic refresh failure").wait_until_visible()
+            button(ax, "accounts-notification/close", "Close").click()
+            ax.get_by_id("accounts-error").expect_absent()
             if sign_in:
                 button(ax, "reauthenticate", "Sign In Again")
             else:
@@ -532,6 +575,9 @@ def refresh_recovery(ui, app):
         refresh.wait_until_actionable().click()
 
         state("Your Microsoft sign-in has expired.")
+        ax.get_by_id("accounts-error", name="Synthetic refresh failure").wait_until_visible()
+        button(ax, "accounts-notification/close", "Close").click()
+        ax.get_by_id("accounts-error").expect_absent()
         refresh.expect_disabled()
         ax.get_by_id("retry-account-refresh").expect_absent()
         button(ax, "reauthenticate", "Sign In Again").click()
@@ -542,7 +588,7 @@ def refresh_recovery(ui, app):
         button(ax, "cancel-login", "Cancel").click()
         state("Your Microsoft sign-in has expired.")
         button(ax, "reauthenticate", "Sign In Again").click()
-        ax.get_by_id("accounts-status", name="Signed in again.").wait_until_visible()
+        ax.get_by_id("accounts-status").expect_absent()
         refresh.wait_until_actionable()
         verify_secondary()
         ax.get_by_id("account-recovery-status").expect_absent()

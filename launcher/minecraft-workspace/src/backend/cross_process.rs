@@ -1054,6 +1054,14 @@ fn rust_rpc_client_manages_accounts_and_fails_closed_on_launch() {
             json!({"loginId": "unknown-target", "accountId": "3333333333334333833333333333333c"}),
         ),
         ("accounts.cancel", json!({"loginId": "unknown"})),
+        (
+            "accounts.profile.check",
+            json!({"loginId": "unknown", "name": "NewPlayer"}),
+        ),
+        (
+            "accounts.profile.create",
+            json!({"loginId": "unknown", "name": "NewPlayer"}),
+        ),
         ("accounts.select", json!({"accountId": "unknown"})),
         ("accounts.remove", json!({"accountId": ""})),
         ("accounts.addOffline", json!({"name": "ab"})),

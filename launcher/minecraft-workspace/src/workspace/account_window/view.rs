@@ -6,7 +6,6 @@ use gpui::{
 use super::{
     AccountsWindow, Page,
     chrome::{self, Symbol, tool},
-    session::Notice,
 };
 use crate::{
     backend::{Account, AccountRecovery},
@@ -441,18 +440,6 @@ impl AccountsWindow {
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
-        let notice: Option<(SharedString, bool)> = self
-            .session
-            .operation
-            .map(|op| (translate(op), false))
-            .or_else(|| match self.session.notice.as_ref() {
-                Some(Notice::Status(message)) => Some((translate(message), false)),
-                Some(Notice::Error(error)) => Some((error.clone().into(), true)),
-                None if self.session.backend.is_none() => {
-                    Some((translate("Account service unavailable."), true))
-                }
-                None => None,
-            });
         let selected_id = self
             .selected_profile()
             .filter(|p| !p.offline)
@@ -476,33 +463,7 @@ impl AccountsWindow {
                     .text_size(px(15.))
                     .child(translate("Accounts")),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .when_some(notice, |area, (text, error)| {
-                        area.child(
-                            div()
-                                .id("accounts-status")
-                                .accessibility_id("accounts-status")
-                                .role(Role::Status)
-                                .aria_label(text.clone())
-                                .min_w_0()
-                                .truncate()
-                                .text_color(color(if error {
-                                    "window.danger"
-                                } else {
-                                    "window.accent"
-                                }))
-                                .text_size(px(12.))
-                                .tooltip(chrome::hint(text.clone()))
-                                .child(text),
-                        )
-                    }),
-            )
+            .child(div().flex_1())
             .when_some(selected_id, |row, id| {
                 let can_refresh = self
                     .selected_profile()

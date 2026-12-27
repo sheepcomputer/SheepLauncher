@@ -217,14 +217,19 @@ impl AccountsWindow {
                 .update(cx, |accounts, cx| {
                     accounts.opening_sign_in = false;
                     match &result {
-                        Ok(handle) if accounts.session.sign_in.is_some() => {
+                        Ok(handle)
+                            if accounts
+                                .session
+                                .sign_in
+                                .as_ref()
+                                .is_some_and(|sign_in| sign_in.profile.is_none()) =>
+                        {
                             accounts.sign_in_window = Some(*handle);
                             true
                         }
                         Err(error) => {
                             accounts.cancel_sign_in(cx);
-                            accounts.session.notice =
-                                Some(super::session::Notice::Error(error.to_string()));
+                            accounts.session.error = Some(error.to_string());
                             cx.notify();
                             false
                         }
@@ -248,6 +253,9 @@ impl AccountsWindow {
     }
 
     pub(super) fn dismiss_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.session.creating_profile() {
+            return;
+        }
         self.cancel_sign_in(cx);
         self.close_sign_in_window(cx);
     }

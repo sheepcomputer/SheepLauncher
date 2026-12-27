@@ -3,6 +3,7 @@ pub(super) use chrome::{hint_above, hint_below};
 mod login;
 pub(super) mod offline;
 mod preview;
+mod profile;
 mod session;
 mod skins;
 mod stage;
@@ -107,6 +108,12 @@ enum Page {
 
 impl AccountsWindow {
     fn new(owner: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let accounts = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, app| {
+            accounts
+                .update(app, |this, _| !this.session.creating_profile())
+                .unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.activate(true);
@@ -173,7 +180,7 @@ impl AccountsWindow {
             self.offline_name
                 .update(cx, |input, cx| input.set_value(String::new(), cx));
         }
-        self.session.notice = None;
+        self.session.error = None;
         if let Some(index) = self
             .session
             .profiles()
@@ -215,9 +222,22 @@ impl Render for AccountsWindow {
             .text_color(theme::color("controls.text"))
             .text_size(px(13.))
             .when_some(theme::font_family(), |root, font| root.font_family(font))
-            .on_action(cx.listener(|_, _: &super::CloseTab, w, _| w.remove_window()))
-            .on_action(cx.listener(|_, _: &CloseAuxiliaryWindow, w, _| w.remove_window()))
+            .on_action(cx.listener(|this, _: &super::CloseTab, w, _| {
+                if !this.session.creating_profile() {
+                    w.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseAuxiliaryWindow, w, _| {
+                if !this.session.creating_profile() {
+                    w.remove_window();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.profile_setup().is_some() {
+                    this.dismiss_sign_in(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && cx.has_active_drag() {
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
@@ -242,6 +262,7 @@ impl Render for AccountsWindow {
                     .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
             )
             .child(self.account_content(window, cx))
-            .children(self.wardrobe_notification(cx).map(gpui::deferred))
+            .children(self.account_notification(cx).map(gpui::deferred))
+            .children(self.profile_popup(window, cx).map(gpui::deferred))
     }
 }

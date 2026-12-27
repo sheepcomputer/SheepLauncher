@@ -234,9 +234,10 @@ def confirmation(ax, reset):
     return prompt(ax, "skin-apply", "Apply", "Apply skin", "Apply")
 
 
-def completed(ax, reset):
-    message = "Profile skin reset." if reset else "Skin applied."
-    ax.get_by_id("accounts-status", name=message).wait_until_visible(120)
+def completed(ax):
+    ax.get_by_id("refresh-account", name="Refresh Account").wait_until_actionable(120)
+    ax.get_by_id("accounts-error").expect_absent()
+    ax.get_by_id("accounts-status").expect_absent()
 
 
 def dismiss_pending_prompt(ax):
@@ -302,6 +303,7 @@ def run_live_check(ui):
             guest(ui, base + 'touch "$guard/fresh"', "Could not mark the refresh baseline.")
             button(ax, "refresh-account", "Refresh Account").click()
             ax.get_by_id("refresh-account", name="Refresh Account").wait_until_actionable(120)
+            ax.get_by_id("accounts-error").expect_absent(30)
             ax.get_by_id("accounts-status").expect_absent(30)
             verify_profiles(ui)
             payload = base64.b64encode(opaque_png()).decode("ascii")
@@ -361,7 +363,7 @@ def run_live_check(ui):
             _, confirm = confirmation(ax, False)
             may_have_changed = True
             confirm.click()
-            completed(ax, False)
+            completed(ax)
             watch_state(ui, base, "applied")
             print("Live upload persisted the synthetic Slim skin and preserved the selected profile and cape.", flush=True)
 
@@ -369,7 +371,7 @@ def run_live_check(ui):
                 _, confirm = confirmation(ax, True)
                 reset_at = int(time.time() - 2) * 1000
                 confirm.click()
-                completed(ax, True)
+                completed(ax)
                 watch_state(ui, base, "reset")
                 verify_remote_appearance(ui, base, default=True, changed_at=reset_at, phase="reset")
                 if model == "default":
@@ -394,7 +396,7 @@ def run_live_check(ui):
                     _, confirm = confirmation(ax, model == "default")
                     restore_at = int(time.time() - 2) * 1000
                     confirm.click()
-                    completed(ax, model == "default")
+                    completed(ax)
                     watch_state(ui, base, "restored")
                     verify_remote_appearance(ui, base, default=model == "default",
                                              changed_at=restore_at, phase="restore")

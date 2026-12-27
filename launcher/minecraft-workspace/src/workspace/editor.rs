@@ -37,11 +37,14 @@ use super::{
 };
 
 pub(super) fn modal(dialog: impl IntoElement) -> Div {
+    undimmed_modal(dialog).bg(gpui::rgba(0x00000066))
+}
+
+pub(super) fn undimmed_modal(dialog: impl IntoElement) -> Div {
     div()
         .absolute()
         .inset_0()
         .occlude()
-        .bg(gpui::rgba(0x00000066))
         .flex()
         .items_center()
         .justify_center()

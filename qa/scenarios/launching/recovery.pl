@@ -13,7 +13,7 @@ my $runtime = "$ENV{HOME}/SheepQA/runtime";
 my $tag = $ENV{QA_TAG};
 my $action = $ENV{QA_RECOVERY};
 die unless $socket eq '--socket' && $data eq '--data' && $root eq "$ENV{HOME}/SheepQA/sheep"
-    && $action =~ /^(empty|signIn|reauthenticate|refresh)$/ && $tag =~ /^copy-check-[a-f0-9]{32}$/
+    && $action =~ /^(empty|signIn|reauthenticate|refresh|profile)$/ && $tag =~ /^copy-check-[a-f0-9]{32}$/
     && -f "$root/instances/WoolSource/$tag" && -f "$runtime/../.guest-only";
 my $back = "$front.backend";
 my $pid = fork();
@@ -65,6 +65,51 @@ sub account_reply {
         $reply->{result} = $snapshot;
     }
     print $client encode_json($reply), "\n";
+}
+
+# Keep every account request local to the synthetic profile setup session.
+my $available;
+sub profile_setup {
+    my ($request) = @_;
+    my ($method, $params) = @$request{qw(method params)};
+    if ($method eq 'accounts.list') {
+        if ($snapshot->{activeId} eq 'qa-new') {
+            account_reply($request);
+        } else {
+            simulated_accounts($request, $pending_login);
+        }
+        return;
+    }
+    if ($method eq 'accounts.login') {
+        die if $pending_login || defined $params->{accountId} || $params->{flow} ne 'device';
+        $login = $params->{loginId};
+        die unless length $login && !$seen{$login}++;
+        $pending_login = {id => $login, state => 'profile', status => 'Choose Minecraft name'};
+        simulated_accounts($request, $pending_login);
+        return;
+    }
+    die unless $pending_login && $params->{loginId} eq $login;
+    if ($method eq 'accounts.cancel') {
+        undef $pending_login;
+        undef $available;
+        simulated_accounts($request, undef);
+        mkdir "$root/instances/WoolSource/profile-cancelled-$tag" or die;
+    } elsif ($method eq 'accounts.profile.check') {
+        my %checks = (WoolTaken => 'DUPLICATE', WoolDenied => 'NOT_ALLOWED', WoolNew => 'AVAILABLE');
+        my $status = $checks{$params->{name}} or die;
+        $available = $status eq 'AVAILABLE' ? $params->{name} : undef;
+        print $client encode_json({jsonrpc => '2.0', id => $request->{id}, result => {status => $status}}), "\n";
+    } elsif ($method eq 'accounts.profile.create') {
+        die unless $available && $params->{name} eq $available && -d "$root/instances/WoolSource/profile-cancelled-$tag";
+        undef $pending_login;
+        $snapshot->{accounts} = [{id => 'qa-new', name => $available, ownsMinecraft => JSON::PP::true, status => 'Signed In'}];
+        $snapshot->{activeId} = 'qa-new';
+        $snapshot->{login} = {id => $login, state => 'success', status => 'Signed in'};
+        mkdir "$root/instances/WoolSource/profile-created-$tag" or die;
+        account_reply($request);
+    } else {
+        die;
+    }
 }
 
 sub manual_refresh {
@@ -139,6 +184,13 @@ while (1) {
                 next;
             }
             my $request = decode_json($line);
+            if ($action eq 'profile') {
+                die if $request->{method} eq 'launch.start';
+                if ($request->{method} =~ /^accounts\./) {
+                    profile_setup($request);
+                    next;
+                }
+            }
             if ($action eq 'refresh') {
                 die if $request->{method} eq 'launch.start';
                 if ($request->{method} =~ /^accounts\./) {
