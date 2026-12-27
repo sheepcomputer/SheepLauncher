@@ -116,7 +116,6 @@
     <addaction name="actionAddToPATH"/>
     <addaction name="separator"/>
     <addaction name="actionCheckUpdate"/>
-    <addaction name="actionAbout"/>
    </widget>
    <addaction name="fileMenu"/>
    <addaction name="editMenu"/>
@@ -458,20 +457,6 @@
   <action name="actionChangeTheme">
    <property name="text">
     <string>Themes</string>
-   </property>
-  </action>
-  <action name="actionAbout">
-   <property name="icon">
-    <iconset theme="about"/>
-   </property>
-   <property name="text">
-    <string>&amp;About %1</string>
-   </property>
-   <property name="toolTip">
-    <string>View information about %1.</string>
-   </property>
-   <property name="menuRole">
-    <enum>QAction::MenuRole::AboutRole</enum>
    </property>
   </action>
   <action name="actionClearMetadata">

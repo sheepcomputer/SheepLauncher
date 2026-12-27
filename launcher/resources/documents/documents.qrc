@@ -2,7 +2,6 @@
 <RCC version="1.0">
     <qresource prefix="/documents">
         <file alias="THIRD_PARTY_NOTICES.md">../../../THIRD_PARTY_NOTICES.md</file>
-    <file>credits.html</file>
     </qresource>
 </RCC>
 
