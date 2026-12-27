@@ -9,10 +9,10 @@
 #include "Application.h"
 #include "Logging.h"
 #include "minecraft/auth/Parsers.h"
-#include "net/Request.h"
-#include "net/NetUtils.h"
 #include "net/NetJob.h"
+#include "net/NetUtils.h"
 #include "net/RawHeaderProxy.h"
+#include "net/Request.h"
 #include "tasks/Task.h"
 
 EntitlementsStep::EntitlementsStep(AccountData* data) : AuthStep(data) {}
