@@ -428,6 +428,7 @@ def refresh(ui, app):
             action = button(ax, "refresh-account", "Refresh Account")
             action.click()
             action.wait_until_actionable(90)
+            ax.get_by_id("accounts-error").expect_absent(30)
             ax.get_by_id("accounts-status").expect_absent(30)
             ax.get_by_role("AXButton", "Signed In, Default Account").wait_until_visible()
             guest(ui, mark + APPEARANCE + 'test "$account" -nt "$marker"',

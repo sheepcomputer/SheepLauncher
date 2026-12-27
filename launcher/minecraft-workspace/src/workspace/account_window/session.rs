@@ -17,23 +17,18 @@ pub(super) struct Session {
     pub(super) accounts: Option<Accounts>,
     pub(super) scroll: ScrollHandle,
     pub(super) sign_in: Option<SignIn>,
-    pub(super) notice: Option<Notice>,
+    pub(super) error: Option<String>,
     pub(super) busy: bool,
-    pub(super) operation: Option<&'static str>,
-    login_request: Option<Task<()>>,
+    pub(super) login_request: Option<Task<()>>,
     canceling: Option<String>,
     recovery: Option<AccountRecovery>,
     restart_after_cancel: Option<SignInMethod>,
     reload_after_request: bool,
 }
 
-pub(super) enum Notice {
-    Status(&'static str),
-    Error(String),
-}
-
 pub(super) struct SignIn {
-    id: String,
+    pub(super) id: String,
+    pub(super) profile: Option<super::profile::ProfileSetup>,
     pub(super) method: SignInMethod,
     pub(super) login: Option<Login>,
     pub(super) error: Option<String>,
@@ -66,9 +61,10 @@ impl Session {
             accounts: None,
             scroll: ScrollHandle::new(),
             sign_in: None,
-            notice: None,
+            error: Some(
+                super::super::preferences::translate("Account service unavailable.").to_string(),
+            ),
             busy: false,
-            operation: None,
             login_request: None,
             canceling: None,
             recovery: None,
@@ -94,7 +90,18 @@ impl Session {
     }
 
     pub(super) fn can_navigate(&self) -> bool {
-        !self.busy || self.sign_in.as_ref().is_some_and(SignIn::pending)
+        !self
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.profile.is_some())
+            && (!self.busy || self.sign_in.as_ref().is_some_and(SignIn::pending))
+    }
+
+    pub(super) fn creating_profile(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .and_then(|sign_in| sign_in.profile.as_ref())
+            .is_some_and(|profile| profile.creating())
     }
 
     pub(super) fn can_sign_in(&self) -> bool {
@@ -126,9 +133,10 @@ impl AccountsWindow {
         self.session.accounts = None;
         self.session.sign_in = None;
         self.close_sign_in_window(cx);
-        self.session.notice = None;
+        self.session.error = self.session.backend.is_none().then(|| {
+            super::super::preferences::translate("Account service unavailable.").to_string()
+        });
         self.session.busy = false;
-        self.session.operation = None;
         self.session.canceling = None;
         self.session.restart_after_cancel = None;
         self.session.reload_after_request = false;
@@ -137,7 +145,7 @@ impl AccountsWindow {
     }
 
     pub(super) fn refresh_accounts(&mut self, cx: &mut Context<Self>) {
-        self.request_accounts("accounts.list", json!({}), None, cx);
+        self.request_accounts("accounts.list", json!({}), cx);
     }
 
     pub(in crate::workspace) fn reload_accounts(&mut self, cx: &mut Context<Self>) {
@@ -152,7 +160,7 @@ impl AccountsWindow {
     }
 
     pub(super) fn refresh_account(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.request_accounts("accounts.refresh", json!({ "accountId": id }), None, cx);
+        self.request_accounts("accounts.refresh", json!({ "accountId": id }), cx);
     }
 
     pub(super) fn select_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -164,7 +172,7 @@ impl AccountsWindow {
             cx.notify();
             return;
         }
-        self.request_accounts("accounts.select", json!({ "accountId": id }), None, cx);
+        self.request_accounts("accounts.select", json!({ "accountId": id }), cx);
     }
 
     pub(super) fn move_account(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
@@ -178,7 +186,6 @@ impl AccountsWindow {
         self.request_accounts(
             "accounts.move",
             json!({ "accountId": source, "targetId": target }),
-            None,
             cx,
         );
     }
@@ -187,20 +194,14 @@ impl AccountsWindow {
         if self.session.busy || self.session.sign_in.is_some() {
             return;
         }
-        self.request_accounts(
-            "accounts.remove",
-            json!({ "accountId": id }),
-            Some("Account removed."),
-            cx,
-        );
+        self.request_accounts("accounts.remove", json!({ "accountId": id }), cx);
     }
 
     pub(super) fn recover_account(&mut self, request: AccountRecovery, cx: &mut Context<Self>) {
         if self.session.sign_in.is_some() || (self.session.busy && self.session.accounts.is_some())
         {
-            self.session.notice = Some(Notice::Error(
-                "Finish the current account operation, then launch again.".into(),
-            ));
+            self.session.error =
+                Some("Finish the current account operation, then launch again.".into());
             cx.notify();
             return;
         }
@@ -235,6 +236,7 @@ impl AccountsWindow {
         let id = format!("{}-{now}-{sequence}", std::process::id());
         self.session.sign_in = Some(SignIn {
             id: id.clone(),
+            profile: None,
             method,
             login: None,
             error: None,
@@ -248,7 +250,7 @@ impl AccountsWindow {
         if let Some(AccountRecovery::Reauthenticate { account_id }) = &self.session.recovery {
             parameters["accountId"] = json!(account_id);
         }
-        self.request_accounts("accounts.login", parameters, None, cx);
+        self.request_accounts("accounts.login", parameters, cx);
         self.open_sign_in_window(cx);
     }
 
@@ -263,12 +265,7 @@ impl AccountsWindow {
             self.session.login_request = None;
             self.session.busy = false;
             self.session.canceling = Some(sign_in.id.clone());
-            self.request_accounts(
-                "accounts.cancel",
-                json!({ "loginId": sign_in.id }),
-                None,
-                cx,
-            );
+            self.request_accounts("accounts.cancel", json!({ "loginId": sign_in.id }), cx);
         }
         cx.notify();
     }
@@ -335,7 +332,6 @@ impl AccountsWindow {
         &mut self,
         method: &'static str,
         params: Value,
-        success: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
         let Some(backend) = self.session.backend.clone() else {
@@ -345,28 +341,33 @@ impl AccountsWindow {
             return;
         }
         self.session.busy = true;
-        self.session.operation = match method {
-            "accounts.list" => Some("Loading accounts…"),
-            "accounts.refresh" => Some("Refreshing account…"),
-            "accounts.skin.apply" => Some("Applying skin…"),
-            "accounts.skin.reset" => Some("Resetting skin…"),
-            "accounts.move" => Some("Saving account order…"),
-            "accounts.addOffline" => Some("Adding offline profile…"),
-            "accounts.remove" => Some("Removing account…"),
-            "accounts.select" => Some("Selecting account…"),
-            _ => None,
-        };
-        self.session.notice = None;
+        if method != "accounts.list" {
+            self.session.error = None;
+        }
         if method == "accounts.login" {
             self.session.login_request = Some(cx.spawn(async move |view, cx| {
                 let mut response = backend.accounts(method, params).await;
                 while view
-                    .update(cx, |this, cx| {
-                        this.receive_accounts(&backend, response, success, cx)
-                    })
+                    .update(cx, |this, cx| this.receive_accounts(&backend, response, cx))
                     .unwrap_or(false)
                 {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let delay = view
+                        .read_with(cx, |this, _| {
+                            if this
+                                .session
+                                .sign_in
+                                .as_ref()
+                                .is_some_and(|sign_in| sign_in.profile.is_some())
+                            {
+                                10
+                            } else {
+                                1
+                            }
+                        })
+                        .unwrap_or(1);
+                    cx.background_executor()
+                        .timer(Duration::from_secs(delay))
+                        .await;
                     response = backend.accounts("accounts.list", json!({})).await;
                 }
             }));
@@ -416,14 +417,12 @@ impl AccountsWindow {
                             {
                                 this.wardrobe.clear_selection();
                             }
-                            this.receive_accounts(&backend, response, success, cx);
+                            this.receive_accounts(&backend, response, cx);
                             if let Some(id) = created {
                                 this.open_page(Page::Profile(id), cx);
-                                this.session.notice =
-                                    Some(Notice::Status("Offline profile added."));
                             }
                             if let Some(error) = refresh_error {
-                                this.session.notice = Some(Notice::Error(error));
+                                this.session.error = Some(error);
                             }
                             if let Some(method) = restart {
                                 this.start_sign_in_with(method, cx);
@@ -448,15 +447,13 @@ impl AccountsWindow {
         cx.notify();
     }
 
-    fn receive_accounts(
+    pub(super) fn receive_accounts(
         &mut self,
         backend: &Arc<Backend>,
         response: Result<Accounts, String>,
-        success: Option<&'static str>,
         cx: &mut Context<Self>,
     ) -> bool {
         self.session.busy = false;
-        self.session.operation = None;
         match response {
             Ok(mut snapshot) => {
                 let _ = self.session.owner.update(cx, |workspace, cx| {
@@ -467,7 +464,6 @@ impl AccountsWindow {
                         workspace.set_accounts(snapshot.clone(), cx);
                     }
                 });
-                self.session.notice = success.map(Notice::Status);
                 let mut signed_in = false;
                 if let Some(sign_in) = self
                     .session
@@ -498,6 +494,14 @@ impl AccountsWindow {
                             }
                             sign_in.login = Some(login.clone());
                         }
+                        Some(login) if login.state == "profile" => {
+                            sign_in.drop_qr(cx);
+                            sign_in.login = Some(login.clone());
+                            if sign_in.profile.is_none() {
+                                sign_in.profile = Some(super::profile::ProfileSetup::new(cx));
+                                self.close_sign_in_window(cx);
+                            }
+                        }
                         Some(login) if login.state == "success" => {
                             sign_in.drop_qr(cx);
                             self.session.sign_in = None;
@@ -505,11 +509,13 @@ impl AccountsWindow {
                         }
                         Some(login) if login.state == "failed" => {
                             sign_in.drop_qr(cx);
+                            sign_in.profile = None;
                             sign_in.login = None;
                             sign_in.error = Some(login.status.clone());
                         }
                         _ => {
                             sign_in.drop_qr(cx);
+                            sign_in.profile = None;
                             if let Some(backend) = &self.session.backend {
                                 backend.cancel_login(&sign_in.id);
                             }
@@ -533,13 +539,8 @@ impl AccountsWindow {
                 self.session.accounts = Some(snapshot);
                 if signed_in {
                     self.close_sign_in_window(cx);
-                    let recovered = self.session.recovery.take().is_some();
+                    self.session.recovery = None;
                     self.open_page(self.preferred_page(), cx);
-                    self.session.notice = Some(Notice::Status(if recovered {
-                        "Signed in. Launch the instance again."
-                    } else {
-                        "Microsoft account added."
-                    }));
                 } else if first_load && self.session.recovery.is_some() {
                     self.begin_recovery(cx);
                 } else {
@@ -554,6 +555,7 @@ impl AccountsWindow {
                     .filter(|sign_in| sign_in.pending())
                 {
                     sign_in.drop_qr(cx);
+                    sign_in.profile = None;
                     if let Some(backend) = &self.session.backend {
                         backend.cancel_login(&sign_in.id);
                     }
@@ -561,9 +563,18 @@ impl AccountsWindow {
                     sign_in.error = Some(error);
                 } else {
                     self.session.recovery = None;
-                    self.session.notice = Some(Notice::Error(error));
+                    self.session.error = Some(error);
                 }
             }
+        }
+        if !self.opening_sign_in
+            && self.sign_in_window.is_none()
+            && let Some(sign_in) = &mut self.session.sign_in
+            && let Some(error) = sign_in.error.take()
+        {
+            self.session.sign_in = None;
+            self.session.recovery = None;
+            self.session.error = Some(error);
         }
         cx.notify();
         self.session.sign_in.as_ref().is_some_and(SignIn::pending)
@@ -594,9 +605,9 @@ impl AccountsWindow {
             history.dedup();
         }
         if change_page {
-            let notice = self.session.notice.take();
+            let error = self.session.error.take();
             self.show_page(self.preferred_page(), cx);
-            self.session.notice = notice;
+            self.session.error = error;
         }
         for history in [&mut self.back, &mut self.forward] {
             if history.last() == Some(&self.page) {

@@ -51,7 +51,7 @@ impl AccountsWindow {
             && !self.session.busy
             && offline_name_error(self.session.profiles(), name).is_none()
         {
-            self.request_accounts("accounts.addOffline", json!({"name":name}), None, cx);
+            self.request_accounts("accounts.addOffline", json!({"name":name}), cx);
         }
     }
 

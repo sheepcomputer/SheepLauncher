@@ -32,6 +32,7 @@ class Accounts final : public QObject {
     MinecraftAccountPtr offlineOwner(bool allowReauthentication = false) const;
     QString addOffline(const QString& name);
     QString login(const QString& id, const QString& accountId, bool useDeviceCode);
+    void profileName(const QString& loginId, const QString& name, bool create, Reply reply);
     QString cancel(const QString& id);
     QString select(const QString& id);
     QString move(const QString& id, const QString& targetId);
@@ -68,5 +69,7 @@ class Accounts final : public QObject {
     MinecraftAccountPtr m_reauthAccount;
     MinecraftAccountPtr m_candidate;
     shared_qobject_ptr<AuthFlow> m_task;
+    QNetworkReply* m_profileRequest = nullptr;
+    QString m_availableName;
 };
 }  // namespace Sheep

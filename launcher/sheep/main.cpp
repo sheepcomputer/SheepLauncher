@@ -424,6 +424,10 @@ class Server final : public QObject {
                      method == "instances.downloads.update" || method == "instances.create"))) {
             curseForgeRequest(method, params, reply);
             return;
+        } else if (method == "accounts.profile.check" || method == "accounts.profile.create") {
+            m_accounts.profileName(params.value("loginId").toString(), params.value("name").toString(),
+                                   method == "accounts.profile.create", reply);
+            return;
         } else if (method == "accounts.list" || method == "accounts.login" || method == "accounts.cancel" || method == "accounts.select" ||
                    method == "accounts.remove" || method == "accounts.refresh" || method == "accounts.cape" || method == "accounts.move" ||
                    method == "accounts.addOffline") {

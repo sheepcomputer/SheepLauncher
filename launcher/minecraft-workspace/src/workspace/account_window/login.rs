@@ -212,8 +212,7 @@ impl AccountsWindow {
                         }
                         Err(error) => {
                             accounts.cancel_sign_in(cx);
-                            accounts.session.notice =
-                                Some(super::session::Notice::Error(error.to_string()));
+                            accounts.session.error = Some(error.to_string());
                             cx.notify();
                             false
                         }
@@ -237,6 +236,9 @@ impl AccountsWindow {
     }
 
     pub(super) fn dismiss_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.session.creating_profile() {
+            return;
+        }
         self.cancel_sign_in(cx);
         self.close_sign_in_window(cx);
     }
