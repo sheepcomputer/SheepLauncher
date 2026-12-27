@@ -380,6 +380,7 @@ fn input(
 
 #[derive(Default)]
 pub(super) struct Settings {
+    dismissed_memory: Option<crate::workspace::notification::Notification>,
     data: Snapshot,
     draft: Object,
     inputs: HashMap<Key, Entity<TextInput>>,
@@ -411,6 +412,7 @@ impl Settings {
     }
 
     fn install(&mut self, data: Snapshot, cx: &mut Context<Editor>) {
+        self.dismissed_memory = None;
         self.open_choice = None;
         self.account_choice = None;
         self.save_candidates = Default::default();
@@ -585,7 +587,10 @@ impl Settings {
         self.error = error;
     }
 
-    fn memory_notice(&self, cx: &Context<Editor>) -> Option<impl IntoElement> {
+    fn memory_notice(
+        &self,
+        cx: &Context<Editor>,
+    ) -> Option<crate::workspace::notification::Notification> {
         let read = |key| {
             self.inputs
                 .get(key)?
@@ -598,42 +603,28 @@ impl Settings {
         };
         let maximum = read("MaxMemAlloc")?;
         let total = self.data.system_memory_mib;
-        let (id, label, tone) = if total > 0 && maximum >= total {
+        let (id, label) = if total > 0 && maximum >= total {
             (
                 "instance-memory-at-capacity",
                 "Maximum memory allocation meets or exceeds your system memory capacity.",
-                "window.danger",
             )
         } else if total > 0 && maximum * 10 > total.saturating_mul(9) {
             (
                 "instance-memory-near-capacity",
                 "Maximum memory allocation is close to your system memory capacity.",
-                "window.warning",
             )
         } else if maximum < read("MinMemAlloc")? {
             (
                 "instance-memory-reversed",
                 "Maximum memory is below minimum memory.",
-                "window.warning",
             )
         } else {
             return None;
         };
-        let label = translate(label);
-        Some(
-            div()
-                .id(id)
-                .accessibility_id(id)
-                .role(Role::Status)
-                .aria_label(label.clone())
-                .a11y_synthetic_children(|tree| {
-                    tree.parent_node().set_live(accesskit::Live::Polite)
-                })
-                .py_1()
-                .text_size(px(12.))
-                .text_color(color(tone))
-                .child(label),
-        )
+        Some(crate::workspace::notification::Notification::status(
+            id,
+            translate(label),
+        ))
     }
 }
 
@@ -1973,11 +1964,6 @@ impl Editor {
                             })
                     })
                 }))
-                .when(g.key == "OverrideMemory", |card| {
-                    card.when_some(s.memory_notice(cx), |card, notice| {
-                        card.child(card_row(true).child(notice))
-                    })
-                })
             })
             .when(g.key == "OverrideCommands" && s.enabled(g.key), |card| {
                 card.child(card_row(true).child(command_variables()))
@@ -2100,26 +2086,51 @@ impl Editor {
                 content,
             ))
     }
-    pub(super) fn settings_notification(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn settings_notification(&mut self, cx: &Context<Self>) -> Option<Div> {
         use crate::workspace::notification::Notification;
 
         if !matches!(self.page, Page::Settings(_) | Page::JavaDownload) {
             return None;
         }
-        let message = self.settings.notice.as_ref()?;
-        let message = if self.settings.error {
-            Notification::new("settings-feedback", message.clone())
-        } else {
-            Notification::status("settings-feedback", message.clone())
-        };
+        let mut messages = Vec::new();
+        if let Some(message) = &self.settings.notice {
+            messages.push(if self.settings.error {
+                Notification::new("settings-feedback", message.clone())
+            } else {
+                Notification::status("settings-feedback", message.clone())
+            });
+        }
+        if self.page == Page::JAVA && self.settings.enabled("OverrideMemory") {
+            let warning = self.settings.memory_notice(cx);
+            if self.settings.dismissed_memory != warning {
+                self.settings.dismissed_memory = None;
+                messages.extend(warning);
+            }
+        } else if self.page == Page::JAVA {
+            self.settings.dismissed_memory = None;
+        }
+        if self.page == Page::JavaDownload {
+            messages.extend(self.settings.java_download.install_notification());
+        }
+        if messages.is_empty() {
+            return None;
+        }
         let id = "instance-settings-notification";
-        let messages = vec![message];
+        let dismissed = messages.clone();
         let close = self.dismissals.close(
             id,
             &messages,
             self.notification_duration(cx),
-            |editor: &mut Self, cx| {
-                editor.settings.notice = None;
+            move |editor: &mut Self, cx| {
+                for message in &dismissed {
+                    match message.id.as_ref() {
+                        "settings-feedback" => editor.settings.notice = None,
+                        "java-catalog-operation-result" => {
+                            editor.settings.java_download.clear_install_notice()
+                        }
+                        _ => editor.settings.dismissed_memory = Some(message.clone()),
+                    }
+                }
                 cx.notify();
             },
         );

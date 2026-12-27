@@ -676,24 +676,6 @@ impl Editor {
                         )),
                 )
             })
-            .when_some(
-                self.versions
-                    .notice
-                    .as_ref()
-                    .filter(|_| self.versions.conflict_prompt.is_none()),
-                |page, notice| {
-                    page.child(
-                        div()
-                            .id("instance-version-notice")
-                            .accessibility_id("instance-version-notice")
-                            .role(Role::Status)
-                            .aria_label(notice.clone())
-                            .px_5()
-                            .text_color(color("window.warning"))
-                            .child(notice.clone()),
-                    )
-                },
-            )
             .child(body)
     }
 
@@ -1729,11 +1711,14 @@ impl Editor {
     }
 
     pub(super) fn version_notification_popup(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.page != Page::Version || self.versions.empty_form {
+        let catalog = self.page.catalog_id().is_some();
+        if self.versions.conflict_prompt.is_some()
+            || (!catalog && (self.page != Page::Version || self.versions.empty_form))
+        {
             return None;
         }
         let mut messages = Vec::new();
-        let reload_message = match self.versions.reload_state.as_ref() {
+        let reload_message = match self.versions.reload_state.as_ref().filter(|_| !catalog) {
             Some(ReloadState::Complete) => Some(Notification::status(
                 "instance-version-reload-status",
                 super::translate("Components reloaded."),
@@ -1747,13 +1732,13 @@ impl Editor {
         let has_reload = reload_message.is_some();
         messages.extend(reload_message);
 
-        if self.versions.folder_opening {
+        if !catalog && self.versions.folder_opening {
             messages.push(Notification::status(
                 "instance-version-folder-opening",
                 super::translate("Opening folder…"),
             ));
         }
-        if let Some(error) = &self.versions.folder_error {
+        if !catalog && let Some(error) = &self.versions.folder_error {
             messages.push(Notification::new(
                 "instance-version-folder-error",
                 error.clone(),
@@ -1761,7 +1746,7 @@ impl Editor {
         }
 
         let download_id = "instance-version-download-status";
-        let download = self.versions.download.as_ref();
+        let download = self.versions.download.as_ref().filter(|_| !catalog);
         let downloading = matches!(download, Some(DownloadState::Running { .. }));
         if let Some(state) = download {
             messages.push(match state {
@@ -1804,8 +1789,13 @@ impl Editor {
             dialog_id,
             &messages,
             self.notification_duration(cx),
-            |editor: &mut Self, cx| {
+            move |editor: &mut Self, cx| {
                 let versions = &mut editor.versions;
+                if catalog {
+                    versions.notice = None;
+                    cx.notify();
+                    return;
+                }
                 if matches!(
                     versions.reload_state,
                     Some(ReloadState::Complete | ReloadState::Failed(_))

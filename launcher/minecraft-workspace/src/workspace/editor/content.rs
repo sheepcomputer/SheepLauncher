@@ -1400,13 +1400,29 @@ impl Editor {
                 translate("No world tools configured"),
             ));
         }
-        if (installed_mods || installed_packs)
-            && let Some(message) = &self.content.notice
+        let error_id = if matches!(self.page, Page::ArchivedLog(_)) {
+            Some("archived-log-error".into())
+        } else if installed_content
+            && (section.uses_file_table()
+                || !self.content.draft.as_ref().is_some_and(Draft::is_popup))
         {
-            messages.push(Notification::new(
-                section.resource_accessibility_id("error"),
-                message.clone(),
-            ));
+            Some(match section {
+                Worlds => "instance-worlds-error".into(),
+                Servers => "instance-servers-error".into(),
+                Screenshots => "instance-screenshots-error".into(),
+                Logs => "instance-content-error".into(),
+                _ => section.resource_accessibility_id("error"),
+            })
+        } else {
+            None
+        };
+        if let (Some(id), Some(message)) = (&error_id, &self.content.notice) {
+            messages.push(Notification::new(id.clone(), message.clone()));
+        }
+        if self.page == Page::ModExport
+            && let Some(export) = &self.content.mod_export
+        {
+            messages.extend(export.notification(cx));
         }
         if installed_mods {
             let content = &self.content;
@@ -1456,7 +1472,10 @@ impl Editor {
                 ShaderPacks if installed_packs => "Shader Packs notification",
                 ResourcePacks if installed_packs => "Resource Packs notification",
                 DataPacks if installed_packs => "Data Packs notification",
-                Worlds if no_world_tools => "Worlds notification",
+                Worlds => "Worlds notification",
+                Servers => "Servers notification",
+                Screenshots => "Screenshots notification",
+                Logs => "Logs notification",
                 _ => "Mods notification",
             },
             |notice| notice.title,
@@ -1473,10 +1492,14 @@ impl Editor {
                         editor.downloads.notice = None;
                     } else if message.id.as_ref() == "world-tools-unconfigured" {
                         editor.content.no_world_tools = false;
-                    } else if (installed_mods || installed_packs)
-                        && message.id == section.resource_accessibility_id("error")
-                    {
-                        editor.content.notice = None;
+                    } else if error_id.as_deref() == Some(message.id.as_ref()) {
+                        if editor.content.notice.as_deref() == Some(message.text.as_ref()) {
+                            editor.content.notice = None;
+                        }
+                    } else if message.id == "mod-metadata-export-status" {
+                        if let Some(export) = &mut editor.content.mod_export {
+                            export.dismiss(message);
+                        }
                     } else if installed_mods
                         && message.id == section.resource_accessibility_id("reset-status")
                     {
@@ -4697,41 +4720,6 @@ impl Editor {
             .px_5()
             .pt_2()
             .pb_4();
-        if !section.uses_file_table()
-            && !c.draft.as_ref().is_some_and(Draft::is_popup)
-            && let Some(message) = &c.notice
-        {
-            panel = panel.child(
-                div()
-                    .id("instance-content-error")
-                    .text_color(color("window.danger"))
-                    .child(message.clone())
-                    .when(section == Worlds, |notice| {
-                        notice
-                            .accessibility_id("instance-worlds-error")
-                            .role(Role::Alert)
-                            .aria_label(message.clone())
-                    })
-                    .when(section == Logs && c.log.is_some(), |notice| {
-                        notice
-                            .accessibility_id("archived-log-error")
-                            .role(Role::Alert)
-                            .aria_label(message.clone())
-                    })
-                    .when(section == Servers, |notice| {
-                        notice
-                            .accessibility_id("instance-servers-error")
-                            .role(Role::Alert)
-                            .aria_label(message.clone())
-                    })
-                    .when(section.is_resource(), |status| {
-                        status
-                            .accessibility_id(section.resource_accessibility_id("error"))
-                            .role(Role::Status)
-                            .aria_label(message.clone())
-                    }),
-            );
-        }
         panel = panel.children(self.upload_panel(section));
         if !section.uses_installed_download_toolbar()
             && let Some(updates) = self.updates_panel(cx)

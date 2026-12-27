@@ -93,6 +93,7 @@ pub(super) struct AccountsWindow {
     sign_in_window: Option<WindowHandle<login::SignInWindow>>,
     opening_sign_in: bool,
     wardrobe: wardrobe::Wardrobe,
+    dismissals: super::notification::Dismissals,
     offline_name: gpui::Entity<super::TextInput>,
     confirm_removal: bool,
 }
@@ -133,6 +134,7 @@ impl AccountsWindow {
             sign_in_window: None,
             opening_sign_in: false,
             wardrobe: wardrobe::Wardrobe::new(),
+            dismissals: Default::default(),
         };
         if let Some(workspace) = workspace {
             this.wardrobe
@@ -240,5 +242,6 @@ impl Render for AccountsWindow {
                     .map(|menu| menu.render(window, cx, |view| &mut view.popup_menu)),
             )
             .child(self.account_content(window, cx))
+            .children(self.wardrobe_notification(cx).map(gpui::deferred))
     }
 }

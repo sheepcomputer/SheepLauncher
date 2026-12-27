@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::notification::Notification;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -53,9 +54,33 @@ pub(super) struct ModExport {
     busy: bool,
     saving: bool,
     notice: Option<(bool, String)>,
+    dismissed: Option<Notification>,
 }
 
 impl ModExport {
+    pub(super) fn notification(&self, cx: &Context<Editor>) -> Option<Notification> {
+        let id = "mod-metadata-export-status";
+        let message = if let Some((error, text)) = &self.notice {
+            if *error {
+                Notification::new(id, text.clone())
+            } else {
+                Notification::status(id, text.clone())
+            }
+        } else if self.saving {
+            Notification::status(id, "Saving mod metadata…")
+        } else if self.busy {
+            Notification::status(id, "Preparing export preview…")
+        } else {
+            self.preview(cx)?;
+            Notification::status(id, "Preview ready.")
+        };
+        (self.dismissed.as_ref() != Some(&message)).then_some(message)
+    }
+
+    pub(super) fn dismiss(&mut self, message: &Notification) {
+        self.dismissed = Some(message.clone());
+    }
+
     fn current_template(&self, cx: &Context<Editor>) -> String {
         if self.format == Format::Custom {
             self.template.read(cx).value().to_owned()
@@ -65,7 +90,7 @@ impl ModExport {
     }
 
     fn preview(&self, cx: &Context<Editor>) -> Option<&str> {
-        (!self.busy && !self.saving && self.preview_template == self.current_template(cx))
+        (!self.busy && self.preview_template == self.current_template(cx))
             .then_some(self.result.as_deref())
             .flatten()
     }
@@ -112,9 +137,11 @@ impl Editor {
             busy: false,
             saving: false,
             notice: None,
+            dismissed: None,
         });
         cx.observe(&template, |editor, _, cx| {
             if let Some(export) = &mut editor.content.mod_export {
+                export.dismissed = None;
                 export.notice = None;
             }
             cx.notify();
@@ -138,6 +165,7 @@ impl Editor {
         let template = export.current_template(cx);
         if template.encode_utf16().count() > 4096 {
             export.result = None;
+            export.dismissed = None;
             export.notice = Some((true, "The export template is too long.".into()));
             cx.notify();
             return;
@@ -152,6 +180,7 @@ impl Editor {
         });
         export.busy = true;
         export.result = None;
+        export.dismissed = None;
         export.notice = None;
         c.export_generation += 1;
         let generation = c.export_generation;
@@ -199,6 +228,7 @@ impl Editor {
         let file_name = format!("mod-list.{}", export.format.info().2);
         let reply = cx.prompt_for_new_path(&export.directory, Some(&file_name));
         export.saving = true;
+        export.dismissed = None;
         export.notice = None;
         let generation = c.export_generation;
         cx.spawn(async move |view, cx| {
@@ -263,15 +293,6 @@ impl Editor {
         let preview = export.preview(cx);
         let can_preview = enabled
             && (export.format != Format::Custom || !export.current_template(cx).trim().is_empty());
-        let status = export.notice.clone().or_else(|| {
-            if export.saving {
-                Some((false, "Saving mod metadata…".into()))
-            } else if export.busy {
-                Some((false, "Preparing export preview…".into()))
-            } else {
-                preview.map(|_| (false, "Preview ready.".into()))
-            }
-        });
         let formats = div()
             .flex()
             .flex_wrap()
@@ -349,13 +370,14 @@ impl Editor {
             .child(self.resource_button(
                 "mod-metadata-export-copy".into(),
                 "Copy".into(),
-                preview.is_some(),
+                enabled && preview.is_some(),
                 cx,
                 |editor, _, cx| {
                     if let Some(export) = &mut editor.content.mod_export
                         && let Some(text) = export.preview(cx)
                     {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                        export.dismissed = None;
                         export.notice = Some((false, "Mod metadata copied.".into()));
                         cx.notify();
                     }
@@ -364,7 +386,7 @@ impl Editor {
             .child(self.resource_button(
                 "mod-metadata-export-save".into(),
                 "Save…".into(),
-                preview.is_some(),
+                enabled && preview.is_some(),
                 cx,
                 |editor, _, cx| editor.save_mod_export(cx),
             ));
@@ -381,16 +403,6 @@ impl Editor {
             .child(formats)
             .child(options)
             .child(actions)
-            .when_some(status, |panel, (error, message)| {
-                panel.child(
-                    muted(message.clone())
-                        .id("mod-metadata-export-status")
-                        .accessibility_id("mod-metadata-export-status")
-                        .role(if error { Role::Alert } else { Role::Status })
-                        .aria_label(message)
-                        .when(error, |status| status.text_color(color("window.danger"))),
-                )
-            })
             .when_some(preview, |panel, text| {
                 let mut excerpt: String = text.chars().take(16_384).collect();
                 if excerpt.len() < text.len() {

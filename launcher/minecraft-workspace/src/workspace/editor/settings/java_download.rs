@@ -10,6 +10,18 @@ pub(super) struct InstanceJavaDownload {
 }
 
 impl InstanceJavaDownload {
+    pub(super) fn install_notification(
+        &self,
+    ) -> Option<crate::workspace::notification::Notification> {
+        self.catalog.as_ref()?.install_notification()
+    }
+
+    pub(super) fn clear_install_notice(&mut self) {
+        if let Some(catalog) = &mut self.catalog {
+            catalog.set_install_notice(None);
+        }
+    }
+
     pub(super) fn installing(&self) -> bool {
         self.operation.is_some()
     }

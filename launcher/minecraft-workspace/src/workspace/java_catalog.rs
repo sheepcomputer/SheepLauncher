@@ -256,13 +256,6 @@ impl CatalogView {
                             .flex()
                             .flex_col()
                             .overflow_y_scroll()
-                            .when_some(catalog.install_notice, |list, message| {
-                                list.child(catalog_notice(
-                                    "java-catalog-operation-result",
-                                    translate(message),
-                                    false,
-                                ))
-                            })
                             .when(!catalog.loading && releases.is_empty(), |list| {
                                 let notice = match catalog.data.error.as_ref() {
                                     Some(error) => catalog_notice(
@@ -484,6 +477,15 @@ impl Catalog {
     pub(super) fn toggle_recommended(&mut self) {
         self.recommended_only = !self.recommended_only;
         self.clear_hidden_major();
+    }
+
+    pub(super) fn install_notification(&self) -> Option<super::notification::Notification> {
+        self.install_notice.map(|message| {
+            super::notification::Notification::status(
+                "java-catalog-operation-result",
+                translate(message),
+            )
+        })
     }
 
     pub(super) fn set_install_notice(&mut self, notice: Option<&'static str>) {
