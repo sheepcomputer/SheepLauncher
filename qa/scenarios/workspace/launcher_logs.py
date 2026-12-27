@@ -271,6 +271,8 @@ def verify_view(ui, ax, base, name, enabled, lines):
         except TimeoutError:
             ax.get_by_name(empty).wait_until_visible()
             print("Empty status verified through guest accessibility.", flush=True)
+        from ..instance_content.console_empty import artwork
+        artwork(ui, ax.get_by_name(empty), "Empty archive pane", pane=ax)
         copy.expect_disabled()
         guest_check(ui, base + lines, "Cannot populate the empty archive")
         copy.wait_until_actionable(12)

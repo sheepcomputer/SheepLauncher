@@ -259,15 +259,11 @@ impl Editor {
                 ))
             })
             .when(count == 0 && !c.loading, |table| {
-                let message = "No logs found.";
-                table.child(
-                    muted(translate(message))
-                        .id("archived-logs-status")
-                        .accessibility_id("archived-logs-status")
-                        .role(Role::Status)
-                        .aria_label(translate(message))
-                        .p_3(),
-                )
+                table.child(crate::workspace::editor::live_console::empty_log(
+                    "archived-logs-status",
+                    "logs",
+                    "No logs found.",
+                ))
             })
             .when(count > 0, |table| {
                 table.child(
