@@ -494,10 +494,10 @@ def profile_setup(ui, app):
                 ("WoolTaken", "This Minecraft name is already taken."),
                 ("WoolDenied", "This Minecraft name is not allowed."),
             ):
-                name.run("value", value=value)
+                name.fill(value)
                 ax.get_by_id("profile-setup-status", name=message).wait_until_visible()
                 confirm.expect_disabled()
-            name.run("value", value="WoolNew")
+            name.fill("WoolNew")
             confirm.wait_until_actionable()
             if cancel:
                 button(ax, "profile-setup-cancel", "Cancel").click()
@@ -508,7 +508,7 @@ def profile_setup(ui, app):
             ax.get_by_id("profile-setup").expect_absent()
             ax.get_by_id("accounts-error").expect_absent()
             ax.get_by_id("accounts-status").expect_absent()
-        ui.key("meta-w")
+        ui.key("alt-w")
         ax.get_by_id("account-profile/0").expect_absent()
         ax.get_by_id("account-manager").click()
         ax.within("account-manager/menu").get_by_id("account-manager/manage", name="Manage Accounts").click()

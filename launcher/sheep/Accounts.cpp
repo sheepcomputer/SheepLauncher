@@ -612,7 +612,7 @@ void Accounts::profileName(const QString& loginId, const QString& name, bool cre
     const auto payload = QJsonDocument(QJsonObject{ { "profileName", name } }).toJson(QJsonDocument::Compact);
     auto* response = create ? network->post(request, payload) : network->get(request);
     m_profileRequest = response;
-    constexpr qint64 maxBytes = 64 * 1024;
+    constexpr qint64 maxBytes = qint64{ 64 } * 1024;
     response->setReadBufferSize(maxBytes + 1);
     connect(response, &QNetworkReply::readyRead, response, [response] {
         if (response->bytesAvailable() > maxBytes) {
@@ -984,7 +984,7 @@ void Accounts::cape(const QString& accountId, const QString& capeId, Reply reply
         return;
     }
 
-    auto request = privateRequest(url);
+    const auto request = privateRequest(url);
     auto* download = APPLICATION->network()->get(request);
     download->setReadBufferSize(g_maxTextureBytes + 1);
     m_capeDownloads.insert(download, QByteArray());
