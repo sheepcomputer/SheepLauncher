@@ -20,20 +20,6 @@ enum NameState {
     Creating,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_an_explicit_available_response_enables_confirmation() {
-        assert!(NameState::checked(Some("AVAILABLE")) == NameState::Available);
-        assert!(NameState::checked(Some("DUPLICATE")) == NameState::Taken);
-        assert!(NameState::checked(Some("NOT_ALLOWED")) == NameState::Disallowed);
-        assert!(NameState::checked(None) == NameState::Failed);
-        assert!(NameState::checked(Some("unknown")) == NameState::Failed);
-    }
-}
-
 impl NameState {
     fn checked(status: Option<&str>) -> Self {
         match status {
@@ -308,5 +294,19 @@ impl AccountsWindow {
                     )),
             );
         Some(crate::workspace::editor::undimmed_modal(dialog))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_explicit_available_response_enables_confirmation() {
+        assert!(NameState::checked(Some("AVAILABLE")) == NameState::Available);
+        assert!(NameState::checked(Some("DUPLICATE")) == NameState::Taken);
+        assert!(NameState::checked(Some("NOT_ALLOWED")) == NameState::Disallowed);
+        assert!(NameState::checked(None) == NameState::Failed);
+        assert!(NameState::checked(Some("unknown")) == NameState::Failed);
     }
 }
