@@ -324,23 +324,32 @@ impl Render for ConsolePane {
             .when(ready, |pane| pane.child(output))
             .children(self.file_notification(pane_id, cx).map(gpui::deferred))
             .when(!ready, |pane| {
-                pane.child(
-                    div()
-                        .id("launcher-console-empty")
-                        .accessibility_id(format!("launcher-console-empty-{pane_id}"))
-                        .role(Role::Status)
-                        .p_3()
-                        .child(translate(match &self.source {
-                            Source::File {
-                                state: FileState::Loading,
-                                ..
-                            } => "Loading…",
-                            Source::File {
-                                notice: Some(_), ..
-                            } => "",
-                            _ => "No console output available.",
-                        })),
-                )
+                let id = format!("launcher-console-empty-{pane_id}");
+                match &self.source {
+                    Source::File {
+                        state: FileState::Loading,
+                        ..
+                    } => pane.child(
+                        div()
+                            .id("launcher-console-empty")
+                            .accessibility_id(id)
+                            .role(Role::Status)
+                            .p_3()
+                            .child(translate("Loading…")),
+                    ),
+                    Source::File {
+                        notice: Some(_), ..
+                    } => pane,
+                    source => pane.child(super::editor::live_console::empty_log(
+                        id,
+                        if matches!(source, Source::File { .. }) {
+                            "logs"
+                        } else {
+                            "console"
+                        },
+                        "No console output available.",
+                    )),
+                }
             })
     }
 }
