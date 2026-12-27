@@ -745,6 +745,7 @@ impl Editor {
             self.group.close();
             self.stop_resource_directory_watch();
             self.close_download_menu();
+            self.close_mod_export_menu();
             self.close_download_version_picker();
             self.downloads.notice = None;
             self.dismissed_mod_status.clear();
@@ -822,6 +823,7 @@ impl Render for Editor {
                 if key.key == "escape"
                     && (editor.group.close()
                         || editor.close_download_menu()
+                        || editor.close_mod_export_menu()
                         || editor.dismiss_mod_row_menu(cx))
                 {
                     cx.notify();
