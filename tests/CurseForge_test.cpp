@@ -16,22 +16,47 @@ namespace {
 using Sheep::CurseForgeApi::endpoint;
 using Sheep::CurseForgeApi::parse;
 
-const QJsonObject selection{ { "section", "mods" }, { "projectId", "42" }, { "versionId", "7" } };
-const QJsonObject project{ { "name", "Example" }, { "id", 42 }, { "gameId", 432 }, { "classId", 6 } };
-const QByteArray payload("sample");
+QJsonObject selection()
+{
+    return { { "section", "mods" }, { "projectId", "42" }, { "versionId", "7" } };
+}
+
+QJsonObject project()
+{
+    return { { "name", "Example" }, { "id", 42 }, { "gameId", 432 }, { "classId", 6 } };
+}
+
+QByteArray payload()
+{
+    return "sample";
+}
+
 QJsonObject file()
 {
-    return { { "id", 7 },
-             { "modId", 42 },
-             { "gameId", 432 },
-             { "fileName", "example.jar" },
-             { "fileLength", payload.size() },
-             { "releaseType", 1 },
-             { "downloadUrl", "https://edge.forgecdn.net/files/7/example.jar" },
-             { "hashes", QJsonArray{ QJsonObject{
-                             { "algo", 1 },
-                             { "value", QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex()) } } } },
-             { "dependencies", QJsonArray{ QJsonObject{ { "modId", 8 }, { "relationType", 3 } } } } };
+    return {
+        { "id", 7 },
+        { "modId", 42 },
+        { "gameId", 432 },
+        { "fileName", "example.jar" },
+        { "fileLength", payload().size() },
+        { "releaseType", 1 },
+        { "downloadUrl", "https://edge.forgecdn.net/files/7/example.jar" },
+        {
+            "hashes",
+            QJsonArray{
+                QJsonObject{
+                    { "algo", 1 },
+                    { "value", QString::fromLatin1(QCryptographicHash::hash(payload(), QCryptographicHash::Sha1).toHex()) },
+                },
+            },
+        },
+        {
+            "dependencies",
+            QJsonArray{
+                QJsonObject{ { "modId", 8 }, { "relationType", 3 } },
+            },
+        },
+    };
 }
 
 class Response final : public QNetworkReply {
@@ -62,7 +87,7 @@ class Response final : public QNetworkReply {
     qint64 readData(char* data, qint64 size) override
     {
         const auto count = std::min<qint64>(size, m_data.size());
-        if (!count) {
+        if (count == 0) {
             return -1;
         }
         std::memcpy(data, m_data.constData(), count);
@@ -77,26 +102,25 @@ class Response final : public QNetworkReply {
 class Network final : public QNetworkAccessManager {
    public:
     QList<QNetworkRequest> requests;
-    QByteArray bytes = payload;
+    QByteArray bytes = payload();
     QJsonObject details = file();
 
    protected:
-    QNetworkReply* createRequest(Operation, const QNetworkRequest& request, QIODevice*) override
+    QNetworkReply* createRequest(Operation /*operation*/, const QNetworkRequest& request, QIODevice* /*device*/) override
     {
         requests.append(request);
         const auto url = request.url();
         const auto data = url.host() == "api.curseforge.com"
-                              ? QJsonDocument(QJsonObject{ { "data", url.path().endsWith("/files/7") ? details : project } }).toJson()
+                              ? QJsonDocument(QJsonObject{ { "data", url.path().endsWith("/files/7") ? details : project() } }).toJson()
                               : bytes;
         return new Response(request, data, this);
     }
 };
-}  // namespace
 
 class CurseForgeTest : public QObject {
     Q_OBJECT
    private slots:
-    void search()
+    static void search()
     {
         const auto url = endpoint("search", { { "section", "mods" }, { "query", "a&b + c" }, { "loader", "fabric" }, { "offset", 50 } });
         QVERIFY(url);
@@ -109,55 +133,55 @@ class CurseForgeTest : public QObject {
         QVERIFY(!endpoint("search", { { "offset", -1 } }));
         QVERIFY(!endpoint("search", { { "loader", "unknown" } }));
         const auto result =
-            parse("search", selection, { { "data", QJsonArray{ project } }, { "pagination", QJsonObject{ { "totalCount", 3 } } } });
+            parse("search", selection(), { { "data", QJsonArray{ project() } }, { "pagination", QJsonObject{ { "totalCount", 3 } } } });
         QVERIFY(result);
         QCOMPARE(result->value("next").toInt(), 1);
     }
 
-    void fileValidation()
+    static void fileValidation()
     {
         auto data = file();
-        auto result = parse("file", selection, { { "data", data } });
+        auto result = parse("file", selection(), { { "data", data } });
         QVERIFY(result);
         QCOMPARE(result->value("file").toObject().value("requiredDependencies").toInt(), 1);
         data.insert("modId", 43);
-        QVERIFY(!parse("file", selection, { { "data", data } }));
+        QVERIFY(!parse("file", selection(), { { "data", data } }));
         data = file();
         data.insert("fileName", "../other.jar");
-        QVERIFY(!parse("file", selection, { { "data", data } }));
+        QVERIFY(!parse("file", selection(), { { "data", data } }));
         QVERIFY(!Sheep::CurseForgeApi::validDownload(QUrl("https://edge.forgecdn.net.example.org/a.jar")));
         QVERIFY(!Sheep::CurseForgeApi::validDownload(QUrl("http://edge.forgecdn.net/a.jar")));
     }
 
-    void noKey()
+    static void noKey()
     {
         Network network;
         Sheep::CurseForge provider(&network, [] { return QString{}; }, {});
-        provider.request("capabilities", {}, [](QJsonObject result, QString error) {
+        provider.request("capabilities", {}, [](const QJsonObject& result, const QString& error) {
             QVERIFY(error.isEmpty());
             QVERIFY(!result.value("available").toBool());
         });
-        provider.request("search", {}, [](QJsonObject, QString error) { QVERIFY(!error.isEmpty()); });
+        provider.request("search", {}, [](const QJsonObject&, const QString& error) { QVERIFY(!error.isEmpty()); });
         QVERIFY(network.requests.isEmpty());
     }
 
-    void installAndCancel()
+    static void installAndCancel()
     {
         Network network;
         bool installed = false;
         Sheep::CurseForge provider(
             &network, [] { return "fixture"; },
-            [&](const QJsonObject&, const QString& path, Sheep::CurseForge::Reply done) {
+            [&](const QJsonObject&, const QString& path, const Sheep::CurseForge::Reply& done) {
                 QFile file(path);
-                installed = file.open(QIODevice::ReadOnly) && file.readAll() == payload;
+                installed = file.open(QIODevice::ReadOnly) && file.readAll() == payload();
                 done({}, {});
             });
-        auto params = selection;
+        auto params = selection();
         params.insert("instanceId", "demo");
         params.insert("operationId", "example");
         QJsonObject result;
         QString error;
-        auto receive = [&](QJsonObject value, QString failure) {
+        const auto receive = [&](const QJsonObject& value, const QString& failure) {
             result = value;
             error = failure;
         };
@@ -168,7 +192,8 @@ class CurseForgeTest : public QObject {
         result = {};
         provider.request("install", params, receive);
         bool cancelled = false;
-        provider.request("cancel", params, [&](QJsonObject value, QString) { cancelled = value.value("cancelled").toBool(); });
+        provider.request("cancel", params,
+                         [&](const QJsonObject& value, const QString&) { cancelled = value.value("cancelled").toBool(); });
         QVERIFY(cancelled);
         QTRY_VERIFY(!error.isEmpty());
         QVERIFY(!installed);
@@ -180,13 +205,13 @@ class CurseForgeTest : public QObject {
         QVERIFY(!error.isEmpty());
     }
 
-    void dependencies()
+    static void dependencies()
     {
         Network network;
         Sheep::CurseForge provider(&network, [] { return "fixture"; }, {});
         QJsonObject result;
         QString error;
-        auto receive = [&](QJsonObject value, QString failure) {
+        const auto receive = [&](const QJsonObject& value, const QString& failure) {
             result = value;
             error = failure;
         };
@@ -203,17 +228,17 @@ class CurseForgeTest : public QObject {
         QCOMPARE(network.requests.size(), 5);
     }
 
-    void download()
+    static void download()
     {
         Network network;
         Sheep::CurseForge provider(&network, [] { return "fixture"; }, {});
         QJsonObject result;
         QString error;
-        auto receive = [&](QJsonObject value, QString failure) {
+        const auto receive = [&](const QJsonObject& value, const QString& failure) {
             result = value;
             error = failure;
         };
-        provider.request("download", selection, receive);
+        provider.request("download", selection(), receive);
         QTRY_VERIFY(!result.isEmpty() || !error.isEmpty());
         QVERIFY2(error.isEmpty(), qPrintable(error));
         QCOMPARE(network.requests.size(), 3);
@@ -223,22 +248,25 @@ class CurseForgeTest : public QObject {
         const auto path = result.value("path").toString();
         QFile output(path);
         QVERIFY(output.open(QIODevice::ReadOnly));
-        QCOMPARE(output.readAll(), payload);
+        QCOMPARE(output.readAll(), payload());
         output.close();
         provider.request("release", { { "operationId", result.value("operationId") } }, receive);
         QVERIFY(!QFile::exists(path));
         result = {};
         network.bytes = "broken";
-        provider.request("download", selection, receive);
+        provider.request("download", selection(), receive);
         QTRY_VERIFY(!error.isEmpty());
         QVERIFY(result.isEmpty());
         network.details.insert("downloadUrl", QJsonValue::Null);
         network.requests.clear();
-        provider.request("download", selection, receive);
+        provider.request("download", selection(), receive);
         QTRY_COMPARE(result.value("status").toString(), "blocked");
         QCOMPARE(network.requests.size(), 2);
     }
 };
 
+}  // namespace
+
+int main(int argc, char** argv);
 QTEST_GUILESS_MAIN(CurseForgeTest)
 #include "CurseForge_test.moc"
