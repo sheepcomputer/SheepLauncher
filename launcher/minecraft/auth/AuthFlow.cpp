@@ -19,7 +19,7 @@
 #include <Application.h>
 
 AuthFlow::AuthFlow(AccountData* data, std::chrono::milliseconds timeout)
-    : Task(), m_previousState(data->accountState), m_data(data), m_account(data)
+    : m_previousState(data->accountState), m_data(data), m_account(data)
 {
     if (timeout.count() > 0) {
         m_deadline.setInterval(timeout);

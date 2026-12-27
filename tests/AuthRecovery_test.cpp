@@ -43,42 +43,48 @@ class InvalidGrant final : public QNetworkReply {
         });
     }
     void abort() override {}
-    qint64 bytesAvailable() const override { return body.size() + QNetworkReply::bytesAvailable(); }
+    qint64 bytesAvailable() const override { return m_body.size() + QNetworkReply::bytesAvailable(); }
 
    protected:
     qint64 readData(char* data, qint64 size) override
     {
-        if (body.isEmpty())
+        if (m_body.isEmpty()) {
             return -1;
-        auto count = std::min<qint64>(size, body.size());
-        memcpy(data, body.constData(), count);
-        body.remove(0, count);
+        }
+        const auto count = std::min<qint64>(size, m_body.size());
+        memcpy(data, m_body.constData(), count);
+        m_body.remove(0, count);
         return count;
     }
 
    private:
-    QByteArray body = R"({"error":"invalid_grant"})";
+    QByteArray m_body = R"({"error":"invalid_grant"})";
 };
 
 class FakeNetwork final : public QNetworkAccessManager {
-    QNetworkReply* createRequest(Operation, const QNetworkRequest&, QIODevice*) override { return new InvalidGrant(this); }
+   protected:
+    QNetworkReply* createRequest(Operation /*operation*/, const QNetworkRequest& /*request*/, QIODevice* /*outgoing*/) override
+    {
+        return new InvalidGrant(this);
+    }
 };
 
 class AuthRecoveryTest : public QObject {
     Q_OBJECT
    private slots:
-    void classification()
+    static void classification()
     {
         using MicrosoftAuth::RefreshReply;
-        for (const int status : { 0, 408, 429, 503 })
+        for (const int status : { 0, 408, 429, 503 }) {
             QCOMPARE(RefreshReply::classify(status, "invalid_grant"), State::STATE_OFFLINE);
+        }
         QCOMPARE(RefreshReply::classify(400, "temporarily_unavailable"), State::STATE_OFFLINE);
         QCOMPARE(RefreshReply::classify(401, "interaction_required"), State::STATE_DISABLED);
         QCOMPARE(RefreshReply::classify(400, "invalid_client"), State::STATE_FAILED_SOFT);
         QCOMPARE(RefreshReply::classify(401, {}), State::STATE_FAILED_SOFT);
     }
 
-    void revoked()
+    static void revoked()
     {
         FakeNetwork network;
         QOAuth2AuthorizationCodeFlow oauth;
@@ -92,7 +98,7 @@ class AuthRecoveryTest : public QObject {
         QTRY_COMPARE(result, State::STATE_FAILED_HARD);
     }
 
-    void deadline()
+    static void deadline()
     {
         AccountData data;
         data.msaToken.refresh_token = "saved";
@@ -109,12 +115,12 @@ class AuthRecoveryTest : public QObject {
         QCOMPARE(data.msaToken.refresh_token, "saved");
     }
 
-    void cancellation()
+    static void cancellation()
     {
         AccountData data;
         data.msaToken.refresh_token = "saved";
         StalledFlow flow(&data);
-        QSignalSpy done(&flow, &Task::finished);
+        const QSignalSpy done(&flow, &Task::finished);
         flow.start();
         QVERIFY(flow.abort());
         QVERIFY(flow.step->stopped);

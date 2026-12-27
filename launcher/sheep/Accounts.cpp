@@ -728,7 +728,7 @@ void Accounts::refresh(const QString& id, Reply reply, const QString& refreshId)
         reply({}, "This account refresh is already pending.");
         return;
     }
-    pending.append(RefreshRequest{ refreshId, std::move(reply) });
+    pending.append(RefreshRequest{ .id = refreshId, .reply = std::move(reply) });
     if (pending.size() > 1) {
         return;
     }
