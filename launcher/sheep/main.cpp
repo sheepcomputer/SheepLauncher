@@ -31,6 +31,7 @@
 
 #include "Accounts.h"
 #include "Application.h"
+#include "CurseForge.h"
 #include "FileSystem.h"
 #include "GlobalSettings.h"
 #include "HardwareInfo.h"
@@ -44,6 +45,7 @@
 #include "MMCTime.h"
 #include "PackCatalog.h"
 #include "SkinLibrary.h"
+#include "minecraft/PackProfile.h"
 #include "net/HttpMetaCache.h"
 #include "settings/SettingsObject.h"
 #include "tools/BaseProfiler.h"
@@ -78,6 +80,16 @@ bool validOpenText(const QJsonValue& value, qsizetype maxBytes)
     const auto text = value.toString();
     return !text.trimmed().isEmpty() && text.toUtf8().size() <= maxBytes &&
            std::ranges::none_of(text, [](QChar character) { return character.category() == QChar::Other_Control; });
+}
+
+bool validCurseForgeDestination(const QJsonObject& params, MinecraftInstance* instance)
+{
+    if (params.value("section") != "datapacks") {
+        return true;
+    }
+    const auto world = params.value("world");
+    return (world.isUndefined() || world.isString()) &&
+           (!world.toString().isEmpty() || instance->settings()->get("GlobalDataPacksEnabled").toBool());
 }
 
 bool validOpenUrl(const QJsonValue& value)
@@ -240,6 +252,81 @@ class Server final : public QObject {
         return path;
     }
 
+    void curseForgeRequest(const QString& method, QJsonObject params, const Sheep::CurseForge::Reply& reply)
+    {
+        QString action;
+        if (method.startsWith("curseforge.")) {
+            action = method.mid(11);
+        } else if (method == "packs.filterOptions") {
+            action = "categories";
+            params.insert("section", params.value("projectType") == "mod" ? "mods" : "modpacks");
+        } else if (method == "instances.create") {
+            action = "install";
+            params.insert("section", "modpacks");
+        } else if (method == "instances.downloads.update") {
+            if (params.value("action") != "install" || params.contains("queue") || params.contains("source")) {
+                reply({}, tr("Choose a single CurseForge file to install."));
+                return;
+            }
+            action = "install";
+        } else {
+            if (method == "packs.catalog") {
+                params.insert("section", "modpacks");
+            }
+            if (params.contains("action") || params.contains("queue") || params.contains("fileId") ||
+                params.contains("verifyDependencies") || params.contains("updateCheck")) {
+                reply({}, tr("Choose a CurseForge search, project or file."));
+                return;
+            }
+            const auto* const lookup = params.contains("projectId") ? "versions" : "search";
+            action = params.contains("versionId") ? "file" : lookup;
+        }
+        if (action == "install" && m_active.contains(params.value("instanceId").toString())) {
+            reply({}, tr("Stop the instance before editing it."));
+            return;
+        }
+        const auto filters = params.value("filters").toObject();
+        for (const auto& key : { "gameVersion", "loader", "categoryId" }) {
+            if (!params.contains(key) && filters.contains(key)) {
+                params.insert(key, filters.value(key));
+            }
+        }
+        const bool resourceInstall = action == "install" && params.value("section").toString("modpacks") != "modpacks";
+        if (method.startsWith("instances.downloads") || resourceInstall) {
+            const auto id = params.value("instanceId").toString();
+            auto* instance = APPLICATION->instances()->getInstanceById(id);
+            if (!instance || instance->id() != id || params.value("section").toString().isEmpty() ||
+                params.value("section") == "modpacks") {
+                reply({}, tr("Choose an instance and a resource section."));
+                return;
+            }
+            if (resourceInstall && !validCurseForgeDestination(params, instance)) {
+                reply({}, tr("Choose a world or enable global data packs."));
+                return;
+            }
+            auto* profile = instance->getPackProfile();
+            const auto game = profile->storedComponentVersion("net.minecraft");
+            if (game.isEmpty()) {
+                reply({}, tr("The instance does not have a supported Minecraft version."));
+                return;
+            }
+            params.insert("gameVersion", game);
+            if (params.value("section") == "mods") {
+                const auto loaders = profile->getModLoaders();
+                if (loaders.size() == 1) {
+                    params.insert("loader", loaders.constBegin()->toString());
+                } else if (action == "install") {
+                    reply({}, tr("Choose an instance with a supported mod loader."));
+                    return;
+                }
+            }
+            if (action == "install") {
+                params.insert("instanceUuid", instance->uuid());
+            }
+        }
+        m_curseForge.request(action, params, reply);
+    }
+
     void quitIfIdle()
     {
         if (m_closing && m_sessions.isEmpty() && !m_library.staging() && !m_library.catalog.managingJava()) {
@@ -330,6 +417,12 @@ class Server final : public QObject {
             result.insert("version", g_protocolVersion);
         } else if (!m_ready) {
             error(id, -32001, "Send hello first");
+            return;
+        } else if (method.startsWith("curseforge.") ||
+                   ((params.value("provider") == "curseforge" || params.value("provider") == "flame") &&
+                    (method == "packs.catalog" || method == "packs.filterOptions" || method == "instances.downloads" ||
+                     method == "instances.downloads.update" || method == "instances.create"))) {
+            curseForgeRequest(method, params, reply);
             return;
         } else if (method == "accounts.list" || method == "accounts.login" || method == "accounts.cancel" || method == "accounts.select" ||
                    method == "accounts.remove" || method == "accounts.refresh" || method == "accounts.cape" || method == "accounts.move" ||
@@ -899,6 +992,43 @@ class Server final : public QObject {
     QLocalServer m_listener;
     Sheep::Accounts m_accounts;
     Sheep::Library m_library;
+    Sheep::CurseForge m_curseForge{
+        APPLICATION->network(), [] { return APPLICATION->getFlameAPIKey(); },
+        [this](const QJsonObject& params, const QString& path, Sheep::CurseForge::Reply reply) {
+            if (params.value("section").toString("modpacks") == "modpacks") {
+                QJsonObject archive{ { "path", path } };
+                for (const auto& key : { "name", "group", "icon", "creationRoot", "operationId" }) {
+                    if (params.contains(key)) {
+                        archive.insert(key, params.value(key));
+                    }
+                }
+                m_library.create(archive, true, reply, &m_curseForge);
+                return;
+            }
+            const auto id = params.value("instanceId").toString();
+            if (m_active.contains(id)) {
+                reply({}, tr("Stop the instance before editing it."));
+                return;
+            }
+            auto* instance = APPLICATION->instances()->getInstanceById(id);
+            if (!instance || instance->uuid() != params.value("instanceUuid").toString() ||
+                instance->getPackProfile()->storedComponentVersion("net.minecraft") != params.value("gameVersion").toString() ||
+                (params.value("section") == "mods" &&
+                 !instance->getPackProfile()->getModLoaders().contains(ModLoaderType::fromString(params.value("loader").toString())))) {
+                reply({}, tr("The instance changed during the CurseForge download. Choose the file again."));
+                return;
+            }
+            if (!validCurseForgeDestination(params, instance)) {
+                reply({}, tr("Choose a world or enable global data packs."));
+                return;
+            }
+            const QJsonObject selection{
+                { "instanceId", id }, { "section", params.value("section") }, { "world", params.value("world") },
+                { "action", "add" },  { "paths", QJsonArray{ path } },
+            };
+            m_library.editor("instances.content.update", selection, std::move(reply), {});
+        }
+    };
     QTimer m_libraryChanged;
     QLocalSocket* m_peer = nullptr;
     QHash<QString, Sheep::LaunchSession*> m_sessions;

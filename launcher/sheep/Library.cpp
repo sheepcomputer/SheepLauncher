@@ -2316,7 +2316,7 @@ int Library::creationPosition(const QString& name, const QString& group)
     return position;
 }
 
-void Library::create(const QJsonObject& params, bool importPack, const Reply& reply)
+void Library::create(const QJsonObject& params, bool importPack, const Reply& reply, CurseForge* verifiedProvider)
 {
     if (m_creating) {
         reply({}, tr("Another instance is being created."));
@@ -2469,6 +2469,7 @@ void Library::create(const QJsonObject& params, bool importPack, const Reply& re
                 .allowBundledMods = allowBundledMods.isBool() ? std::optional(allowBundledMods.toBool()) : std::nullopt,
                 .packwizConsent = consent,
                 .archiveSha256 = archiveHash,
+                .curseForge = verifiedProvider,
             });
         task->setCopyTemplateDir(!templateId.isEmpty());
         task->setProperty("templateId", templateId);

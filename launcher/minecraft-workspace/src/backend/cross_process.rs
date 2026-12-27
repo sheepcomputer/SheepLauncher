@@ -1452,19 +1452,29 @@ fn prism_creates_modded_instances_and_rejects_invalid_choices() {
         );
         assert_eq!(result["choices"], json!([]));
     }
+    let capabilities = request(&backend, "curseforge.capabilities", json!({}));
+    assert_eq!(capabilities["provider"], "curseforge");
+    let available = capabilities["available"].as_bool().unwrap();
     for provider in ["curseforge", "flame"] {
-        for (method, params) in [
-            ("packs.catalog", json!({"provider":provider,"query":""})),
+        for (method, params, reason) in [
+            (
+                "packs.catalog",
+                json!({"provider":provider,"offset":-1}),
+                "Invalid CurseForge search or file selection.",
+            ),
             (
                 "instances.create",
-                json!({"provider":provider,"name":"Unavailable","projectId":"1","versionId":"2"}),
+                json!({"provider":provider,"name":"Untrusted","projectId":"1","versionId":"2"}),
+                "Confirm that you trust this modpack before installing it.",
             ),
         ] {
             let error = complete(backend.request(method, params)).unwrap_err();
-            assert!(
-                error.contains("CurseForge is not available in Sheep Launcher yet."),
-                "{error}"
-            );
+            let expected = if available {
+                reason
+            } else {
+                "CurseForge requires a configured API key."
+            };
+            assert!(error.contains(expected), "{error}");
         }
     }
     for params in [

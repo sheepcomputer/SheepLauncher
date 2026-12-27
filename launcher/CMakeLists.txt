@@ -1306,6 +1306,7 @@ if(SHEEP_BACKEND)
         sheep/main.cpp sheep/FileDescriptor.h
         sheep/GlobalSettings.cpp sheep/GlobalSettings.h sheep/InstanceRoots.h
         sheep/Accounts.cpp sheep/Accounts.h
+        sheep/CurseForge.cpp sheep/CurseForge.h
         sheep/Library.cpp sheep/Library.h
         sheep/FtbAppImport.cpp sheep/FtbAppImport.h
         sheep/InstanceArchive.cpp sheep/InstanceArchive.h

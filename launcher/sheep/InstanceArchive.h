@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QFutureWatcher>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
 #include <QString>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <optional>
 
+#include "CurseForge.h"
 #include "InstanceImportTask.h"
 #include "Result.h"
 
@@ -23,6 +25,8 @@ class LocalInstanceImport final : public InstanceImportTask {
         std::optional<bool> allowBundledMods;
         QString packwizConsent;
         QString archiveSha256;
+        // Set only by the internal verified download path, never by local import RPC.
+        CurseForge* curseForge = nullptr;
     };
 
     LocalInstanceImport(QString archivePath, Options options);
@@ -35,6 +39,11 @@ class LocalInstanceImport final : public InstanceImportTask {
 
    private:
     void unpacked();
+    void downloadRequiredFile();
+    QJsonArray m_required;
+    qsizetype m_nextFile = 0;
+    qint64 m_downloadBytes = 0;
+    QString m_operation;
 
     QString m_archivePath;
     Options m_options;
