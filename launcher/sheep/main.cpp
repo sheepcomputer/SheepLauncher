@@ -45,8 +45,8 @@
 #include "MMCTime.h"
 #include "PackCatalog.h"
 #include "SkinLibrary.h"
-#include "net/HttpMetaCache.h"
 #include "minecraft/PackProfile.h"
+#include "net/HttpMetaCache.h"
 #include "settings/SettingsObject.h"
 #include "tools/BaseProfiler.h"
 
@@ -80,6 +80,16 @@ bool validOpenText(const QJsonValue& value, qsizetype maxBytes)
     const auto text = value.toString();
     return !text.trimmed().isEmpty() && text.toUtf8().size() <= maxBytes &&
            std::ranges::none_of(text, [](QChar character) { return character.category() == QChar::Other_Control; });
+}
+
+bool validCurseForgeDestination(const QJsonObject& params, MinecraftInstance* instance)
+{
+    if (params.value("section") != "datapacks") {
+        return true;
+    }
+    const auto world = params.value("world");
+    return (world.isUndefined() || world.isString()) &&
+           (!world.toString().isEmpty() || instance->settings()->get("GlobalDataPacksEnabled").toBool());
 }
 
 bool validOpenUrl(const QJsonValue& value)
@@ -284,8 +294,13 @@ class Server final : public QObject {
         if (method.startsWith("instances.downloads") || resourceInstall) {
             const auto id = params.value("instanceId").toString();
             auto* instance = APPLICATION->instances()->getInstanceById(id);
-            if (!instance || instance->id() != id || params.value("section").toString().isEmpty() || params.value("section") == "modpacks") {
+            if (!instance || instance->id() != id || params.value("section").toString().isEmpty() ||
+                params.value("section") == "modpacks") {
                 reply({}, tr("Choose an instance and a resource section."));
+                return;
+            }
+            if (resourceInstall && !validCurseForgeDestination(params, instance)) {
+                reply({}, tr("Choose a world or enable global data packs."));
                 return;
             }
             auto* profile = instance->getPackProfile();
@@ -1004,9 +1019,13 @@ class Server final : public QObject {
                 reply({}, tr("The instance changed during the CurseForge download. Choose the file again."));
                 return;
             }
+            if (!validCurseForgeDestination(params, instance)) {
+                reply({}, tr("Choose a world or enable global data packs."));
+                return;
+            }
             const QJsonObject selection{
-                { "instanceId", id }, { "section", params.value("section") },
-                { "world", params.value("world") }, { "action", "add" }, { "paths", QJsonArray{ path } },
+                { "instanceId", id }, { "section", params.value("section") }, { "world", params.value("world") },
+                { "action", "add" },  { "paths", QJsonArray{ path } },
             };
             m_library.editor("instances.content.update", selection, std::move(reply), {});
         }
