@@ -6,6 +6,30 @@ use gpui::{
     ListHorizontalSizingBehavior, MouseButton, Point, StyledText,
 };
 
+pub(in crate::workspace) fn empty_log(
+    id: impl Into<SharedString>,
+    icon: &'static str,
+    message: &'static str,
+) -> Stateful<Div> {
+    let id = id.into();
+    let label = translate(message);
+    div()
+        .id(id.clone())
+        .accessibility_id(id)
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .child(glyph(icon, color("window.mutedText").into()).size(px(29.)))
+        .child(navigation::muted(label).text_center())
+}
+
 struct Row {
     line: usize,
     range: Range<usize>,
@@ -816,16 +840,11 @@ impl Editor {
                         cx,
                     ))
                 } else {
-                    body.child(
-                        div()
-                            .id(id)
-                            .accessibility_id(id)
-                            .role(Role::Status)
-                            .aria_label(message)
-                            .p_3()
-                            .text_color(color("window.mutedText"))
-                            .child(message),
-                    )
+                    body.child(empty_log(
+                        id,
+                        if archived { "logs" } else { "console" },
+                        message,
+                    ))
                 }
             }))
     }
