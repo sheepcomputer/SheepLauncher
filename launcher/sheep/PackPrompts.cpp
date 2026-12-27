@@ -76,44 +76,44 @@ void PackPrompts::attach(InstanceTask* task)
         for (const auto& path : paths) {
             items.append(QJsonObject{ { "name", path }, { "selected", false } });
         }
-        show({ { "kind", trust ? "trust" : "modrinth" }, { "items", items } },
-             [this, trust, answer = std::move(answer)](const QJsonObject& params) -> QString {
-                 const auto action = params.value("action").toString();
-                 if (action == "cancel") {
-                     close(m_id);
-                     answer(std::nullopt);
-                     return {};
-                 }
-                 auto rows = m_state.value("items").toArray();
-                 if (action == "accept") {
-                     if (trust && (!params.value("trusted").toBool() || !state().value("ready").toBool())) {
-                         return tr("Review the pack and confirm that you trust it.");
-                     }
-                     QStringList selected;
-                     for (const auto& row : std::as_const(rows)) {
-                         if (row.toObject().value("selected").toBool()) {
-                             selected.append(row.toObject().value("name").toString());
-                         }
-                     }
-                     close(m_id);
-                     answer(selected);
-                     return {};
-                 }
-                 const int index = params.value("index").toInt(-1);
-                 const bool toggle = action == "toggle" && index >= 0 && index < rows.size();
-                 if (trust || (!toggle && action != "all" && action != "none")) {
-                     return tr("Invalid optional mod selection.");
-                 }
-                 for (qsizetype i = 0; i < rows.size(); ++i) {
-                     if (!toggle || i == index) {
-                         auto row = rows.at(i).toObject();
-                         row.insert("selected", toggle ? !row.value("selected").toBool() : action == "all");
-                         rows.replace(i, row);
-                     }
-                 }
-                 m_state.insert("items", rows);
-                 return {};
-             });
+        const auto kind = decision == InstanceTask::PackDecision::Overrides ? "overrides" : (trust ? "trust" : "modrinth");
+        show({ { "kind", kind }, { "items", items } }, [this, trust, answer = std::move(answer)](const QJsonObject& params) -> QString {
+            const auto action = params.value("action").toString();
+            if (action == "cancel") {
+                close(m_id);
+                answer(std::nullopt);
+                return {};
+            }
+            auto rows = m_state.value("items").toArray();
+            if (action == "accept") {
+                if (trust && (!params.value("trusted").toBool() || !state().value("ready").toBool())) {
+                    return tr("Review the pack and confirm that you trust it.");
+                }
+                QStringList selected;
+                for (const auto& row : std::as_const(rows)) {
+                    if (row.toObject().value("selected").toBool()) {
+                        selected.append(row.toObject().value("name").toString());
+                    }
+                }
+                close(m_id);
+                answer(selected);
+                return {};
+            }
+            const int index = params.value("index").toInt(-1);
+            const bool toggle = action == "toggle" && index >= 0 && index < rows.size();
+            if (trust || (!toggle && action != "all" && action != "none")) {
+                return tr("Invalid optional mod selection.");
+            }
+            for (qsizetype i = 0; i < rows.size(); ++i) {
+                if (!toggle || i == index) {
+                    auto row = rows.at(i).toObject();
+                    row.insert("selected", toggle ? !row.value("selected").toBool() : action == "all");
+                    rows.replace(i, row);
+                }
+            }
+            m_state.insert("items", rows);
+            return {};
+        });
     };
 }
 }  // namespace Sheep

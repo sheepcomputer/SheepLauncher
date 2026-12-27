@@ -6,7 +6,7 @@ import shlex
 from .archives import (action, busy, cancel, check, checked, dismiss_launcher_error, expect_error,
                        expect_submit_disabled, held_fixture_backend,
                        import_file, name_field, open_import, persisted, sample, set_source,
-                       submit, unchanged)
+                       single_pane, submit, unchanged)
 from .live_archives import guest, sample as catalog_sample, wait_done
 from .pack_prompts import MR_TITLE, TRUST_LABEL, TRUST_TITLE, approve, prompt, review_rows, row
 
@@ -291,7 +291,7 @@ def synthetic_mrpack(ui, base, key, files, *, bundled=False):
 
 
 def bundled(ui, app):
-    with sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
         synthetic_mrpack(ui, base, key, [{
             "path": "mods/fallback.jar", "fileSize": 290, "hashes": {"sha512": FALLBACK_HASH},
             "downloads": [
@@ -389,7 +389,7 @@ def optional(ui, app):
         ("disable", "optional", THREADTWEAK),
         ("unsupported", "unsupported", FERRITECORE),
     )]
-    with sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
         synthetic_mrpack(ui, base, key, files, bundled=True)
 
         for decision in ("cancel-selection", "cancel-review", "approve"):

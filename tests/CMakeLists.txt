@@ -19,6 +19,7 @@ set(TEST_SOURCES
     INIFile_test.cpp
     JavaVersion_test.cpp
     Packwiz_test.cpp
+    OverrideUpdate_test.cpp
     Index_test.cpp
     Version_test.cpp
     MetaComponentParse_test.cpp

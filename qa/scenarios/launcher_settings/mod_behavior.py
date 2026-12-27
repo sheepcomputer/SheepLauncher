@@ -130,7 +130,7 @@ def update_prompt(ui, app, *, skip):
 
 
 def duplicate_pack_prompt(ui, app, *, skip):
-    with preferences(ui, app, SkipModpackUpdatePrompt=skip):
+    with archives.single_pane(ui, app), preferences(ui, app, SkipModpackUpdatePrompt=skip):
         with archives.sample(ui, app) as (ax, base, key):
             second = key + "-second"
             archives.check(ui, base + r"""
@@ -207,7 +207,7 @@ def duplicate_pack_prompt(ui, app, *, skip):
                     cp "$dir/$key.mrpack" "$dir/update/$key.mrpack"
                 """, "Could not replace the pending synthetic archive")
                 update.click()
-                form.get_by_id("creation-error", name="The selected pack changed. Choose it again.").wait_until_visible(30)
+                ax.get_by_id("creation-error", name="The selected pack changed. Choose it again.").wait_until_visible(30)
                 archives.check(ui, original + r"""
                     test ! -e "$key-third"
                     grep -q '"versionId":"wool1"' "$key/mrpack/modrinth.index.json"
@@ -242,7 +242,7 @@ def duplicate_pack_prompt(ui, app, *, skip):
 def duplicate_catalog_update(ui, app):
     project = "1KVo5zza"
     title = "Fabulously Optimized"
-    with preferences(ui, app, SkipModpackUpdatePrompt=False):
+    with archives.single_pane(ui, app), preferences(ui, app, SkipModpackUpdatePrompt=False):
         with live_archives.sample(ui, app, "modrinth") as (ax, base, key):
             ui.stop(app, menu=False)
             live_archives.guest(ui, base, f"project={project}\nuuid={uuid.uuid4().hex}\n" + r"""
@@ -260,7 +260,10 @@ def duplicate_catalog_update(ui, app):
             live_archives.submit_install(ax, key + "copy", "modrinth", "#" + project, title)
             chooser = pack_prompts.prompt(ax, "Similar Modpack Found")
             target = f"Update Existing Instance: {key}"
-            pack_prompts.action(chooser, "pack-prompt-update-0", target).click()
+            update = chooser.get_by_role("AXButton", name=target).wait_until_actionable(30)
+            if not {"AXButton", "AXPress", "id"}.issubset(update.inspect()):
+                raise AssertionError("Missing an accessible, actionable catalog update target")
+            update.click()
             ax.get_by_id("pack-prompt", name="Similar Modpack Found").expect_absent(30)
             live_archives.wait_done(ui, ax, "instance-sidebar", "creation-error", "catalog duplicate update",
                                     240, optional_provider="modrinth", name=f"Selected instance: {key}")
@@ -281,7 +284,7 @@ def duplicate_catalog_update(ui, app):
             ax.get_by_id(f"instance/{key}").wait_until_visible(45)
             _, confirm = live_archives.submit_install(ax, key + "copy", "modrinth", "#" + project, title)
             chooser = pack_prompts.prompt(ax, "Similar Modpack Found")
-            chooser.get_by_id("pack-prompt-update-0", name=target).expect_disabled()
+            chooser.get_by_role("AXButton", name=target).wait_until_visible().expect_disabled()
             pack_prompts.action(chooser, "pack-prompt-cancel", "Cancel").click()
             confirm.wait_until_actionable(30)
             ui.stop(app, menu=False)

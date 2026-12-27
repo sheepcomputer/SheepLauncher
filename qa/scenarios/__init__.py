@@ -15,7 +15,7 @@ from .launcher_settings import interface, profilers, playtime, sorting, appearan
 from .launching import profiler
 from .launcher_settings import environment_routing
 from .launching import environments, environment_menus, environment_sharing
-from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, platform_archives, real_archive_import
+from .modpacks import archive_clients, archives, atl_options, external_packs, ftb_app_import, import_page, live_archives, managed_review, platform_archives, real_archive_import
 from .accounts import avatar, offline, skins
 from .accounts import instance_profile, launch_account, order
 from .launching import download_failures
@@ -477,6 +477,8 @@ CASES = (
     Scenario("modpacks.atlauncher_optional_mods", "Exercise recommendations, exclusive groups, warnings and share-code outcomes, then verify the installed files", atl_options.exercise, manages_app=True),
     Scenario("modpacks.atlauncher_dependencies", "Select a mod and its dependency, disable the dependency and verify cancellation leaves the library unchanged", atl_options.dependencies, manages_app=True),
     Scenario("modpacks.managed_modrinth_file", "Cancel and approve a local managed update with a bundled file and verify preserved saves", partial(mod_behavior.update_prompt, skip=False), manages_app=True),
+    Scenario("modpacks.managed_override_conflicts", "Review local edits and deletions, cancel or apply mixed choices, and verify effective override hashes across updates and restart", managed_review.override_conflicts, manages_app=True),
+    Scenario("modpacks.managed_modrinth_url", "Apply a direct Modrinth release URL and preserve a locally edited file removed by the pack", managed_review.direct_url, manages_app=True),
     Scenario("modpacks.local_curseforge_import", "Reject an invalid manifest, import only local overrides and inspect saved references and remote denials", platform_archives.offline, manages_app=True),
     *(Scenario("modpacks.export_" + case, description, partial(platform_archives.platform,mode=mode), manages_app=True)
       for case,mode,description in (

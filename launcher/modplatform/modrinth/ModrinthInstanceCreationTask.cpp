@@ -4,6 +4,7 @@
 #include "FileSystem.h"
 #include "InstanceList.h"
 #include "Json.h"
+#include "OverrideUpdate.h"
 
 #include "QObjectPtr.h"
 #include "minecraft/MinecraftInstance.h"
@@ -200,17 +201,12 @@ void ModrinthCreationTask::executeTask()
             }
         }
 
-        // We will remove all the previous overrides, to prevent duplicate files!
-        // TODO: Currently 'overrides' will always override the stuff on update. How do we preserve unchanged overrides?
-        // FIXME: We may want to do something about disabled mods.
-        auto oldOverrides = Override::readOverrides("overrides", oldIndexFolder);
-        for (const auto& entry : oldOverrides) {
-            scheduleRemoval(entry);
-        }
-
-        auto oldClientOverrides = Override::readOverrides("client-overrides", oldIndexFolder);
-        for (const auto& entry : oldClientOverrides) {
-            scheduleRemoval(entry);
+        // Sheep compares local changes after the incoming files have been staged.
+        if (!headlessUpdate) {
+            for (const auto& name : { QString("overrides"), QString("client-overrides") }) {
+                for (const auto& entry : Override::readOverrides(name, oldIndexFolder))
+                    scheduleRemoval(entry);
+            }
         }
     } else {
         if (headlessUpdate) {
@@ -322,6 +318,16 @@ void ModrinthCreationTask::applyOverrides()
             }
         }
         std::erase_if(m_files, [](const File& file) { return isSavePath(file.path); });
+    }
+
+    if (APPLICATION->isHeadless()) {
+        using Flag = QDirListing::IteratorFlag;
+        const QDir game(mcPath);
+        for (const auto& entry : QDirListing(mcPath, Flag::Recursive | Flag::FilesOnly | Flag::IncludeHidden)) {
+            const auto path = game.relativeFilePath(entry.absoluteFilePath());
+            if (!isSavePath(path))
+                m_overridePaths.append(path);
+        }
     }
 
     if (checkUntrustedMods()) {
@@ -698,6 +704,126 @@ void ModrinthCreationTask::setManagedPack(BaseInstance* instance)
     }
 }
 
+void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
+{
+    using namespace ModrinthOverrides;
+    auto* original = APPLICATION->instances()->getInstanceById(originalInstanceID());
+    if (!original || original->isRunning() || !regularContents(original->instanceRoot())) {
+        emitFailed(tr("The instance is unavailable, running, or contains links or special files."));
+        return;
+    }
+    const QDir index(FS::PathCombine(original->instanceRoot(), "mrpack"));
+    const QDir game(original->gameRoot());
+    const QDir staged(FS::PathCombine(m_stagingPath, m_rootPath));
+    QJsonObject previous;
+    QFile file(index.filePath(baseline));
+    const bool hasBaseline = file.exists();
+    if (hasBaseline) {
+        if (!file.open(QIODevice::ReadOnly)) {
+            emitFailed(tr("Could not read the installed override history."));
+            return;
+        }
+        const auto document = QJsonDocument::fromJson(file.readAll());
+        if (!document.isObject() || file.error() != QFile::NoError) {
+            emitFailed(tr("The installed override history is invalid."));
+            return;
+        }
+        previous = document.object();
+    }
+    // Older installs only recorded paths. For partial history use those lists to
+    // recognize a deleted file, but never infer additional removals from them.
+    for (const auto& name : { QString("overrides"), QString("client-overrides") }) {
+        for (const auto& path : Override::readOverrides(name, index.path())) {
+            if (!path.isEmpty() && !previous.contains(path) && (!hasBaseline || incoming.contains(path)))
+                previous.insert(path, QJsonValue::Null);
+        }
+    }
+
+    auto paths = previous.keys() + incoming.keys();
+    paths.removeDuplicates();
+    paths.sort();
+    Plan plan;
+    QSet<QString> seen;
+    for (const auto& path : std::as_const(paths)) {
+        if (!safePackPath(path) || path.contains(QChar::Null)) {
+            emitFailed(tr("Invalid path in the override history."));
+            return;
+        }
+        if (isSavePath(path))
+            continue;
+        const auto key = pathKey(path);
+        if (seen.contains(key)) {
+            emitFailed(tr("The pack contains conflicting override paths for %1.").arg(path));
+            return;
+        }
+        seen.insert(key);
+        const auto local = digest(game.filePath(path));
+        // An old override may now be supplied by a manifest download.
+        const auto next = incoming.contains(path) ? std::optional(incoming.value(path).toString()) : digest(staged.filePath(path));
+        if (!local || !next) {
+            emitFailed(tr("Could not compare the pack file %1.").arg(path));
+            return;
+        }
+        const auto old = previous.value(path);
+        const bool unknown = previous.contains(path) && !validHash(old.toString());
+        plan.localHashes.insert(path, *local);
+        if (previous.contains(path))
+            m_filesToRemove.append(staged.absoluteFilePath(path));
+        switch (decide(old.toString(), *local, *next, unknown)) {
+            case Action::Keep:
+                plan.keep.append(path);
+                break;
+            case Action::Review:
+                plan.conflicts.insert(path, next->isEmpty()    ? tr("Delete: %1").arg(path)
+                                            : local->isEmpty() ? tr("Restore: %1").arg(path)
+                                                               : tr("Replace: %1").arg(path));
+                break;
+            case Action::Apply:
+                break;
+        }
+    }
+    if (!plan.conflicts.isEmpty() && !modrinthPrompt) {
+        emitFailed(tr("Review local changes before updating this pack."));
+        return;
+    }
+    const auto labels = plan.conflicts.values();
+    auto proceed = [self = QPointer(this), plan = std::move(plan), game, staged](const std::optional<QStringList>& selected) {
+        if (!self || !self->isRunning())
+            return;
+        if (!selected) {
+            self->emitAborted();
+            return;
+        }
+        auto keep = plan.keep;
+        for (auto it = plan.conflicts.cbegin(); it != plan.conflicts.cend(); ++it) {
+            if (!selected->contains(it.value()))
+                keep.append(it.key());
+        }
+        // A decision is valid only for the local contents the user reviewed.
+        for (auto it = plan.localHashes.cbegin(); it != plan.localHashes.cend(); ++it) {
+            if (digest(game.filePath(it.key())) != it.value()) {
+                self->emitFailed(tr("Local files changed during the update. Review the pack again."));
+                return;
+            }
+        }
+        QSet<QString> protectedPaths;
+        for (const auto& path : std::as_const(keep)) {
+            const auto source = staged.absoluteFilePath(path);
+            protectedPaths.insert(pathKey(source));
+            if (QFileInfo::exists(source) && !QFile::remove(source)) {
+                self->emitFailed(tr("Could not preserve the local file %1.").arg(path));
+                return;
+            }
+        }
+        self->m_filesToRemove.removeIf([&](const QString& path) { return protectedPaths.contains(pathKey(path)); });
+        self->prepareHeadlessReplacement();
+    };
+    if (labels.isEmpty())
+        proceed(QStringList{});
+    else
+        modrinthPrompt(PackDecision::Overrides, labels, std::move(proceed));
+}
+
 void ModrinthCreationTask::prepareHeadlessReplacement()
 {
     setAbortable(false);
@@ -748,9 +874,26 @@ void ModrinthCreationTask::prepareHeadlessReplacement()
 
 void ModrinthCreationTask::finishInstall()
 {
-    if (!m_expectedUpdateManifest.isEmpty()) {
-        prepareHeadlessReplacement();
-        return;
+    if (APPLICATION->isHeadless()) {
+        // Persist pack bytes before any local choices are applied, even when keeping edits.
+        const QDir game(FS::PathCombine(m_stagingPath, m_rootPath));
+        QJsonObject incoming;
+        for (const auto& path : std::as_const(m_overridePaths)) {
+            const auto hash = ModrinthOverrides::digest(game.filePath(path));
+            if (!hash || hash->isEmpty()) {
+                emitFailed(tr("Could not read the override %1.").arg(path));
+                return;
+            }
+            incoming.insert(path, *hash);
+        }
+        if (!ModrinthOverrides::save(QDir(FS::PathCombine(m_stagingPath, "mrpack")), incoming)) {
+            emitFailed(tr("Could not save the pack override history."));
+            return;
+        }
+        if (!m_expectedUpdateManifest.isEmpty()) {
+            reviewOverrides(incoming);
+            return;
+        }
     }
     // Update information of the already installed instance, if any.
     if (m_oldInstance) {
