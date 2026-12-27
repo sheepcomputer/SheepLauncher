@@ -290,15 +290,15 @@ impl AccountsWindow {
             }
             Action::Apply | Action::Reset => {
                 let mut params = json!({"accountId": self.wardrobe.profile_id, "confirmed": true});
-                let (method, result) = if action == Action::Apply {
+                let method = if action == Action::Apply {
                     let model = self.wardrobe.model_override.unwrap_or(skin.model);
                     params["png"] = STANDARD.encode(skin.png(model)).into();
                     params["model"] = model.label().to_uppercase().into();
-                    ("accounts.skin.apply", "Skin applied.")
+                    "accounts.skin.apply"
                 } else {
-                    ("accounts.skin.reset", "Profile skin reset.")
+                    "accounts.skin.reset"
                 };
-                self.request_accounts(method, params, Some(result), cx);
+                self.request_accounts(method, params, cx);
             }
         }
     }

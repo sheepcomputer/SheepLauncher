@@ -21,5 +21,4 @@ class GetSkinStep : public AuthStep {
 
    private:
     Net::Request::Ptr m_request;
-    NetJob::Ptr m_task;
 };

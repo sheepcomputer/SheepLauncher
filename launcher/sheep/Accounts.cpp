@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 
 #include "Application.h"
@@ -22,6 +23,7 @@
 #include "BuildConfig.h"
 #endif
 #include "minecraft/auth/AccountList.h"
+#include "minecraft/auth/Parsers.h"
 #include "minecraft/skins/SkinList.h"
 #include "minecraft/skins/SkinRequests.h"
 
@@ -66,6 +68,18 @@ bool validAuth(const MinecraftAccountPtr& account)
            !data->accessToken().isEmpty();
 }
 
+QNetworkRequest privateRequest(const QUrl& url)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+    return request;
+}
+
 bool validDeviceChallenge(const QString& url, const QString& code, int expiresIn)
 {
     static const QSet<QString> s_urls{
@@ -100,7 +114,7 @@ QString accountStatus(const MinecraftAccountPtr& account, const QString& clientI
         return "Sign In Required";
     }
     if (data->accountState == AccountState::Offline) {
-        return "Offline";
+        return data->networkError == QNetworkReply::TimeoutError ? "Timed Out" : "Offline";
     }
     if (data->accountState == AccountState::Errored) {
         return "Refresh Failed";
@@ -194,7 +208,7 @@ QString refreshError(AccountTaskState state)
         case AccountTaskState::STATE_OFFLINE:
             return "Could not reach the sign-in services. Check your connection and try again.";
         default:
-            return "Could not refresh the Microsoft account. Try again or sign in again.";
+            return "Could not refresh the Microsoft account. Try again.";
     }
 }
 }  // namespace
@@ -558,6 +572,10 @@ void Accounts::stopLogin(const QString& status)
 void Accounts::finishLogin(bool succeeded, const QString& status)
 {
     m_loginTimer.stop();
+    m_availableName.clear();
+    if (auto* pending = std::exchange(m_profileRequest, nullptr)) {
+        pending->abort();
+    }
     m_codeTimer.invalidate();
     m_loginState = { { "id", m_loginState.value("id") }, { "state", succeeded ? "success" : "failed" }, { "status", status } };
     m_task.reset();
@@ -565,10 +583,89 @@ void Accounts::finishLogin(bool succeeded, const QString& status)
     m_reauthAccount.reset();
 }
 
+void Accounts::profileName(const QString& loginId, const QString& name, bool create, Reply reply)
+{
+    if (m_loginState.value("state") != "profile" || m_loginState.value("id") != loginId || !m_candidate) {
+        reply({}, "This sign-in session has ended. Sign in again.");
+        return;
+    }
+    if (!validOfflineName(name) || (create && name != m_availableName)) {
+        reply({}, "Choose an available Minecraft name first.");
+        return;
+    }
+    if (auto* pending = std::exchange(m_profileRequest, nullptr)) {
+        pending->abort();
+    }
+    m_availableName.clear();
+    if (create) {
+        m_loginState.insert("state", "creating");
+        m_loginTimer.start(60000);
+    }
+
+    const QString endpoint = "https://api.minecraftservices.com/minecraft/profile";
+    auto request = privateRequest(QUrl(create ? endpoint : endpoint + "/name/" + name + "/available"));
+    request.setRawHeader("Authorization", "Bearer " + m_candidate->accessToken().toUtf8());
+    request.setRawHeader("Accept", "application/json");
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    request.setTransferTimeout(30000);
+    auto* network = APPLICATION->network();
+    const auto payload = QJsonDocument(QJsonObject{ { "profileName", name } }).toJson(QJsonDocument::Compact);
+    auto* response = create ? network->post(request, payload) : network->get(request);
+    m_profileRequest = response;
+    constexpr qint64 maxBytes = qint64{ 64 } * 1024;
+    response->setReadBufferSize(maxBytes + 1);
+    connect(response, &QNetworkReply::readyRead, response, [response] {
+        if (response->bytesAvailable() > maxBytes) {
+            response->abort();
+        }
+    });
+    connect(response, &QNetworkReply::finished, this, [this, response, name, create, reply = std::move(reply)] {
+        response->deleteLater();
+        if (response != m_profileRequest) {
+            reply({}, "The Minecraft name request was cancelled.");
+            return;
+        }
+        m_profileRequest = nullptr;
+        const int code = response->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool success = response->error() == QNetworkReply::NoError && code >= 200 && code < 300;
+        const auto body = response->readAll();
+        if (!create) {
+            const auto status = QJsonDocument::fromJson(body).object().value("status").toString();
+            if (success && status == "AVAILABLE") {
+                m_availableName = name;
+                reply({ { "status", status } }, {});
+            } else if (success && (status == "DUPLICATE" || status == "NOT_ALLOWED")) {
+                reply({ { "status", status } }, {});
+            } else {
+                reply({}, "Could not check this name. Try again.");
+            }
+            return;
+        }
+        auto& profile = m_candidate->accountData()->minecraftProfile;
+        if (success && Parsers::parseMinecraftProfile(body, profile) && profile.name == name && validAuth(m_candidate)) {
+            saveLogin();
+        } else {
+            finishLogin(false, "Could not confirm profile creation. Sign in again to check your Minecraft profile.");
+        }
+        reply(snapshot(), {});
+    });
+}
+
 void Accounts::saveLogin()
 {
     if (!m_candidate->hasProfile()) {
-        finishLogin(false, "This Microsoft account has no Minecraft Java profile. Set up your profile, then sign in again.");
+        const auto* data = m_candidate->accountData();
+        if (data->minecraftProfile.validity != Validity::None) {
+            finishLogin(false, "Microsoft returned invalid Minecraft account data. Start sign-in again.");
+            return;
+        }
+        if (m_reauthAccount || !m_candidate->ownsMinecraft() || data->minecraftEntitlement.validity != Validity::Certain ||
+            data->msaToken.refresh_token.isEmpty() || data->accessToken().isEmpty()) {
+            finishLogin(false, "Sign in with a Microsoft account that owns Minecraft: Java Edition.");
+            return;
+        }
+        m_loginState = { { "id", m_loginState.value("id") }, { "state", "profile" }, { "status", "Choose Minecraft name" } };
+        m_loginTimer.start(600000);
         return;
     }
     if (!validAuth(m_candidate)) {
@@ -685,7 +782,7 @@ QString Accounts::remove(const QString& id)
     return {};
 }
 
-void Accounts::refresh(const QString& id, Reply reply)
+void Accounts::refresh(const QString& id, Reply reply, const QString& refreshId)
 {
     const auto index = find(id);
     if (index < 0) {
@@ -716,14 +813,21 @@ void Accounts::refresh(const QString& id, Reply reply)
             return;
         }
         refreshTask = account->refresh();
+    } else if (!m_refreshReplies.contains(refreshTask.get())) {
+        // The account was already refreshing for a launch or the background queue.
+        refreshTask->markShared();
     }
 
     auto* flow = refreshTask.get();
-    if (m_refreshReplies.contains(flow)) {
-        m_refreshReplies[flow].append(std::move(reply));
+    auto& pending = m_refreshReplies[flow];
+    if (!refreshId.isEmpty() && std::ranges::any_of(pending, [&](const auto& item) { return item.id == refreshId; })) {
+        reply({}, "This account refresh is already pending.");
         return;
     }
-    m_refreshReplies.insert(flow, { std::move(reply) });
+    pending.append(RefreshRequest{ .id = refreshId, .reply = std::move(reply) });
+    if (pending.size() > 1) {
+        return;
+    }
     connect(flow, &Task::finished, this, [this, flow, id] {
         // The shared refresh may finish after the frontend disconnects.
         const auto replies = m_refreshReplies.take(flow);
@@ -731,20 +835,47 @@ void Accounts::refresh(const QString& id, Reply reply)
             return;
         }
         if (!flow->wasSuccessful() || m_unsavedRefreshes.contains(id)) {
-            const auto error = flow->wasSuccessful() ? QString(g_saveError) : refreshError(flow->taskState());
-            for (const auto& reply : replies) {
-                reply({}, error);
+            auto error = refreshError(flow->taskState());
+            if (flow->timedOut()) {
+                error = "Microsoft account refresh timed out. Try again.";
+            } else if (flow->wasSuccessful()) {
+                error = g_saveError;
+            }
+            for (const auto& request : replies) {
+                request.reply({}, error);
             }
             return;
         }
         const auto result = snapshot();
-        for (const auto& reply : replies) {
-            reply(result, {});
+        for (const auto& request : replies) {
+            request.reply(result, {});
         }
     });
     if (flow->getState() == Task::State::Inactive) {
         flow->start();
     }
+}
+
+QString Accounts::cancelRefresh(const QString& id, const QString& refreshId)
+{
+    const auto index = find(id);
+    const auto flow = index < 0 ? nullptr : m_list->at(index)->currentTask();
+    const auto pending = m_refreshReplies.find(flow.get());
+    if (refreshId.isEmpty() || pending == m_refreshReplies.end()) {
+        return "This account refresh is no longer pending.";
+    }
+    auto& requests = pending.value();
+    const auto match = std::ranges::find(requests, refreshId, &RefreshRequest::id);
+    if (match == requests.end()) {
+        return "This account refresh is no longer pending.";
+    }
+    const auto reply = std::move(match->reply);
+    requests.erase(match);
+    if (requests.isEmpty() && !flow->isShared()) {
+        flow->abort();
+    }
+    reply({}, "Account refresh cancelled.");
+    return {};
 }
 
 void Accounts::changeSkin(const QJsonObject& params, bool reset, const Reply& reply)
@@ -853,13 +984,7 @@ void Accounts::cape(const QString& accountId, const QString& capeId, Reply reply
         return;
     }
 
-    QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+    const auto request = privateRequest(url);
     auto* download = APPLICATION->network()->get(request);
     download->setReadBufferSize(g_maxTextureBytes + 1);
     m_capeDownloads.insert(download, QByteArray());
@@ -912,11 +1037,12 @@ bool Accounts::save()
 void Accounts::watch(const MinecraftAccountPtr& account)
 {
     connect(account.get(), &MinecraftAccount::activityChanged, this, [this, raw = account.get()](bool active) {
-        if (active || raw->accountState() != AccountState::Online) {
+        const bool expired = raw->accountState() == AccountState::Expired;
+        if (active || (!expired && raw->accountState() != AccountState::Online)) {
             return;
         }
         const auto row = find(raw->profileId().toLower());
-        if (row >= 0 && m_list->at(row).get() == raw && validAuth(m_list->at(row)) && !save()) {
+        if (row >= 0 && m_list->at(row).get() == raw && (expired || validAuth(m_list->at(row))) && !save()) {
             m_unsavedRefreshes.insert(raw->profileId().toLower());
             qWarning("Could not save refreshed SheepLauncher accounts.");
         }

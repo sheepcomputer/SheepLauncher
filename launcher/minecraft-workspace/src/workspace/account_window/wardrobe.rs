@@ -795,9 +795,24 @@ impl AccountsWindow {
             })
     }
 
-    pub(super) fn wardrobe_notification(&mut self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn account_notification(&mut self, cx: &Context<Self>) -> Option<Div> {
         use crate::workspace::notification::Notification;
 
+        if let Some(error) = self.session.error.clone() {
+            return Some(self.dismissals.single(
+                "accounts-notification",
+                "Accounts notification",
+                Notification::new("accounts-error", error.clone()),
+                &self.session.owner,
+                cx,
+                move |window: &mut Self, cx| {
+                    if window.session.error.as_ref() == Some(&error) {
+                        window.session.error = None;
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         let profile = self.selected_profile().filter(|profile| !profile.offline)?;
         let gallery = &self.wardrobe.cape_gallery;
         let cape_error = self.wardrobe.prompt.is_none()

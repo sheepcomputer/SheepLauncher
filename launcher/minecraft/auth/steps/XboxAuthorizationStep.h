@@ -28,5 +28,4 @@ class XboxAuthorizationStep : public AuthStep {
     QString m_authorizationKind;
 
     Net::Request::Ptr m_request;
-    NetJob::Ptr m_task;
 };

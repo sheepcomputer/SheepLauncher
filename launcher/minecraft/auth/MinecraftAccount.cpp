@@ -180,7 +180,7 @@ void MinecraftAccount::authFailed(QString reason)
             emit changed();
         } break;
         case AccountTaskState::STATE_WORKING: {
-            data.accountState = AccountState::Unchecked;
+            data.accountState = m_currentTask->previousState();
         } break;
         case AccountTaskState::STATE_CREATED:
         case AccountTaskState::STATE_SUCCEEDED: {

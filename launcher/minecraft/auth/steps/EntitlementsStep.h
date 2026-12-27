@@ -22,5 +22,4 @@ class EntitlementsStep : public AuthStep {
    private:
     QString m_entitlements_request_id;
     Net::Request::Ptr m_request;
-    NetJob::Ptr m_task;
 };

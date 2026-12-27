@@ -1054,6 +1054,14 @@ fn rust_rpc_client_manages_accounts_and_fails_closed_on_launch() {
             json!({"loginId": "unknown-target", "accountId": "3333333333334333833333333333333c"}),
         ),
         ("accounts.cancel", json!({"loginId": "unknown"})),
+        (
+            "accounts.profile.check",
+            json!({"loginId": "unknown", "name": "NewPlayer"}),
+        ),
+        (
+            "accounts.profile.create",
+            json!({"loginId": "unknown", "name": "NewPlayer"}),
+        ),
         ("accounts.select", json!({"accountId": "unknown"})),
         ("accounts.remove", json!({"accountId": ""})),
         ("accounts.addOffline", json!({"name": "ab"})),
@@ -1098,7 +1106,9 @@ fn rust_rpc_client_manages_accounts_and_fails_closed_on_launch() {
     let (mut companion, backend, events) = fixture_backend(&executable, &root);
     let saved = complete(backend.accounts("accounts.list", json!({}))).unwrap();
     assert_eq!(saved.active().unwrap().id, GUEST);
-    assert!(complete(backend.accounts("accounts.refresh", json!({"accountId": GUEST}))).is_err());
+    let refresh = json!({"accountId": GUEST, "refreshId": "offline-check"});
+    assert!(complete(backend.accounts("accounts.refresh", refresh.clone())).is_err());
+    assert!(complete(backend.accounts("accounts.cancelRefresh", refresh)).is_err());
     complete(backend.accounts("accounts.select", json!({"accountId": OWNER}))).unwrap();
     check_environment_players(&backend, &events, &data, GUEST);
     for (id, expected_error) in [

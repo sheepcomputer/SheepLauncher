@@ -32,11 +32,13 @@ class Accounts final : public QObject {
     MinecraftAccountPtr offlineOwner(bool allowReauthentication = false) const;
     QString addOffline(const QString& name);
     QString login(const QString& id, const QString& accountId, bool useDeviceCode);
+    void profileName(const QString& loginId, const QString& name, bool create, Reply reply);
     QString cancel(const QString& id);
     QString select(const QString& id);
     QString move(const QString& id, const QString& targetId);
     QString remove(const QString& id);
-    void refresh(const QString& id, Reply reply);
+    void refresh(const QString& id, Reply reply, const QString& refreshId = {});
+    QString cancelRefresh(const QString& id, const QString& refreshId);
     void changeSkin(const QJsonObject& params, bool reset, const Reply& reply);
     void cape(const QString& accountId, const QString& capeId, Reply reply);
     void disconnectFrontend();
@@ -54,7 +56,11 @@ class Accounts final : public QObject {
     const QString m_path;
     const bool m_configured;
     QString m_storageError;
-    QHash<AuthFlow*, QList<Reply>> m_refreshReplies;
+    struct RefreshRequest {
+        QString id;
+        Reply reply;
+    };
+    QHash<AuthFlow*, QList<RefreshRequest>> m_refreshReplies;
     QSet<QString> m_unsavedRefreshes;
     QHash<QString, Net::Request::Ptr> m_skinChanges;
     QCache<QUrl, QByteArray> m_capeCache{ qsizetype{ 4 } * 1024 * 1024 };
@@ -68,5 +74,7 @@ class Accounts final : public QObject {
     MinecraftAccountPtr m_reauthAccount;
     MinecraftAccountPtr m_candidate;
     shared_qobject_ptr<AuthFlow> m_task;
+    QNetworkReply* m_profileRequest = nullptr;
+    QString m_availableName;
 };
 }  // namespace Sheep

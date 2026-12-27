@@ -107,11 +107,22 @@ impl SignInWindow {
 impl Render for SignInWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::sync_background(window, &mut self.background);
-        let (content, show_qr_instruction) = self
+        let (content, show_qr_instruction, reauthenticating) = self
             .owner
-            .update(cx, |accounts, cx| accounts.login_page(cx))
-            .map(|(page, show_qr_instruction)| (Some(page), show_qr_instruction))
+            .update(cx, |accounts, cx| {
+                let (page, show_qr_instruction) = accounts.login_page(cx);
+                (
+                    Some(page),
+                    show_qr_instruction,
+                    accounts.session.reauthenticating(),
+                )
+            })
             .unwrap_or_default();
+        let heading = translate(if reauthenticating {
+            "Sign In Again"
+        } else {
+            "Add Minecraft Account"
+        });
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -150,9 +161,10 @@ impl Render for SignInWindow {
                             .id("sign-in-heading")
                             .accessibility_id("sign-in-heading")
                             .role(Role::Heading)
+                            .aria_label(heading.clone())
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(translate("Add Minecraft Account")),
+                            .child(heading),
                     )
                     .when(show_qr_instruction, |header| {
                         let instruction = translate("Scan this QR and enter the code.");
@@ -173,11 +185,10 @@ impl Render for SignInWindow {
 
 impl AccountsWindow {
     pub(super) fn open_sign_in_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(window) = self.sign_in_window
-            && window
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
+        if let Some(handle) = self.sign_in_window {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
             return;
         }
         if self.opening_sign_in {
@@ -206,14 +217,19 @@ impl AccountsWindow {
                 .update(cx, |accounts, cx| {
                     accounts.opening_sign_in = false;
                     match &result {
-                        Ok(handle) if accounts.session.sign_in.is_some() => {
+                        Ok(handle)
+                            if accounts
+                                .session
+                                .sign_in
+                                .as_ref()
+                                .is_some_and(|sign_in| sign_in.profile.is_none()) =>
+                        {
                             accounts.sign_in_window = Some(*handle);
                             true
                         }
                         Err(error) => {
                             accounts.cancel_sign_in(cx);
-                            accounts.session.notice =
-                                Some(super::session::Notice::Error(error.to_string()));
+                            accounts.session.error = Some(error.to_string());
                             cx.notify();
                             false
                         }
@@ -237,6 +253,9 @@ impl AccountsWindow {
     }
 
     pub(super) fn dismiss_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.session.creating_profile() {
+            return;
+        }
         self.cancel_sign_in(cx);
         self.close_sign_in_window(cx);
     }
@@ -308,6 +327,10 @@ impl AccountsWindow {
             page = page
                 .child(
                     div()
+                        .id("sign-in-error")
+                        .accessibility_id("sign-in-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
                         .px_4()
                         .text_center()
                         .text_color(color("window.warning"))

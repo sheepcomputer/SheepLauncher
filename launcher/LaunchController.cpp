@@ -179,6 +179,8 @@ void LaunchController::loginHeadless()
         refresh = m_headlessOwner->refresh();
     }
 
+    // A manual refresh cancellation must not interrupt an attached launch.
+    refresh->markShared();
     setStatus(tr("Refreshing the Microsoft account"));
     connect(APPLICATION->accounts(), &AccountList::defaultAccountChanged, this, [this] {
         if (isRunning() && !m_launcher && !headlessAccountMatches()) {
@@ -227,7 +229,7 @@ void LaunchController::completeHeadlessLogin(bool authenticated)
         if (state == AccountState::Offline) {
             emitFailed(tr("Couldn't reach the account servers. Check your connection and try again."));
         } else {
-            failHeadlessAccount(tr("Couldn't verify the Microsoft account. Try again or sign in again."), m_headlessOwner);
+            emitFailed(tr("Couldn't verify the Microsoft account. Retry the account refresh."));
         }
         return;
     }
