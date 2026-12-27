@@ -485,6 +485,7 @@ def profile_setup(ui, app):
         for cancel in (True, False):
             button(ax, "add-account", "Add Account").wait_until_actionable().click()
             ax.get_by_id("profile-setup", name="Choose Minecraft name").wait_until_visible()
+            print("Profile popup opened, checking dismissal of sign-in window", flush=True)
             ax.get_by_id("sign-in-heading").expect_absent()
             name = ax.get_by_id("profile-setup-name", name="Minecraft name")
             confirm = ax.get_by_id("profile-setup-confirm", name="OK")
@@ -500,14 +501,17 @@ def profile_setup(ui, app):
             name.fill("WoolNew")
             confirm.wait_until_actionable()
             if cancel:
+                print("Cancelling profile setup", flush=True)
                 button(ax, "profile-setup-cancel", "Cancel").click()
                 ax.get_by_id("account-profile/0").expect_absent()
             else:
                 confirm.click()
                 ax.get_by_id("account-profile/0", name="Signed In, Default Account").wait_until_visible()
+            print("Checking that profile setup closed", flush=True)
             ax.get_by_id("profile-setup").expect_absent()
             ax.get_by_id("accounts-error").expect_absent()
             ax.get_by_id("accounts-status").expect_absent()
+        print("Closing Accounts to check profile persistence", flush=True)
         ui.key("alt-w")
         ax.get_by_id("account-profile/0").expect_absent()
         ax.get_by_id("account-manager").click()

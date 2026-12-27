@@ -234,6 +234,7 @@ impl Render for AccountsWindow {
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.profile_setup().is_some() {
+                    window.focus(&this.focus, cx);
                     this.dismiss_sign_in(cx);
                     cx.stop_propagation();
                     return;

@@ -142,7 +142,7 @@ impl AccountsWindow {
         cx.notify();
     }
 
-    fn create_profile(&mut self, cx: &mut Context<Self>) {
+    fn create_profile(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(backend) = self.session.backend.clone() else {
             return;
         };
@@ -158,6 +158,7 @@ impl AccountsWindow {
             return;
         }
         profile.state = NameState::Creating;
+        window.focus(&self.focus, cx);
         let params = json!({"loginId":sign_in.id, "name":profile.checked_name});
         self.session.login_request = Some(cx.spawn(async move |view, cx| {
             let result = backend.accounts("accounts.profile.create", params).await;
@@ -200,12 +201,12 @@ impl AccountsWindow {
             div()
                 .w_full()
                 .child(name)
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter"
                         && !event.is_held
                         && !event.keystroke.modifiers.modified()
                     {
-                        this.create_profile(cx);
+                        this.create_profile(window, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -293,14 +294,17 @@ impl AccountsWindow {
                         "profile-setup-cancel",
                         !creating,
                         cx,
-                        |this, _, cx| this.dismiss_sign_in(cx),
+                        |this, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.dismiss_sign_in(cx);
+                        },
                     ))
                     .child(control(
                         account_button("profile-setup-confirm", "OK", available, true),
                         "profile-setup-confirm",
                         available,
                         cx,
-                        |this, _, cx| this.create_profile(cx),
+                        |this, window, cx| this.create_profile(window, cx),
                     )),
             );
         Some(crate::workspace::editor::undimmed_modal(dialog))
