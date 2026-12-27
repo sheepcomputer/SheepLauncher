@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local archives in the enrolled Sheep guest, with synthetic data only."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 import subprocess
 import time
@@ -367,8 +367,7 @@ def prepare_archive(ui, base, *, mrpack):
 
 
 def local_import(ui, app, *, mrpack):
-    workspace = single_pane(ui, app) if mrpack else nullcontext()
-    with workspace, sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
         prepare_archive(ui, base, mrpack=mrpack)
         if not mrpack:
             open_palette_creation(ui, ax)
