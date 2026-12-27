@@ -426,7 +426,7 @@ class Server final : public QObject {
             return;
         } else if (method == "accounts.list" || method == "accounts.login" || method == "accounts.cancel" || method == "accounts.select" ||
                    method == "accounts.remove" || method == "accounts.refresh" || method == "accounts.cape" || method == "accounts.move" ||
-                   method == "accounts.addOffline") {
+                   method == "accounts.addOffline" || method == "accounts.cancelRefresh") {
             if (!m_accounts.loadError().isEmpty()) {
                 error(id, -32005, m_accounts.loadError());
                 return;
@@ -482,15 +482,29 @@ class Server final : public QObject {
                     error(id, -32005, failure);
                     return;
                 }
-            } else if (method == "accounts.select" || method == "accounts.remove" || method == "accounts.refresh") {
+            } else if (method == "accounts.select" || method == "accounts.remove" || method == "accounts.refresh" || method == "accounts.cancelRefresh") {
                 const auto value = params.value("accountId");
                 if (!value.isString() || (method != "accounts.select" && value.toString().isEmpty())) {
                     error(id, -32602, "Specify an account ID");
                     return;
                 }
                 const auto key = value.toString();
-                if (method == "accounts.refresh") {
-                    m_accounts.refresh(key, reply);
+                if (method == "accounts.refresh" || method == "accounts.cancelRefresh") {
+                    const auto refreshId = params.value("refreshId").toString();
+                    if (refreshId.trimmed().isEmpty() || refreshId.size() > 128) {
+                        error(id, -32602, "Specify a nonempty refresh ID of at most 128 characters");
+                        return;
+                    }
+                    if (method == "accounts.refresh") {
+                        m_accounts.refresh(key, reply, refreshId);
+                        return;
+                    }
+                    const auto failure = m_accounts.cancelRefresh(key, refreshId);
+                    if (!failure.isEmpty()) {
+                        error(id, -32005, failure);
+                    } else {
+                        reply(m_accounts.snapshot(), {});
+                    }
                     return;
                 }
                 const auto demo = params.value("demo");

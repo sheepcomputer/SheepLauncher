@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Temporary Minecraft identity and launch-time account recovery in signed-in Tart."""
+from contextlib import contextmanager
 from ax import AXError
 import subprocess
 import time
@@ -412,12 +413,12 @@ JSON
         print("Temporary player identity verified in the running client and absent from settings", flush=True)
 
 
-def recovery(ui, app, action):
-    if action == "signIn":
-        recovery(ui, app, "empty")
-    if action not in ("empty", "signIn", "reauthenticate"):
-        raise ValueError("Unknown account recovery action")
-    with fixture(ui, app, "shortcut_game") as base:
+@contextmanager
+def recovery_fixture(ui, app, action):
+    from ..modpacks.archives import single_pane
+
+    mode = "shortcut" if action == "refresh" else "shortcut_game"
+    with single_pane(ui, app), fixture(ui, app, mode) as base:
         relay = Path(__file__).with_name("recovery.pl").read_text()
         start = base + r'''
             umask 077
@@ -433,6 +434,15 @@ def recovery(ui, app, action):
         ui.app = app
         ui.process = subprocess.Popen([*ui.remote, start], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ax = ui.ax(app)
+        yield ax, base
+
+
+def recovery(ui, app, action):
+    if action == "signIn":
+        recovery(ui, app, "empty")
+    if action not in ("empty", "signIn", "reauthenticate"):
+        raise ValueError("Unknown account recovery action")
+    with recovery_fixture(ui, app, action) as (ax, base):
         ax.get_by_id("instance/WoolSource").click(45)
         for accept in (False, True):
             button(ax, "sidebar-launch", "Launch").click()
@@ -445,8 +455,12 @@ def recovery(ui, app, action):
                 submit.click()
                 if action == "reauthenticate":
                     button(ax, "retry-sign-in", "Try Again").click()
-                    button(ax, "new-code", "Get Fresh Code").click()
+                    button(ax, "copy-code", "Copy Code")
+                    browser = ax.get_by_id("sign-in-browser", name="Sign In with Microsoft in Browser")
+                    browser.wait_until_actionable().click()
+                    button(ax, "sign-in", "Sign In with Code").click()
                     ax.get_by_id("retry-sign-in").expect_absent()
+                button(ax, "copy-code", "Copy Code")
                 button(ax, "cancel-login", "Cancel").click()
                 ax.get_by_id("cancel-login").expect_absent()
                 ui.shell(base + r"""
@@ -461,3 +475,76 @@ def recovery(ui, app, action):
                 ax.get_by_id("launch-recovery-dialog").expect_absent()
         ui.stop(app, menu=False)
         ui.shell(base + 'test ! -e WoolSource/.minecraft/logs/latest.log')
+
+
+def refresh_recovery(ui, app):
+    """Drive the real account window against two synthetic account snapshots."""
+    with recovery_fixture(ui, app, "refresh") as (ax, base):
+        ax.get_by_id("account-manager").click(45)
+        ax.within("account-manager/menu").get_by_id("account-manager/manage", name="Manage Accounts").click()
+        default = ax.get_by_id("account-profile/0", name="Signed In, Default Account")
+        default.wait_until_visible()
+        secondary = button(ax, "account-profile/1", "WoolSecondary")
+        secondary.click()
+
+        def verify_secondary():
+            # AXSelected isn't exposed on buttons. With two eligible profiles,
+            # Set Default is enabled only while viewing the non-default one.
+            default.wait_until_visible()
+            ax.get_by_id("account-profile/2").expect_absent()
+            ax.get_by_id("account-options", name="Account Options").click()
+            option = ax.get_by_id("account-options-menu/set-default", name="Set Default")
+            option.wait_until_actionable()
+            ui.key("esc")
+            option.expect_absent()
+
+        verify_secondary()
+        refresh = button(ax, "refresh-account", "Refresh Account")
+        position = refresh.frame()
+
+        def state(message):
+            status = ax.get_by_id("account-recovery-status", name=message).wait_until_visible()
+            if "id" not in status.inspect() or refresh.frame() != position:
+                raise AssertionError("Missing recovery status or shifted refresh control")
+            default.wait_until_visible()
+
+        refresh.click()
+        ax.get_by_id("accounts-status", name="Refreshing account…").wait_until_visible()
+        refresh.expect_disabled()
+        button(ax, "cancel-account-refresh", "Cancel Refresh").click()
+        ax.get_by_id("accounts-status", name="Account refresh cancelled.").wait_until_visible()
+        ax.get_by_id("cancel-account-refresh").expect_absent()
+        refresh.wait_until_actionable().click()
+
+        for message, sign_in in (
+            ("Check your connection and try again.", False),
+            ("Account refresh timed out.", False),
+            ("Could not refresh this account.", True),
+        ):
+            state(message)
+            if sign_in:
+                button(ax, "reauthenticate", "Sign In Again")
+            else:
+                ax.get_by_id("reauthenticate").expect_absent()
+            button(ax, "retry-account-refresh", "Retry").click()
+        ax.get_by_id("account-recovery-status").expect_absent()
+        ax.get_by_id("accounts-status").expect_absent()
+        refresh.wait_until_actionable().click()
+
+        state("Your Microsoft sign-in has expired.")
+        refresh.expect_disabled()
+        ax.get_by_id("retry-account-refresh").expect_absent()
+        button(ax, "reauthenticate", "Sign In Again").click()
+        ax.get_by_id("sign-in-heading", name="Sign In Again").wait_until_visible()
+        ax.get_by_id("sign-in-error", name="Synthetic sign-in failure").wait_until_visible()
+        button(ax, "retry-sign-in", "Try Again").click()
+        button(ax, "copy-code", "Copy Code")
+        button(ax, "cancel-login", "Cancel").click()
+        state("Your Microsoft sign-in has expired.")
+        button(ax, "reauthenticate", "Sign In Again").click()
+        ax.get_by_id("accounts-status", name="Signed in again.").wait_until_visible()
+        refresh.wait_until_actionable()
+        verify_secondary()
+        ax.get_by_id("account-recovery-status").expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(base + 'test -d "WoolSource/recovered-$tag" && test ! -e WoolSource/.minecraft/logs/latest.log')

@@ -57,6 +57,8 @@ class MSAStep : public AuthStep {
 
    private:
     bool m_silent;
+    std::function<void()> m_stopRefresh;
+    bool m_aborted = false;
     QString m_clientId;
     QOAuth2AuthorizationCodeFlow m_oauth2;
     QOAuthHttpServerReplyHandler* m_loopback = nullptr;

@@ -9,7 +9,7 @@ use super::{
     session::Notice,
 };
 use crate::{
-    backend::Account,
+    backend::{Account, AccountRecovery},
     icons::{glyph, icon},
     workspace::{
         drag_preview::{DragWithGrab, Grab, insertion_line},
@@ -217,7 +217,12 @@ impl AccountsWindow {
         };
         let color_key = match status {
             "Signed In" => "controls.signedIn",
-            "Expired" | "Sign In Required" | "Sign In Unavailable" => "window.warning",
+            "Expired"
+            | "Sign In Required"
+            | "Sign In Unavailable"
+            | "Offline"
+            | "Timed Out"
+            | "Refresh Failed" => "window.warning",
             _ => "window.mutedText",
         };
         div()
@@ -335,54 +340,94 @@ impl AccountsWindow {
             if profile.offline {
                 return main.child(self.offline_details(&profile, cx));
             }
-            main.when(
-                profile.status.as_deref() == Some("Sign In Unavailable"),
-                |main| {
-                    main.child(
-                        div()
-                            .text_color(color("window.warning"))
-                            .text_size(px(12.))
-                            .child(translate(
-                                "Microsoft sign-in requires a configured app registration.",
-                            )),
-                    )
-                },
-            )
-            .when(
-                matches!(
-                    profile.status.as_deref(),
-                    Some("Expired" | "Sign In Required")
-                ),
-                |main| {
-                    let enabled = self.session.can_sign_in();
-                    main.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .pb_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(color("window.mutedText"))
-                                    .text_size(px(12.))
-                                    .child(translate(
-                                        "Sign in again to use this Microsoft account.",
-                                    )),
-                            )
-                            .child(button("reauthenticate", "Sign In", enabled).when(
-                                enabled,
-                                |b| {
-                                    b.on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx)))
-                                },
-                            )),
-                    )
-                },
-            )
-            .child(self.appearance(&profile, window, cx))
+            main.child(self.account_recovery(&profile, cx))
+                .child(self.appearance(&profile, window, cx))
         } else {
             main.child(self.sign_in_start(cx))
         }
+    }
+
+    fn account_recovery(&self, profile: &Account, cx: &Context<Self>) -> Div {
+        let row = div().flex().flex_none().h(px(36.)).items_center().gap_2();
+        if let Some(refresh) = self
+            .session
+            .refresh
+            .as_ref()
+            .filter(|r| r.account_id == profile.id)
+        {
+            let enabled = !refresh.cancelling;
+            return row.justify_end().child(control(
+                button("cancel-account-refresh", "Cancel Refresh", enabled),
+                "cancel-account-refresh",
+                enabled,
+                cx,
+                |this, _, cx| this.cancel_refresh(cx),
+            ));
+        }
+        let (message, retry, sign_in) = match profile.status.as_deref() {
+            Some("Expired") => ("Your Microsoft sign-in has expired.", false, true),
+            Some("Sign In Required") => {
+                ("Sign in again to use this Microsoft account.", false, true)
+            }
+            Some("Offline") => ("Check your connection and try again.", true, false),
+            Some("Timed Out") => ("Account refresh timed out.", true, false),
+            Some("Refresh Failed") => ("Could not refresh this account.", true, true),
+            Some("Sign In Unavailable") => (
+                "Microsoft sign-in requires a configured app registration.",
+                false,
+                false,
+            ),
+            _ => return row,
+        };
+        let text = translate(message);
+        let can_retry = self.session.can_refresh(profile);
+        let can_sign_in = self.session.can_sign_in() && self.session.sign_in.is_none();
+        let retry_id = profile.id.clone();
+        let account_id = profile.id.clone();
+        row.child(
+            div()
+                .id("account-recovery-status")
+                .accessibility_id("account-recovery-status")
+                .role(Role::Alert)
+                .aria_label(text.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color("window.warning"))
+                .text_size(px(12.))
+                .tooltip(chrome::hint(text.clone()))
+                .child(text),
+        )
+        .when(retry, |row| {
+            row.child(control(
+                button("retry-account-refresh", "Retry", can_retry),
+                "retry-account-refresh",
+                can_retry,
+                cx,
+                move |this, _, cx| this.refresh_account(&retry_id, cx),
+            ))
+        })
+        .when(sign_in, |row| {
+            row.child(control(
+                button("reauthenticate", "Sign In Again", can_sign_in),
+                "reauthenticate",
+                can_sign_in,
+                cx,
+                move |this, _, cx| {
+                    if this
+                        .selected_profile()
+                        .is_some_and(|profile| profile.id == account_id)
+                    {
+                        this.recover_account(
+                            AccountRecovery::Reauthenticate {
+                                account_id: account_id.clone(),
+                            },
+                            cx,
+                        );
+                    }
+                },
+            ))
+        })
     }
 
     pub(super) fn selected_profile(&self) -> Option<&Account> {
@@ -459,7 +504,9 @@ impl AccountsWindow {
                     }),
             )
             .when_some(selected_id, |row, id| {
-                let can_refresh = enabled && self.session.can_sign_in();
+                let can_refresh = self
+                    .selected_profile()
+                    .is_some_and(|p| self.session.can_refresh(p));
                 row.child(
                     div()
                         .flex()

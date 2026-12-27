@@ -20,11 +20,29 @@ pub(super) struct Session {
     pub(super) notice: Option<Notice>,
     pub(super) busy: bool,
     pub(super) operation: Option<&'static str>,
+    pub(super) refresh: Option<ManualRefresh>,
     login_request: Option<Task<()>>,
     canceling: Option<String>,
     recovery: Option<AccountRecovery>,
     restart_after_cancel: Option<SignInMethod>,
     reload_after_request: bool,
+}
+
+pub(super) struct ManualRefresh {
+    pub(super) account_id: String,
+    id: String,
+    pub(super) cancelling: bool,
+    completed: Option<(Result<Accounts, String>, Option<String>)>,
+}
+
+fn operation_id() -> String {
+    static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{now}-{sequence}", std::process::id())
 }
 
 pub(super) enum Notice {
@@ -69,6 +87,7 @@ impl Session {
             notice: None,
             busy: false,
             operation: None,
+            refresh: None,
             login_request: None,
             canceling: None,
             recovery: None,
@@ -81,6 +100,10 @@ impl Session {
         self.accounts
             .as_ref()
             .map_or("", |accounts| accounts.active_id.as_str())
+    }
+
+    pub(super) fn reauthenticating(&self) -> bool {
+        matches!(self.recovery, Some(AccountRecovery::Reauthenticate { .. }))
     }
 
     pub(super) fn profiles(&self) -> &[Account] {
@@ -108,6 +131,16 @@ impl Session {
                 .as_ref()
                 .is_some_and(|accounts| accounts.configured)
     }
+
+    pub(super) fn can_refresh(&self, profile: &Account) -> bool {
+        self.can_sign_in()
+            && self.sign_in.is_none()
+            && !profile.offline
+            && !matches!(
+                profile.status.as_deref(),
+                Some("Expired" | "Sign In Required" | "Sign In Unavailable")
+            )
+    }
 }
 
 impl AccountsWindow {
@@ -129,6 +162,7 @@ impl AccountsWindow {
         self.session.notice = None;
         self.session.busy = false;
         self.session.operation = None;
+        self.session.refresh = None;
         self.session.canceling = None;
         self.session.restart_after_cancel = None;
         self.session.reload_after_request = false;
@@ -152,7 +186,85 @@ impl AccountsWindow {
     }
 
     pub(super) fn refresh_account(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.request_accounts("accounts.refresh", json!({ "accountId": id }), None, cx);
+        if !self
+            .selected_profile()
+            .is_some_and(|profile| profile.id == id && self.session.can_refresh(profile))
+        {
+            return;
+        }
+        let refresh_id = operation_id();
+        self.session.refresh = Some(ManualRefresh {
+            account_id: id.to_owned(),
+            id: refresh_id.clone(),
+            cancelling: false,
+            completed: None,
+        });
+        self.request_accounts(
+            "accounts.refresh",
+            json!({ "accountId": id, "refreshId": refresh_id }),
+            None,
+            cx,
+        );
+    }
+
+    pub(super) fn cancel_refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.session.backend.clone() else {
+            return;
+        };
+        let Some(refresh) = self.session.refresh.as_mut().filter(|r| !r.cancelling) else {
+            return;
+        };
+        refresh.cancelling = true;
+        let id = refresh.id.clone();
+        let params = json!({ "accountId": refresh.account_id, "refreshId": id });
+        self.session.operation = Some("Cancelling account refresh…");
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = backend.accounts("accounts.cancelRefresh", params).await;
+            let _ = view.update(cx, |this, cx| {
+                let Some(refresh) = this.session.refresh.as_mut().filter(|r| r.id == id) else {
+                    return;
+                };
+                match result {
+                    Ok(snapshot) => this.finish_refresh(
+                        &backend,
+                        Ok(snapshot),
+                        None,
+                        Some("Account refresh cancelled."),
+                        cx,
+                    ),
+                    Err(error) => {
+                        if let Some((response, failure)) = refresh.completed.take() {
+                            this.finish_refresh(&backend, response, failure, None, cx);
+                        } else {
+                            refresh.cancelling = false;
+                            this.session.operation = None;
+                            this.session.notice = Some(Notice::Error(error));
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_refresh(
+        &mut self,
+        backend: &Arc<Backend>,
+        response: Result<Accounts, String>,
+        failure: Option<String>,
+        success: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.refresh = None;
+        self.receive_accounts(backend, response, success, cx);
+        if let Some(error) = failure {
+            self.session.notice = Some(Notice::Error(error));
+        }
+        if std::mem::take(&mut self.session.reload_after_request) {
+            self.reload_accounts(cx);
+        }
     }
 
     pub(super) fn select_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -211,11 +323,30 @@ impl AccountsWindow {
     }
 
     fn begin_recovery(&mut self, cx: &mut Context<Self>) {
-        if self.session.can_sign_in() {
-            self.start_sign_in(cx);
-        } else {
+        if !self.session.can_sign_in() {
             self.session.recovery = None;
+            return;
         }
+        if let Some(AccountRecovery::Reauthenticate { account_id }) = &self.session.recovery {
+            if !self
+                .session
+                .profiles()
+                .iter()
+                .any(|p| p.id == *account_id && !p.offline)
+            {
+                self.session.recovery = None;
+                self.session.notice = Some(Notice::Error(
+                    "The selected Microsoft account is unavailable.".into(),
+                ));
+                cx.notify();
+                return;
+            }
+            let target = Page::Profile(account_id.clone());
+            let recovery = self.session.recovery.take();
+            self.open_page(target, cx);
+            self.session.recovery = recovery;
+        }
+        self.start_sign_in(cx);
     }
 
     pub(super) fn start_sign_in(&mut self, cx: &mut Context<Self>) {
@@ -226,13 +357,7 @@ impl AccountsWindow {
         if !self.session.can_sign_in() {
             return;
         }
-        static NEXT_LOGIN: AtomicU64 = AtomicU64::new(1);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let sequence = NEXT_LOGIN.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{}-{now}-{sequence}", std::process::id());
+        let id = operation_id();
         self.session.sign_in = Some(SignIn {
             id: id.clone(),
             method,
@@ -372,6 +497,11 @@ impl AccountsWindow {
             }));
         } else {
             let owner = self.session.owner.clone();
+            let refresh_id = self
+                .session
+                .refresh
+                .as_ref()
+                .map(|refresh| refresh.id.clone());
             cx.spawn(async move |view, cx| {
                 let mut response = backend.accounts(method, params).await;
                 let mut refresh_error = None;
@@ -392,6 +522,25 @@ impl AccountsWindow {
                             .as_ref()
                             .is_some_and(|next| Arc::ptr_eq(next, &backend))
                         {
+                            if let Some(id) = refresh_id {
+                                let Some(refresh) =
+                                    this.session.refresh.as_mut().filter(|r| r.id == id)
+                                else {
+                                    return;
+                                };
+                                if refresh.cancelling {
+                                    refresh.completed = Some((response, refresh_error));
+                                } else {
+                                    this.finish_refresh(
+                                        &backend,
+                                        response,
+                                        refresh_error,
+                                        None,
+                                        cx,
+                                    );
+                                }
+                                return;
+                            }
                             this.session.canceling = None;
                             let restart = this
                                 .session
@@ -533,12 +682,17 @@ impl AccountsWindow {
                 self.session.accounts = Some(snapshot);
                 if signed_in {
                     self.close_sign_in_window(cx);
-                    let recovered = self.session.recovery.take().is_some();
-                    self.open_page(self.preferred_page(), cx);
-                    self.session.notice = Some(Notice::Status(if recovered {
-                        "Signed in. Launch the instance again."
-                    } else {
-                        "Microsoft account added."
+                    let recovery = self.session.recovery.take();
+                    let page = match &recovery {
+                        Some(AccountRecovery::Reauthenticate { account_id }) => {
+                            Page::Profile(account_id.clone())
+                        }
+                        _ => self.preferred_page(),
+                    };
+                    self.open_page(page, cx);
+                    self.session.notice = Some(Notice::Status(match recovery {
+                        Some(_) => "Signed in again.",
+                        None => "Microsoft account added.",
                     }));
                 } else if first_load && self.session.recovery.is_some() {
                     self.begin_recovery(cx);

@@ -3,6 +3,7 @@
 #include <QObject>
 
 #include "QObjectPtr.h"
+#include "net/NetJob.h"
 #include "minecraft/auth/AccountData.h"
 
 /**
@@ -33,11 +34,20 @@ class AuthStep : public QObject {
 
    public slots:
     virtual void perform() = 0;
-    virtual void abort() {}
+    virtual void abort()
+    {
+        if (m_task) {
+            disconnect(m_task.get(), nullptr, this, nullptr);
+            if (m_task->isRunning()) {
+                m_task->abort();
+            }
+        }
+    }
 
    signals:
     void finished(AccountTaskState resultingState, QString message);
 
    protected:
     AccountData* m_data;
+    NetJob::Ptr m_task;
 };

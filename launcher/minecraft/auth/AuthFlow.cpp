@@ -18,15 +18,35 @@
 
 #include <Application.h>
 
-AuthFlow::AuthFlow(AccountData* data, Action action) : Task(), m_data(data), m_account(data)
+AuthFlow::AuthFlow(AccountData* data, std::chrono::milliseconds timeout)
+    : Task(), m_previousState(data->accountState), m_data(data), m_account(data)
 {
-    if (action == Action::Refresh && APPLICATION->isHeadless()) {
+    if (timeout.count() > 0) {
+        m_deadline.setInterval(timeout);
+        // One budget for the entire silent flow, including retries and all services.
+        m_deadline.setSingleShot(true);
+        m_deadline.setTimerType(Qt::PreciseTimer);
+        connect(this, &Task::finished, &m_deadline, &QTimer::stop);
+        connect(&m_deadline, &QTimer::timeout, this, [this] {
+            if (!isRunning()) {
+                return;
+            }
+            m_timedOut = true;
+            stopStep();
+            m_data->networkError = QNetworkReply::TimeoutError;
+            changeState(AccountTaskState::STATE_OFFLINE, tr("Microsoft account refresh timed out."));
+        });
         m_stagedRefresh = *data;
         m_data = &*m_stagedRefresh;
         m_data->errorString.clear();
         m_data->networkError = QNetworkReply::NoError;
         m_data->minecraftEntitlement = {};
     }
+}
+
+AuthFlow::AuthFlow(AccountData* data, Action action)
+    : AuthFlow(data, std::chrono::seconds(action == Action::Refresh && APPLICATION->isHeadless() ? 60 : 0))
+{
     if (data->type == AccountType::MSA) {
         if (action == Action::DeviceCode) {
             auto oauthStep = makeShared<MSADeviceCodeStep>(m_data);
@@ -69,6 +89,9 @@ void AuthFlow::succeed()
 
 void AuthFlow::executeTask()
 {
+    if (m_stagedRefresh) {
+        m_deadline.start();
+    }
     changeState(AccountTaskState::STATE_WORKING, tr("Initializing"));
     nextStep();
 }
@@ -95,8 +118,10 @@ void AuthFlow::nextStep()
 
 void AuthFlow::stepFinished(AccountTaskState resultingState, QString message)
 {
-    if (!isRunning())
+    if (!isRunning() || sender() != m_currentStep.get()) {
         return;
+    }
+    disconnect(m_currentStep.get(), &AuthStep::finished, this, &AuthFlow::stepFinished);
     // In headless mode the caller reports a fixed, actionable error. Service
     // response text can include private data and Task logs failure reasons.
     if (resultingState != AccountTaskState::STATE_WORKING && APPLICATION->isHeadless())
@@ -175,13 +200,19 @@ bool AuthFlow::changeState(AccountTaskState newState, QString reason)
 }
 bool AuthFlow::abort()
 {
-    if (!isRunning())
+    if (!isRunning()) {
         return false;
+    }
+    stopStep();
+    emitAborted();
+    return true;
+}
+
+void AuthFlow::stopStep()
+{
     if (m_currentStep) {
         disconnect(m_currentStep.get(), &AuthStep::finished, this, &AuthFlow::stepFinished);
         m_currentStep->abort();
         m_currentStep.reset();
     }
-    emitAborted();
-    return true;
 }

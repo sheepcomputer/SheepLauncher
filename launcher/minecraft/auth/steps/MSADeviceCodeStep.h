@@ -73,5 +73,4 @@ class MSADeviceCodeStep : public AuthStep {
     QTimer m_expiration_timer;
 
     Net::Request::Ptr m_request;
-    NetJob::Ptr m_task;
 };

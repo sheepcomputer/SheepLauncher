@@ -10,6 +10,7 @@
 #include "Logging.h"
 #include "minecraft/auth/Parsers.h"
 #include "net/Request.h"
+#include "net/NetUtils.h"
 #include "net/NetJob.h"
 #include "net/RawHeaderProxy.h"
 #include "tasks/Task.h"
@@ -54,6 +55,12 @@ void EntitlementsStep::onRequestDone(QByteArray* response)
     const bool parsed = Parsers::parseMinecraftEntitlements(*response, m_data->minecraftEntitlement);
     if (APPLICATION->isHeadless() && (!m_request->wasSuccessful() || m_request->error() != QNetworkReply::NoError || !parsed)) {
         m_data->minecraftEntitlement = {};
+        const auto error = m_request->error();
+        if (error != QNetworkReply::NoError && (!Net::isApplicationError(error) || Net::isServerError(error))) {
+            m_data->networkError = error;
+            emit finished(AccountTaskState::STATE_OFFLINE, tr("Could not reach the Minecraft ownership service."));
+            return;
+        }
         emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Could not verify Minecraft ownership."));
         return;
     }

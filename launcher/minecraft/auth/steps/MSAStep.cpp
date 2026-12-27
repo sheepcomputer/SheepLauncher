@@ -34,10 +34,12 @@
  */
 
 #include "MSAStep.h"
+#include "minecraft/auth/RefreshReply.h"
 
 #include <QAbstractOAuth2>
 #include <QHostAddress>
 #include <QNetworkReply>
+#include <QNetworkProxy>
 #include <QNetworkRequest>
 #include <QOAuthOobReplyHandler>
 
@@ -118,12 +120,35 @@ class SheepOAuthLoopbackReplyHandler final : public QOAuthHttpServerReplyHandler
 
     QString callback() const override { return QStringLiteral("http://localhost:%1/").arg(port()); }
 };
+// Keep the silent exchange isolated so cancellation cannot interrupt other accounts.
+class RefreshNetwork final : public QNetworkAccessManager {
+   public:
+    using QNetworkAccessManager::QNetworkAccessManager;
+    QPointer<QNetworkReply> pending;
+
+   protected:
+    QNetworkReply* createRequest(Operation operation, const QNetworkRequest& request, QIODevice* body) override
+    {
+        QNetworkRequest bounded(request);
+        bounded.setTransferTimeout(60000);
+        pending = QNetworkAccessManager::createRequest(operation, bounded, body);
+        return pending;
+    }
+};
 }  // namespace
 
 MSAStep::MSAStep(AccountData* data, bool silent) : AuthStep(data), m_silent(silent)
 {
     m_clientId = APPLICATION->getMSAClientID();
-    if (APPLICATION->isHeadless() && !silent) {
+    if (APPLICATION->isHeadless() && silent) {
+        m_oauth2.setReplyHandler(new MicrosoftAuth::RefreshReply(this, [this](AccountTaskState state, QNetworkReply::NetworkError error) {
+            if (m_aborted) {
+                return;
+            }
+            m_data->networkError = error;
+            emit finished(state, tr("Microsoft account refresh failed."));
+        }));
+    } else if (APPLICATION->isHeadless()) {
         m_loopback = new SheepOAuthLoopbackReplyHandler(this);
         m_loopback->setCallbackText(tr("You can close this window and return to Sheep Launcher."));
         m_oauth2.setReplyHandler(m_loopback);
@@ -153,7 +178,18 @@ MSAStep::MSAStep(AccountData* data, bool silent) : AuthStep(data), m_silent(sile
     m_oauth2.setAccessTokenUrl(QUrl("https://login.microsoftonline.com/consumers/oauth2/v2.0/token"));
     m_oauth2.setScope("XboxLive.SignIn XboxLive.offline_access");
     m_oauth2.setClientIdentifier(m_clientId);
-    m_oauth2.setNetworkAccessManager(APPLICATION->network());
+    if (APPLICATION->isHeadless() && silent) {
+        auto* network = new RefreshNetwork(this);
+        network->setProxy(APPLICATION->network()->proxy());
+        m_oauth2.setNetworkAccessManager(network);
+        m_stopRefresh = [network] {
+            if (network->pending && network->pending->isRunning()) {
+                network->pending->abort();
+            }
+        };
+    } else {
+        m_oauth2.setNetworkAccessManager(APPLICATION->network());
+    }
 
     connect(&m_oauth2, &QOAuth2AuthorizationCodeFlow::granted, this, [this] {
         if (m_loopback) {
@@ -188,6 +224,10 @@ MSAStep::MSAStep(AccountData* data, bool silent) : AuthStep(data), m_silent(sile
             [this](const QString& error, const QString& errorDescription, const QUrl& uri) {
                 if (!APPLICATION->isHeadless())
                     qWarning() << "Failed to login because" << error << errorDescription;
+                if (APPLICATION->isHeadless() && m_silent) {
+                    emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Microsoft account refresh failed."));
+                    return;
+                }
                 emit finished(AccountTaskState::STATE_FAILED_HARD, errorDescription);
             });
 
@@ -233,6 +273,11 @@ void MSAStep::perform()
 
 void MSAStep::abort()
 {
+    disconnect(&m_oauth2, nullptr, this, nullptr);
+    m_aborted = true;
+    if (m_stopRefresh) {
+        m_stopRefresh();
+    }
     if (m_loopback) {
         m_loopback->close();
     }

@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 
 #include "Application.h"
@@ -100,7 +101,7 @@ QString accountStatus(const MinecraftAccountPtr& account, const QString& clientI
         return "Sign In Required";
     }
     if (data->accountState == AccountState::Offline) {
-        return "Offline";
+        return data->networkError == QNetworkReply::TimeoutError ? "Timed Out" : "Offline";
     }
     if (data->accountState == AccountState::Errored) {
         return "Refresh Failed";
@@ -194,7 +195,7 @@ QString refreshError(AccountTaskState state)
         case AccountTaskState::STATE_OFFLINE:
             return "Could not reach the sign-in services. Check your connection and try again.";
         default:
-            return "Could not refresh the Microsoft account. Try again or sign in again.";
+            return "Could not refresh the Microsoft account. Try again.";
     }
 }
 }  // namespace
@@ -685,7 +686,7 @@ QString Accounts::remove(const QString& id)
     return {};
 }
 
-void Accounts::refresh(const QString& id, Reply reply)
+void Accounts::refresh(const QString& id, Reply reply, const QString& refreshId)
 {
     const auto index = find(id);
     if (index < 0) {
@@ -716,14 +717,21 @@ void Accounts::refresh(const QString& id, Reply reply)
             return;
         }
         refreshTask = account->refresh();
+    } else if (!m_refreshReplies.contains(refreshTask.get())) {
+        // The account was already refreshing for a launch or the background queue.
+        refreshTask->markShared();
     }
 
     auto* flow = refreshTask.get();
-    if (m_refreshReplies.contains(flow)) {
-        m_refreshReplies[flow].append(std::move(reply));
+    auto& pending = m_refreshReplies[flow];
+    if (!refreshId.isEmpty() && std::ranges::any_of(pending, [&](const auto& item) { return item.id == refreshId; })) {
+        reply({}, "This account refresh is already pending.");
         return;
     }
-    m_refreshReplies.insert(flow, { std::move(reply) });
+    pending.append(RefreshRequest{ refreshId, std::move(reply) });
+    if (pending.size() > 1) {
+        return;
+    }
     connect(flow, &Task::finished, this, [this, flow, id] {
         // The shared refresh may finish after the frontend disconnects.
         const auto replies = m_refreshReplies.take(flow);
@@ -731,20 +739,47 @@ void Accounts::refresh(const QString& id, Reply reply)
             return;
         }
         if (!flow->wasSuccessful() || m_unsavedRefreshes.contains(id)) {
-            const auto error = flow->wasSuccessful() ? QString(g_saveError) : refreshError(flow->taskState());
-            for (const auto& reply : replies) {
-                reply({}, error);
+            auto error = refreshError(flow->taskState());
+            if (flow->timedOut()) {
+                error = "Microsoft account refresh timed out. Try again.";
+            } else if (flow->wasSuccessful()) {
+                error = g_saveError;
+            }
+            for (const auto& request : replies) {
+                request.reply({}, error);
             }
             return;
         }
         const auto result = snapshot();
-        for (const auto& reply : replies) {
-            reply(result, {});
+        for (const auto& request : replies) {
+            request.reply(result, {});
         }
     });
     if (flow->getState() == Task::State::Inactive) {
         flow->start();
     }
+}
+
+QString Accounts::cancelRefresh(const QString& id, const QString& refreshId)
+{
+    const auto index = find(id);
+    const auto flow = index < 0 ? nullptr : m_list->at(index)->currentTask();
+    const auto pending = m_refreshReplies.find(flow.get());
+    if (refreshId.isEmpty() || pending == m_refreshReplies.end()) {
+        return "This account refresh is no longer pending.";
+    }
+    auto& requests = pending.value();
+    const auto match = std::ranges::find(requests, refreshId, &RefreshRequest::id);
+    if (match == requests.end()) {
+        return "This account refresh is no longer pending.";
+    }
+    const auto reply = std::move(match->reply);
+    requests.erase(match);
+    if (requests.isEmpty() && !flow->isShared()) {
+        flow->abort();
+    }
+    reply({}, "Account refresh cancelled.");
+    return {};
 }
 
 void Accounts::changeSkin(const QJsonObject& params, bool reset, const Reply& reply)
@@ -912,11 +947,12 @@ bool Accounts::save()
 void Accounts::watch(const MinecraftAccountPtr& account)
 {
     connect(account.get(), &MinecraftAccount::activityChanged, this, [this, raw = account.get()](bool active) {
-        if (active || raw->accountState() != AccountState::Online) {
+        const bool expired = raw->accountState() == AccountState::Expired;
+        if (active || (!expired && raw->accountState() != AccountState::Online)) {
             return;
         }
         const auto row = find(raw->profileId().toLower());
-        if (row >= 0 && m_list->at(row).get() == raw && validAuth(m_list->at(row)) && !save()) {
+        if (row >= 0 && m_list->at(row).get() == raw && (expired || validAuth(m_list->at(row))) && !save()) {
             m_unsavedRefreshes.insert(raw->profileId().toLower());
             qWarning("Could not save refreshed SheepLauncher accounts.");
         }

@@ -36,7 +36,8 @@ class Accounts final : public QObject {
     QString select(const QString& id);
     QString move(const QString& id, const QString& targetId);
     QString remove(const QString& id);
-    void refresh(const QString& id, Reply reply);
+    void refresh(const QString& id, Reply reply, const QString& refreshId = {});
+    QString cancelRefresh(const QString& id, const QString& refreshId);
     void changeSkin(const QJsonObject& params, bool reset, const Reply& reply);
     void cape(const QString& accountId, const QString& capeId, Reply reply);
     void disconnectFrontend();
@@ -54,7 +55,11 @@ class Accounts final : public QObject {
     const QString m_path;
     const bool m_configured;
     QString m_storageError;
-    QHash<AuthFlow*, QList<Reply>> m_refreshReplies;
+    struct RefreshRequest {
+        QString id;
+        Reply reply;
+    };
+    QHash<AuthFlow*, QList<RefreshRequest>> m_refreshReplies;
     QSet<QString> m_unsavedRefreshes;
     QHash<QString, Net::Request::Ptr> m_skinChanges;
     QCache<QUrl, QByteArray> m_capeCache{ qsizetype{ 4 } * 1024 * 1024 };
