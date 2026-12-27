@@ -427,6 +427,24 @@ void LaunchSession::observeLaunch(LaunchTask* launch)
         });
     connect(launch, &LaunchTask::stepStarted, this, [this](Task* step) {
         m_step = step;
+        if (m_options.value("interactiveDownloads").toBool() && step->canAbort()) {
+            step->setDownloadRetryHandler([session = QPointer(this)](const QList<DownloadFailure>& failures, std::function<void()> retry) {
+                if (!session || session->m_finished) {
+                    return;
+                }
+                session->m_promptId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                session->m_promptReply = [retry = std::move(retry)](bool proceed) {
+                    if (proceed) {
+                        retry();
+                    }
+                };
+                emit session->launchEvent({
+                    { "type", "download_failure" },
+                    { "promptId", session->m_promptId },
+                    { "failures", session->downloadDetails(failures) },
+                });
+            });
+        }
         observeStep(step);
     });
     connect(launch, &LaunchTask::processStarted, this, [this](qint64 pid) {
@@ -548,6 +566,20 @@ void LaunchSession::requestConfirmation(const QString& title, const QString& mes
     });
 }
 
+QJsonArray LaunchSession::downloadDetails(const QList<DownloadFailure>& failures) const
+{
+    QJsonArray details;
+    for (const auto& failure : failures) {
+        details.append(QJsonObject{
+            { "file", m_launch->censorPrivateInfo(failure.file) },
+            { "url", m_launch->censorPrivateInfo(failure.url) },
+            { "reason", m_launch->censorPrivateInfo(failure.reason) },
+            { "errorCode", failure.errorCode },
+        });
+    }
+    return details;
+}
+
 void LaunchSession::finish(const QString& error)
 {
     if (m_finished) {
@@ -561,13 +593,7 @@ void LaunchSession::finish(const QString& error)
     QJsonObject payload{ { "type", "exited" }, { "exitCode", exitCode } };
     QJsonArray failures;
     if (m_launch && m_launch->getState() == Task::State::Failed && m_step && m_step->getState() == Task::State::Failed) {
-        for (const auto& failure : m_step->downloadFailures()) {
-            failures.append(QJsonObject{
-                { "file", m_launch->censorPrivateInfo(failure.file) },
-                { "url", m_launch->censorPrivateInfo(failure.url) },
-                { "reason", m_launch->censorPrivateInfo(failure.reason) },
-            });
-        }
+        failures = downloadDetails(m_step->downloadFailures());
     }
     if (!failures.isEmpty()) {
         payload.insert("downloadFailures", failures);

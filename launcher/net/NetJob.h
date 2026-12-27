@@ -81,4 +81,5 @@ class NetJob : public ConcurrentTask {
     int m_try = 1;
     int m_maxTries = 3;
     bool m_askRetry = true;
+    bool m_waitingForRetry = false;
 };

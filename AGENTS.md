@@ -152,6 +152,12 @@ details. Process frames in memory. Only use --review-screenshots for an
 explicit reviewer request on a synthetic offline reproduction. Remove
 those files when the review ends.
 
+## Status messages
+
+Never implement status messages that cause layout shifts. Keep existing
+content, controls and window dimensions stable when feedback appears,
+changes or disappears. Use an overlay or a reserved area when feedback is needed.
+
 ## Accessibility and feature scope
 
 For each new or changed Sheep control, expose a stable, unique GPUI

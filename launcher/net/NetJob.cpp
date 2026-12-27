@@ -36,6 +36,7 @@
  */
 
 #include "NetJob.h"
+#include <QMetaEnum>
 #include <QNetworkReply>
 #include "net/Request.h"
 #include "tasks/ConcurrentTask.h"
@@ -72,9 +73,11 @@ auto NetJob::addNetAction(const Net::Request::Ptr& action) -> bool
 
 void NetJob::executeNextSubTask()
 {
+    if (m_waitingForRetry) {
+        return;
+    }
     // We're finished, check for failures and retry if we can (up to 3 times)
     if (isRunning() && m_queue.isEmpty() && m_doing.isEmpty() && !m_failed.isEmpty() && m_try <= m_maxTries) {
-        m_try += 1;
         m_failed.removeIf([this](QHash<Task*, Task::Ptr>::iterator task) {
             // there is no point in retying on 404 Not Found
             if (static_cast<Net::Request*>(task->get())->replyStatusCode() == 404) {
@@ -84,6 +87,9 @@ void NetJob::executeNextSubTask()
             m_queue.enqueue(*task);
             return true;
         });
+        if (!m_queue.isEmpty()) {
+            ++m_try;
+        }
     }
     ConcurrentTask::executeNextSubTask();
 }
@@ -112,6 +118,7 @@ auto NetJob::canAbort() const -> bool
 
 auto NetJob::abort() -> bool
 {
+    m_waitingForRetry = false;
     // fail all downloads on the queue
     for (const auto& task : m_queue) {
         m_failed.insert(task.get(), task);
@@ -204,6 +211,7 @@ void NetJob::emitFailed(QString reason)
     }
 #endif
 
+    m_downloadFailures.clear();
     for (const auto* request : getFailedActions()) {
         if (!request || request->getState() != Task::State::Failed) {
             continue;
@@ -221,13 +229,39 @@ void NetJob::emitFailed(QString reason)
             }
         }
         const auto file = source.fileName();
+        const int status = request->replyStatusCode();
+        QString code;
+        if (status >= 400) {
+            code = QString::number(status);
+        } else if (request->error() != QNetworkReply::NoError) {
+            code = QString::fromLatin1(QMetaEnum::fromType<QNetworkReply::NetworkError>().valueToKey(request->error()));
+        }
         m_downloadFailures.append({
             .file = file.isEmpty() ? tr("Unknown file") : file,
             .url = url,
             .reason = detail.isEmpty() ? tr("Download failed.") : detail,
+            .errorCode = code,
         });
     }
 
+    if (m_downloadRetry && m_askRetry && !m_downloadFailures.isEmpty() && isOnline()) {
+        m_waitingForRetry = true;
+        m_downloadRetry(m_downloadFailures, [job = QPointer(this)] {
+            if (!job || !job->isRunning() || !job->m_waitingForRetry) {
+                return;
+            }
+            job->m_waitingForRetry = false;
+            job->m_downloadFailures.clear();
+            ++job->m_try;
+            for (const auto& request : std::as_const(job->m_failed)) {
+                job->m_done.remove(request.get());
+                job->m_queue.enqueue(request);
+            }
+            job->m_failed.clear();
+            job->executeTask();
+        });
+        return;
+    }
     ConcurrentTask::emitFailed(reason);
 }
 

@@ -204,6 +204,7 @@ QString Task::failReason() const
 
 void Task::collectDownloadFailuresFrom(Task* other)
 {
+    other->setDownloadRetryHandler(m_downloadRetry);
     connect(other, &Task::failed, this, [this, other] { m_downloadFailures.append(other->downloadFailures()); });
 }
 

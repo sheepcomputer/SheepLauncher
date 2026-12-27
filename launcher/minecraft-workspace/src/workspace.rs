@@ -198,11 +198,18 @@ enum GroupChoice {
     New,
 }
 
+struct DownloadPrompt {
+    launch_id: String,
+    prompt_id: String,
+}
+
 struct DownloadFailureDialog {
+    prompt: Option<DownloadPrompt>,
+    selected: std::collections::BTreeSet<usize>,
+    anchor: usize,
     name: String,
     failures: Vec<crate::backend::DownloadFailure>,
     url_scroll: Vec<ScrollHandle>,
-    copied: Option<String>,
     focus: FocusHandle,
 }
 
@@ -1770,6 +1777,11 @@ impl Workspace {
             if finished_palette {
                 self.palette = None;
             }
+            if let Some(Dialog::DownloadFailure(failure)) = &self.dialog
+                && let Some(prompt) = &failure.prompt
+            {
+                self.cancel_launch(prompt.launch_id.clone(), cx);
+            }
             self.dialog = None;
             if finished_palette {
                 self.publish_selection();
@@ -2104,7 +2116,7 @@ impl Workspace {
                 }
             }
             Some(Dialog::Icon(_)) => self.finish_instance_icons(cx),
-            Some(Dialog::DownloadFailure(_)) => self.close_dialog(cx),
+            Some(Dialog::DownloadFailure(_)) => self.retry_download(cx),
             Some(Dialog::Profiler(_)) => self.submit_profiler(cx),
             None => {}
         }

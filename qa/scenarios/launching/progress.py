@@ -214,12 +214,12 @@ def exercise(ui, app, mode):
                     finally:
                         quit_game(ui, base)
                 else:
-                    dialog = ax.get_by_id("launch-download-failure-dialog", name="Download Failed: WoolSource")
+                    dialog = ax.get_by_id("launch-download-failure-dialog", name="Network Error")
                     dialog.wait_until_visible(60)
                     port = ui.shell(base + "cat WoolSource/mock/port")
                     ax.get_by_id("launch-download-url-0", name=f"http://127.0.0.1:{port}/wool-beta.jar").wait_until_visible()
                     ax.get_by_id("launch-download-reason-0").wait_until_visible()
-                    ax.get_by_id("launch-download-failure-close", name="Done").click()
+                    ax.get_by_id("launch-download-failure-close", name="Abort").click()
                     dialog.expect_absent()
             group.expect_absent()
             ax.get_by_id("cancel-launch").expect_absent()

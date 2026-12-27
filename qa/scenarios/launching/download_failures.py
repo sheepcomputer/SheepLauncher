@@ -126,23 +126,29 @@ MOCK
             launch = ax.get_by_id("sidebar-launch", name="Launch")
             launch.click()
             dialog_id = "launch-download-failure-dialog"
-            ax.get_by_id(dialog_id, name="Download Failed: WoolSource").wait_until_visible(120)
+            ax.get_by_id(dialog_id, name="Network Error").wait_until_visible(120)
             dialog = ax.within(dialog_id)
+            dialog.get_by_id("launch-download-row-0").expect_selected()
             for index, name in enumerate(("blocked", "missing")):
                 url = f"{base_url}/{name}.jar"
-                dialog.get_by_id(f"launch-download-file-{index}", name=f"{name}.jar").wait_until_visible()
                 dialog.get_by_id(f"launch-download-url-{index}", name=url).wait_until_visible()
-                dialog.get_by_id(f"launch-download-reason-{index}").wait_until_visible()
-                copy = dialog.get_by_id(f"launch-download-copy-url-{index}", name="Copy URL")
+                dialog.get_by_id(f"launch-download-reason-{index}", name=("403", "404")[index]).wait_until_visible()
+                dialog.get_by_id(f"launch-download-row-{index}").click()
+                dialog.get_by_id(f"launch-download-row-{index}").expect_selected()
+                copy = dialog.get_by_id("launch-download-copy-url", name="Copy URL")
                 if not {"AXButton", "AXPress", "id"}.issubset(copy.inspect()):
-                    raise AssertionError("The per-file copy button has no accessible press action")
+                    raise AssertionError("The URL copy button has no accessible press action")
                 copy.click()
-                dialog.get_by_id("launch-download-copied", name="URL copied").wait_until_visible()
                 guest_check(ui, f'test "$(/usr/bin/pbpaste)" = {shlex.quote(url)}',
                             "Per-file clipboard content differed from the reported URL")
 
+            ui.key("alt-a")
+            ui.key("alt-c")
+            urls = f"{base_url}/blocked.jar\n{base_url}/missing.jar"
+            guest_check(ui, f'test "$(/usr/bin/pbpaste)" = {shlex.quote(urls)}',
+                        "Expected one sanitized URL per selected row in table order")
+
             dialog.get_by_id("launch-download-copy-report", name="Copy Report").click()
-            dialog.get_by_id("launch-download-copied", name="Report copied").wait_until_visible()
             guest_check(ui, fixture + r'''
                 set -o pipefail
                 /usr/bin/pbpaste > download-report
@@ -164,7 +170,16 @@ MOCK
                 test ! -e .minecraft/logs/latest.log
                 rm -- download-report
             ''', "The copied reasons, library cache or saved instance did not match the failure")
-            dialog.get_by_id("launch-download-failure-close", name="Done").click()
+            guest_check(ui, fixture + ": > download-counts", "Could not reset the retry counter")
+            dialog.get_by_id("launch-download-retry", name="Retry").click()
+            ax.get_by_id(dialog_id, name="Network Error").wait_until_visible(120)
+            dialog.get_by_id("launch-download-row-0").expect_selected()
+            guest_check(ui, fixture + r'''
+                test "$(grep -Fxc missing.jar download-counts)" = 1
+                grep -Fqx blocked.jar download-counts
+                ! grep -Fqx accepted.jar download-counts
+            ''', "Retry did not preserve successful downloads and request failed libraries again")
+            dialog.get_by_id("launch-download-failure-close", name="Abort").click()
             ax.get_by_id(dialog_id).expect_absent()
             launch.wait_until_actionable()
             ui.stop(app, menu=False)

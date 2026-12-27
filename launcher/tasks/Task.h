@@ -40,6 +40,7 @@
 #include <QLoggingCategory>
 #include <QRunnable>
 #include <QUuid>
+#include <functional>
 
 #include "QObjectPtr.h"
 
@@ -82,6 +83,7 @@ struct DownloadFailure {
     QString file;
     QString url;
     QString reason;
+    QString errorCode;
 };
 
 using TaskStepProgressList = QList<std::shared_ptr<TaskStepProgress>>;
@@ -119,6 +121,8 @@ class Task : public QObject, public QRunnable {
      */
     QString failReason() const;
     const QList<DownloadFailure>& downloadFailures() const { return m_downloadFailures; }
+    using DownloadRetryHandler = std::function<void(const QList<DownloadFailure>&, std::function<void()>)>;
+    void setDownloadRetryHandler(DownloadRetryHandler handler) { m_downloadRetry = std::move(handler); }
 
     virtual QStringList warnings() const;
 
@@ -216,6 +220,7 @@ class Task : public QObject, public QRunnable {
     QStringList m_Warnings;
     QString m_failReason = "";
     QList<DownloadFailure> m_downloadFailures;
+    DownloadRetryHandler m_downloadRetry;
     QString m_status;
     QString m_details;
     qint64 m_progress = 0;
