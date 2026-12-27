@@ -11,12 +11,11 @@
 #include <memory>
 #include <optional>
 
+#include "CurseForge.h"
 #include "InstanceImportTask.h"
 #include "Result.h"
 
 namespace Sheep {
-
-class CurseForge;
 
 class LocalInstanceImport final : public InstanceImportTask {
    public:

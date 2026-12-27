@@ -13,6 +13,7 @@
 #include <cstdint>
 #endif
 
+#include "CurseForge.h"
 #include "PackPrompts.h"
 #include "RuntimeCatalog.h"
 
@@ -20,8 +21,6 @@
 #include "minecraft/MinecraftInstance.h"
 
 namespace Sheep {
-
-class CurseForge;
 
 class InstanceLock {
    public:
