@@ -24,22 +24,36 @@ namespace Sheep {
 namespace {
 constexpr int g_minecraft = 432;
 constexpr int g_pageSize = 50;
-constexpr qint64 g_maxResponse = 8 * 1024 * 1024;
-constexpr qint64 g_maxFile = 256 * 1024 * 1024;
-constexpr int g_maxTransfers = 8;
+constexpr qint64 g_maxResponse = 8LL * 1024 * 1024;
+constexpr qint64 g_maxFile = 256LL * 1024 * 1024;
+constexpr qsizetype g_maxTransfers = 8;
 
 QString tr(const char* text)
 {
     return QCoreApplication::translate("CurseForge", text);
 }
 
-const QHash<QString, int> g_classes{
-    { "mods", 6 }, { "resourcepacks", 12 }, { "shaderpacks", 6552 }, { "datapacks", 6945 }, { "modpacks", 4471 },
-};
-const QHash<QString, int> g_loaders{ { "forge", 1 }, { "fabric", 4 }, { "quilt", 5 }, { "neoforge", 6 } };
-const QHash<QString, int> g_sorts{
-    { "featured", 1 }, { "popularity", 2 }, { "updated", 3 }, { "name", 4 }, { "author", 5 }, { "downloads", 6 },
-};
+const QHash<QString, int>& classes()
+{
+    static const QHash<QString, int> s_values{
+        { "mods", 6 }, { "resourcepacks", 12 }, { "shaderpacks", 6552 }, { "datapacks", 6945 }, { "modpacks", 4471 },
+    };
+    return s_values;
+}
+
+const QHash<QString, int>& loaders()
+{
+    static const QHash<QString, int> s_values{ { "forge", 1 }, { "fabric", 4 }, { "quilt", 5 }, { "neoforge", 6 } };
+    return s_values;
+}
+
+const QHash<QString, int>& sorts()
+{
+    static const QHash<QString, int> s_values{
+        { "featured", 1 }, { "popularity", 2 }, { "updated", 3 }, { "name", 4 }, { "author", 5 }, { "downloads", 6 },
+    };
+    return s_values;
+}
 
 int id(const QJsonValue& value)
 {
@@ -66,7 +80,7 @@ Result<QJsonObject> project(const QJsonObject& value, int classId, int expected)
 {
     const int number = id(value.value("id"));
     const auto name = value.value("name").toString();
-    if (!number || (expected && number != expected) || value.value("gameId").toInt() != g_minecraft ||
+    if (number == 0 || (expected != 0 && number != expected) || value.value("gameId").toInt() != g_minecraft ||
         value.value("classId").toInt() != classId || name.isEmpty() || !value.value("isAvailable").toBool(true)) {
         return std::unexpected(tr("CurseForge returned an unexpected project."));
     }
@@ -96,7 +110,7 @@ Result<QJsonObject> file(const QJsonObject& value, const QJsonObject& params)
     const auto length = value.value("fileLength").toInteger();
     const auto extension = name.section('.', -1).toLower();
     const bool allowed = extension == "zip" || (section(params) == "mods" && extension == "jar");
-    if (!number || !id(params.value("projectId")) || (expected && number != expected) ||
+    if (number == 0 || id(params.value("projectId")) == 0 || (expected != 0 && number != expected) ||
         id(value.value("modId")) != id(params.value("projectId")) || value.value("gameId").toInt() != g_minecraft || release < 1 ||
         release > 3 || length <= 0 || !allowed || name.startsWith('.') || name.toUtf8().size() > 255 || name.contains('/') ||
         name.contains('\\') || name.contains(':') ||
@@ -110,10 +124,10 @@ Result<QJsonObject> file(const QJsonObject& value, const QJsonObject& params)
             hash = entry.value("value").toString().toLower();
         }
     }
-    static const QRegularExpression sha1(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+    static const QRegularExpression s_sha1(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
     const auto url = QUrl(value.value("downloadUrl").toString(), QUrl::StrictMode);
     const bool blocked = url.isEmpty() || !value.value("isAvailable").toBool(true);
-    const bool downloadable = !blocked && length <= g_maxFile && CurseForgeApi::validDownload(url) && sha1.match(hash).hasMatch();
+    const bool downloadable = !blocked && length <= g_maxFile && CurseForgeApi::validDownload(url) && s_sha1.match(hash).hasMatch();
     QJsonArray dependencies;
     int required = 0;
     int optional = 0;
@@ -121,21 +135,24 @@ Result<QJsonObject> file(const QJsonObject& value, const QJsonObject& params)
         const auto dependency = item.toObject();
         const auto relation = dependency.value("relationType").toInt();
         const auto target = id(dependency.value("modId"));
-        if (!target || relation < 1 || relation > 6) {
+        if (target == 0 || relation < 1 || relation > 6) {
             return std::unexpected(tr("CurseForge returned an invalid dependency."));
         }
-        required += relation == 3;
-        optional += relation == 2;
+        if (relation == 3) {
+            ++required;
+        }
+        if (relation == 2) {
+            ++optional;
+        }
         dependencies.append(QJsonObject{ { "projectId", QString::number(target) }, { "relationType", relation } });
     }
+    const auto* const prerelease = release == 2 ? "beta" : "alpha";
     return QJsonObject{
         { "id", QString::number(number) },
         { "projectId", QString::number(id(value.value("modId"))) },
         { "name", value.value("displayName").toString(name).left(128) },
         { "filename", name },
-        { "releaseType", release == 1   ? "release"
-                         : release == 2 ? "beta"
-                                        : "alpha" },
+        { "releaseType", release == 1 ? "release" : prerelease },
         { "released", value.value("fileDate").toString() },
         { "gameVersions", gameVersions },
         { "size", length },
@@ -193,7 +210,7 @@ bool validDownload(const QUrl& url)
 
 Result<QUrl> endpoint(const QString& method, const QJsonObject& params)
 {
-    const int classId = g_classes.value(section(params));
+    const int classId = classes().value(section(params));
     const int projectId = id(params.value("projectId"));
     const int versionId = id(params.value("versionId"));
     const auto query = params.value("query").toString();
@@ -202,14 +219,14 @@ Result<QUrl> endpoint(const QString& method, const QJsonObject& params)
     const int offset = params.value("offset").toInt(0);
     const auto sort = params.value("sort").toString("popularity").toLower();
     const int category = id(params.value("categoryId"));
-    if (!classId || (params.contains("sort") && !params.value("sort").isString()) ||
+    if (classId == 0 || (params.contains("sort") && !params.value("sort").isString()) ||
         (params.contains("section") && !params.value("section").isString()) ||
         (params.contains("query") && !params.value("query").isString()) || query.size() > 256 ||
         (params.contains("gameVersion") && !params.value("gameVersion").isString()) || game.size() > 64 ||
-        (params.contains("loader") && !params.value("loader").isString()) || (!loader.isEmpty() && !g_loaders.contains(loader)) ||
+        (params.contains("loader") && !params.value("loader").isString()) || (!loader.isEmpty() && !loaders().contains(loader)) ||
         (params.contains("offset") && params.value("offset").toInt(-1) < 0) || offset > 10000 - g_pageSize ||
-        (params.contains("categoryId") && !category) || !g_sorts.contains(sort) || (params.contains("projectId") && !projectId) ||
-        (params.contains("versionId") && !versionId)) {
+        (params.contains("categoryId") && category == 0) || !sorts().contains(sort) || (params.contains("projectId") && projectId == 0) ||
+        (params.contains("versionId") && versionId == 0)) {
         return std::unexpected(tr("Invalid CurseForge search or file selection."));
     }
     QUrl url(BuildConfig.FLAME_BASE_URL);
@@ -219,11 +236,11 @@ Result<QUrl> endpoint(const QString& method, const QJsonObject& params)
         path = method == "search" ? "/mods/search" : "/categories";
         options.addQueryItem("gameId", QString::number(g_minecraft));
         options.addQueryItem("classId", QString::number(classId));
-    } else if (projectId) {
+    } else if (projectId != 0) {
         path = QString("/mods/%1").arg(projectId);
         if (method == "versions") {
             path += "/files";
-        } else if (method == "file" && versionId) {
+        } else if (method == "file" && versionId != 0) {
             path += QString("/files/%1").arg(versionId);
         } else if (method == "description") {
             path += "/description";
@@ -240,16 +257,16 @@ Result<QUrl> endpoint(const QString& method, const QJsonObject& params)
             options.addQueryItem("gameVersion", QString::fromLatin1(QUrl::toPercentEncoding(game)));
         }
         if (!loader.isEmpty()) {
-            options.addQueryItem("modLoaderType", QString::number(g_loaders.value(loader)));
+            options.addQueryItem("modLoaderType", QString::number(loaders().value(loader)));
         }
     }
     if (method == "search") {
-        options.addQueryItem("sortField", QString::number(g_sorts.value(sort)));
+        options.addQueryItem("sortField", QString::number(sorts().value(sort)));
         options.addQueryItem("sortOrder", "desc");
         if (!query.isEmpty()) {
             options.addQueryItem("searchFilter", QString::fromLatin1(QUrl::toPercentEncoding(query)));
         }
-        if (category) {
+        if (category != 0) {
             options.addQueryItem("categoryId", QString::number(category));
         }
     }
@@ -261,7 +278,7 @@ Result<QUrl> endpoint(const QString& method, const QJsonObject& params)
 Result<QJsonObject> parse(const QString& method, const QJsonObject& params, const QJsonObject& response)
 {
     const auto data = response.value("data");
-    const auto classId = g_classes.value(section(params));
+    const auto classId = classes().value(section(params));
     if (method == "description") {
         if (!data.isString()) {
             return std::unexpected(tr("CurseForge returned an invalid description."));
@@ -283,7 +300,7 @@ Result<QJsonObject> parse(const QString& method, const QJsonObject& params, cons
     for (const auto& item : data.toArray()) {
         const auto value = item.toObject();
         if (method == "categories") {
-            if (value.value("classId").toInt() == classId && id(value.value("id")) && !value.value("name").toString().isEmpty()) {
+            if (value.value("classId").toInt() == classId && id(value.value("id")) != 0 && !value.value("name").toString().isEmpty()) {
                 items.append(
                     QJsonObject{ { "id", QString::number(id(value.value("id"))) }, { "name", value.value("name").toString().left(128) } });
             }
@@ -339,18 +356,21 @@ void CurseForge::fetch(const QUrl& url, const QString& operation, Reply receive)
     });
 }
 
-void CurseForge::request(const QString& method, const QJsonObject& params, Reply reply)
+void CurseForge::request(const QString& method, const QJsonObject& params, const Reply& reply)
 {
     const auto operation = params.value("operationId").toString(QUuid::createUuid().toString(QUuid::Id128));
-    static const QRegularExpression validOperation(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,64}\z)"));
+    static const QRegularExpression s_validOperation(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,64}\z)"));
     if (method == "capabilities") {
-        reply({ { "available", !m_key().isEmpty() },
+        reply(
+            {
+                { "available", !m_key().isEmpty() },
                 { "provider", "curseforge" },
-                { "sections", QJsonArray::fromStringList(g_classes.keys()) } },
-              {});
+                { "sections", QJsonArray::fromStringList(classes().keys()) },
+            },
+            {});
         return;
     }
-    if (!validOperation.match(operation).hasMatch() || (params.contains("operationId") && !params.value("operationId").isString())) {
+    if (!s_validOperation.match(operation).hasMatch() || (params.contains("operationId") && !params.value("operationId").isString())) {
         reply({}, tr("Invalid CurseForge operation ID."));
         return;
     }
@@ -368,7 +388,7 @@ void CurseForge::request(const QString& method, const QJsonObject& params, Reply
         return;
     }
     if (method == "release") {
-        reply({ { "released", m_downloads.remove(operation) != 0 } }, {});
+        reply({ { "released", m_downloads.remove(operation) } }, {});
         return;
     }
     if (m_key().isEmpty()) {
@@ -396,7 +416,7 @@ void CurseForge::request(const QString& method, const QJsonObject& params, Reply
         reply({}, tr("Choose an instance and a resource section."));
         return;
     }
-    auto receive = [this, action, params, operation, transferFile, install, reply](QJsonObject data, QString error) {
+    auto receive = [this, action, params, operation, transferFile, install, reply](const QJsonObject& data, const QString& error) {
         if (!error.isEmpty()) {
             reply({}, error);
             return;
@@ -445,21 +465,22 @@ void CurseForge::request(const QString& method, const QJsonObject& params, Reply
         reply({}, projectUrl.error());
         return;
     }
-    fetch(*projectUrl, operation, [this, params, operation, url = *url, receive = std::move(receive)](QJsonObject data, QString error) {
-        if (!error.isEmpty()) {
-            receive({}, error);
-            return;
-        }
-        const auto result = CurseForgeApi::parse("project", params, data);
-        if (!result) {
-            receive({}, result.error());
-            return;
-        }
-        fetch(url, operation, std::move(receive));
-    });
+    fetch(*projectUrl, operation,
+          [this, params, operation, url = *url, receive = std::move(receive)](const QJsonObject& data, const QString& error) {
+              if (!error.isEmpty()) {
+                  receive({}, error);
+                  return;
+              }
+              const auto result = CurseForgeApi::parse("project", params, data);
+              if (!result) {
+                  receive({}, result.error());
+                  return;
+              }
+              fetch(url, operation, std::move(receive));
+          });
 }
 
-void CurseForge::downloadDependency(const QJsonObject& reference, const QString& operation, Reply reply)
+void CurseForge::downloadDependency(const QJsonObject& reference, const QString& operation, const Reply& reply)
 {
     QJsonObject params{ { "projectId", reference.value("projectID") }, { "versionId", reference.value("fileID") } };
     const auto url = CurseForgeApi::endpoint("project", params);
@@ -467,12 +488,12 @@ void CurseForge::downloadDependency(const QJsonObject& reference, const QString&
         reply({}, tr("Could not resolve the required CurseForge file."));
         return;
     }
-    fetch(*url, operation, [this, params, operation, reply](QJsonObject data, QString error) mutable {
+    fetch(*url, operation, [this, params, operation, reply](const QJsonObject& data, const QString& error) mutable {
         if (!error.isEmpty()) {
             reply({}, error);
             return;
         }
-        const auto type = g_classes.key(data.value("data").toObject().value("classId").toInt());
+        const auto type = classes().key(data.value("data").toObject().value("classId").toInt());
         if (type.isEmpty() || type == "modpacks") {
             reply({}, tr("The modpack requires an unsupported CurseForge project type."));
             return;
@@ -488,7 +509,7 @@ void CurseForge::downloadDependency(const QJsonObject& reference, const QString&
             reply({}, fileUrl.error());
             return;
         }
-        fetch(*fileUrl, operation, [this, params, operation, reply](QJsonObject data, QString error) {
+        fetch(*fileUrl, operation, [this, params, operation, reply](const QJsonObject& data, const QString& error) {
             if (!error.isEmpty()) {
                 reply({}, error);
                 return;
@@ -533,7 +554,7 @@ void CurseForge::transfer(const QJsonObject& params,
     const auto digest = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha1);
     auto* response = m_network->get(networkRequest(url));
     m_active.insert(operation, response);
-    response->setReadBufferSize(1024 * 1024);
+    response->setReadBufferSize(1024LL * 1024);
     const auto write = [response, output, digest, size] {
         const auto bytes = response->readAll();
         if (bytes.size() > size - output->size() || output->write(bytes) != bytes.size()) {
@@ -571,12 +592,15 @@ void CurseForge::transfer(const QJsonObject& params,
             output->close();
             if (!install) {
                 m_downloads.insert(operation, directory);
-                reply({ { "status", "downloaded" },
+                reply(
+                    {
+                        { "status", "downloaded" },
                         { "file", info },
                         { "operationId", operation },
                         { "path", output->fileName() },
-                        { "section", section(params) } },
-                      {});
+                        { "section", section(params) },
+                    },
+                    {});
                 return;
             }
             m_install(params, output->fileName(), [reply, info, directory](QJsonObject result, QString failure) {

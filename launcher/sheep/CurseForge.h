@@ -3,17 +3,16 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <functional>
 #include <memory>
 
 #include "Result.h"
-
-class QNetworkAccessManager;
-class QNetworkReply;
-class QTemporaryDir;
 
 namespace Sheep {
 
@@ -26,8 +25,8 @@ class CurseForge final : public QObject {
 
     using Install = std::function<void(const QJsonObject&, const QString&, Reply)>;
     CurseForge(QNetworkAccessManager* network, Key key, Install install);
-    void request(const QString& method, const QJsonObject& params, Reply reply);
-    void downloadDependency(const QJsonObject& reference, const QString& operation, Reply reply);
+    void request(const QString& method, const QJsonObject& params, const Reply& reply);
+    void downloadDependency(const QJsonObject& reference, const QString& operation, const Reply& reply);
 
    private:
     void fetch(const QUrl& url, const QString& operation, std::function<void(QJsonObject, QString)> receive);

@@ -1103,7 +1103,7 @@ bool LocalInstanceImport::abort()
     if (canAbort() && !m_operation.isEmpty()) {
         m_cancelled->store(true, std::memory_order_relaxed);
         setAbortable(false);
-        m_options.curseForge->request("cancel", { { "operationId", m_operation } }, [](QJsonObject, QString) {});
+        m_options.curseForge->request("cancel", { { "operationId", m_operation } }, [](const QJsonObject&, const QString&) {});
         return true;
     }
     if (canAbort() && m_extracting) {
@@ -1187,9 +1187,11 @@ void LocalInstanceImport::downloadRequiredFile()
     const QPointer<LocalInstanceImport> task(this);
     auto* provider = m_options.curseForge;
     provider->downloadDependency(
-        m_required.at(m_nextFile).toObject(), m_operation, [task, provider, operation = m_operation](QJsonObject result, QString error) {
-            const auto release = qScopeGuard(
-                [provider, operation] { provider->request("release", { { "operationId", operation } }, [](QJsonObject, QString) {}); });
+        m_required.at(m_nextFile).toObject(), m_operation,
+        [task, provider, operation = m_operation](const QJsonObject& result, const QString& error) {
+            const auto release = qScopeGuard([provider, operation] {
+                provider->request("release", { { "operationId", operation } }, [](const QJsonObject&, const QString&) {});
+            });
             if (!task) {
                 return;
             }

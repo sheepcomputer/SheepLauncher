@@ -278,7 +278,8 @@ class Server final : public QObject {
                 reply({}, tr("Choose a CurseForge search, project or file."));
                 return;
             }
-            action = params.contains("versionId") ? "file" : params.contains("projectId") ? "versions" : "search";
+            const auto* const lookup = params.contains("projectId") ? "versions" : "search";
+            action = params.contains("versionId") ? "file" : lookup;
         }
         if (action == "install" && m_active.contains(params.value("instanceId").toString())) {
             reply({}, tr("Stop the instance before editing it."));
@@ -417,9 +418,10 @@ class Server final : public QObject {
         } else if (!m_ready) {
             error(id, -32001, "Send hello first");
             return;
-        } else if ((params.value("provider") == "curseforge" || params.value("provider") == "flame") &&
-                   (method == "packs.catalog" || method == "packs.filterOptions" || method == "instances.downloads" ||
-                    method == "instances.downloads.update" || method == "instances.create")) {
+        } else if (method.startsWith("curseforge.") ||
+                   ((params.value("provider") == "curseforge" || params.value("provider") == "flame") &&
+                    (method == "packs.catalog" || method == "packs.filterOptions" || method == "instances.downloads" ||
+                     method == "instances.downloads.update" || method == "instances.create"))) {
             curseForgeRequest(method, params, reply);
             return;
         } else if (method == "accounts.list" || method == "accounts.login" || method == "accounts.cancel" || method == "accounts.select" ||
@@ -740,9 +742,6 @@ class Server final : public QObject {
             return;
         } else if (method == "packs.setDisclosureFilter") {
             reply({}, Sheep::saveModrinthExclusions(params.value("excludeDisclosureTypes")));
-            return;
-        } else if (method.startsWith("curseforge.")) {
-            curseForgeRequest(method, params, reply);
             return;
         } else if (method == "packs.catalog") {
             m_library.packs(params, reply);
