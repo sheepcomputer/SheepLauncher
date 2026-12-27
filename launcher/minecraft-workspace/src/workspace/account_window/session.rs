@@ -12,7 +12,7 @@ use super::{AccountsWindow, Page, Workspace};
 use crate::backend::{Account, AccountRecovery, Accounts, Backend, Login};
 
 pub(super) struct Session {
-    owner: WeakEntity<Workspace>,
+    pub(super) owner: WeakEntity<Workspace>,
     pub(super) backend: Option<Arc<Backend>>,
     pub(super) accounts: Option<Accounts>,
     pub(super) scroll: ScrollHandle,

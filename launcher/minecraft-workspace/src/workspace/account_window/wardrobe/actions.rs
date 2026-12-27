@@ -40,19 +40,6 @@ impl Wardrobe {
     pub(super) fn saved(&self) -> bool {
         self.selected_skin().filename.is_some()
     }
-
-    pub(super) fn skin_notice(&self) -> Option<Stateful<Div>> {
-        let notice = self.notice.clone()?;
-        Some(
-            div()
-                .id("skin-notice")
-                .accessibility_id("skin-notice")
-                .role(Role::Status)
-                .aria_label(notice.clone())
-                .text_color(color("window.mutedText"))
-                .child(notice),
-        )
-    }
 }
 
 impl AccountsWindow {
@@ -245,7 +232,6 @@ impl AccountsWindow {
                     )
                     .child(div().child(message))
                     .when_some(prompt.input.clone(), |row, input| row.child(input))
-                    .when_some(self.wardrobe.skin_notice(), |row, notice| row.child(notice))
                     .child(
                         div()
                             .flex()

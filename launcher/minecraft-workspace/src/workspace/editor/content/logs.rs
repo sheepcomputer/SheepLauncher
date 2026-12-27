@@ -170,10 +170,6 @@ impl Editor {
         cx.notify();
     }
 
-    pub(in crate::workspace::editor) fn archived_log_notice(&self) -> Option<&str> {
-        self.content.notice.as_deref()
-    }
-
     pub(in crate::workspace::editor) fn archived_log_busy(&self) -> bool {
         self.content.loading || self.content.saving
     }

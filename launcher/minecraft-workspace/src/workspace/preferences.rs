@@ -1513,7 +1513,10 @@ impl Preferences {
         preferences_status
             .into_iter()
             .chain(pin_status.filter(|_| self.page.label == runtime::JAVA_PAGE.label))
-            .chain(runtime_statuses.into_iter().flatten())
+            .chain(runtime_statuses.into_iter().flatten().filter(|message| {
+                message.id != "java-catalog-operation-result"
+                    || self.page.label == runtime::JAVA_DOWNLOAD_PAGE.label
+            }))
             .filter(|status| !self.dismissed_status.contains(status))
             .collect()
     }

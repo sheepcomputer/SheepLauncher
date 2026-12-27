@@ -507,28 +507,6 @@ impl Workspace {
         );
         let player = self.sidebar_player();
         let session = player.or_else(|| self.session_for(id));
-        let session_status = session.and_then(|session| {
-            if !matches!(session.restart, crate::workspace::Restart::None) {
-                Some("Restarting…")
-            } else if session.canceling_preparation {
-                Some("Canceling…")
-            } else {
-                session.game.as_ref().map(|_| "Running")
-            }
-        });
-        let mut status = session_status.map(|label| {
-            let label = translate(label);
-            div()
-                .id("sidebar-session-status")
-                .when(cx.is_some(), |row| {
-                    row.accessibility_id("sidebar-session-status")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                })
-                .text_xs()
-                .text_color(color("window.accent"))
-                .child(label)
-        });
         let mut body = instance_panel_content()
             .pt_0()
             .flex_none()
@@ -612,11 +590,6 @@ impl Workspace {
             let row = self.sidebar_component_drag(row, component, index, cx);
             body = body.child(space_after_launch(row));
             previous = Some(component);
-            if action == Launch
-                && let Some(status) = status.take()
-            {
-                body = body.child(status);
-            }
         }
         let hit_area = div()
             .absolute()
@@ -675,14 +648,11 @@ impl Workspace {
                             ),
                     ),
             );
-        div()
-            .flex()
-            .flex_col()
-            .child(header)
-            .when_some(status, |panel, status| panel.child(status.px_3()))
-            .child(body.when(self.customizing_sidebar && cx.is_some(), |body| {
+        div().flex().flex_col().child(header).child(
+            body.when(self.customizing_sidebar && cx.is_some(), |body| {
                 body.child(self.sidebar_end_placement())
-            }))
+            }),
+        )
     }
 
     fn sidebar_action(

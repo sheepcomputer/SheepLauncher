@@ -35,6 +35,9 @@ enum Source {
 
 pub(super) struct ConsolePane {
     source: Source,
+    owner: gpui::WeakEntity<Workspace>,
+    dismissals: super::notification::Dismissals,
+    dismissed_notice: Option<String>,
     log: LogView,
     revision: Option<u64>,
     has_live_log: bool,
@@ -44,7 +47,7 @@ pub(super) struct ConsolePane {
 }
 
 impl ConsolePane {
-    fn new(source: Source, cx: &mut Context<Self>) -> Self {
+    fn new(source: Source, owner: gpui::WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
         let pane_id = cx.entity_id().as_u64();
         let search = cx.new(|cx| {
             TextInput::new("", "Find in console", cx)
@@ -78,12 +81,49 @@ impl ConsolePane {
             width: px(1.),
             query: String::new(),
             source,
+            owner,
+            dismissals: Default::default(),
+            dismissed_notice: None,
             revision: None,
             has_live_log: false,
             _refresh: refresh,
         };
         pane.refresh(cx);
         pane
+    }
+
+    fn file_notification(&self, pane_id: u64, cx: &Context<Self>) -> Option<Div> {
+        let Source::File {
+            notice: Some(notice),
+            ..
+        } = &self.source
+        else {
+            return None;
+        };
+        if self.dismissed_notice.as_ref() == Some(notice) {
+            return None;
+        }
+        let id = format!("console-file-notice-{pane_id}");
+        let message = if notice == "Log truncated" {
+            super::notification::Notification::status(
+                id,
+                super::preferences::translate("Log truncated"),
+            )
+        } else {
+            super::notification::Notification::new(id, notice.clone())
+        };
+        let text = notice.clone();
+        Some(self.dismissals.single(
+            format!("console-file-notification-{pane_id}"),
+            "Console notification",
+            message,
+            &self.owner,
+            cx,
+            move |pane: &mut Self, cx| {
+                pane.dismissed_notice = Some(text.clone());
+                cx.notify();
+            },
+        ))
     }
 
     fn find(&mut self, reverse: bool, cx: &mut Context<Self>) {
@@ -144,10 +184,16 @@ impl ConsolePane {
                                 if !initial && *notice == next && text == pane.log.text {
                                     return;
                                 }
+                                if *notice != next {
+                                    pane.dismissed_notice = None;
+                                }
                                 *notice = next;
                                 pane.log.set_text(text.to_owned(), false, Vec::new(), cx);
                             }
                             Err(error) => {
+                                if notice.as_ref() != Some(&error) {
+                                    pane.dismissed_notice = None;
+                                }
                                 *notice = Some(error);
                                 pane.log.set_following(false);
                             }
@@ -275,24 +321,8 @@ impl Render for ConsolePane {
                         },
                     )),
             )
-            .when_some(
-                match &self.source {
-                    Source::File { notice, .. } => notice.clone(),
-                    _ => None,
-                },
-                |pane, notice| {
-                    pane.child(
-                        div()
-                            .id("console-file-notice")
-                            .accessibility_id(format!("console-file-notice-{pane_id}"))
-                            .role(Role::Status)
-                            .px_2()
-                            .text_color(theme::color("window.danger"))
-                            .child(notice),
-                    )
-                },
-            )
             .when(ready, |pane| pane.child(output))
+            .children(self.file_notification(pane_id, cx).map(gpui::deferred))
             .when(!ready, |pane| {
                 pane.child(
                     div()
@@ -344,6 +374,7 @@ impl Workspace {
             .and_then(|id| self.instances.iter().find(|i| &i.id == id))
             .map(|i| Tab::Game(i.path.clone()))
             .unwrap_or_else(|| self.tabs.selected().clone());
+        let owner = cx.weak_entity();
         let view = cx.new(|cx| {
             ConsolePane::new(
                 Source::File {
@@ -353,6 +384,7 @@ impl Workspace {
                     state: FileState::Initial,
                     notice: None,
                 },
+                owner,
                 cx,
             )
         });
@@ -379,7 +411,8 @@ impl Workspace {
             return;
         }
 
-        let view = cx.new(|cx| ConsolePane::new(Source::Live(path.clone()), cx));
+        let owner = cx.weak_entity();
+        let view = cx.new(|cx| ConsolePane::new(Source::Live(path.clone()), owner, cx));
         if let Some(backend) = self.sheep_backend().cloned() {
             let view = view.downgrade();
             let id = id.to_owned();
