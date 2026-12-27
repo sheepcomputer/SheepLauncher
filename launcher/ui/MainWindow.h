@@ -82,8 +82,6 @@ class MainWindow : public QMainWindow {
     QMenu* createPopupMenu() override;
 
    private slots:
-    void on_actionAbout_triggered();
-
     void on_actionAddInstance_triggered();
 
     void on_actionCopyInstance_triggered();

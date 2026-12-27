@@ -20,12 +20,12 @@
 | workspace.cat_easter_egg | Toggle rainbow toolbar styles with the Konami code | `KonamiCode.cpp`, `ui/MainWindow.cpp` | — Sheep does not include this toolbar effect. | Unavailable | Not run |
 | workspace.news_headline | Display the current launcher news headline and open its link | `ui/MainWindow.cpp` | — | Missing | Not run |
 | workspace.news_listing | Open the launcher’s news list from the main window | `ui/dialogs/NewsDialog.cpp` | — | Missing | Not run |
-| workspace.help_wiki | Open the project wiki from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.help_bug_report | Open the project bug tracker from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.help_discord | Open the project Discord from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.help_matrix | Open the project Matrix community from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.help_reddit | Open the project subreddit from the Help menu | `ui/MainWindow.cpp` | — | Missing | Not run |
-| workspace.about | Open the build, credits and license information dialog | `ui/dialogs/AboutDialog.cpp` | — | Missing | Not run |
+| workspace.help_wiki | Open the project wiki from the Help menu | `ui/MainWindow.cpp` | — | Unavailable | Not run |
+| workspace.help_bug_report | Open the project bug tracker from the Help menu | `ui/MainWindow.cpp` | — | Unavailable | Not run |
+| workspace.help_discord | Open the project Discord from the Help menu | `ui/MainWindow.cpp` | — | Unavailable | Not run |
+| workspace.help_matrix | Open the project Matrix community from the Help menu | `ui/MainWindow.cpp` | — | Unavailable | Not run |
+| workspace.help_reddit | Open the project subreddit from the Help menu | `ui/MainWindow.cpp` | — | Unavailable | Not run |
+| workspace.about | Open the build, credits and license information dialog | `ui/dialogs/AboutDialog.cpp` | — | Unavailable | Not run |
 | workspace.launcher_log | Open the launcher’s own application log | `ui/ViewLogWindow.cpp`, `ui/pages/instance/OtherLogsPage.cpp` | `gpui/workspace/preferences.rs`, `gpui/workspace/editor/content/logs.rs`, `sheep/InstanceContent.cpp` · Launcher Logs in Settings uses the Other Logs table and viewer. The active log is protected from deletion. | Different | Passed 2026-12-25 |
 | workspace.clear_metadata | Retry a failed backend connection, clear cached metadata silently and show a dialog on failure | `ui/MainWindow.cpp`, `net/HttpMetaCache.cpp` | `gpui/workspace/view/library_menu.rs`, `gpui/workspace/view.rs`, `sheep/main.cpp`, `net/HttpMetaCache.cpp` · Only the meta base is cleared to preserve offline libraries and assets. | Different | Passed 2026-12-21 |
 | workspace.launcher_data_folder | Open the launcher data folder from the main window | `ui/MainWindow.cpp` | `gpui/workspace/preferences/launcher.rs` · Opens the workspace root from Settings | Partial | Not run |

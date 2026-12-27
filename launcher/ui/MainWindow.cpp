@@ -89,7 +89,6 @@
 #include <updater/ExternalUpdater.h>
 #include "InstanceWindow.h"
 
-#include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/CopyInstanceDialog.h"
 #include "ui/dialogs/CreateShortcutDialog.h"
 #include "ui/dialogs/CustomMessageBox.h"
@@ -1161,12 +1160,6 @@ void MainWindow::on_actionAddToPATH_triggered()
     }
 }
 #endif
-
-void MainWindow::on_actionAbout_triggered()
-{
-    AboutDialog dialog(this);
-    dialog.exec();
-}
 
 void MainWindow::on_actionDeleteInstance_triggered()
 {
