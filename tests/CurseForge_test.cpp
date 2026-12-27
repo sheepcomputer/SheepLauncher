@@ -267,6 +267,6 @@ class CurseForgeTest : public QObject {
 
 }  // namespace
 
-int main(int argc, char** argv);
+extern int main(int argc, char** argv);
 QTEST_GUILESS_MAIN(CurseForgeTest)
 #include "CurseForge_test.moc"
