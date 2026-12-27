@@ -74,14 +74,13 @@ class AuthRecoveryTest : public QObject {
    private slots:
     static void classification()
     {
-        using MicrosoftAuth::RefreshReply;
         for (const int status : { 0, 408, 429, 503 }) {
-            QCOMPARE(RefreshReply::classify(status, "invalid_grant"), State::STATE_OFFLINE);
+            QCOMPARE(MicrosoftAuth::RefreshReply::classify(status, "invalid_grant"), State::STATE_OFFLINE);
         }
-        QCOMPARE(RefreshReply::classify(400, "temporarily_unavailable"), State::STATE_OFFLINE);
-        QCOMPARE(RefreshReply::classify(401, "interaction_required"), State::STATE_DISABLED);
-        QCOMPARE(RefreshReply::classify(400, "invalid_client"), State::STATE_FAILED_SOFT);
-        QCOMPARE(RefreshReply::classify(401, {}), State::STATE_FAILED_SOFT);
+        QCOMPARE(MicrosoftAuth::RefreshReply::classify(400, "temporarily_unavailable"), State::STATE_OFFLINE);
+        QCOMPARE(MicrosoftAuth::RefreshReply::classify(401, "interaction_required"), State::STATE_DISABLED);
+        QCOMPARE(MicrosoftAuth::RefreshReply::classify(400, "invalid_client"), State::STATE_FAILED_SOFT);
+        QCOMPARE(MicrosoftAuth::RefreshReply::classify(401, {}), State::STATE_FAILED_SOFT);
     }
 
     static void revoked()
