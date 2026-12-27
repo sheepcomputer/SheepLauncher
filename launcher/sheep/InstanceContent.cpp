@@ -1262,7 +1262,7 @@ QJsonObject exportModMetadata(const Folder& folder, const ResourceSnapshot& snap
         error = tr("The metadata export is too large. Select fewer mods or fields.");
         return {};
     }
-    return { { "text", *text } };
+    return { { "text", *text }, { "count", mods.size() } };
 }
 
 QString resourceSortSetting(const ResourceFolderModel& model)

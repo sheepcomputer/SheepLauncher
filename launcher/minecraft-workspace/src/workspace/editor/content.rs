@@ -1422,7 +1422,7 @@ impl Editor {
         if self.page == Page::ModExport
             && let Some(export) = &self.content.mod_export
         {
-            messages.extend(export.notification(cx));
+            messages.extend(export.notification());
         }
         if installed_mods {
             let content = &self.content;
