@@ -114,7 +114,7 @@ impl ConsolePane {
         };
         let text = notice.clone();
         Some(self.dismissals.single(
-            "console-file-notification",
+            format!("console-file-notification-{pane_id}"),
             "Console notification",
             message,
             &self.owner,

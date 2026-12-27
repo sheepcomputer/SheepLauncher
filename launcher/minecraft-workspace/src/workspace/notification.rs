@@ -116,7 +116,7 @@ impl Notification {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct Dismissals(Rc<RefCell<HashMap<&'static str, Closing>>>);
+pub(super) struct Dismissals(Rc<RefCell<HashMap<SharedString, Closing>>>);
 
 struct Closing {
     messages: Vec<Notification>,
@@ -127,11 +127,12 @@ struct Closing {
 impl Dismissals {
     pub(super) fn close<T: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         messages: &[Notification],
         duration: Option<Duration>,
         dismiss: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
     ) -> impl Fn(&mut T, &mut Context<T>) + Clone + 'static {
+        let id = id.into();
         let pending = self.clone();
         let messages = messages.to_vec();
         move |owner, cx| {
@@ -139,12 +140,12 @@ impl Dismissals {
                 dismiss(owner, cx);
                 return;
             };
-            if pending.0.borrow().contains_key(id) {
+            if pending.0.borrow().contains_key(&id) {
                 return;
             }
             let token = Rc::new(());
             pending.0.borrow_mut().insert(
-                id,
+                id.clone(),
                 Closing {
                     messages: messages.clone(),
                     duration,
@@ -154,14 +155,15 @@ impl Dismissals {
             cx.notify();
             let pending = pending.clone();
             let dismiss = dismiss.clone();
+            let id = id.clone();
             cx.spawn(async move |owner, cx| {
                 cx.background_executor().timer(duration).await;
                 let mut closing = pending.0.borrow_mut();
                 if closing
-                    .get(id)
+                    .get(&id)
                     .is_some_and(|current| Rc::ptr_eq(&current.token, &token))
                 {
-                    closing.remove(id);
+                    closing.remove(&id);
                     drop(closing);
                     let _ = owner.update(cx, |owner, cx| dismiss(owner, cx));
                 }
@@ -172,18 +174,19 @@ impl Dismissals {
 
     pub(super) fn single<T: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: &'static str,
         message: Notification,
         owner: &gpui::WeakEntity<Workspace>,
         cx: &Context<T>,
         dismiss: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
     ) -> Div {
+        let id = id.into();
         let workspace = owner.upgrade();
         let workspace = workspace.as_ref().map(|entity| entity.read(cx));
         let messages = vec![message];
         let close = self.close(
-            id,
+            id.clone(),
             &messages,
             workspace.and_then(|w| w.pane_motion.duration()),
             dismiss,
@@ -206,23 +209,24 @@ impl Dismissals {
 
     pub(super) fn popup(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: SharedString,
         position: Position,
         messages: Vec<Notification>,
         actions: impl IntoElement,
     ) -> Div {
+        let id = id.into();
         let mut pending = self.0.borrow_mut();
         let closing = pending
-            .get(id)
+            .get(&id)
             .filter(|closing| closing.messages == messages)
             .map(|closing| closing.duration);
         if closing.is_none() {
-            pending.remove(id);
+            pending.remove(&id);
         }
         let card = div()
-            .id(id)
-            .accessibility_id(id)
+            .id(id.clone())
+            .accessibility_id(id.clone())
             .role(Role::Dialog)
             .aria_label(label)
             .aria_description(translate(position.description()))
