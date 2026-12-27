@@ -579,6 +579,20 @@ impl Render for Workspace {
                 if this.dialog.is_none() || (this.busy && event.keystroke.key != "escape") {
                     return;
                 }
+                if let Some(Dialog::DownloadFailure(failure)) = &mut this.dialog
+                    && event.keystroke.modifiers.platform
+                    && matches!(event.keystroke.key.as_str(), "c" | "a")
+                {
+                    if event.keystroke.key == "c" {
+                        this.copy_download_failure(false, cx);
+                    } else {
+                        failure.selected = (0..failure.failures.len()).collect();
+                        cx.notify();
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "escape"
                         if matches!(&this.dialog, Some(Dialog::Export(export)) if export.format_open) =>
@@ -3013,6 +3027,7 @@ impl Workspace {
         let icon_dialog = matches!(dialog, Dialog::Icon(_));
         let export_dialog = matches!(dialog, Dialog::Export(_));
         let show_backdrop_and_footer_border = !flat_launch_dialog
+            && !download_failure
             && !export_dialog
             && !icon_dialog
             && !matches!(dialog, Dialog::RemoveGroup { .. });
@@ -3038,9 +3053,9 @@ impl Workspace {
                 retry.then_some(("Retry", ready, false)),
             ),
             Dialog::DownloadFailure(failure) => (
-                "Download Failed",
+                "Network Error",
                 self.download_failure_body(failure, cx).into_any_element(),
-                None,
+                failure.prompt.as_ref().map(|_| ("Retry", ready, false)),
             ),
             Dialog::RenameTab { .. } => unreachable!("tab names are edited inside the palette"),
             Dialog::Add { .. } => unreachable!("creation uses its own window or the palette"),
@@ -3260,7 +3275,9 @@ impl Workspace {
             Dialog::Shortcut(_) => ("shortcut-close", "shortcut-submit"),
             Dialog::ResourceTarget(_) => ("resource-target-cancel", "resource-target-submit"),
             Dialog::Export(_) => ("export-instance-cancel", "export-instance-confirm"),
-            Dialog::DownloadFailure(_) => ("launch-download-failure-close", "confirm-dialog"),
+            Dialog::DownloadFailure(_) => {
+                ("launch-download-failure-close", "launch-download-retry")
+            }
             Dialog::Icon(_) => ("instance-icon-done", "confirm-dialog"),
             Dialog::OfflineLaunch { .. } => ("launch-offline-cancel", "launch-offline-submit"),
             Dialog::DemoLaunch { .. } => ("launch-demo-cancel", "launch-demo-submit"),
@@ -3289,9 +3306,9 @@ impl Workspace {
             Dialog::CreateGroup { .. } => Some(("new-group-dialog", title.to_owned())),
             Dialog::Shortcut(_) => Some(("shortcut-dialog", title.to_owned())),
             Dialog::ResourceTarget(_) => Some(("resource-target-dialog", title.to_owned())),
-            Dialog::DownloadFailure(failure) => Some((
+            Dialog::DownloadFailure(_) => Some((
                 "launch-download-failure-dialog",
-                format!("{}: {}", super::preferences::translate(title), failure.name),
+                super::preferences::translate(title).to_string(),
             )),
             Dialog::Export(export) => Some((
                 "export-instance-dialog",
@@ -3394,6 +3411,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(match dialog {
                         Dialog::ResourceTarget(_) => 600.,
+                        Dialog::DownloadFailure(_) => 720.,
                         Dialog::Icon(_) => ICON_PICKER_WIDTH,
                         Dialog::Export(_) => 640.,
                         _ if flat_launch_dialog => 360.,
@@ -3491,16 +3509,23 @@ impl Workspace {
                                         .child(status),
                                 )
                             })
-                            .when(download_failure, |footer| {
-                                footer.child(
-                                    control("launch-download-copy-report", "Copy Report", ready)
-                                        .on_workspace_action(cx, |this, _, cx| {
-                                            this.copy_download_failure(None, cx);
-                                        }),
-                                )
-                            })
+                            .when_some(
+                                match dialog {
+                                    Dialog::DownloadFailure(failure) => Some(failure),
+                                    _ => None,
+                                },
+                                |footer, failure| {
+                                    footer.child(self.download_failure_actions(failure, cx))
+                                },
+                            )
                             .child({
-                                let label = if confirm.is_some() { "Cancel" } else { "Done" };
+                                let label = if download_failure && confirm.is_some() {
+                                    "Abort"
+                                } else if confirm.is_some() {
+                                    "Cancel"
+                                } else {
+                                    "Done"
+                                };
                                 let can_close = ready
                                     && !matches!(dialog, Dialog::Icon(picker) if picker.loading);
                                 let mut close = control(close_id, label, can_close);

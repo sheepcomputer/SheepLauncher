@@ -732,6 +732,8 @@ pub struct DownloadFailure {
     pub file: String,
     pub url: String,
     pub reason: String,
+    #[serde(default, rename = "errorCode")]
+    pub error_code: String,
 }
 
 #[derive(Deserialize)]
@@ -762,6 +764,11 @@ pub enum LaunchState {
         title: Option<String>,
         message: String,
         choices: Vec<String>,
+    },
+    DownloadFailure {
+        #[serde(rename = "promptId")]
+        prompt_id: String,
+        failures: Vec<DownloadFailure>,
     },
     Exited {
         #[serde(rename = "exitCode")]

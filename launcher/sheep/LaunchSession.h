@@ -46,6 +46,7 @@ class LaunchSession : public QObject {
     void observeStep(Task* step);
     void reportStarted(qint64 pid);
     void requestConfirmation(const QString& title, const QString& message, std::function<void(bool)> reply);
+    QJsonArray downloadDetails(const QList<DownloadFailure>& failures) const;
     void reportProgress();
     QString progressText(QString text) const;
     void finish(const QString& error = {});

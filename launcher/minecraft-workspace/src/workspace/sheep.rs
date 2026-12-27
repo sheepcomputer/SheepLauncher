@@ -10,7 +10,8 @@ use gpui::{Context, PromptLevel};
 use serde_json::json;
 
 use super::{
-    Dialog, DownloadFailureDialog, Workspace, creation::feedback::PendingCreation, tabs::Direction,
+    Dialog, DownloadFailureDialog, DownloadPrompt, Workspace, creation::feedback::PendingCreation,
+    tabs::Direction,
 };
 use crate::{
     backend::{self, Backend, Event, LaunchEvent, LaunchState, Library},
@@ -800,6 +801,7 @@ impl Workspace {
             .unwrap_or_default();
         launch::console::set_limits(key, &console_defaults);
         let mut parameters = backend::launch_parameters(launch_id, instance, tab, &agent);
+        parameters["interactiveDownloads"] = json!(true);
         if let Some(uuid) = options
             .restart
             .map(|restart| restart.uuid.as_str())
@@ -918,6 +920,7 @@ impl Workspace {
                 self.dialog = None;
                 self.palette = None;
                 state.prompts.clear();
+                state.download_failures.clear();
                 let mut failed = Vec::new();
                 for session in &mut self.sessions {
                     if session.preparation.environment.is_some() {
@@ -1015,12 +1018,46 @@ impl Workspace {
                 self.sheep.prompts.push_back(prompt);
                 self.next_sheep_prompt(cx);
             }
+            LaunchState::DownloadFailure {
+                prompt_id,
+                failures,
+            } => {
+                if !session.launch_stop_pending() {
+                    launch::console::report(
+                        &session.key,
+                        "Minecraft could not download all required files.",
+                    );
+                    self.sheep
+                        .download_failures
+                        .push_back(DownloadFailureDialog::new(
+                            session.name.clone(),
+                            failures,
+                            Some(DownloadPrompt {
+                                launch_id: event.id,
+                                prompt_id,
+                            }),
+                            cx,
+                        ));
+                    cx.notify();
+                }
+            }
             LaunchState::Exited {
                 exit_code,
                 error,
-                mut download_failures,
+                download_failures,
                 account_recovery,
             } => {
+                self.sheep.download_failures.retain(|failure| {
+                    failure
+                        .prompt
+                        .as_ref()
+                        .is_none_or(|prompt| prompt.launch_id != event.id)
+                });
+                if matches!(&self.dialog, Some(Dialog::DownloadFailure(failure)) if failure.prompt.as_ref().is_some_and(|prompt| prompt.launch_id == event.id))
+                {
+                    self.dialog = None;
+                    self.focus_dialog = true;
+                }
                 if let Some(game) = &mut session.game {
                     game.backend_exited(exit_code, error);
                     self.refresh(cx);
@@ -1033,22 +1070,15 @@ impl Workspace {
                         ),
                         None => format!("{} stopped before its game window opened.", session.name),
                     });
-                    if !download_failures.is_empty() {
-                        download_failures.sort_by(|a, b| {
-                            (&a.file, &a.url, &a.reason).cmp(&(&b.file, &b.url, &b.reason))
-                        });
+                    if !download_failures.is_empty() && !session.launch_stop_pending() {
                         self.sheep
                             .download_failures
-                            .push_back(DownloadFailureDialog {
-                                name: session.name.clone(),
-                                url_scroll: download_failures
-                                    .iter()
-                                    .map(|_| gpui::ScrollHandle::new())
-                                    .collect(),
-                                failures: download_failures,
-                                copied: None,
-                                focus: cx.focus_handle(),
-                            });
+                            .push_back(DownloadFailureDialog::new(
+                                session.name.clone(),
+                                download_failures,
+                                None,
+                                cx,
+                            ));
                     }
                     self.finish_start(&key, Err(error.clone()), cx);
                     if let Some(recovery) = account_recovery {

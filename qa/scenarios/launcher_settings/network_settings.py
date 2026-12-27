@@ -306,7 +306,7 @@ def download_probe(ui, app, base, mode, value):
         ax.get_by_id("sidebar-launch", name="Launch").click()
         dialog = ax.within("launch-download-failure-dialog")
         try:
-            dialog.get_by_id("launch-download-failure-close", name="Done").wait_until_visible(60).click()
+            dialog.get_by_id("launch-download-failure-close", name="Abort").wait_until_visible(60).click()
         except Exception:
             requests = Counter(name for _, kind, name, _ in records(ui, script) if kind == "start")
             print(f"Loopback request counts before the failure dialog: {dict(requests)}", flush=True)
