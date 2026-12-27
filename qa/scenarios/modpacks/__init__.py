@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from ..workspace import open_creation
+from .archives import single_pane
 
 
 def modrinth(ui, app):
@@ -44,7 +45,14 @@ def modrinth(ui, app):
 
 
 def curseforge_notice(ui, app):
-    ax = ui.ax(app)
+    with single_pane(ui, app):
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/Seed", name="WoolTest").wait_until_visible(45)
+        check_curseforge_notice(ui, ax)
+
+
+def check_curseforge_notice(ui, ax):
     dialog = open_creation(ax)
     ax.get_by_id("confirm-dialog").wait_until_actionable(60)
     ax.get_by_id("creation-icon-open", name="Instance icon: Sheep · Default").wait_until_visible()
