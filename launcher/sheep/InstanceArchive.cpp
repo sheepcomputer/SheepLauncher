@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "InstanceArchive.h"
+#include "CurseForge.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -12,6 +13,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QPromise>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -1037,6 +1039,9 @@ Result<LocalInstanceImport::ImportResult> LocalInstanceImport::unpackArchive(con
     const auto curse = QJsonDocument::fromJson(manifest).object();
     const bool hasCurse = curse.contains("manifestType");
     const bool technic = technicJar || technicVersion;
+    if (options.curseForge && !hasCurse) {
+        return std::unexpected(tr("The downloaded archive is not a CurseForge modpack."));
+    }
     if (hasCurse && options.remote) {
         return std::unexpected(tr("CurseForge modpacks can only be imported from local archive files."));
     }
@@ -1095,6 +1100,12 @@ void LocalInstanceImport::executeTask()
 
 bool LocalInstanceImport::abort()
 {
+    if (canAbort() && !m_operation.isEmpty()) {
+        m_cancelled->store(true, std::memory_order_relaxed);
+        setAbortable(false);
+        m_options.curseForge->request("cancel", { { "operationId", m_operation } }, [](QJsonObject, QString) {});
+        return true;
+    }
     if (canAbort() && m_extracting) {
         m_cancelled->store(true, std::memory_order_relaxed);
         setAbortable(false);
@@ -1117,6 +1128,35 @@ void LocalInstanceImport::unpacked()
         return;
     }
     setProgress(1000, 1000);
+    if (m_options.curseForge && result->references != 0) {
+        QFile list(QDir(m_stagingPath).filePath("curseforge-files.json"));
+        if (!list.open(QIODevice::ReadOnly)) {
+            emitFailed(tr("Could not read the staged CurseForge dependencies."));
+            return;
+        }
+        const auto references = QJsonDocument::fromJson(list.readAll()).array();
+        if (references.size() != result->references) {
+            emitFailed(tr("The staged CurseForge dependencies are incomplete."));
+            return;
+        }
+        QSet<qint64> projects;
+        for (const auto& entry : references) {
+            const auto reference = entry.toObject();
+            if (!reference.value("required").toBool()) {
+                continue;
+            }
+            const auto project = reference.value("projectID").toInteger();
+            if (projects.contains(project) || m_required.size() >= 1000) {
+                emitFailed(tr("The CurseForge modpack has duplicate or too many required projects."));
+                return;
+            }
+            projects.insert(project);
+            m_required.append(reference);
+        }
+        setAbortable(true);
+        downloadRequiredFile();
+        return;
+    }
     if (result->references != 0) {
         logWarning(tr("Imported overrides only. %1 CurseForge files were not downloaded. Check curseforge-files.json in the instance "
                       "folder and install required files before playing.")
@@ -1132,6 +1172,49 @@ void LocalInstanceImport::unpacked()
     }
 
     processStagedArchive(result->type, true, (modrinthPrompt || m_options.remote) ? std::nullopt : m_options.allowBundledMods);
+}
+
+void LocalInstanceImport::downloadRequiredFile()
+{
+    if (m_nextFile == m_required.size()) {
+        setAbortable(false);
+        emitSucceeded();
+        return;
+    }
+    setStatus(tr("Downloading CurseForge dependencies"));
+    setProgress(m_nextFile, m_required.size());
+    m_operation = QUuid::createUuid().toString(QUuid::Id128);
+    const QPointer<LocalInstanceImport> task(this);
+    auto* provider = m_options.curseForge;
+    provider->downloadDependency(
+        m_required.at(m_nextFile).toObject(), m_operation, [task, provider, operation = m_operation](QJsonObject result, QString error) {
+            const auto release = qScopeGuard(
+                [provider, operation] { provider->request("release", { { "operationId", operation } }, [](QJsonObject, QString) {}); });
+            if (!task) {
+                return;
+            }
+            task->m_operation.clear();
+            if (task->m_cancelled->load(std::memory_order_relaxed)) {
+                task->emitAborted();
+                return;
+            }
+            if (!error.isEmpty()) {
+                task->emitFailed(error);
+                return;
+            }
+            const auto section = result.value("section").toString();
+            const auto path = result.value("path").toString();
+            const auto info = QFileInfo(path);
+            const auto folder = QDir(task->m_stagingPath).filePath("minecraft/" + section);
+            const auto target = QDir(folder).filePath(info.fileName());
+            if (info.size() > g_maxExpanded - task->m_downloadBytes || !QDir().mkpath(folder) || !QFile::copy(path, target)) {
+                task->emitFailed(tr("Could not stage a required CurseForge file. Check for duplicate files and available space."));
+                return;
+            }
+            task->m_downloadBytes += info.size();
+            ++task->m_nextFile;
+            task->downloadRequiredFile();
+        });
 }
 
 void LocalInstanceImport::finishTechnic()

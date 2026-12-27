@@ -37,12 +37,12 @@
 | modpacks.technic_install_zip | Install a Technic single-archive pack | `modplatform/technic/SingleZipPackInstallTask.cpp` | `sheep/TechnicCatalog.cpp`, `gpui/workspace/creation/pack_icon.rs`, `gpui/workspace/view/creation_icon.rs` | Present | Not run |
 | modpacks.technic_install_solder | Install a Technic Solder pack | `modplatform/technic/SolderPackInstallTask.cpp` | `sheep/TechnicCatalog.cpp`, `gpui/workspace/creation/pack_icon.rs`, `gpui/workspace/view/creation_icon.rs` | Present | Not run |
 | modpacks.open_curseforge_catalog | Open the CurseForge modpack catalog | `ui/pages/modplatform/flame/FlamePage.cpp` | `gpui/workspace/creation.rs` Shows an unavailable notice. | Unavailable | Not run |
-| modpacks.curseforge_search | Search and sort CurseForge modpacks | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
-| modpacks.curseforge_filter | Filter CurseForge packs by game version, loader and category | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
-| modpacks.curseforge_details | Read CurseForge pack descriptions and project links | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
-| modpacks.curseforge_versions | Select a CurseForge modpack version | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
-| modpacks.curseforge_install | Install a CurseForge modpack version | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
-| modpacks.curseforge_blocked_files | Continue a CurseForge pack install with manually downloaded blocked files | `ui/dialogs/BlockedModsDialog.cpp` | `sheep/Library.cpp` | Unavailable | Not run |
+| modpacks.curseforge_search | Search and sort CurseForge modpacks | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/CurseForge.cpp` Backend only. | Unavailable | Not run |
+| modpacks.curseforge_filter | Filter CurseForge packs by game version, loader and category | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/CurseForge.cpp` Backend only. | Unavailable | Not run |
+| modpacks.curseforge_details | Read CurseForge pack descriptions and project links | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/CurseForge.cpp` Backend only. | Unavailable | Not run |
+| modpacks.curseforge_versions | Select a CurseForge modpack version | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/CurseForge.cpp` Backend only. | Unavailable | Not run |
+| modpacks.curseforge_install | Install a CurseForge modpack version | `ui/pages/modplatform/flame/FlamePage.cpp` | `sheep/CurseForge.cpp` Backend only. | Unavailable | Not run |
+| modpacks.curseforge_blocked_files | Continue a CurseForge pack install with manually downloaded blocked files | `ui/dialogs/BlockedModsDialog.cpp` | `sheep/CurseForge.cpp` The backend reports blocked files and stops installation. | Unavailable | Not run |
 | modpacks.catalog_pages | Browse additional search results when a provider supplies more results | `ui/pages/modplatform/modrinth/ModrinthPage.cpp` | `gpui/workspace/view/add.rs` | Present | Not run |
 | modpacks.project_id_search | Find a pack by provider project identifier | `ui/pages/modplatform/modrinth/ModrinthPage.cpp` | `gpui/workspace/creation.rs` Provider behavior varies. | Partial | Not run |
 | modpacks.launch_import_curseforge | Launch curseforge.zip after import and restart | `InstanceImportTask.cpp`, `LaunchController.cpp`, `minecraft/MinecraftInstance.cpp`, `launch/steps/LaunchCommand.cpp` | `sheep/InstanceArchive.cpp`, `sheep/LaunchSession.cpp`, `gpui/workspace/view/instance_sidebar.rs` | Different | Not run |

@@ -21,6 +21,8 @@
 
 namespace Sheep {
 
+class CurseForge;
+
 class InstanceLock {
    public:
     explicit InstanceLock(const QString& path);
@@ -61,7 +63,7 @@ class Library : public QObject {
     void ftbAppList(const QJsonObject& params, const Reply& reply);
     static QJsonObject creationRoots();
     static int creationPosition(const QString& name, const QString& group);
-    void create(const QJsonObject& params, bool importPack, const Reply& reply);
+    void create(const QJsonObject& params, bool importPack, const Reply& reply, CurseForge* verifiedProvider = nullptr);
     QJsonObject archiveOperation(const QString& operationId, bool cancel);
     static QString templateRevision();
 #ifdef Q_OS_MACOS

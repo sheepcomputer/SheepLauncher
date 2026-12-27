@@ -5,8 +5,9 @@ These tables track user-facing behavior against Prism Launcher
 Prism is a source reference only. The desktop runner verifies Sheep.
 Prism toolbar layouts, cat packs, legacy FTB and private codes are excluded.
 Modrinth project links and direct HTTPS archive imports are covered separately.
-CurseForge support is limited to local ZIP import and export. Catalog,
-download, update and install-link workflows remain unavailable.
+The Sheep GUI supports local CurseForge ZIP import and export. Online
+catalog and download operations are backend-only. The desktop checklist
+marks these workflows unavailable until the GUI exposes them.
 FTB App imports and the current FTB catalog are separate workflows.
 The FTB Legacy catalog, installs and private codes are excluded.
 
