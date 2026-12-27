@@ -663,15 +663,10 @@ impl Editor {
     }
 
     fn notification_position(&self, cx: &Context<Self>) -> super::notification::Position {
-        use super::notification::{POSITION_KEY, Position};
-
         self.home
             .read(cx)
             .ok()
-            .and_then(|workspace| workspace.launcher.as_ref())
-            .and_then(|launcher| launcher.read_preferences().ok())
-            .and_then(|config| crate::client::setting(&config, POSITION_KEY))
-            .map_or_else(Position::default, |value| Position::from_key(&value))
+            .map_or_default(|workspace| workspace.notification_position())
     }
 
     fn editable(&self) -> bool {

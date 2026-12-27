@@ -796,20 +796,7 @@ impl Editor {
             )
             .when_else(
                 archived,
-                |panel| {
-                    panel
-                        .children(self.archived_log_upload_controls())
-                        .when_some(self.archived_log_notice(), |panel, error| {
-                            panel.child(
-                                div()
-                                    .id("archived-log-error")
-                                    .accessibility_id("archived-log-error")
-                                    .role(Role::Alert)
-                                    .text_color(color("window.danger"))
-                                    .child(error.to_owned()),
-                            )
-                        })
-                },
+                |panel| panel.children(self.archived_log_upload_controls()),
                 |panel| panel.children(self.console_upload_status(cx)),
             )
             .child(output.when(!ready, |body| {

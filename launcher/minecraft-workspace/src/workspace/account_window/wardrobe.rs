@@ -159,6 +159,7 @@ pub(super) struct Wardrobe {
     settled: Option<SettledPreview>,
     frame: Option<Arc<RenderImage>>,
     notice: Option<String>,
+    dismissed_cape_notice: bool,
     prompt: Option<Prompt>,
     working: bool,
     revision: u64,
@@ -188,6 +189,7 @@ impl Wardrobe {
             settled: None,
             frame: None,
             notice: None,
+            dismissed_cape_notice: false,
             prompt: None,
             working: false,
             revision: 0,
@@ -313,6 +315,7 @@ impl Wardrobe {
                 .retain(|_, texture| !matches!(texture, CapeTexture::Unavailable));
         }
         self.capes = capes;
+        self.dismissed_cape_notice = false;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.reset_view();
     }
@@ -792,6 +795,50 @@ impl AccountsWindow {
             })
     }
 
+    pub(super) fn wardrobe_notification(&mut self, cx: &Context<Self>) -> Option<Div> {
+        use crate::workspace::notification::Notification;
+
+        let profile = self.selected_profile().filter(|profile| !profile.offline)?;
+        let gallery = &self.wardrobe.cape_gallery;
+        let cape_error = self.wardrobe.prompt.is_none()
+            && self.wardrobe.capes
+            && !profile.capes.is_empty()
+            && gallery.in_flight.is_none()
+            && (gallery.backend.is_none()
+                || gallery
+                    .textures
+                    .values()
+                    .any(|texture| matches!(texture, CapeTexture::Unavailable)));
+        if !cape_error {
+            self.wardrobe.dismissed_cape_notice = false;
+        }
+        let message = if cape_error && !self.wardrobe.dismissed_cape_notice {
+            Notification::status(
+                "cape-notice",
+                translate("Some cape previews are unavailable."),
+            )
+        } else {
+            Notification::status("skin-notice", self.wardrobe.notice.clone()?)
+        };
+        let cape = message.id == "cape-notice";
+        let text = message.text.clone();
+        Some(self.dismissals.single(
+            "wardrobe-notification",
+            "Accounts notification",
+            message,
+            &self.session.owner,
+            cx,
+            move |window: &mut Self, cx| {
+                if cape {
+                    window.wardrobe.dismissed_cape_notice = true;
+                } else if window.wardrobe.notice.as_deref() == Some(text.as_ref()) {
+                    window.wardrobe.notice = None;
+                }
+                cx.notify();
+            },
+        ))
+    }
+
     fn library(
         &mut self,
         skin: &Skin,
@@ -803,7 +850,7 @@ impl AccountsWindow {
     ) -> Div {
         let mut tiles = Vec::new();
         let capes = &profile.capes;
-        let mut cape_notice = None;
+
         if self.wardrobe.capes {
             let gallery = &mut self.wardrobe.cape_gallery;
             let active = capes
@@ -848,16 +895,6 @@ impl AccountsWindow {
                         }))
                     }),
                 );
-            }
-            if !capes.is_empty()
-                && gallery.in_flight.is_none()
-                && (gallery.backend.is_none()
-                    || gallery
-                        .textures
-                        .values()
-                        .any(|texture| matches!(texture, CapeTexture::Unavailable)))
-            {
-                cape_notice = Some(translate("Some cape previews are unavailable."));
             }
         } else {
             let entries = self
@@ -975,12 +1012,6 @@ impl AccountsWindow {
                         .child(self.skin_action(Action::Rename, cx))
                         .child(self.skin_action(Action::Delete, cx)),
                 )
-            })
-            .when_some(self.wardrobe.skin_notice(), |panel, notice| {
-                panel.child(notice)
-            })
-            .when_some(cape_notice, |panel, notice| {
-                panel.child(div().text_color(color("window.mutedText")).child(notice))
             })
             .child(with_scrollbar(
                 "appearance-scroll",

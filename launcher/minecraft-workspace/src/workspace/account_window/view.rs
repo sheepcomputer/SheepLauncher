@@ -385,7 +385,7 @@ impl AccountsWindow {
         }
     }
 
-    fn selected_profile(&self) -> Option<&Account> {
+    pub(super) fn selected_profile(&self) -> Option<&Account> {
         let Page::Profile(id) = &self.page else {
             return None;
         };

@@ -99,8 +99,14 @@ EOF
             ax.get_by_id("mod-metadata-export-status", name="Preview ready.").wait_until_visible()
         ax.get_by_id("mod-metadata-export-format-text").click()
         ax.get_by_id("mod-metadata-export-status", name="Preview ready.").wait_until_visible()
+        preview = ax.get_by_id("mod-metadata-export-output")
+        before = preview.frame()
         ax.get_by_id("mod-metadata-export-copy").click()
-        ax.get_by_id("mod-metadata-export-status", name="Mod metadata copied.").wait_until_visible()
+        ax.within("mods-status-notification").get_by_id(
+            "mod-metadata-export-status", name="Mod metadata copied."
+        ).wait_until_visible()
+        if preview.frame() != before:
+            raise AssertionError("Copy feedback moved or resized the export preview.")
         guest_check(ui, base + """test "$(/usr/bin/pbpaste)" = 'Wool Details [2.4.1] by Willow, Juniper (Atlas.jar.disabled)'""",
                     "Selected mod metadata did not match its manifest")
         ax.get_by_id("history-back").click()

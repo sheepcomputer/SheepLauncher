@@ -482,7 +482,7 @@ def launch(ui, app, ax, name, *, require_update=False):
             raise AssertionError("Packwiz did not record completed setup in the imported instance.")
         restore_layout = present(ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar"))
         stop_control(ax)
-        identified(ax.get_by_id("sidebar-session-status", name="Running"), "AXGroup")
+        ax.get_by_id("sidebar-session-status").expect_absent(0)
         if restore_layout:
             ax.get_by_id("toggle-instance-sidebar", name="Hide Instance Sidebar").click()
             ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").wait_until_visible()

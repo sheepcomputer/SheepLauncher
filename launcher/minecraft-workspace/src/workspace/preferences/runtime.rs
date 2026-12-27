@@ -192,7 +192,6 @@ pub(super) static JAVA_PAGE: PageSpec = PageSpec {
                     "Warn when there is not enough free memory",
                     true,
                 ),
-                Field::Custom("Memory allocation limits"),
             ],
         },
         Group {
@@ -398,7 +397,6 @@ impl Preferences {
             | "Download, remove and refresh managed Java installations" => self.java_downloader,
             "Maximized window compatibility" => self.runtime_flag("LaunchMaximized", cx),
             "Embedded game window visibility" => self.runtime_flag("CloseAfterLaunch", cx),
-            "Memory allocation limits" => self.memory_notice(cx).is_some(),
             _ => true,
         }
     }
@@ -442,7 +440,6 @@ impl Preferences {
             "Embedded game window visibility" => runtime_notice(
                 "The game fills the workspace. Select Show Launcher to bring back its tabs and panels.",
             ),
-            "Memory allocation limits" => runtime_notice(self.memory_notice(cx)?),
             AUTO_DETECT => self.automatic_java_toggle("AutomaticJavaSwitch", label, true, cx),
             AUTO_DOWNLOAD => self.automatic_java_toggle(
                 "AutomaticJavaDownload",
@@ -565,7 +562,7 @@ impl Preferences {
         value != self.initial["Env"] && (self.global.saving || self.pending_save.is_some())
     }
 
-    pub(super) fn runtime_notifications(&self, cx: &Context<Self>) -> [Option<Notification>; 2] {
+    pub(super) fn runtime_notifications(&self, cx: &Context<Self>) -> [Option<Notification>; 4] {
         let saving = self.sheep.is_some() && self.environment_saving(&self.get("Env", cx));
         let java_result = self.runtime.java_test_result.as_ref().filter(|tested| {
             self.java_test_parameters(cx)
@@ -581,6 +578,14 @@ impl Preferences {
             }),
             java_result
                 .map(|_| Notification::status("java-test-result", translate("Java test passed!"))),
+            (self.page.label == JAVA_PAGE.label)
+                .then(|| self.memory_notice(cx))
+                .flatten()
+                .map(|warning| Notification::status("launcher-memory-warning", translate(warning))),
+            self.runtime
+                .catalog
+                .as_ref()
+                .and_then(Catalog::install_notification),
         ]
     }
 
