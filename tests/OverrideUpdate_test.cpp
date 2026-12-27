@@ -4,13 +4,14 @@
 
 #include "modplatform/modrinth/OverrideUpdate.h"
 
+namespace {
 using namespace ModrinthOverrides;
 
 class OverrideUpdateTest : public QObject {
     Q_OBJECT
 
    private slots:
-    void unchangedLocal()
+    static void unchangedLocal()
     {
         QCOMPARE(decide("old", "old", "new", false), Action::Apply);
         QCOMPARE(decide("old", "old", {}, false), Action::Apply);
@@ -18,13 +19,13 @@ class OverrideUpdateTest : public QObject {
         QCOMPARE(decide("old", "same", "same", false), Action::Apply);
     }
 
-    void unchangedPack()
+    static void unchangedPack()
     {
         QCOMPARE(decide("old", "edited", "old", false), Action::Keep);
         QCOMPARE(decide("old", {}, "old", false), Action::Keep);
     }
 
-    void conflictingChanges()
+    static void conflictingChanges()
     {
         QCOMPARE(decide("old", "edited", "new", false), Action::Review);
         QCOMPARE(decide("old", "edited", {}, false), Action::Review);
@@ -32,7 +33,7 @@ class OverrideUpdateTest : public QObject {
         QCOMPARE(decide({}, "local", "new", false), Action::Review);
     }
 
-    void missingHistory()
+    static void missingHistory()
     {
         QCOMPARE(decide({}, "local", {}, true), Action::Review);
         QCOMPARE(decide({}, {}, "new", true), Action::Review);
@@ -41,27 +42,31 @@ class OverrideUpdateTest : public QObject {
         QVERIFY(!validHash("abc"));
     }
 
-    void persistedHistory()
+    static void persistedHistory()
     {
-        QTemporaryDir dir;
+        const QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QVERIFY(!digest(dir.path()));
         const auto path = dir.filePath("example");
-        QCOMPARE(digest(path).value(), QString{});
+        QCOMPARE(digest(path).value_or("error"), QString{});
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write("abc"), 3);
         file.close();
-        const auto hash = digest(path);
-        QVERIFY(hash && validHash(*hash));
-        QCOMPARE(*hash, QString("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-        const QJsonObject expected{ { "config/example", *hash } };
+        const auto hash = digest(path).value_or(QString{});
+        QVERIFY(validHash(hash));
+        QCOMPARE(hash, QString("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        const QJsonObject expected{ { "config/example", hash } };
         QVERIFY(save(QDir(dir.path()), expected));
-        QFile history(dir.filePath(baseline));
+        QFile history(dir.filePath(g_baseline));
         QVERIFY(history.open(QIODevice::ReadOnly));
         QCOMPARE(QJsonDocument::fromJson(history.readAll()).object(), expected);
     }
 };
 
+}  // namespace
+
+// CMake renames this entry point for the shared test driver.
+extern int main(int argc, char** argv);
 QTEST_GUILESS_MAIN(OverrideUpdateTest)
 #include "OverrideUpdate_test.moc"

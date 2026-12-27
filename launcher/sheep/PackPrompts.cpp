@@ -76,7 +76,10 @@ void PackPrompts::attach(InstanceTask* task)
         for (const auto& path : paths) {
             items.append(QJsonObject{ { "name", path }, { "selected", false } });
         }
-        const auto kind = decision == InstanceTask::PackDecision::Overrides ? "overrides" : (trust ? "trust" : "modrinth");
+        const char* kind = trust ? "trust" : "modrinth";
+        if (decision == InstanceTask::PackDecision::Overrides) {
+            kind = "overrides";
+        }
         show({ { "kind", kind }, { "items", items } }, [this, trust, answer = std::move(answer)](const QJsonObject& params) -> QString {
             const auto action = params.value("action").toString();
             if (action == "cancel") {

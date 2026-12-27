@@ -204,8 +204,9 @@ void ModrinthCreationTask::executeTask()
         // Sheep compares local changes after the incoming files have been staged.
         if (!headlessUpdate) {
             for (const auto& name : { QString("overrides"), QString("client-overrides") }) {
-                for (const auto& entry : Override::readOverrides(name, oldIndexFolder))
+                for (const auto& entry : Override::readOverrides(name, oldIndexFolder)) {
                     scheduleRemoval(entry);
+                }
             }
         }
     } else {
@@ -325,8 +326,9 @@ void ModrinthCreationTask::applyOverrides()
         const QDir game(mcPath);
         for (const auto& entry : QDirListing(mcPath, Flag::Recursive | Flag::FilesOnly | Flag::IncludeHidden)) {
             const auto path = game.relativeFilePath(entry.absoluteFilePath());
-            if (!isSavePath(path))
+            if (!isSavePath(path)) {
                 m_overridePaths.append(path);
+            }
         }
     }
 
@@ -707,7 +709,7 @@ void ModrinthCreationTask::setManagedPack(BaseInstance* instance)
 void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
 {
     using namespace ModrinthOverrides;
-    auto* original = APPLICATION->instances()->getInstanceById(originalInstanceID());
+    const auto* original = APPLICATION->instances()->getInstanceById(originalInstanceID());
     if (!original || original->isRunning() || !regularContents(original->instanceRoot())) {
         emitFailed(tr("The instance is unavailable, running, or contains links or special files."));
         return;
@@ -716,7 +718,7 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
     const QDir game(original->gameRoot());
     const QDir staged(FS::PathCombine(m_stagingPath, m_rootPath));
     QJsonObject previous;
-    QFile file(index.filePath(baseline));
+    QFile file(index.filePath(g_baseline));
     const bool hasBaseline = file.exists();
     if (hasBaseline) {
         if (!file.open(QIODevice::ReadOnly)) {
@@ -734,8 +736,9 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
     // recognize a deleted file, but never infer additional removals from them.
     for (const auto& name : { QString("overrides"), QString("client-overrides") }) {
         for (const auto& path : Override::readOverrides(name, index.path())) {
-            if (!path.isEmpty() && !previous.contains(path) && (!hasBaseline || incoming.contains(path)))
+            if (!path.isEmpty() && !previous.contains(path) && (!hasBaseline || incoming.contains(path))) {
                 previous.insert(path, QJsonValue::Null);
+            }
         }
     }
 
@@ -749,8 +752,9 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
             emitFailed(tr("Invalid path in the override history."));
             return;
         }
-        if (isSavePath(path))
+        if (isSavePath(path)) {
             continue;
+        }
         const auto key = pathKey(path);
         if (seen.contains(key)) {
             emitFailed(tr("The pack contains conflicting override paths for %1.").arg(path));
@@ -767,16 +771,19 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
         const auto old = previous.value(path);
         const bool unknown = previous.contains(path) && !validHash(old.toString());
         plan.localHashes.insert(path, *local);
-        if (previous.contains(path))
+        if (previous.contains(path)) {
             m_filesToRemove.append(staged.absoluteFilePath(path));
+        }
         switch (decide(old.toString(), *local, *next, unknown)) {
             case Action::Keep:
                 plan.keep.append(path);
                 break;
             case Action::Review:
-                plan.conflicts.insert(path, next->isEmpty()    ? tr("Delete: %1").arg(path)
-                                            : local->isEmpty() ? tr("Restore: %1").arg(path)
-                                                               : tr("Replace: %1").arg(path));
+                if (next->isEmpty()) {
+                    plan.conflicts.insert(path, tr("Delete: %1").arg(path));
+                } else {
+                    plan.conflicts.insert(path, local->isEmpty() ? tr("Restore: %1").arg(path) : tr("Replace: %1").arg(path));
+                }
                 break;
             case Action::Apply:
                 break;
@@ -788,16 +795,18 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
     }
     const auto labels = plan.conflicts.values();
     auto proceed = [self = QPointer(this), plan = std::move(plan), game, staged](const std::optional<QStringList>& selected) {
-        if (!self || !self->isRunning())
+        if (!self || !self->isRunning()) {
             return;
+        }
         if (!selected) {
             self->emitAborted();
             return;
         }
         auto keep = plan.keep;
         for (auto it = plan.conflicts.cbegin(); it != plan.conflicts.cend(); ++it) {
-            if (!selected->contains(it.value()))
+            if (!selected->contains(it.value())) {
                 keep.append(it.key());
+            }
         }
         // A decision is valid only for the local contents the user reviewed.
         for (auto it = plan.localHashes.cbegin(); it != plan.localHashes.cend(); ++it) {
@@ -818,10 +827,11 @@ void ModrinthCreationTask::reviewOverrides(const QJsonObject& incoming)
         self->m_filesToRemove.removeIf([&](const QString& path) { return protectedPaths.contains(pathKey(path)); });
         self->prepareHeadlessReplacement();
     };
-    if (labels.isEmpty())
+    if (labels.isEmpty()) {
         proceed(QStringList{});
-    else
+    } else {
         modrinthPrompt(PackDecision::Overrides, labels, std::move(proceed));
+    }
 }
 
 void ModrinthCreationTask::prepareHeadlessReplacement()
