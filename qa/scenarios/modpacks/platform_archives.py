@@ -47,7 +47,12 @@ def local_cf(ui, app, ax, base, key, invalid=False):
     if invalid:
         backend_denials(ui,base)
         dialog = import_file(ui, ax, f"/tmp/{key}/invalid.zip", wait_for_picker=True)
-        dialog.get_by_id("creation-error", name="Invalid CurseForge file reference.").wait_until_visible()
+        popup = ax.get_by_id("creation-notification").wait_until_visible(30)
+        notification = ax.within("creation-notification")
+        notification.get_by_id("creation-error").wait_until_visible(30)
+        ax.within("creation-error").get_by_name("Invalid CurseForge file reference.").wait_until_visible(30)
+        action(notification, "creation-notification-close", "Close").click()
+        popup.expect_absent()
         cancel(ax, dialog)
         unchanged(ui, base)
     print("QA importing valid offline manifest",flush=True)
@@ -80,7 +85,7 @@ def local_cf(ui, app, ax, base, key, invalid=False):
 
 
 def offline(ui, app):
-    with sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
         local_cf(ui, app, ax, base, key, invalid=True)
 
 
@@ -115,7 +120,7 @@ def select_files(ui, ax, dialog):
 
 
 def platform(ui, app, *, mode):
-    with sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
         local_cf(ui, app, ax, base, key)
         cf = mode in ("curseforge", "metadata")
         fmt = "curseforge" if cf else "instance" if mode == "instance" else "modrinth"
@@ -301,7 +306,14 @@ def bundled(ui, app):
         }], bundled=True)
         for accept in (False, True):
             print(f"QA selecting synthetic trust archive, approval={accept}", flush=True)
-            dialog = import_file(ui, ax, f"/tmp/{key}/{key}.mrpack", wait_for_picker=True)
+            path = f"/tmp/{key}/{key}.mrpack"
+            if accept:
+                dialog = open_import(ax)
+                set_source(dialog, path)
+                name_field(dialog).run("value", value=key)
+                submit(dialog).click()
+            else:
+                dialog = import_file(ui, ax, path, wait_for_picker=True)
             print("QA archive submitted, waiting for review", flush=True)
             ax.get_by_id("pack-prompt", name=TRUST_TITLE).wait_until_visible(40)
             print("QA trust dialog is accessible", flush=True)
@@ -453,7 +465,7 @@ def enter_url(ax, key):
 
 def direct(ui, app, *, after_import=None):
     import subprocess
-    with catalog_sample(ui,app,"modrinth") as (ax,base,key):
+    with single_pane(ui, app), catalog_sample(ui, app, "modrinth") as (ax, base, key):
         base += 'find . -mindepth 1 -maxdepth 1 -type d ! -name .tmp | sort > "$dir/current"\n'
         check(ui,base+'cp "$dir/current" "$dir/before"', "Failed to record synthetic library state")
         def unchanged_after():
