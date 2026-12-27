@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local archives in the enrolled Sheep guest, with synthetic data only."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import PurePosixPath
 import subprocess
 import time
@@ -18,6 +18,45 @@ def check(ui, script, failure):
         ui.shell(script)
     except subprocess.CalledProcessError as error:
         raise AssertionError(f"{failure} (guest status {error.returncode})") from None
+
+
+@contextmanager
+def single_pane(ui, app):
+    # A restored split uses pane-specific tile IDs. Isolate the test session
+    # across restarts and restore the original guest workspace on exit.
+    base = f"token=managed-pack-{uuid.uuid4().hex}\n" + r"""
+        set -eu
+        cd "$HOME/SheepQA/sheep"
+        test -f ../.guest-only
+        session=workspace-session-v1.json
+        backup="$session.$token"
+        test ! -L "$session"
+        test ! -L "$backup"
+    """
+    saved = ui.shell(base + r"""
+        test ! -e "$backup"
+        if test -e "$session"; then
+            test -f "$session"
+            mv "$session" "$backup"
+            echo saved
+        else
+            echo absent
+        fi
+    """)
+    try:
+        yield
+    finally:
+        if ui.process and ui.process.poll() is None:
+            ui.stop(app, menu=False)
+        if saved == "saved":
+            restore = 'test -f "$backup"\nmv "$backup" "$session"\ntest -f "$session"'
+        elif saved == "absent":
+            restore = 'test ! -e "$backup"\nrm -f "$session"'
+        else:
+            raise AssertionError("Could not determine the original workspace state")
+        # Tart can stop immediately after the last case. Flush the restored session
+        # and fixture cleanup before the runner releases the guest.
+        check(ui, base + restore + '\ntest ! -e "$backup"\nsync', "Could not restore the original workspace")
 
 
 @contextmanager
@@ -328,7 +367,8 @@ def prepare_archive(ui, base, *, mrpack):
 
 
 def local_import(ui, app, *, mrpack):
-    with sample(ui, app) as (ax, base, key):
+    workspace = single_pane(ui, app) if mrpack else nullcontext()
+    with workspace, sample(ui, app) as (ax, base, key):
         prepare_archive(ui, base, mrpack=mrpack)
         if not mrpack:
             open_palette_creation(ui, ax)

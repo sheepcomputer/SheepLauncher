@@ -1890,8 +1890,10 @@ void Library::managedPack(PackAction action, const QJsonObject& params, Reply re
         if (apply) {
             m_creating = true;
         }
-        const PackReply completed = [this, lock, id, apply, interactive = params.value("interactive").toBool(), reply = std::move(reply)](
-                                        QJsonObject result, InstanceTask* task, QString error) {
+        // Version listing snapshots the installed metadata synchronously. Holding its lock
+        // during the network request makes concurrent library refreshes report a locked instance.
+        const PackReply completed = [this, lock = apply ? lock : nullptr, id, apply, interactive = params.value("interactive").toBool(),
+                                     reply = std::move(reply)](QJsonObject result, InstanceTask* task, QString error) {
             if (!task) {
                 if (apply) {
                     m_creating = false;
@@ -1901,7 +1903,7 @@ void Library::managedPack(PackAction action, const QJsonObject& params, Reply re
             }
             const auto* target = APPLICATION->instances()->getInstanceById(id);
             const auto path = target ? ownedInstancePath(*target) : QString{};
-            if (!target || target->isRunning() || !lock->matches(path) || containsSymlink(path)) {
+            if (!lock || !target || target->isRunning() || !lock->matches(path) || containsSymlink(path)) {
                 m_creating = false;
                 task->deleteLater();
                 reply({}, tr("The instance is unavailable, running or contains symbolic links."));

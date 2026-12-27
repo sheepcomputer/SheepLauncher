@@ -33,6 +33,7 @@ enum Kind {
     Atlauncher,
     Trust,
     Duplicate,
+    Overrides,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             Self::Modrinth => "Select Optional Mods",
             Self::Atlauncher => "Select Mods To Install",
             Self::Trust => "Easy There!",
+            Self::Overrides => "Review Local Changes",
             Self::Duplicate => "Similar Modpack Found",
         }
     }
@@ -531,7 +533,7 @@ impl PromptWindow {
         let trust = self.prompt.kind == Kind::Trust;
         let mut footer = div().flex().gap_2().items_center();
         match self.prompt.kind {
-            Kind::Modrinth => {
+            Kind::Modrinth | Kind::Overrides => {
                 footer = footer
                     .child(control(
                         "pack-prompt-all",
@@ -579,7 +581,9 @@ impl PromptWindow {
             }
             Kind::Trust | Kind::Duplicate => {}
         }
-        let label = if self.prompt.kind == Kind::Atlauncher {
+        let label = if self.prompt.kind == Kind::Overrides {
+            "Continue"
+        } else if self.prompt.kind == Kind::Atlauncher {
             "Install"
         } else {
             "OK"
@@ -593,7 +597,32 @@ impl PromptWindow {
         } else {
             None
         };
+        let error = self.error.as_ref().or(self.prompt.error.as_ref());
+        let reserve = self.prompt.kind == Kind::Overrides;
+        let feedback = (reserve || status.is_some() || error.is_some()).then(|| {
+            div()
+                .id("pack-prompt-feedback")
+                .flex()
+                .flex_col()
+                .when(reserve, |slot| {
+                    slot.h(px(44.)).flex_none().overflow_y_scroll()
+                })
+                .when_some(status, |slot, text| {
+                    slot.child(message("pack-prompt-status", Role::Status, translate(text)))
+                })
+                .when_some(error, |slot, text| {
+                    slot.child(
+                        message("pack-prompt-error", Role::Alert, text.clone())
+                            .text_color(color("window.danger")),
+                    )
+                })
+        });
         div().flex().flex_col().flex_1().min_h_0().gap_3()
+            .when(self.prompt.kind == Kind::Overrides, |body| {
+                body.child(message("pack-prompt-overrides-help", Role::Label, translate(
+                    "Select the pack changes to apply. Leave files unchecked to keep your local changes, including deletions."
+                )))
+            })
             .when(trust, |body| body.child(translate("Review the files this modpack includes before installing it.")))
             .child(with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
                 .rounded_md().border_1().border_color(color("controls.divider")))
@@ -612,11 +641,7 @@ impl PromptWindow {
                         }
                     }))
             })
-            .when_some(status, |body, status| body.child(message("pack-prompt-status", Role::Status, translate(status))))
-            .when_some(
-                self.error.as_ref().or(self.prompt.error.as_ref()),
-                |body, error| body.child(message("pack-prompt-error", Role::Alert, error.clone()).text_color(color("window.danger")))
-            )
+            .when_some(feedback, |body, slot| body.child(slot))
             .child(footer.child(div().flex_1())
                 .child(control("pack-prompt-cancel", "Cancel", !self.responding, false, cx, Self::back_or_cancel))
                 .child(control("pack-prompt-accept", label, self.can_accept(), true, cx, |view, _, cx| view.accept(cx))))

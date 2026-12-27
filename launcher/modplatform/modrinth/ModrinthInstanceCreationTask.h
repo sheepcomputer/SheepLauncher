@@ -65,6 +65,7 @@ class ModrinthCreationTask final : public InstanceTask {
     void applyOverrides();
     void installFiles();
     void ensureMetaLoop();
+    void reviewOverrides(const QJsonObject& incoming);
     void prepareHeadlessReplacement();
     void setManagedPack(BaseInstance* instance);
 
@@ -77,6 +78,7 @@ class ModrinthCreationTask final : public InstanceTask {
     BundledModsPolicy m_bundledModsPolicy = BundledModsPolicy::Block;
     QByteArray m_expectedUpdateManifest;
     QString m_manifestVersion;
+    QStringList m_overridePaths;
 
     QString m_minecraftVersion;
     QList<std::pair<ModLoaderType, QString>> m_loaderVersions;
