@@ -10,7 +10,7 @@ from ax import AXError
 from ..instance_management.creation_flow import identified
 from .archives import (action, busy, cancel, choose_import_file, dismiss_launcher_error, expect_error,
                        held_fixture_backend, name_field, native, open_import, open_palette_import,
-                       set_source, submit)
+                       set_source, single_pane, submit)
 from .live_archives import wait_done
 from .pack_prompts import TRUST_TITLE, approve, prompt, review_rows
 from .platform_archives import URL
@@ -440,7 +440,7 @@ def cancel_creation_extraction(ui, ax, form, base, tag, path=None):
 
 
 def exercise_technic(ui, app):
-    with fixture(ui, app) as (base, tag):
+    with single_pane(ui, app), fixture(ui, app) as (base, tag):
         ui.launch(app)
         ax = ui.ax(app)
         form = open_import(ax)
@@ -466,7 +466,7 @@ def exercise_technic(ui, app):
 
 def exercise(ui, app):
     try:
-        with fixture(ui, app) as (base, tag):
+        with single_pane(ui, app), fixture(ui, app) as (base, tag):
             ui.launch(app)
             ax = ui.ax(app)
             palette_import(ui, ax, base, tag)
