@@ -24,17 +24,16 @@ struct Output {
 }
 
 impl Output {
-    fn emit(&mut self, stderr: bool, log: &mut impl FnMut(&str, &str)) {
+    fn emit(&mut self, log: &mut impl FnMut(&str, &str)) {
         self.line.retain(|byte| *byte != b'\r');
         let line = String::from_utf8_lossy(&self.line);
-        self.logs.push(line.trim_end_matches('\n'), stderr, log);
+        self.logs.push(line.trim_end_matches('\n'), log);
         self.line.clear();
     }
 
     fn drain(
         &mut self,
         pipe: &mut Option<impl Read>,
-        stderr: bool,
         log: &mut impl FnMut(&str, &str),
     ) -> Result<usize, String> {
         let Some(reader) = pipe.as_mut() else {
@@ -44,7 +43,7 @@ impl Output {
         match reader.read(&mut bytes) {
             Ok(0) => {
                 *pipe = None;
-                self.finish(stderr, log);
+                self.finish(log);
                 Ok(0)
             }
             Ok(size) => {
@@ -53,7 +52,7 @@ impl Output {
                     if !self.discarding {
                         if self.line.len() + part.len() > MAX_OUTPUT_LINE {
                             self.line.clear();
-                            self.logs.flush(stderr, &mut *log);
+                            self.logs.flush(&mut *log);
                             log("WARNING", OMITTED);
                             self.discarding = true;
                         } else {
@@ -62,7 +61,7 @@ impl Output {
                     }
                     if ended {
                         if !self.discarding {
-                            self.emit(stderr, log);
+                            self.emit(log);
                         }
                         self.discarding = false;
                     }
@@ -81,11 +80,11 @@ impl Output {
         }
     }
 
-    fn finish(&mut self, stderr: bool, log: &mut impl FnMut(&str, &str)) {
+    fn finish(&mut self, log: &mut impl FnMut(&str, &str)) {
         if !self.line.is_empty() {
-            self.emit(stderr, log);
+            self.emit(log);
         }
-        self.logs.flush(stderr, log);
+        self.logs.flush(log);
     }
 }
 
@@ -133,8 +132,8 @@ impl Running {
     }
 
     fn drain(&mut self, mut log: impl FnMut(&str, &str)) -> Result<usize, String> {
-        let stdout = self.1.drain(&mut self.0.stdout, false, &mut log)?;
-        let stderr = self.2.drain(&mut self.0.stderr, true, &mut log)?;
+        let stdout = self.1.drain(&mut self.0.stdout, &mut log)?;
+        let stderr = self.2.drain(&mut self.0.stderr, &mut log)?;
         Ok(stdout + stderr)
     }
 
@@ -147,8 +146,8 @@ impl Running {
             }
             remaining = remaining.saturating_sub(bytes);
         }
-        self.1.finish(false, &mut log);
-        self.2.finish(true, &mut log);
+        self.1.finish(&mut log);
+        self.2.finish(&mut log);
         Ok(())
     }
 
@@ -348,34 +347,6 @@ impl Drop for Running {
     }
 }
 
-pub(super) fn log_level(line: &str, stderr: bool) -> &'static str {
-    let lower = line.to_ascii_lowercase();
-    for (tag, level) in [
-        ("fatal", "FATAL"),
-        ("critical", "ERROR"),
-        ("error", "ERROR"),
-        ("severe", "ERROR"),
-        ("stderr", "ERROR"),
-        ("warning", "WARNING"),
-        ("warn", "WARNING"),
-        ("info", "INFO"),
-        ("config", "INFO"),
-        ("fine", "INFO"),
-        ("finer", "INFO"),
-        ("finest", "INFO"),
-        ("debug", "DEBUG"),
-        ("trace", "TRACE"),
-    ] {
-        if lower.contains(&format!("/{tag}]"))
-            || lower.contains(&format!("[{tag}]"))
-            || lower.starts_with(tag)
-        {
-            return level;
-        }
-    }
-    if stderr { "ERROR" } else { "MESSAGE" }
-}
-
 fn fullscreen(path: &Path, key: &str, enable: bool) -> Result<bool, String> {
     if !path.exists() {
         return Ok(false);
@@ -509,12 +480,14 @@ impl Job {
                     let _ = fs::remove_file(path);
                 }
                 process.finish(|level, message| self.log(level, message))?;
-                if self.cancelled() {
-                    self.log("ERROR", "Process was killed by user.");
-                } else if let Some(code) = status.code() {
-                    self.log("LAUNCHER", &format!("Process exited with code {code}."));
-                } else {
-                    self.log("LAUNCHER", "Process crashed.");
+                if game || flag(&self.settings, "LogPrePostOutput") {
+                    if self.cancelled() {
+                        self.log("ERROR", "Process was killed by user.");
+                    } else if let Some(code) = status.code() {
+                        self.log("LAUNCHER", &format!("Process exited with code {code}."));
+                    } else {
+                        self.log("LAUNCHER", "Process crashed.");
+                    }
                 }
                 return Ok(status.code().unwrap_or(-1));
             }
@@ -522,7 +495,13 @@ impl Job {
         }
     }
 
-    fn custom(&self, key: &str, phase: &str, java: &Path, args: &[String]) -> Result<(), String> {
+    fn custom(
+        &mut self,
+        key: &str,
+        phase: &str,
+        java: &Path,
+        args: &[String],
+    ) -> Result<(), String> {
         let command = setting(&self.settings, key);
         if command.is_empty() {
             return Ok(());
@@ -532,14 +511,20 @@ impl Job {
         }
         self.current_config()?;
         self.progress(&format!("Running {phase} command"), 0, -1);
-        let process = self
-            .command(command, java, args)
-            .ok_or("The command is empty after expanding its arguments.")?;
-        self.log("LAUNCHER", &format!("Running {phase} command: {command}"));
+        let display = self.command_display(command, java);
+        self.log("LAUNCHER", &format!("Running {phase} command: {display}"));
+        let Some(process) = self.command(command, java, args) else {
+            self.failure_level = LogLevel::Fatal;
+            return Err(format!("{phase} command is empty, skipping."));
+        };
         let mut child = Running::spawn(process, flag(&self.settings, "LogPrePostOutput"), false)
-            .map_err(|_| format!("{phase} command failed with code -1."))?;
+            .map_err(|_| {
+                self.failure_level = LogLevel::Fatal;
+                format!("{phase} command failed with code -1.")
+            })?;
         let code = self.wait(&mut child, false)?;
         if code != 0 {
+            self.failure_level = LogLevel::Fatal;
             return Err(format!("{phase} command failed with code {code}."));
         }
         self.current_config()?;
@@ -993,12 +978,14 @@ Launch anyway?"
             .as_deref()
             .and_then(Path::to_str)
             .unwrap_or_else(|| setting(&self.settings, "JavaPath"));
-        let resolved = self.engine.resolve_java(configured);
-        let path = resolved.as_deref().unwrap_or_else(|| Path::new(configured));
+        let path = self
+            .engine
+            .resolve_java(configured)
+            .unwrap_or_else(|| PathBuf::from(configured));
         self.custom(
             "PreLoadCommand",
             "Pre-Load",
-            path,
+            &path,
             &self.pre_load_java_args(),
         )?;
         let (mut profile, mut java) = self.profile()?;
@@ -1266,6 +1253,107 @@ mod lifecycle_tests {
     use std::cell::Cell;
 
     #[test]
+    fn hook_logging_respects_output_settings_and_displays_only_safe_expansions() {
+        for (key, phase) in [
+            ("PreLoadCommand", "Pre-Load"),
+            ("PreLaunchCommand", "Pre-Launch"),
+            ("PostExitCommand", "Post-Launch"),
+        ] {
+            for capture in [true, false] {
+                let (_temp, mut job, events) = super::super::tests::fixture();
+                job.settings
+                    .insert("LogPrePostOutput".into(), capture.to_string());
+                job.settings.insert("name".into(), "Test Pack".into());
+                job.settings.insert(
+                    "Env".into(),
+                    r#"{"QA_VALUE":"private-fixture","INST_DIR":"other-directory"}"#.into(),
+                );
+                job.settings.insert(key.into(),
+                    r#"/bin/sh hook.sh "${INST_NAME}" $INST_ID $INST_DIR $QA_VALUE $INST_JAVA_ARGS"#.into());
+                fs::write(
+                    job.game.join("hook.sh"),
+                    r#"set -eu
+                    test "$1" = 'Test Pack'
+                    test "$2" = Seed
+                    test "$3" = other-directory
+                    test "$4" = private-fixture
+                    test "$5" = -Dtest=private-option
+                    printf 'line one\n'
+                    printf 'NOTICE: starting\n' >&2
+                    touch complete
+                "#,
+                )
+                .unwrap();
+                job.custom(
+                    key,
+                    phase,
+                    Path::new("java"),
+                    &["-Dtest=private-option".into()],
+                )
+                .unwrap();
+                assert!(job.game.join("complete").is_file());
+                let mut output = Vec::new();
+                while let Ok(crate::Event::Launch(event)) = events.try_recv() {
+                    if let LaunchState::Log { level, message } = event.state {
+                        output.push((level, message));
+                    }
+                }
+                assert_eq!(output.len(), if capture { 5 } else { 2 });
+                assert_eq!(
+                    output[0],
+                    (
+                        LogLevel::Launcher,
+                        format!(
+                            "Running {phase} command: /bin/sh hook.sh Test Pack Seed $INST_DIR $QA_VALUE $INST_JAVA_ARGS"
+                        )
+                    )
+                );
+                if capture {
+                    for text in ["line one", "NOTICE: starting"] {
+                        assert!(output.contains(&(LogLevel::Unknown, text.into())));
+                    }
+                    assert_eq!(
+                        output[3],
+                        (LogLevel::Launcher, "Process exited with code 0.".into())
+                    );
+                }
+                assert_eq!(
+                    output.last().unwrap().1,
+                    format!("{phase} command ran successfully.")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_unavailable_and_unsuccessful_commands_are_fatal_even_without_output() {
+        for (command, expected) in [
+            ("   ", "Pre-Load command is empty, skipping."),
+            ("./missing-tool", "Pre-Load command failed with code -1."),
+            (
+                "/bin/sh -c 'exit 73'",
+                "Pre-Load command failed with code 73.",
+            ),
+        ] {
+            let (_temp, mut job, events) = super::super::tests::fixture();
+            job.settings
+                .insert("LogPrePostOutput".into(), "false".into());
+            job.settings.insert("PreLoadCommand".into(), command.into());
+            assert_eq!(
+                job.custom("PreLoadCommand", "Pre-Load", Path::new("java"), &[])
+                    .unwrap_err(),
+                expected
+            );
+            assert_eq!(job.failure_level, LogLevel::Fatal);
+            while let Ok(crate::Event::Launch(event)) = events.try_recv() {
+                if let LaunchState::Log { message, .. } = event.state {
+                    assert!(message.starts_with("Running Pre-Load command: "));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn oversized_physical_lines_never_emit_partial_tokens_or_lose_the_next_line() {
         let mut input = vec![b'x'; MAX_OUTPUT_LINE - 5];
         input.extend_from_slice(b"fixture-game-token\nnext\r line\n");
@@ -1275,7 +1363,7 @@ mod lifecycle_tests {
         let mut messages = Vec::new();
         while pipe.is_some() {
             output
-                .drain(&mut pipe, false, &mut |level, message| {
+                .drain(&mut pipe, &mut |level, message| {
                     messages.push((level.to_owned(), message.to_owned()));
                 })
                 .unwrap();
@@ -1284,7 +1372,7 @@ mod lifecycle_tests {
             messages,
             [
                 ("WARNING".into(), OMITTED.into()),
-                ("MESSAGE".into(), "next line".into()),
+                ("UNKNOWN".into(), "next line".into()),
                 ("WARNING".into(), OMITTED.into()),
             ]
         );
@@ -1351,6 +1439,8 @@ mod lifecycle_tests {
         cmd.current_dir(temp.path()).args([
             "-c",
             r#"set -eu
+            printf 'output:'
+            printf 'diagnostics:' >&2
             /bin/dd if=/dev/zero bs=65536 count=4 2>/dev/null
             /bin/dd if=/dev/zero bs=65536 count=4 2>&1 >/dev/null
             /bin/dd if=/dev/zero bs=65536 count=4 >&2 2>/dev/null
@@ -1366,7 +1456,12 @@ mod lifecycle_tests {
             payload.as_bytes(),
             &|| start.elapsed() > Duration::from_secs(5),
             |level, line| {
-                sizes[usize::from(level == "ERROR")] += line.len();
+                assert_eq!(level, "UNKNOWN");
+                if let Some(content) = line.strip_prefix("output:") {
+                    sizes[0] += content.len();
+                } else if let Some(content) = line.strip_prefix("diagnostics:") {
+                    sizes[1] += content.len();
+                }
             },
         )
         .unwrap();

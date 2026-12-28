@@ -32,7 +32,18 @@ impl Job {
         args: &[String],
         overlay: Option<String>,
     ) -> BTreeMap<String, String> {
-        let mut vars = BTreeMap::from([
+        let mut vars = self.instance_variables(java);
+        vars.insert("INST_JAVA_ARGS".into(), args.join(" "));
+        vars.insert("NO_COLOR".into(), "1".into());
+        if let Some(steam) = overlay.filter(|value| !value.is_empty()) {
+            vars.insert("DYLD_INSERT_LIBRARIES".into(), steam);
+        }
+        vars.extend(self.command_overrides());
+        vars
+    }
+
+    fn instance_variables(&self, java: &Path) -> BTreeMap<String, String> {
+        BTreeMap::from([
             (
                 "INST_NAME".into(),
                 setting(&self.settings, "name").to_owned(),
@@ -44,18 +55,19 @@ impl Job {
                 self.game.to_string_lossy().into_owned(),
             ),
             ("INST_JAVA".into(), java.to_string_lossy().into_owned()),
-            ("INST_JAVA_ARGS".into(), args.join(" ")),
-            ("NO_COLOR".into(), "1".into()),
-        ]);
-        if let Some(steam) = overlay.filter(|value| !value.is_empty()) {
-            vars.insert("DYLD_INSERT_LIBRARIES".into(), steam);
+        ])
+    }
+
+    fn command_overrides(&self) -> BTreeMap<String, String> {
+        serde_json::from_str(setting(&self.settings, "Env")).unwrap_or_default()
+    }
+
+    pub(super) fn command_display(&self, command: &str, java: &Path) -> String {
+        let mut variables = self.instance_variables(java);
+        for key in self.command_overrides().keys() {
+            variables.remove(key);
         }
-        if let Ok(extra) =
-            serde_json::from_str::<BTreeMap<String, String>>(setting(&self.settings, "Env"))
-        {
-            vars.extend(extra);
-        }
-        vars
+        arguments(command, &variables).collect::<Vec<_>>().join(" ")
     }
 
     pub(super) fn command(&self, command: &str, java: &Path, args: &[String]) -> Option<Command> {

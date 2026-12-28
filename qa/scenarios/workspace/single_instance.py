@@ -795,7 +795,7 @@ SCRIPT
         print("A failed launch stayed cancelled through repair, refresh and selection until a new request", flush=True)
 
 
-def forward_launch(ui, app):
+def forward_launch(ui, app, *, temporary=False):
     with launch_fixture(ui, app) as (base, ax):
         # Only the guest resolves and compares the secondary profile name.
         game.mark_launch(ui, base)
@@ -816,13 +816,16 @@ def forward_launch(ui, app):
         ax.get_by_id("instance/WoolSource").wait_until_visible(30)
         archives.check(ui, base + 'mv "$log" "WoolSource/first-$tag.log"', "Could not isolate initial game log")
 
-        name = "qa" + uuid.uuid4().hex[:12]
+        name = "qa" + uuid.uuid4().hex[:12] if temporary else None
         game.mark_launch(ui, base)
-        send(ui, base, f'-l WoolSource -w "New World" -o {name}')
+        send(ui, base, '-l WoolSource -w "New World"' + (f" -o {name}" if name else ""))
         game.wait_for(ui, base, joined, "The forwarded world was not entered and locked", 240, starting=True)
         same_process(ui, base)
-        archives.check(ui, base + f'''grep -q 'Setting user: {name}$' "$log"''',
-                       "The forwarded world did not use the temporary player")
+        if name:
+            archives.check(ui, base + f'''grep -q 'Setting user: {name}$' "$log"''',
+                           "The forwarded world did not use the temporary player")
+        else:
+            game.check_player(ui, base, False)
         pause_failure = None
         try:
             game.leave_world(ui, base)
@@ -841,7 +844,7 @@ def forward_launch(ui, app):
         else:
             quit_game(ui, base)
         ax.get_by_id("instance/WoolSource").wait_until_visible(30)
-        print("Offline name, forwarded world and save lock release confirmed", flush=True)
+        print("Forwarded player, world and save lock release confirmed", flush=True)
 
         # The server has priority over an invalid world. Only use a closed
         # loopback port in the guest and never join a public server.
@@ -850,10 +853,16 @@ def forward_launch(ui, app):
             ! /usr/sbin/lsof -nP -iTCP:1 -sTCP:LISTEN -t >/dev/null 2>&1 || exit 62
         ''', "Loopback fixture unavailable")
         game.mark_launch(ui, base)
-        send(ui, base, f'--launch WoolSource --world qa-no-save --server 127.0.0.1:1 --offline {name}')
+        arguments = "--launch WoolSource --world qa-no-save --server 127.0.0.1:1"
+        send(ui, base, arguments + (f" --offline {name}" if name else ""))
         game.wait_for(ui, base, r'''grep -Eq 'Connecting to 127\.0\.0\.1, 1$' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
                       "The forwarded launch did not target the synthetic loopback server", 180, starting=True)
+        if name:
+            archives.check(ui, base + f'''grep -q 'Setting user: {name}$' "$log"''',
+                           "The forwarded server did not use the temporary player")
+        else:
+            game.check_player(ui, base, False)
         same_process(ui, base)
         archives.check(ui, base + r'''
             /usr/sbin/lsof -a -c java -t "$log" > "WoolSource/owner-$tag"

@@ -113,8 +113,8 @@ running another check.
 An interrupted run can leave the guest's settings backup in a tagged instance
 or next to it. If fixture preparation reports a conflict, stop and verify
 the original settings and workspace inside the guest before clearing the
-fixture. Keep the backup in place until restoration is confirmed. Catalog
-and archive import tests store the original files in a tagged `WoolCreation`
+fixture. Keep the backup in place until restoration is confirmed. Catalog,
+archive and grouped library tests store the originals in a tagged `WoolCreation`
 or `WoolArchive` directory next to the guest runtime. Tests that require one
 pane preserve the session separately in `WoolPane`. Reinstalling the app
 preserves these backups. A leftover directory blocks the next protected test.
@@ -139,6 +139,18 @@ Only a reviewer-requested offline reproduction may use `--review-screenshots`.
 Remove its files after review.
 
 ### Forwarding and shutdown
+
+Run `workspace.forward_launch`, `workspace.cli_profile`,
+`workspace.cli_world` and `workspace.cli_server` together. Start Sheep
+once, request a secondary profile for the first game, then use the signed-in
+default for the world and closed loopback port. Compare each actual player
+inside the guest. Confirm that the saved account and instance settings
+stay unchanged and that the game releases the synthetic world's lock.
+
+Keep the temporary-name check separate. When offline launches are requested,
+`workspace.cli_offline` exercises the short and long forms of the offline
+option, checks the temporary name in both clients and verifies the same
+library and save outcomes. It still needs the signed-in preflight.
 
 Run `workspace.forward_disconnect` with `workspace.cli_show_instance`. The
 guest opens a real editor on startup and through a second invocation, then
@@ -207,6 +219,16 @@ and add a Minecraft override in another. In the last run, cancel while the
 server is still waiting and verify that the previous loader catalog survives.
 Check the diagnostic, compare the file identities and bytes after restart
 and confirm that the wrapper never reached the checker on any failed update.
+
+Run `launching.console_command_output` and `launching.console_log4j`
+with the live console cases. The pre-launch command checks its expanded
+instance ID and waits for a release before exiting with code 72. With
+capture disabled, keep the command summary and failure visible. With
+capture enabled, also require the child’s exit line, the final stderr
+message, plain text and a split XML event containing a quoted closing tag.
+Both runs check that the stored command still contains the variable.
+Check explicit and inferred colors inside the guest console. Keep frames
+in memory.
 
 Run `launching.jar_mod_paths` for both `minecraft` and `.minecraft` layouts. The
 synthetic wrapper inspects the classpath and native directory without running

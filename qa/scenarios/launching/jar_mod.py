@@ -11,6 +11,7 @@ from .stop import preserve_workspace
 def exercise(ui, app):
     for folder, shared_bin in ((".minecraft", "private"), ("minecraft", "private"),
                                ("minecraft", "directory"), ("minecraft", "missing")):
+        print(f"Checking {folder} with {shared_bin} JAR output", flush=True)
         with preserve_workspace(ui, app) as root:
             base = root + f"\nfolder={folder}\npeer={destination(root)}\nshared={shared_bin}\n" + r'''
                 test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L "WoolSource/$tag" || exit 62
@@ -118,7 +119,8 @@ POST
                 raise AssertionError("Expected an accessible instance launch button")
             shortcut_game.mark_launch(ui, root)
             launch.click()
-            shortcut_game.wait_for(ui, root, "test -f WoolSource/post-checked",
+            marker = root + "\nlog=WoolSource/post-checked\n"
+            shortcut_game.wait_for(ui, marker, 'grep -Fxq checked "$log"',
                                    "The launch wrapper or post-exit command did not see the merged JAR", 600, starting=True)
             launch.wait_until_actionable(45)
             ui.stop(app, menu=False)

@@ -290,6 +290,10 @@ def _display(ui, app, field, *, archived):
             else:
                 with _live(ui, app, text) as ax:
                     _sample(ui, ax, measure, "The live display did not reflect the saved preference")
+                if field == COLORS and enabled:
+                    inferred = "123.4 WARN: Amber beacon\n123.5 CRITICAL: Crimson beacon\n"
+                    with _live(ui, app, inferred) as ax:
+                        _sample(ui, ax, measure, "Missing inferred warning or error colors in live output")
             assert_disk(ui, settings, field, str(enabled).lower())
         print(f"Verified {field[1]} off and on after restart using synthetic console ink.", flush=True)
 

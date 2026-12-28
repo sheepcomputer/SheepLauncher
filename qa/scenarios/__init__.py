@@ -194,11 +194,13 @@ CASES = (
     Scenario("workspace.forward_failed_recovery", "Repair malformed groups without replaying a rejected launch",
              single_instance.failed_launch_recovery, manages_app=True),
     *grouped_checks(single_instance.forward_launch, (
-        ("workspace.forward_launch", "Forward profile, offline world and loopback server launches to one running Sheep"),
+        ("workspace.forward_launch", "Forward signed-in profile, world and loopback server launches to one running Sheep"),
         ("workspace.cli_profile", "Verify the chosen secondary profile inside the launched game"),
         ("workspace.cli_server", "Verify loopback server priority over an invalid world and stop the client"),
         ("workspace.cli_world", "Enter the requested synthetic world, save and release the session lock"),
-        ("workspace.cli_offline", "Check the temporary name in the world client without changing the saved profile"),
+    ), game=True, single_pane=True),
+    *grouped_checks(partial(single_instance.forward_launch, temporary=True), (
+        ("workspace.cli_offline", "Check temporary player names in the world and loopback clients without changing the saved profile"),
     ), game=True, single_pane=True),
     *copy_options.cases(Scenario),
     *groups.cases(Scenario),
@@ -241,6 +243,10 @@ CASES = (
              console_lifecycle.show_on_launch, manages_app=True, game=True),
     Scenario("launching.console_show_on_error", "Verify automatic Logs visibility after a synthetic failed launch",
              console_lifecycle.show_on_error, manages_app=True, game=True),
+    *grouped_checks(console_lifecycle.command_output, (
+        ("launching.console_command_output", "Check command output on and off while retaining launch status and failure"),
+        ("launching.console_log4j", "Read a split XML event with quoted tags between plain console messages"),
+    ), game=True, single_pane=True),
     *(Scenario("launching." + action, description, partial(console_lifecycle.live_output, action=action),
                manages_app=True, game=True)
       for action, description in (

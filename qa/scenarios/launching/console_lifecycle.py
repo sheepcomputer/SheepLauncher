@@ -95,6 +95,50 @@ def show_on_error(ui, app):
         held_failure(ui, app, show_launch=False, show_error=enabled)
 
 
+def command_output(ui, app):
+    script = r"""
+test "$1" = WoolSource
+printf '%s\n' 'Wool plain prefix' 'Wool <log4j:Eventually' '<log4j:Event' \
+    ' logger="Fixture" thread="main" level="WARN">' \
+    '<log4j:Message><![CDATA[Amber </log4j:Event>]]> &amp; gold</log4j:Message></log4j:Event>'
+printf 'Wool final note' >&2
+touch qa-output-ready
+IFS= read -r release < qa-gate
+exit 72
+"""
+    for capture in (False, True):
+        setup = console_setup(True, False, False).replace(
+            "LogPrePostOutput=true", f"LogPrePostOutput={str(capture).lower()}"
+        ) + r"""
+            sed -i '' 's|^PreLaunchCommand=.*|PreLaunchCommand=/bin/sh qa-prelaunch.sh $INST_ID|' instance.cfg
+        """
+        with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
+            root = base + "\ncd ..\n"
+            game.mark_launch(ui, root)
+            ax.get_by_id("sidebar-launch", name="Launch").click()
+            ax.get_by_id("console-search").wait_until_visible(60)
+            game.wait_for(ui, root + "\nlog=WoolSource/.minecraft/qa-output-ready\n",
+                          'test -f "WoolSource/$tag"',
+                          "The signed-in command did not receive the instance ID.", 180, starting=True)
+            release_command(ui, base)
+            wait_for_marker(ui, base, '! kill -0 "$(head -1 .minecraft/qa-attempts)" 2>/dev/null',
+                            "The held command did not exit.", timeout=60)
+            search_console(ax, "[Launcher] " + FAILURE, True)
+            search_console(ax, "Running Pre-Launch command: /bin/sh qa-prelaunch.sh WoolSource", True)
+            for text in ("Wool plain prefix", "Wool <log4j:Eventually", "Wool final note",
+                         "[main/WARN] [Fixture]: Amber </log4j:Event> & gold", "Process exited with code 72."):
+                search_console(ax, text, capture)
+            for text in ("<log4j:Message>", "Log4j Parse Error", "qa-prelaunch.sh $INST_ID"):
+                search_console(ax, text, False)
+            guest_check(ui, base + f"""
+                test "$(wc -l < .minecraft/qa-attempts)" -eq 1
+                grep -Fxq 'LogPrePostOutput={str(capture).lower()}' instance.cfg
+                grep -Fxq 'PreLaunchCommand=/bin/sh qa-prelaunch.sh $INST_ID' instance.cfg
+                test ! -e .minecraft/logs/latest.log
+            """, "The console launch retried, changed settings or ran a game")
+        print("Verified command expansion, failure and console capture", capture, flush=True)
+
+
 def live_output(ui, app, *, action):
     # Bound each stage with a pipe so checks are independent of rendering speed.
     # The last diagnostic has no newline and must survive the process exiting.

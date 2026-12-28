@@ -7,6 +7,7 @@ import traceback
 from ax import AXError
 from .stop import preserve_workspace
 from ..accounts.instance_profile import select_instance
+from ..fixture_files import preserve_workspace as preserve_files
 from ..workspace import library_menu
 
 @contextmanager
@@ -78,16 +79,11 @@ def environment_fixture(ui, app, *, playable=False):
 @contextmanager
 def library_groups(ui, app, base, *, named=False, pin_seed=False):
     # Keep synthetic targets in view even when the VM has many other QA fixtures.
-    groups = base + """
-        file=../instgroups.json
-        original=WoolSource/groups-$tag
-        test ! -L "$file" || exit 82
-    """
-    ui.shell(groups + """
-        if test -f "$file"; then cp -p "$file" "$original"; fi
-    """)
-    try:
-        ui.shell(groups + f"pin_seed={int(pin_seed)}\n" + """
+    with preserve_files(ui, app):
+        ui.shell(base + f"pin_seed={int(pin_seed)}\n" + """
+            [[ -f "WoolSource/$tag" && ! -L WoolSource ]] || exit 82
+            file="WoolSource/groups-$tag.json"
+            [[ ! -e "$file" && ! -L "$file" ]] || exit 82
             printf '%s' '{"formatVersion":"1","groups":{"ZOther":{"hidden":false,"instances":[]}}}' > "$file"
             for item in */instance.cfg; do
                 [[ "$item" != WoolSource/instance.cfg && -f "$item" ]] || continue
@@ -96,15 +92,11 @@ def library_groups(ui, app, base, *, named=False, pin_seed=False):
             done
         """ + ("""
             plutil -insert groups.WoolGroup -json '{"hidden":false,"instances":["WoolSource"]}' "$file"
-        """ if named else ""))
-        yield
-    finally:
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        ui.shell(groups + """
-            if test -f "$original"; then cp -p "$original" "$file"; cmp -s "$file" "$original"
-            else rm -f -- "$file"; fi
+        """ if named else "") + """
+            test ! -L ../instgroups.json
+            mv -fh "$file" ../instgroups.json
         """)
+        yield
 
 
 def control(ax, key, label):
@@ -1127,7 +1119,7 @@ def recover_player(ui, ax, base):
 
 
 def snapshot_quit(ui, app):
-    with environment_fixture(ui, app, playable=True) as base:
+    with environment_fixture(ui, app, playable=True) as base, library_groups(ui, app, base):
         ui.shell(base + r'''
             printf '%s\n' OverrideCommands=true PreLoadCommand=/usr/bin/false >> WoolSource/instance.cfg
             mkdir WoolSource/.minecraft/copy-check
