@@ -4,6 +4,7 @@ import shlex
 import time
 
 from .stop import preserve_workspace
+from ..instance_management import shortcut_game as game
 from ..launcher_settings.network_settings import stop
 from ..instance_content.world_refresh import guest_check
 
@@ -32,9 +33,11 @@ exit 71
 
 
 def run_probe(ui, app, base, expected):
+    game.wait_before_launch(ui)
     ui.launch(app)
     ax = ui.ax(app)
     ax.get_by_id("instance/WoolSource").click(45)
+    game.mark_launch(ui, base)
     ax.get_by_id("sidebar-launch", name="Launch").click()
     deadline = time.monotonic() + 160
     while time.monotonic() < deadline:
@@ -82,7 +85,6 @@ def asset_paths(ui, app, *, recovery=False):
     from .download_failures import local_downloads
     from ..accounts.instance_profile import select_instance
     from ..fixture_files import cleanup_guard
-    from ..instance_management import shortcut_game as game
 
     with preserve_workspace(ui, app) as root, ExitStack() as servers:
         base = root + r"""
@@ -190,7 +192,8 @@ SCRIPT
                     guest_check(ui, base + r"""
                         test WoolSource/shared-index.json -ef "$index"
                         cmp -s WoolSource/invalid-index.json "$index"
-                        test ! -e WoolSource/wrapper-recover && test ! -e WoolSource/post-recover
+                        test ! -e WoolSource/wrapper-recover
+                        test ! -e WoolSource/post-recover
                         test ! -e "$assets/virtual/$id"
                         set -C
                         grep -Fxc assets.json WoolSource/download-counts > WoolSource/rejected

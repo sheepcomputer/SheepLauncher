@@ -9,6 +9,7 @@ import time
 from . import expect_quiet_abort
 from .stop import preserve_workspace
 from ..instance_content.world_refresh import guest_check
+from ..instance_management import shortcut_game as game
 
 
 SERVER = r'''
@@ -147,6 +148,7 @@ def exercise(ui, app):
             ax = ui.ax(app)
             ax.get_by_id("instance/WoolSource").click(45)
             launch = ax.get_by_id("sidebar-launch", name="Launch")
+            game.mark_launch(ui, root)
             launch.click()
             dialog_id = "launch-download-failure-dialog"
             ax.get_by_id(dialog_id, name="Network Error").wait_until_visible(120)
@@ -207,6 +209,7 @@ def exercise(ui, app):
             launch.wait_until_actionable()
             ui.stop(app, menu=False)
 
+            game.wait_before_launch(ui)
             guest_check(ui, fixture + "touch download-hold; : > download-counts",
                         "Could not prepare the delayed cancellation case")
             ui.launch(app)
@@ -215,6 +218,7 @@ def exercise(ui, app):
             launch = ax.get_by_id("sidebar-launch", name="Launch")
             launch.wait_until_actionable()
             ax.get_by_id(dialog_id).expect_absent()
+            game.mark_launch(ui, root)
             launch.click()
             deadline = time.monotonic() + 90
             while ui.shell(fixture + "if test -s download-counts; then echo ready; fi") != "ready":

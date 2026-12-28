@@ -56,6 +56,7 @@ exit 72
         console = ax.get_by_id("console-search")
         console.expect_absent()
         launch_button = ax.get_by_id("sidebar-launch", name="Launch")
+        game.mark_launch(ui, base + "\ncd ..\n")
         launch_button.click()
         wait_for_marker(ui, base,
                         'test -s .minecraft/qa-attempts && kill -0 "$(head -1 .minecraft/qa-attempts)" 2>/dev/null',
@@ -107,7 +108,6 @@ IFS= read -r release < qa-gate
 exit 72
 """
     for capture in (False, True):
-        game.wait_before_launch(ui)
         setup = console_setup(True, False, False).replace(
             "LogPrePostOutput=true", f"LogPrePostOutput={str(capture).lower()}"
         ) + r"""
@@ -157,6 +157,7 @@ printf '!![CRITICAL]!Wool final diagnostic' >&2
 exit 72
 '''
     with command_fixture(ui, app, script, extra_setup=console_setup(True, False, False)) as (base, ax):
+        game.mark_launch(ui, base + "\ncd ..\n")
         ax.get_by_id("sidebar-launch", name="Launch").click()
         ax.get_by_id("console-search").wait_until_visible(60)
         wait_for_marker(ui, base, "test -s .minecraft/qa-attempts", "The live console command did not start.")

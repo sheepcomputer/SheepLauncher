@@ -27,7 +27,7 @@ def instance_flag(ui, setup, flag, value):
 
 @contextmanager
 def held_engine(ui, *, operation="engine"):
-    if operation not in ("engine", "archive-extraction", "shortcut-cleanup", "launch-settings", "resource-published", "resource-added",
+    if operation not in ("engine", "startup", "archive-extraction", "shortcut-cleanup", "launch-settings", "resource-published", "resource-added",
                           "resource-replacement",
                           "stage-skin-rename", "stage-instance-export", "stage-mod-metadata-export"):
         raise ValueError("Unknown guest worker boundary")

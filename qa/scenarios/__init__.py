@@ -191,6 +191,8 @@ CASES = (
              single_instance.forward_launch_validation, manages_app=True),
     Scenario("workspace.forward_startup_recovery", "Reject work until the engine opens and honor the startup marker after Retry",
              single_instance.failed_startup_recovery, manages_app=True),
+    Scenario("workspace.forward_final_exit", "Honor an accepted editor request when the last game exits with auto-quit enabled",
+             partial(stop.quit_after_game, forwarded=True), manages_app=True, game=True),
     Scenario("workspace.forward_failed_recovery", "Repair malformed groups without replaying a rejected launch",
              single_instance.failed_launch_recovery, manages_app=True),
     *grouped_checks(single_instance.forward_launch, (

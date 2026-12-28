@@ -2,6 +2,7 @@
 """Verify signal delivery to the primary launcher with synthetic workloads."""
 
 from ..accounts.instance_profile import select_instance
+from ..instance_management import shortcut_game as game
 from ..instance_settings.command_variables import guest_check
 from .restart import command_fixture, wait_for_marker
 
@@ -112,9 +113,10 @@ def exercise(ui, app):
 
     for signal in ("INT", "HUP"):
         with command_fixture(ui, app, "exec /bin/sleep 60") as (fixture, ax):
+            base = fixture + "\ncd ..\n"
+            game.mark_launch(ui, base)
             ax.get_by_id("sidebar-launch", name="Launch").click()
             wait_for_marker(ui, fixture, "test -s .minecraft/qa-attempts", "Pre-launch did not start")
-            base = fixture + "\ncd ..\n"
             send(ui, base, signal)
             verify_exit(ui, app, base)
     post_exit(ui, app, signal_shutdown=True)

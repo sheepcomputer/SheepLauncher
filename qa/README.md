@@ -76,10 +76,11 @@ with `sheep-qa-` and differ from the base and primary. The lock follows
 the slot name across worktrees. Run `qa/run.py --help` with Python to see
 the configured choices.
 
-The guest driver spaces independent signed-in launch cases by 90 seconds
-from the last recorded launch attempt. It also waits between cold starts in
-the console overflow, command output, JAR, asset and automatic Java checks.
-Keep concurrent launches in the same app together.
+The guest driver leaves at least 90 seconds between recorded launch attempts
+in separate Sheep processes. This includes repeated cold starts within a
+single scenario. Mark each attempt immediately before triggering it. When a
+fixture holds a timed resource, wait before setting it up. Keep concurrent
+launches, retries and restarts in the same running app together.
 
 When a launch reports a saved-account verification failure or a terminal rate
 limit, the runner stops after cleanup and the default-account check. The guest
@@ -162,6 +163,17 @@ guest opens a real editor on startup and through a second invocation, then
 closes a local client before the GUI accepts its next request. Check that the
 original window stays active and no extra editor appears. The Rust tests also
 close the primary with a pending request and check that the sender sees an error.
+
+For `workspace.forward_startup_recovery`, check launch, editor, shortcut and
+import requests both after engine failure and during a held Retry. Activation
+must still reach the same owner. Repair the fixture and verify the startup
+marker, absence of a replay and a fresh editor request.
+
+Run `workspace.forward_final_exit` with `launching.quit_after_game`. Send
+an editor request during the final post-exit command. Hold library discovery
+until the game closes. Confirm the original process survives to show the
+requested instance and restores the fullscreen preference. Without that
+request the launcher must still quit automatically.
 
 Include `workspace.package_relocation` when changing startup or packaging.
 It copies the trusted bundle and standalone executable with their Java helpers
@@ -536,13 +548,16 @@ in the command palette and the Create Instance window. The QA engine pauses
 after writing the first file. Verify the staged file, progress and Cancel
 action. Check that Cancel becomes disabled while cancellation is pending.
 Release the worker, check the restored draft and compare the original inputs,
-library and staging directories. For a loopback download, wait for the listener
-to receive data before checking the scoped status, pending card and absence
-of the creation dialog. Close that connection on
-the server, check the error and confirm the name and library are unchanged.
-Retry on a fresh connection and press Cancel. The client must disconnect
-before the TLS timeout. Verify the cancellation message and retry with local
-packs and a public Modrinth download, then check files after restart.
+library and staging directories.
+
+For loopback downloads, check the pending card, scoped status and absence
+of the creation dialog on separate connections. Each accessibility query
+scans the full window. Require each connection to stay open from the first
+client bytes through the query. After each server disconnect, check the
+error, retained name and unchanged library. Retry on a fresh connection and
+press Cancel. The client must disconnect before the TLS timeout. Verify the
+cancellation message and retry with local packs and a public Modrinth
+download, then check files after restart.
 Use keyboard navigation for the native file chooser. The source
 field accepts accessibility input and hides its value from readback.
 

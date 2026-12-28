@@ -2,6 +2,7 @@
 """Keep a signed-in launch in its pre-load step and publish only to loopback."""
 import subprocess
 
+from ..instance_management import shortcut_game as game
 from ..instance_content.screenshot_upload import mock_upload
 from ..instance_content.world_refresh import guest_check
 from ..launcher_settings.console_settings import search_console
@@ -36,6 +37,7 @@ SCRIPT
         ax = ui.ax(app)
         try:
             ax.get_by_id("instance/WoolSource").click(45)
+            game.mark_launch(ui, base + "\ncd ../..\n")
             ax.get_by_id("sidebar-launch").click()
             ui.shell(base + r'''
                 for attempt in {1..90}; do

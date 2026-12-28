@@ -66,8 +66,14 @@ pub(super) struct LauncherState {
 }
 
 impl LauncherState {
-    pub(super) fn accepting_requests(&self) -> bool {
-        self.connecting || self.backend.is_some()
+    pub(super) fn open_policy(&self) -> backend::OpenPolicy {
+        if self.backend.is_some() {
+            backend::OpenPolicy::Ready
+        } else if self.connecting {
+            backend::OpenPolicy::Starting
+        } else {
+            backend::OpenPolicy::Failed
+        }
     }
 
     fn library_load_failed(&mut self) {
@@ -1304,9 +1310,9 @@ fn failed_library_open_discards_commands_before_retry() {
         world: None,
         server: None,
     });
-    assert!(state.accepting_requests());
+    assert_eq!(state.open_policy(), backend::OpenPolicy::Starting);
     state.library_load_failed();
-    assert!(!state.accepting_requests());
+    assert_eq!(state.open_policy(), backend::OpenPolicy::Failed);
     assert!(state.live_check);
     assert!(!state.connecting);
     assert!(state.pending_launches.is_empty());

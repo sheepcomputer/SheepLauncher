@@ -326,6 +326,13 @@ const LOCK: &str = ".sheep-frontend.lock";
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenPolicy {
+    Starting,
+    Ready,
+    Failed,
+}
+
 struct PendingOpen {
     request: OpenRequest,
     reply: Option<(UnixStream, Instant)>,
@@ -351,12 +358,20 @@ impl OpenQueue {
     }
 
     pub fn pop(&self) -> Option<OpenRequest> {
-        self.pop_for_engine(true)
+        self.pop_for_engine(OpenPolicy::Ready)
     }
 
-    pub fn pop_for_engine(&self, accepting: bool) -> Option<OpenRequest> {
+    pub fn pop_for_engine(&self, policy: OpenPolicy) -> Option<OpenRequest> {
         while let Ok(pending) = self.receiver.try_recv() {
-            if !accepting && !matches!(pending.request, OpenRequest::Activate) {
+            // A Finder event belongs to this window and can wait for startup.
+            // A secondary process treats OK as delivery, so fail it while
+            // opening can still discard its work. Activation needs no engine.
+            let accept = match policy {
+                OpenPolicy::Ready => true,
+                OpenPolicy::Starting => pending.reply.is_none(),
+                OpenPolicy::Failed => false,
+            };
+            if !accept && !matches!(pending.request, OpenRequest::Activate) {
                 continue;
             }
             if let Some((mut stream, deadline)) = pending.reply
@@ -779,6 +794,34 @@ mod tests {
     }
 
     #[test]
+    fn startup_preserves_finder_events_and_can_activate_the_opening_window() {
+        let queue = OpenQueue::new();
+        queue.push(OpenRequest::Import {
+            urls: vec!["modrinth://modpack/fixture".into()],
+        });
+        let (mut peer, stream) = UnixStream::pair().unwrap();
+        queue
+            .sender
+            .try_send(PendingOpen {
+                request: OpenRequest::Activate,
+                reply: Some((stream, Instant::now() + REPLY_TIMEOUT)),
+            })
+            .unwrap();
+        assert!(matches!(
+            queue.pop_for_engine(OpenPolicy::Starting),
+            Some(OpenRequest::Import { .. })
+        ));
+        assert!(matches!(
+            queue.pop_for_engine(OpenPolicy::Starting),
+            Some(OpenRequest::Activate)
+        ));
+        let mut reply = [0; 2];
+        peer.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, *b"OK");
+        assert!(queue.pop_for_engine(OpenPolicy::Ready).is_none());
+    }
+
+    #[test]
     fn failed_startup_drops_work_without_acknowledging_or_replaying_it() {
         let temp = tempfile::tempdir().unwrap();
         let config = Configuration {
@@ -808,25 +851,27 @@ mod tests {
                 urls: vec!["modrinth://modpack/fixture".into()],
             },
         ] {
-            thread::scope(|scope| {
-                let pending = scope.spawn(|| config.forward(&request));
-                queue.wait_for_request();
-                assert!(queue.pop_for_engine(false).is_none());
-                assert!(pending.join().unwrap().is_err());
-            });
+            for policy in [OpenPolicy::Starting, OpenPolicy::Failed] {
+                thread::scope(|scope| {
+                    let pending = scope.spawn(|| config.forward(&request));
+                    queue.wait_for_request();
+                    assert!(queue.pop_for_engine(policy).is_none());
+                    assert!(pending.join().unwrap().is_err());
+                });
+            }
         }
         queue.push(OpenRequest::Show { id: "Seed".into() });
         queue.push(OpenRequest::Activate);
         assert!(matches!(
-            queue.pop_for_engine(false),
+            queue.pop_for_engine(OpenPolicy::Failed),
             Some(OpenRequest::Activate)
         ));
-        assert!(queue.pop_for_engine(true).is_none());
+        assert!(queue.pop_for_engine(OpenPolicy::Ready).is_none());
         thread::scope(|scope| {
             let pending = scope.spawn(|| config.forward(&OpenRequest::Show { id: "Seed".into() }));
             queue.wait_for_request();
             assert!(matches!(
-                queue.pop_for_engine(true),
+                queue.pop_for_engine(OpenPolicy::Ready),
                 Some(OpenRequest::Show { .. })
             ));
             pending.join().unwrap().unwrap();

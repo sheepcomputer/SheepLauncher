@@ -190,11 +190,13 @@ SCRIPT
         print("The saved post-exit command ran once before fullscreen restoration and its other edits survived.", flush=True)
 
 
-def quit_after_game(ui, app):
+def quit_after_game(ui, app, *, forwarded=False):
     import subprocess
 
     from .restart import wait_for_marker
     from ..accounts.instance_profile import select_instance
+    from ..engine import held_engine
+    from ..workspace.single_instance import send
     from ..instance_settings.window_layout_guards import fixture_paths, launch, quit_game
     from ..modpacks.archives import single_pane
 
@@ -205,6 +207,7 @@ def quit_after_game(ui, app):
         '''
         ui.shell(base + r'''
             mkdir "$post"
+            printf '%s\n' 'notes=Last game forwarding fixture' >> "$cfg"
             mkdir WoolSource/.minecraft/config
             printf 'startInFullscreen=true\n' > WoolSource/.minecraft/config/fullscreenfix.properties
             printf '%s\n' 'OverrideMiscellaneous=true' 'CloseAfterLaunch=false' 'QuitAfterGameStop=true' \
@@ -238,6 +241,12 @@ CHECK
             pgrep -x SheepLauncher > "$post/owner"
             test "$(wc -l < "$post/owner")" -eq 1
         ''')
+        release = base + r"""
+            test -d "$post" && test ! -L "$post" && test ! -L "$post/release" || exit 77
+            set -C
+            : > "$post/release"
+        """
+        released = False
         try:
             quit_game(ui, base)
             wait_for_marker(ui, base, 'test -f "$post/entered"', "The post-exit command did not start.", 45)
@@ -248,15 +257,36 @@ CHECK
             ''')
             if ui.process.poll() is not None:
                 raise AssertionError("Sheep quit before the post-exit command finished")
+            if forwarded:
+                # Hold the library refresh, not the game's exit. The forwarded
+                # request has been accepted but cannot yet open the editor.
+                with held_engine(ui):
+                    send(ui, base, "--show WoolSource")
+                    ui.shell(base + 'test ! -e "$post/done"')
+                    ui.shell(release)
+                    released = True
+                    wait_for_marker(ui, base, 'test -s "$post/done"', "The command failed to finish.", 30)
+                    ax.get_by_id("sidebar-launch", name="Launch").wait_until_visible(40)
+                    ax.get_by_id("editor-nav-Notes").expect_absent()
+                    ui.shell(base + r"""
+                        pgrep -x SheepLauncher | cmp -s - "$post/owner"
+                        grep -Fxq 'startInFullscreen=true' WoolSource/.minecraft/config/fullscreenfix.properties
+                    """)
+                ax.get_by_id("editor-nav-Notes", name="Notes").click(45)
+                ax.get_by_id("instance-notes-field").run("value", timeout=20, value="Last game forwarding fixture")
+                ui.shell(base + 'pgrep -x SheepLauncher | cmp -s - "$post/owner"')
+                ui.stop(app, menu=False)
         finally:
-            ui.shell(base + 'test -d "$post" && touch "$post/release"')
-        try:
-            result = ui.process.wait(timeout=40)
-        except subprocess.TimeoutExpired:
-            raise AssertionError("Sheep stayed open after the final successful game and command.") from None
-        if result != 0:
-            raise AssertionError("Sheep exited abnormally after game shutdown.")
-        ui.process = None
+            if not released:
+                ui.shell(release)
+        if not forwarded:
+            try:
+                result = ui.process.wait(timeout=40)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("Sheep stayed open after the final successful game and command.") from None
+            if result != 0:
+                raise AssertionError("Sheep exited abnormally after game shutdown.")
+            ui.process = None
         ui.shell(base + r'''
             printf 'clean\n' | cmp -s - "$post/done"
             ! pgrep -x SheepLauncher >/dev/null || exit 75
@@ -269,4 +299,7 @@ CHECK
         ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
         ui.stop(app, menu=False)
         ui.shell(base + r'''printf 'clean\n' | cmp -s - "$post/done"''')
-        print("Final game exit ran post-exit once before Sheep quit and relaunched cleanly.", flush=True)
+        if forwarded:
+            print("The original launcher honored the editor request across final game exit and reopened cleanly.", flush=True)
+        else:
+            print("Final game exit ran post-exit once before Sheep quit and relaunched cleanly.", flush=True)

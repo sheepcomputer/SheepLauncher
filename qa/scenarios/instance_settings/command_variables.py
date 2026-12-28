@@ -160,6 +160,7 @@ def save_on_quit(ui, app):
 
 
 def pre_load(ui, app):
+    from ..instance_management import shortcut_game
     from ..accounts.instance_profile import select_instance
     from ..launching import expect_console_diagnostic
     from ..launching.restart import command_fixture, wait_for_marker
@@ -196,6 +197,7 @@ SCRIPT
         wait_for_marker(ui, base, saved, "The pre-load edit did not persist.", timeout=20)
         ui.stop(app, menu=False)
         ax = select_instance(ui, app)
+        shortcut_game.mark_launch(ui, base + "\ncd ..\n")
         ax.get_by_id("sidebar-launch", name="Launch").click()
         wait_for_marker(ui, base, "test -f .minecraft/qa-preload-observed",
                         "The early command did not receive the expected effective JVM arguments.", timeout=60)

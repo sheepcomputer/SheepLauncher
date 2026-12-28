@@ -641,6 +641,7 @@ def forward_launch_validation(ui, app):
 
 
 def failed_startup_recovery(ui, app):
+    from ..engine import held_engine
     from ..launcher_settings.engine_preferences import ROOT_ERROR
 
     with archives.single_pane(ui, app), fixture(ui, app, "failed_startup", unique=True) as base:
@@ -679,12 +680,23 @@ def failed_startup_recovery(ui, app):
             if not {"AXButton", "AXPress", "id"}.issubset(retry.inspect()):
                 raise AssertionError("The startup recovery action is inaccessible")
             remember(ui, base)
-            for command in ("--show WoolSource", "--launch WoolSource", "--import WoolSource/unopened.zip",
-                            '--data "$SHEEP_DATA_DIR" --launch "${tag#copy-check-}"'):
-                send(ui, base, command, rejected=True)
-            send(ui, base, "")
-            same_process(ui, base)
+
+            def rejected_while_unavailable():
+                for command in ("--show WoolSource", "--launch WoolSource", "--import WoolSource/unopened.zip",
+                                '--data "$SHEEP_DATA_DIR" --launch "${tag#copy-check-}"'):
+                    send(ui, base, command, rejected=True)
+                send(ui, base, "")
+                same_process(ui, base)
+
+            rejected_while_unavailable()
+            with held_engine(ui, operation="startup"):
+                retry.wait_until_actionable().click()
+                ax.get_by_id("launcher-error-dialog").expect_absent()
+                rejected_while_unavailable()
+                ax.get_by_id("launcher-error-dialog").expect_absent()
+            panel.get_by_id("launcher-error", name=ROOT_ERROR).wait_until_visible(45)
             retry.wait_until_actionable()
+            print("With startup failed and while Retry was opening the engine, only activation succeeded.", flush=True)
             archives.check(ui, guard + 'test ! -e "$marker"', "Failed startup wrote the live marker")
             archives.check(ui, release, "Could not restore the tagged library folder")
             retry.click()

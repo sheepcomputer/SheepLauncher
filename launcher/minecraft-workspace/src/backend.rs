@@ -17,7 +17,7 @@ pub(crate) use sheep_engine::{
 use crate::macos::TabTarget;
 
 mod shortcut;
-pub use shortcut::{Invocation, OpenQueue, OpenRequest, Owner, ShortcutLaunch};
+pub use shortcut::{Invocation, OpenPolicy, OpenQueue, OpenRequest, Owner, ShortcutLaunch};
 
 pub struct Configuration {
     data: PathBuf,

@@ -10,6 +10,7 @@ from ..accounts.instance_profile import select_instance
 from ..workspace import enable_sidebar_actions
 from ..instance_settings.command_variables import guest_check
 from ..engine import held_engine
+from ..instance_management import shortcut_game as game
 
 
 def wait_for_marker(ui, base, condition, failure, timeout=180):
@@ -31,6 +32,7 @@ def release_command(ui, base):
 def command_fixture(ui, app, script, *, extra_setup=""):
     from .stop import preserve_workspace
 
+    game.wait_before_launch(ui)
     with preserve_workspace(ui, app) as root:
         base = root + '''
             test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
@@ -127,6 +129,7 @@ JSON
         restart = ax.get_by_id(restart_id, name="Restart Launch")
         cancel = ax.get_by_id(cancel_id, name="Cancel Launch")
         restart.expect_absent()
+        game.mark_launch(ui, base + "\ncd ..\n")
         ax.get_by_id("sidebar-launch", name="Launch").click()
         wait_for_marker(ui, base,
                         'test -s .minecraft/qa-attempts && kill -0 "$(head -1 .minecraft/qa-attempts)" 2>/dev/null',

@@ -236,6 +236,8 @@ impl Engine {
                 staging: Default::default(),
             }),
         };
+        #[cfg(feature = "qa-fixtures")]
+        engine.hold_qa_operation("startup")?;
         let original = engine.global()?;
         let mut settings = original.clone();
         settings::repair_services(&mut settings);

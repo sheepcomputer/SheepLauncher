@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local archives in the enrolled Sheep guest, with synthetic data only."""
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 import subprocess
@@ -243,18 +242,8 @@ def busy(ax, message):
     ax.get_by_id("creation-import-cancel").expect_disabled()
 
 
-def observation_dir(base):
-    return base + '\ndir="$dir/observation"\n'
-
-
 @contextmanager
 def held_connection(ui, base, *, observe=False):
-    if observe:
-        check(ui, base + r"""
-            test -d "$dir" && test ! -L "$dir" || exit 70
-            mkdir "$dir/observation"
-        """, "Could not isolate the observation listener")
-        base = observation_dir(base)
     server = subprocess.Popen([*ui.remote, base + r"""
         test -d "$dir" && test ! -L "$dir" || exit 70
         cd "$dir"
@@ -351,33 +340,41 @@ def cancel_download(ui, ax, form, base, name, unchanged):
         submit(form).click()
         return time.monotonic()
 
-    # Each AX helper scans the entire window for duplicate matches. Verify the
-    # pending UI on one live connection and cancel a fresh retry before TLS expires.
-    with held_connection(ui, base, observe=True) as url:
-        started = start(url)
-        observation = observation_dir(base)
-        mark_active_connection(ui, observation)
-        pending = ax.get_by_id(tile, name=f"{name} · {message}")
-        status = scope.get_by_id("creation-import-status", name=message)
-        try:
-            status.run("visible", 5, role="AXGroup")
-            with ThreadPoolExecutor(max_workers=2) as reads:
-                label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
-                dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
-                info = label.result().removeprefix("info:").split(",")
-                dialog.result()
-        except AXError as error:
-            print(f"Pending archive check stopped after {time.monotonic() - started:.1f}s ({error.reason})", flush=True)
+    # Each AX request walks the full window for duplicates. On a large library
+    # a later walk can outlive the TLS handshake. Use one live request per
+    # observation, and a separate request for the actual Cancel action.
+    for probe in ("card", "status", "dialog"):
+        observation = base + f'\ndir="$dir/observation-{probe}"\n'
+        check(ui, base + f"""
+            test -d "$dir" && test ! -L "$dir" || exit 70
+            mkdir "$dir/observation-{probe}"
+        """, "Could not isolate the observation listener")
+        with held_connection(ui, observation, observe=True) as url:
+            started = start(url)
             mark_active_connection(ui, observation)
-            raise
-        if "id" not in info or "AXPress" in info:
-            raise AssertionError("Pending download is unidentified or actionable")
-        print(f"Verified active HTTPS download after {time.monotonic() - started:.1f}s", flush=True)
+            try:
+                if probe == "card":
+                    pending = ax.get_by_id(tile, name=f"{name} · {message}")
+                    info = pending.run("inspect", 4, role="AXGroup").removeprefix("info:").split(",")
+                    if info[:2] != ["AXGroup", "id"]:
+                        raise AssertionError("Pending download lost its AXGroup role or identifier")
+                    if "AXPress" in info:
+                        raise AssertionError("Pending download has an unexpected press action")
+                elif probe == "status":
+                    status = scope.get_by_id("creation-import-status", name=message)
+                    status.run("visible", 5, role="AXGroup")
+                else:
+                    ax.get_by_id("creation-dialog").expect_absent(2)
+            except (AXError, AssertionError, RuntimeError):
+                print(f"Pending archive {probe} probe stopped after {time.monotonic() - started:.1f}s", flush=True)
+                mark_active_connection(ui, observation)
+                raise
+            print(f"Verified active HTTPS download {probe} after {time.monotonic() - started:.1f}s", flush=True)
 
-    expect_error(form, DOWNLOAD_ERROR)
-    form.get_by_id("creation-import-submit").wait_until_actionable()
-    name_field(form).run("value", value=name)
-    unchanged()
+        expect_error(form, DOWNLOAD_ERROR)
+        form.get_by_id("creation-import-submit").wait_until_actionable()
+        name_field(form).run("value", value=name)
+        unchanged()
     with held_connection(ui, base) as url:
         started = start(url)
         mark_cancellation(ui, base)

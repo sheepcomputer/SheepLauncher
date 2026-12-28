@@ -378,6 +378,7 @@ def failures(ui, app):
         dialog.get_by_id("instance-profiler-jprofiler").expect_checked()
         dialog.get_by_id("instance-profiler-jprofiler").expect_disabled()
         dialog.get_by_id("instance-profiler-cancel").click()
+        game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch").click()
         wait_for_ax(ui, base, ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable,
                     "Profiler failure did not release the instance.")

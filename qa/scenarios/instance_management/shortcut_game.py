@@ -68,6 +68,11 @@ def wait_before_launch(ui):
 
 
 def mark_launch(ui, base):
+    # Do not pause a second launch in the same running app. Concurrency and
+    # forwarding scenarios depend on those requests arriving together.
+    process = getattr(ui, "process", None)
+    if process is None or process is not getattr(ui, "last_game_launcher", None) or process.poll() is not None:
+        wait_before_launch(ui)
     # Retain only offsets in the tagged guest instance. Logs never leave Tart.
     ui.shell(base + r'''
         offsets="WoolSource/start-$tag"
@@ -78,6 +83,7 @@ def mark_launch(ui, base):
             stat -f '%i %z' "$report" >> "$offsets"
         done
     ''')
+    ui.last_game_launcher = process
     ui.next_game_launch = time.monotonic() + 90
 
 

@@ -867,7 +867,7 @@ impl Workspace {
         while let Some(request) = self
             .frontend_lock
             .requests
-            .pop_for_engine(self.sheep.accepting_requests())
+            .pop_for_engine(self.sheep.open_policy())
         {
             self.receive_open_request(request, cx);
         }
@@ -975,6 +975,8 @@ impl Workspace {
         if !restarting
             && quit_after_game_stop
             && self.sessions.is_empty()
+            && self.sheep.pending_launches.is_empty()
+            && self.pending_imports.is_empty()
             && !self.busy
             && self.sheep.creating.is_none()
             && self.dialog.is_none()

@@ -2,6 +2,7 @@
 """Check profile replacement while a pre-launch command is running."""
 from . import expect_console_diagnostic
 from ..instance_settings.command_variables import guest_check
+from ..instance_management import shortcut_game as game
 from .restart import command_fixture, release_command, wait_for_marker
 
 
@@ -62,6 +63,7 @@ JSON
     with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
         launch = ax.get_by_id("sidebar-launch")
         ax.get_by_id("launcher-error").expect_absent()
+        game.mark_launch(ui, base + "\ncd ..\n")
         launch.click()
         # Start the observation when the synthetic command begins.
         wait_for_marker(ui, base, 'test -s .minecraft/qa-attempts',
@@ -124,6 +126,7 @@ mv qa-input {target}
 touch qa-replaced
 """
     with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
+        game.mark_launch(ui, base + "\ncd ..\n")
         ax.get_by_id("sidebar-launch", name="Launch").click()
         wait_for_marker(ui, base, "test -f .minecraft/qa-replaced",
                         "The pre-launch command did not install the named pipe.")
@@ -204,6 +207,7 @@ SCRIPT
                 ln "$saved/release" "$release"
             """, "Could not isolate the synthetic release catalog")
             ax = select_instance(ui, app)
+            game.mark_launch(ui, root)
             ax.get_by_id("sidebar-launch", name="Launch").click()
             wait_for_marker(ui, base, 'test -f WoolSource/.minecraft/qa-replaced',
                             "The command did not replace the locally patched profile.", timeout=90)
