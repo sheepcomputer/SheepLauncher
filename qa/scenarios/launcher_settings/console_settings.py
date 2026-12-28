@@ -322,6 +322,7 @@ exit 71
 SCRIPT
         """)
         for enabled, limit in ((True, 10_000), (False, 10_000), (False, 11_000)):
+            print(f"Checking console overflow with limit {limit} and stop={enabled}", flush=True)
             ui.launch(app)
             ax = open_console(ui, app)
             set_field(ui, ax, LINE_LIMIT, str(limit))

@@ -1,4 +1,3 @@
-use super::prepare::Artifacts;
 use super::*;
 use crate::{metadata::Profile, runtime::Java};
 use std::{
@@ -991,18 +990,11 @@ Launch anyway?"
         let (mut profile, mut java) = self.profile()?;
         if !setting(&self.settings, "PreLaunchCommand").is_empty() {
             let original = self.launch_manifest()?;
-            let artifacts = Artifacts::new(
-                &self.engine,
-                &self.path,
-                &profile,
-                &java,
-                self.account.network_offline,
-            )?;
             self.custom(
                 "PreLaunchCommand",
                 "Pre-Launch",
                 &java.path,
-                &self.java_args(&profile, &java, &artifacts),
+                &self.pre_launch_java_args(&profile, &java)?,
             )?;
             if self.launch_manifest()? != original {
                 (profile, java) = self.profile()?;

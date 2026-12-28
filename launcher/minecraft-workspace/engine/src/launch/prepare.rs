@@ -11,6 +11,62 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 
+pub(super) fn asset_index_id(profile: &Profile) -> &str {
+    profile.minecraft["assetIndex"]["id"]
+        .as_str()
+        .or_else(|| profile.minecraft["assets"].as_str())
+        .unwrap_or("legacy")
+}
+
+fn asset_index_path(assets: &Path, id: &str) -> Result<PathBuf, String> {
+    if !crate::safe_name(id) {
+        return Err("Invalid asset index.".into());
+    }
+    files::child(assets, &format!("indexes/{id}.json"))
+}
+
+fn read_asset_index(path: &Path, allow_missing: bool) -> Result<Option<Value>, String> {
+    if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+        return Err("Invalid asset index path.".into());
+    }
+    let objects = document(path)
+        .map_err(|_| "Failed to read the assets index!")
+        .and_then(|objects| {
+            let entries = objects["objects"]
+                .as_object()
+                .ok_or("Failed to read the assets index!")?;
+            if entries.values().any(|item| {
+                let hash = text(&item["hash"]);
+                hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                return Err("Invalid asset hash.");
+            }
+            Ok(objects)
+        });
+    match objects {
+        Ok(index) => Ok(Some(index)),
+        Err(_) if allow_missing => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn map_to_resources(index: &Value) -> bool {
+    index["virtual"] != true && index["map_to_resources"] == true
+}
+
+fn asset_directory(
+    engine: &Engine,
+    game: &Path,
+    id: &str,
+    index: Option<&Value>,
+) -> Result<PathBuf, String> {
+    if index.is_some_and(map_to_resources) {
+        engine.game_path(game, "resources")
+    } else {
+        files::child(&engine.data.join("assets"), &format!("virtual/{id}"))
+    }
+}
+
 pub(super) struct Artifacts {
     pub libraries: Vec<PathBuf>,
     pub natives: Vec<PathBuf>,
@@ -704,9 +760,7 @@ impl Progress<'_> {
             return Err("Could not resolve the components needed to download Minecraft.".into());
         }
         let index = &profile.minecraft["assetIndex"];
-        let id = index["id"]
-            .as_str()
-            .unwrap_or_else(|| text(&profile.minecraft["assets"]));
+        let id = asset_index_id(profile);
         if !offline {
             match self {
                 Self::Launch(job) => job.game.create()?,
@@ -769,11 +823,8 @@ impl Progress<'_> {
         if id.is_empty() {
             return Ok(artifacts);
         }
-        if !crate::safe_name(id) {
-            return Err("Invalid asset index.".into());
-        }
         let assets = engine.data.join("assets");
-        let index_path = files::child(&assets, &format!("indexes/{id}.json"))?;
+        let index_path = asset_index_path(&assets, id)?;
         if !offline {
             if let Self::Download(download, _, _) = self {
                 *download.message.lock().unwrap() = "Downloading Minecraft files (4 of 4)…".into();
@@ -795,35 +846,12 @@ impl Progress<'_> {
                 }],
             )?;
         }
-        if index_path
-            .symlink_metadata()
-            .is_ok_and(|info| !info.is_file())
-        {
-            return Err("Invalid asset index path.".into());
-        }
-        let objects = document(&index_path)
-            .map_err(|_| "Failed to read the assets index!")
-            .and_then(|objects| {
-                let entries = objects["objects"]
-                    .as_object()
-                    .ok_or("Failed to read the assets index!")?;
-                if entries.values().any(|item| {
-                    let hash = text(&item["hash"]);
-                    hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-                }) {
-                    return Err("Invalid asset hash.");
-                }
-                Ok(objects)
-            });
-        let objects = match objects {
-            Ok(objects) => objects,
-            Err(_) if offline => {
-                if let Self::Launch(job) = self {
-                    job.log("ERROR", "Failed to reconstruct Minecraft assets.");
-                }
-                return Ok(artifacts);
+        let Some(objects) = read_asset_index(&index_path, offline)? else {
+            artifacts.assets = asset_directory(engine, &game, id, None)?;
+            if let Self::Launch(job) = self {
+                job.log("ERROR", "Failed to reconstruct Minecraft assets.");
             }
-            Err(error) => return Err(error.into()),
+            return Ok(artifacts);
         };
         let entries = objects["objects"]
             .as_object()
@@ -855,12 +883,8 @@ impl Progress<'_> {
             self.transfer(engine, "Downloading assets…", &requests)?;
         }
         self.check_owner(path)?;
-        let game_resources = objects["virtual"] != true && objects["map_to_resources"] == true;
-        artifacts.assets = if game_resources {
-            engine.game_path(&game, "resources")?
-        } else {
-            files::child(&assets, &format!("virtual/{id}"))?
-        };
+        let game_resources = map_to_resources(&objects);
+        artifacts.assets = asset_directory(engine, &game, id, Some(&objects))?;
         if objects["virtual"] == true || objects["map_to_resources"] == true {
             for (name, item) in entries {
                 if self.cancelled() {
@@ -882,6 +906,34 @@ impl Progress<'_> {
 }
 
 impl Job {
+    pub(super) fn pre_launch_java_args(
+        &self,
+        profile: &Profile,
+        java: &Java,
+    ) -> Result<Vec<String>, String> {
+        let mut artifacts = Artifacts::new(
+            &self.engine,
+            &self.path,
+            profile,
+            java,
+            self.account.network_offline,
+        )?;
+        let id = asset_index_id(profile);
+        if !id.is_empty()
+            && profile
+                .components
+                .iter()
+                .flat_map(|part| array(&part["+jvmArgs"]))
+                .filter_map(Value::as_str)
+                .any(|arg| arg.contains("${game_assets}"))
+        {
+            let path = asset_index_path(&self.engine.data.join("assets"), id)?;
+            let cached = read_asset_index(&path, true)?;
+            artifacts.assets = asset_directory(&self.engine, &self.game, id, cached.as_ref())?;
+        }
+        Ok(self.java_args(profile, java, &artifacts))
+    }
+
     pub(super) fn prepare_files(
         &mut self,
         profile: &Profile,
@@ -1190,7 +1242,13 @@ mod tests {
     fn offline_launch_accepts_missing_or_malformed_assets_but_requires_libraries_and_safe_paths() {
         let (_temp, mut job, events) = super::super::tests::fixture();
         job.account.network_offline = true;
-        let mc = json!({"uid":"net.minecraft","version":"1.5.2","assets":"legacy","mainClass":"net.minecraft.client.Minecraft","mainJar":{"name":"qa:client:1","MMC-hint":"local"}});
+        let mc = json!({
+            "uid":"net.minecraft","version":"1.5.2","assets":"legacy",
+            "mainClass":"net.minecraft.client.Minecraft",
+            "mainJar":{"name":"qa:client:1","MMC-hint":"local"},
+            "minecraftArguments":"--assetsDir ${game_assets} --root ${assets_root}",
+            "+jvmArgs":["-Dassets=${game_assets}"]
+        });
         let profile = Profile {
             components: vec![mc.clone()],
             minecraft: mc,
@@ -1233,7 +1291,25 @@ mod tests {
                 fs::write(&index, contents).unwrap();
             }
             let prepared = job.prepare_files(&profile, &java()).unwrap();
-            assert_eq!(prepared.assets, assets);
+            let fallback = assets.join("virtual/legacy");
+            assert_eq!(prepared.assets, fallback);
+            let script = job.launch_script(&profile, &prepared).unwrap();
+            assert!(script.contains(&format!(
+                "param --assetsDir\nparam {}\nparam --root\nparam {}\n",
+                fallback.display(),
+                assets.display()
+            )));
+            let expected = format!("-Dassets={}", fallback.display());
+            assert!(
+                job.java_args(&profile, &java(), &prepared)
+                    .contains(&expected)
+            );
+            assert!(
+                job.pre_launch_java_args(&profile, &java())
+                    .unwrap()
+                    .contains(&expected)
+            );
+            assert!(!fallback.exists());
             let crate::Event::Launch(event) = events.try_recv().unwrap() else {
                 panic!()
             };
@@ -1243,6 +1319,7 @@ mod tests {
         }
         fs::remove_file(&index).unwrap();
         std::os::unix::fs::symlink(&file, &index).unwrap();
+        assert!(job.pre_launch_java_args(&profile, &java()).is_err());
         assert!(job.prepare_files(&profile, &java()).is_err());
         fs::remove_file(&index).unwrap();
         fs::write(
@@ -1309,11 +1386,100 @@ mod tests {
     }
 
     #[test]
+    fn absent_asset_metadata_selects_legacy_even_with_an_unrelated_component_index() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let mc = json!({
+            "uid":"net.minecraft", "version":"1.5.2", "mainClass":"net.minecraft.client.Minecraft",
+            "mainJar":{"name":"qa:client:1","MMC-hint":"local"},
+            "minecraftArguments":"--index ${assets_index_name} --assets ${game_assets}"
+        });
+        let profile = Profile {
+            components: vec![
+                mc.clone(),
+                json!({
+                    "uid":"addon", "assetIndex":{"id":"addon"},
+                    "+jvmArgs":["-Dassets=${game_assets}"]
+                }),
+            ],
+            minecraft: mc,
+            majors: vec![8],
+            java_name: String::new(),
+        };
+        assert_eq!(asset_index_id(&profile), "legacy");
+        let assets = job.engine.data.join("assets");
+        let path = assets.join("virtual/legacy");
+        let args = job.pre_launch_java_args(&profile, &java()).unwrap();
+        assert!(args.contains(&format!("-Dassets={}", path.display())));
+        let mut prepared =
+            Artifacts::new(&job.engine, &job.path, &profile, &java(), false).unwrap();
+        prepared.assets =
+            asset_directory(&job.engine, &job.game, asset_index_id(&profile), None).unwrap();
+        let script = job.launch_script(&profile, &prepared).unwrap();
+        assert!(script.contains(&format!(
+            "param --index\nparam legacy\nparam --assets\nparam {}\n",
+            path.display()
+        )));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn pre_launch_arguments_select_cached_assets_and_follow_replaced_indexes() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let mc = json!({
+            "uid":"net.minecraft","version":"1.7.2","assets":"old",
+            "assetIndex":{"id":"custom"},
+            "mainClass":"net.minecraft.client.main.Main",
+            "mainJar":{"name":"qa:client:1","MMC-hint":"local"}
+        });
+        let mut profile = Profile {
+            components: vec![
+                mc.clone(),
+                json!({
+                    "uid":"extra","+jvmArgs":["-Dassets=${game_assets}", "-Dindex=${assets_index_name}"]
+                }),
+            ],
+            minecraft: mc,
+            majors: vec![8],
+            java_name: String::new(),
+        };
+        let assets = job.engine.data.join("assets");
+        let index = assets.join("indexes/custom.json");
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        let virtual_dir = assets.join("virtual/custom");
+        let resources = job.game.join("resources");
+        for (flags, expected) in [
+            (None, &virtual_dir),
+            (
+                Some(json!({"map_to_resources":true, "objects":{}})),
+                &resources,
+            ),
+            (
+                Some(json!({"virtual":true,"map_to_resources":true, "objects":{}})),
+                &virtual_dir,
+            ),
+            (Some(json!({"objects":{}})), &virtual_dir),
+        ] {
+            if let Some(data) = flags {
+                fs::write(&index, data.to_string()).unwrap();
+            }
+            let args = job.pre_launch_java_args(&profile, &java()).unwrap();
+            assert!(args.contains(&format!("-Dassets={}", expected.display())));
+            assert!(args.contains(&"-Dindex=custom".to_owned()));
+            assert!(!resources.exists() && !virtual_dir.exists());
+        }
+        std::os::unix::fs::symlink(&job.path, assets.join("virtual")).unwrap();
+        assert!(job.pre_launch_java_args(&profile, &java()).is_err());
+        fs::remove_file(assets.join("virtual")).unwrap();
+        profile.minecraft["assetIndex"]["id"] = json!("../invalid");
+        assert!(job.pre_launch_java_args(&profile, &java()).is_err());
+    }
+
+    #[test]
     fn legacy_assets_reconstruct_without_overwriting_user_resources() {
         let (_temp, mut job, _) = super::super::tests::fixture();
         job.account.network_offline = true;
         job.settings.insert("LaunchMaximized".into(), "true".into());
-        let mc = json!({"uid":"net.minecraft","version":"1.5.2","assets":"legacy","mainClass":"net.minecraft.client.Minecraft","mainJar":{"name":"qa:client:1","MMC-hint":"local"},"+traits":["legacyLaunch"],"minecraftArguments":"--assetIndex ${assets_index_name} --gameAssets ${game_assets}"});
+        let mc = json!({"uid":"net.minecraft","version":"1.5.2","assets":"legacy","mainClass":"net.minecraft.client.Minecraft","mainJar":{"name":"qa:client:1","MMC-hint":"local"},"+traits":["legacyLaunch"],"+jvmArgs":["-Dassets=${game_assets}"],"minecraftArguments":"--assetIndex ${assets_index_name} --gameAssets ${game_assets}"});
         let profile = Profile {
             components: vec![mc.clone()],
             minecraft: mc,
@@ -1333,8 +1499,12 @@ mod tests {
         let resources = job.game.join("resources");
         fs::create_dir_all(resources.join("sounds")).unwrap();
         fs::write(resources.join("sounds/known"), b"custom").unwrap();
+        let args = job.pre_launch_java_args(&profile, &java()).unwrap();
+        assert!(args.contains(&format!("-Dassets={}", resources.display())));
+        assert!(!resources.join("sounds/new").exists());
         let artifacts = job.prepare_files(&profile, &java()).unwrap();
         assert_eq!(artifacts.assets, resources);
+        assert_eq!(args, job.java_args(&profile, &java(), &artifacts));
         assert_eq!(fs::read(resources.join("sounds/known")).unwrap(), b"custom");
         assert_eq!(fs::read(resources.join("sounds/new")).unwrap(), b"original");
         let script = job.launch_script(&profile, &artifacts).unwrap();

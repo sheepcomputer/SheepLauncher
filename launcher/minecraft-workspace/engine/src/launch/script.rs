@@ -233,10 +233,7 @@ impl Job {
             ),
             (
                 "assets_index_name".into(),
-                profile.minecraft["assetIndex"]["id"]
-                    .as_str()
-                    .unwrap_or_else(|| text(&profile.minecraft["assets"]))
-                    .into(),
+                super::prepare::asset_index_id(profile).into(),
             ),
             (
                 "library_directory".into(),

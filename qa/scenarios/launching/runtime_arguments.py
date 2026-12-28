@@ -77,6 +77,107 @@ WRAPPER
     ''', "Could not configure the synthetic wrapper")
 
 
+def asset_paths(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..fixture_files import cleanup_guard
+    from ..instance_management import shortcut_game as game
+
+    with preserve_workspace(ui, app) as root:
+        base = root + r"""
+            test -f "WoolSource/$tag" && test ! -L WoolSource || exit 61
+            id="wool-$tag"
+            assets="$(cd .. && pwd -P)/assets"
+            index="$assets/indexes/$id.json"
+            test -d "$assets/indexes" && test ! -L "$assets" && test ! -L "$assets/indexes" || exit 62
+        """
+        guest_check(ui, base + r"""
+            test ! -e "$index" && test ! -L "$index" || exit 63
+            cd WoolSource
+            mkdir patches libraries .minecraft/resources
+            printf '%s\n' "$id" > id
+            cp id .minecraft/resources/sentinel
+            zip -qX libraries/client.jar id
+            printf '%s\n' '{"map_to_resources":true,"objects":{}}' > index.json
+            hash=$(/usr/bin/shasum -a 1 < index.json | cut -d' ' -f1)
+            cat > patches/net.minecraft.json <<'PATCH'
+{"formatVersion":1,"uid":"net.minecraft","version":"1.20.1","compatibleJavaMajors":[17],"mainClass":"fixture.Main","mainJar":{"name":"qa:client:1","MMC-hint":"local","MMC-filename":"client.jar"},"+jvmArgs":["-Dqa.assets=${game_assets}","-Dqa.index=${assets_index_name}"],"minecraftArguments":"--assetsDir ${game_assets}"}
+PATCH
+            plutil -insert assetIndex -json "{\"id\":\"$id\",\"sha1\":\"$hash\",\"url\":\"https://example.invalid/$id.json\"}" patches/net.minecraft.json
+            printf '%s\n' OverrideCommands=true 'PreLaunchCommand=/bin/sh ../assets.sh pre' \
+                'WrapperCommand=/bin/sh ../assets.sh wrapper' 'PostExitCommand=/bin/sh ../assets.sh post' \
+                OverrideConsole=true ShowConsole=false ShowConsoleOnError=false \
+                OverrideMiscellaneous=true QuitAfterGameStop=false >> instance.cfg
+            cat > assets.sh <<'SCRIPT'
+set -euC
+id=$(cat ../id)
+assets="$(cd ../../.. && pwd -P)/assets"
+index="$assets/indexes/$id.json"
+test -d "$assets/indexes" && test ! -L "$assets" && test ! -L "$assets/indexes" || exit 62
+expected="$(pwd -P)/resources"
+step=$1
+shift
+run=$(cat ../pass)
+if test "$step" = pre && test "$run" = first; then
+    test ! -e "$index" && test ! -L "$index" || exit 63
+    expected="$assets/virtual/$id"
+    cat ../index.json > "$index"
+    stat -f '%d:%i' "$index" > ../created
+fi
+cmp -s ../index.json "$index"
+case " $INST_JAVA_ARGS " in *" -Dqa.assets=$expected "*) ;; *) exit 64 ;; esac
+if test "$step" = wrapper; then
+    test "$1" -ef "$HOME/SheepQA/runtime/java17/bin/java"
+    test -f "../pre-$run"
+    found=
+    matched=
+    for arg do
+        if test "$arg" = "-Dqa.assets=$expected"; then found=1; fi
+        if test "$arg" = "-Dqa.index=$id"; then matched=1; fi
+    done
+    test "$found$matched" = 11
+    IFS= read -r header && test "$header" = "mainClass fixture.Main" || exit 67
+    IFS= read -r option && test "$option" = "param --assetsDir" || exit 68
+    IFS= read -r target && test "$target" = "param $expected" || exit 69
+    cat >/dev/null
+elif test "$step" = post; then
+    test -f "../wrapper-$run"
+fi
+printf 'checked\n' > "../$step-$run"
+SCRIPT
+        """, "Could not prepare the tagged asset index and inert component")
+        try:
+            for phase in ("first", "cached"):
+                guest_check(ui, base + f"echo {phase} > WoolSource/pass", "Could not mark the asset pass")
+                ax = select_instance(ui, app)
+                launch = ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(45)
+                game.mark_launch(ui, root)
+                launch.click()
+                game.wait_for(ui, root + f"\nlog=WoolSource/post-{phase}\n", 'grep -Fxq checked "$log"',
+                              f"The {phase} asset paths did not reach post-exit.", 180, starting=True)
+                launch.wait_until_actionable(45)
+                ui.stop(app, menu=False)
+                guest_check(ui, base + r"""
+                    cmp -s WoolSource/id WoolSource/.minecraft/resources/sentinel
+                    cmp -s WoolSource/index.json "$index"
+                    test ! -e WoolSource/.minecraft/logs/latest.log
+                    test ! -e "$assets/virtual/$id"
+                """, "An asset argument check changed a resource or launched a game")
+        finally:
+            with cleanup_guard(ui):
+                if ui.process and ui.process.poll() is None:
+                    ui.stop(app, menu=False)
+                guest_check(ui, base + r"""
+                    if test -e "$index" || test -L "$index"; then
+                        test -f "$index" && test ! -L "$index" && test -f WoolSource/created || exit 65
+                        stat -f '%d:%i' "$index" | cmp -s - WoolSource/created
+                        cmp -s WoolSource/index.json "$index"
+                        unlink "$index"
+                    fi
+                    test ! -e "$index" && test ! -L "$index" || exit 66
+                """, "Could not confirm asset index ownership and cleanup")
+        print("Pre-launch, wrapper and post-exit used the expected paths before and after caching.", flush=True)
+
+
 def native_and_environment(ui, app):
     with preserve_workspace(ui, app) as base:
         fixture(ui, base)

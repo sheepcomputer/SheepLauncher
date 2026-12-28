@@ -230,6 +230,21 @@ Both runs check that the stored command still contains the variable.
 Check explicit and inferred colors inside the guest console. Keep frames
 in memory.
 
+Run `launching.console_fatal_color` alongside the console and custom
+theme cases. The stock colors can look identical for Error and Fatal.
+Use the tagged theme to distinguish a failed pre-load command from its
+launcher summary. The guest AX driver identifies the console viewport.
+Check the highlight in memory, confirm that the command failed before a
+game started and restore the original theme settings.
+
+Run `launching.asset_paths` with the saved session. Its first pre-launch
+command sees the virtual path and installs a tagged index that maps assets
+to the game resources directory. The second launch starts with the index
+cached. Check both paths through the command, inert wrapper and post-exit
+hook. The wrapper checks a fixed set of synthetic arguments and stops
+before the client runs. Preserve the resource sentinel and remove only the
+index with the expected identity and contents.
+
 Run `launching.jar_mod_paths` for both `minecraft` and `.minecraft` layouts. The
 synthetic wrapper inspects the classpath and native directory without running
 the modified client. Check that the merged JAR remains available to the

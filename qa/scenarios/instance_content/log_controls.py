@@ -306,6 +306,46 @@ def console_colors(ui, app):
     _display(ui, app, COLORS, archived=False)
 
 
+def console_fatal_color(ui, app):
+    from ..launcher_settings.appearance_packs import guest, packs
+
+    def fatal_highlight(image, scale):
+        green = sum(g > 200 and r < 80 and b < 155 for r, g, b in image.getdata())
+        return green > 600 * scale * scale
+
+    with single_pane(ui, app), packs(ui, app, playable=True) as settings:
+        guest(ui, settings + r"""
+            test -f "themes/WoolPack/$tag" && test ! -L themes/WoolPack || exit 75
+            plutil -insert logColors -json '{"Error":"#FF5030","Fatal":"#101010","FatalHighlight":"#00FF55","LauncherHighlight":"#304070"}' themes/WoolPack/theme.json
+            sed -E -i '' '/^(DarkTheme|Theme|ConsoleAsPane|ConsoleColors)=/d' "$localcfg"
+            printf '%s\n' DarkTheme=WoolPack Theme=WoolPack ConsoleAsPane=false ConsoleColors=true >> "$localcfg"
+            cd "$HOME/SheepQA/sheep/instances/WoolSource"
+            test -f "$tag" && test ! -L instance.cfg || exit 76
+            printf '%s\n' OverrideCommands=true 'PreLoadCommand=/bin/sh qa-fatal.sh' \
+                OverrideConsole=true ShowConsole=true ShowConsoleOnError=true AutoCloseConsole=false >> instance.cfg
+            mkfifo .minecraft/qa-gate
+            printf '%s\n' 'touch qa-running' 'IFS= read -r ready < qa-gate' 'touch qa-failed' 'exit 73' > .minecraft/qa-fatal.sh
+        """)
+        ax = select_instance(ui, app)
+        root = settings + 'cd "$HOME/SheepQA/sheep/instances"\n'
+        game.mark_launch(ui, root)
+        ax.get_by_id("sidebar-launch", name="Launch").click()
+        ax.get_by_id("console-search").wait_until_visible(60)
+        game.wait_for(ui, root + "log=WoolSource/.minecraft/qa-running\n", 'test -f "WoolSource/$tag"',
+                      "The command for the Fatal highlight did not start.", 120, starting=True)
+        release_command(ui, root + "cd WoolSource\n")
+        search_console(ax, "[Launcher] Pre-Load command failed with code 73.", True)
+        _field(ax, archived=False).fill("")
+        _sample(ui, ax, fatal_highlight, "The failed command did not use the custom Fatal highlight.")
+        ui.stop(app, menu=False)
+        guest(ui, settings + r"""
+            grep -Fxq DarkTheme=WoolPack "$localcfg"
+            cd "$HOME/SheepQA/sheep/instances/WoolSource"
+            test -f "$tag" && test -f .minecraft/qa-failed && test ! -e .minecraft/logs/latest.log || exit 77
+        """)
+    print("The failed hook used Fatal highlighting and did not start the game.", flush=True)
+
+
 def console_font(ui, app):
     from ..launcher_settings.console_settings import FONT, SIZE, choose_font, set_field
 
