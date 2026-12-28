@@ -100,13 +100,18 @@ def icon_data():
     return base64.b64encode(png).decode("ascii")
 
 
-def servers_dat(entries):
+def servers_dat(entries, *, saved_icon_address=None):
     def string(value):
         payload = value.encode("ascii")
         return struct.pack(">H", len(payload)) + payload
     nbt = b"\x0a\x00\x00\x09" + string("servers") + b"\x0a" + struct.pack(">I", len(entries))
     for name, address in entries:
-        nbt += b"\x08" + string("name") + string(name) + b"\x08" + string("ip") + string(address) + b"\x00"
+        nbt += b"\x08" + string("name") + string(name) + b"\x08" + string("ip") + string(address)
+        if address == saved_icon_address:
+            encoded = icon_data()
+            wrapped = "\r\n".join(encoded[i:i + 76] for i in range(0, len(encoded), 76))
+            nbt += b"\x08" + string("icon") + string(wrapped)
+        nbt += b"\x00"
     nbt += b"\x00"
     data = shlex.quote(base64.b64encode(nbt).decode("ascii"))
     return f"printf '%s' {data} | /usr/bin/base64 -D > servers.dat.next\nmv servers.dat.next servers.dat\n"
@@ -150,6 +155,12 @@ MOCK
 
 
 
+def expect_icon(ax, index):
+    icon = ax.get_by_id(f"instance-server-icon/{index}", name="Server icon")
+    icon.wait_until_visible()
+    icon.run("visible", role="AXImage")
+
+
 def exercise(ui, app, status_only=False):
     with fixture(ui, app, "server_refresh", unique=True) as root:
         base = root + r'''
@@ -160,7 +171,8 @@ def exercise(ui, app, status_only=False):
         with loopback_server(ui, base) as port:
             reachable = f"127.0.0.1:{port}"
             unreachable = "127.0.0.1:1"
-            guest_check(ui, base + servers_dat([("Fixture Grove", reachable), ("Fixture Silent", unreachable)])
+            initial = [("Fixture Grove", reachable), ("Fixture Silent", unreachable)]
+            guest_check(ui, base + servers_dat(initial, saved_icon_address=unreachable)
                         + "cp servers.dat baseline", "Could not seed the tagged saved server list")
             print("Server fixture ready.", flush=True)
             ui.launch(app)
@@ -176,7 +188,8 @@ def exercise(ui, app, status_only=False):
             print("Refresh stays available during the initial check.", flush=True)
             ax.get_by_id("instance-server-player-count/0", name="2/8").wait_until_visible(15)
             ax.get_by_id("instance-server-player-count/1", name="...").wait_until_visible()
-            ax.get_by_id("instance-server-icon/0", name="Server icon").wait_until_visible()
+            expect_icon(ax, 0)
+            expect_icon(ax, 1)
             ax.get_by_id("instance-server-latency/0").expect_absent()
             refresh.wait_until_actionable()
             guest_check(ui, base + "cmp -s servers.dat baseline", "Checking server status changed the saved list")
@@ -197,6 +210,7 @@ def exercise(ui, app, status_only=False):
                     """, "The synthetic listener did not receive the status check")
                     ax.get_by_id("instance-server-player-count/0", name="...").wait_until_visible()
                     ax.get_by_id("instance-server-icon/0").expect_absent()
+                    expect_icon(ax, 1)
                     ax.get_by_id("instance-server-latency/0").expect_absent()
                     guest_check(ui, base + "cmp -s servers.dat baseline", "An unsuccessful status check changed the file")
                     print("Server handled", state, flush=True)
@@ -204,8 +218,9 @@ def exercise(ui, app, status_only=False):
                 return
             field = ax.get_by_id("instance-content-filter", name="Filter items")
             field.fill("Fixture")
+            updated = [("Fixture Silent", unreachable), ("Fixture Birch", reachable)]
             guest_check(ui, base + "printf 5 > status-players\n"
-                        + servers_dat([("Fixture Silent", unreachable), ("Fixture Birch", reachable)])
+                        + servers_dat(updated, saved_icon_address=unreachable)
                         + "cp servers.dat baseline", "Could not update the synthetic status and saved list")
             ax.get_by_name("Fixture Grove").wait_until_visible()
             ax.get_by_name("Fixture Birch").expect_absent()
@@ -214,11 +229,12 @@ def exercise(ui, app, status_only=False):
             ax.get_by_name("Fixture Grove").expect_absent()
             ax.get_by_id("instance-server-player-count/1", name="5/8").wait_until_visible(15)
             ax.get_by_id("instance-server-player-count/0", name="...").wait_until_visible()
-            ax.get_by_id("instance-server-icon/1", name="Server icon").wait_until_visible()
+            expect_icon(ax, 1)
+            expect_icon(ax, 0)
             ax.get_by_id("instance-server-latency/1").expect_absent()
             refresh.wait_until_actionable()
             guest_check(ui, base + "cmp -s servers.dat baseline", "Refreshing wrote to the tagged server list")
             field.run("value", value="Fixture")
-            print("Verified live player counts, live icons, placeholders for unreachable servers, "
+            print("Verified live counts and icons, wrapped saved icons and unreachable player counts, "
                   "and AX refresh after an external list change without rewriting servers.dat.", flush=True)
             ui.stop(app, menu=False)

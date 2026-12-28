@@ -38,6 +38,21 @@ fn index(entries: &[Tag], id: &str) -> Result<usize, String> {
     Ok(index)
 }
 
+fn saved_icon(text: &str) -> Option<Vec<u8>> {
+    if !text.contains(['\r', '\n']) && text.len().is_multiple_of(4) {
+        return icon(text);
+    }
+    let mut encoded = text.replace(['\r', '\n'], "");
+    if !encoded.contains('=') {
+        match encoded.len() % 4 {
+            2 => encoded.push_str("=="),
+            3 => encoded.push('='),
+            _ => (),
+        }
+    }
+    icon(&encoded)
+}
+
 fn icon(text: &str) -> Option<Vec<u8>> {
     if text.len() > 32 * 1024 {
         return None;
@@ -124,7 +139,11 @@ fn listing(entries: &[Tag], game: &Path) -> Reply<ServerList> {
             name: get("name").into(),
             address: get("ip").into(),
             policy,
-            icon: if index < 64 { icon(get("icon")) } else { None },
+            icon: if index < 64 {
+                saved_icon(get("icon"))
+            } else {
+                None
+            },
         });
     }
     Ok(ServerList {
@@ -522,6 +541,36 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_icons_accept_wrapped_base64_without_relaxing_live_icons() {
+        let png = |width| {
+            let mut data = io::Cursor::new(Vec::new());
+            image::RgbaImage::new(width, 64)
+                .write_to(&mut data, image::ImageFormat::Png)
+                .unwrap();
+            data.into_inner()
+        };
+        let data = png(64);
+        let encoded = STANDARD.encode(&data);
+        assert!(encoded.ends_with('='));
+        let wrapped = format!("{}\r\n{}\n", &encoded[..76], &encoded[76..]);
+        let saved = |text: &str| {
+            let server = Tag::Compound(Compound::from([("icon".into(), Tag::String(text.into()))]));
+            listing(&[server], Path::new("."))
+                .unwrap()
+                .items
+                .remove(0)
+                .icon
+        };
+        assert_eq!(saved(&wrapped), Some(data.clone()));
+        assert_eq!(saved(encoded.trim_end_matches('=')), Some(data.clone()));
+        assert_eq!(saved(&encoded), Some(data));
+        assert_eq!(icon(&wrapped), None);
+        assert_eq!(saved(&format!("{wrapped}!")), None);
+        assert_eq!(saved(&STANDARD.encode(png(32))), None);
+        assert_eq!(saved(&STANDARD.encode([0; 24 * 1024 + 1])), None);
+    }
 
     #[test]
     fn stalled_status_waits_obey_cancellation_and_the_total_deadline() {

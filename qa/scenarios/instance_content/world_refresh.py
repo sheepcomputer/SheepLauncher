@@ -11,12 +11,13 @@ from ax import AXError
 from ..instance_management.copy import fixture
 
 
-def world_file(folder, name):
+def world_file(folder, name, extra=b""):
     name_bytes = name.encode("ascii")
     nbt = (
         b"\x0a\x00\x00\x0a\x00\x04Data\x08\x00\x09LevelName"
         + struct.pack(">H", len(name_bytes))
         + name_bytes
+        + extra
         + b"\x00\x00"
     )
     data = base64.b64encode(gzip.compress(nbt, mtime=0)).decode("ascii")
@@ -219,6 +220,7 @@ def exercise(ui, app, *, edits_only=False):
 
         if edits_only:
             ui.stop(app, menu=False)
+            check_world_copy_case(ui, app, base)
             check_world_limit(ui, app, base)
             return
 
@@ -302,6 +304,45 @@ def exercise(ui, app, *, edits_only=False):
         ui.stop(app, menu=False)
 
 
+def check_world_copy_case(ui, app, base):
+    from .online_resource_common import open_section
+
+    extra = b"\x03\0\x07Mystery\0\0\0\x17"
+    guest_check(ui, base + world_file("Mixed", "Mixed Original", extra) + """
+        mv saves/Mixed/level.dat saves/Mixed/intermediate
+        mv saves/Mixed/intermediate saves/Mixed/Level.dat
+        if ! test -f saves/Mixed/level.dat; then
+            cp saves/Mixed/Level.dat saves/Mixed/level.dat
+            printf 'case-sensitive sibling' > saves/Mixed/Level.dat
+        fi
+        mkdir saves/Mixed/nested
+        printf keep > saves/Mixed/nested/level.dat
+        cp -R saves/Mixed mixed-baseline
+        mkdir mixed-expected || exit 60
+        cd mixed-expected || exit 60
+    """ + world_file("MixedCopy", "MixedCopy", extra), "Could not seed mixed-case world data")
+    ax = open_section(ui, app, "Worlds", browse=False)
+    ax.get_by_name("Mixed Original").wait_until_visible()
+    open_world_menu(ui, ax, "Mixed Original")
+    ax.get_by_id("world-copy").click()
+    ax.get_by_id("world-copy-name").fill("MixedCopy")
+    ax.get_by_id("save-file-edit").click()
+    ax.get_by_id("world-copy-dialog").expect_absent()
+    ax.get_by_name("MixedCopy").wait_until_visible()
+    ui.stop(app, menu=False)
+    guest_check(ui, base + """
+        diff -qr mixed-baseline saves/Mixed >/dev/null || exit 61
+        /usr/bin/gzip -dc mixed-expected/saves/MixedCopy/level.dat > mixed.dat
+        /usr/bin/gzip -dc saves/MixedCopy/level.dat | cmp -s - mixed.dat || exit 62
+        [[ ! saves/MixedCopy/level.dat -ef saves/Mixed/level.dat ]] || exit 63
+        diff -qr mixed-baseline/nested saves/MixedCopy/nested >/dev/null || exit 64
+        if [[ ! saves/Mixed/Level.dat -ef saves/Mixed/level.dat ]]; then
+            cmp -s mixed-baseline/Level.dat saves/MixedCopy/Level.dat || exit 65
+        fi
+    """, "World copy changed the original, an unrelated file or unknown metadata")
+    print("Verified mixed-case world copy and original data after closing Sheep.", flush=True)
+
+
 def check_world_limit(ui, app, base):
     from .online_resource_common import open_section
 
@@ -317,6 +358,8 @@ def check_world_limit(ui, app, base):
     """, "Could not seed world at the tag limit")
     ax = open_section(ui, app, "Worlds", browse=False)
     ax.get_by_name("Boundary").wait_until_visible()
+    ax.get_by_name("Mixed Original").wait_until_visible()
+    ax.get_by_name("MixedCopy").wait_until_visible()
     for action in ("copy", "rename"):
         open_world_menu(ui, ax, "Boundary")
         ax.get_by_id(f"world-{action}").click()

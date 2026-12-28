@@ -236,7 +236,15 @@ fn world_copy_and_rename_preserve_modified_utf8_fields() {
     let original = saves.join("Forest");
     fs::create_dir_all(&original).unwrap();
     let bytes = gzip(b"\x0a\0\0\x0a\0\x04Data\x08\0\x09LevelName\0\x06\xed\xa0\xbd\xed\xb8\x80\x08\0\x08\xc0\x80\xed\xa0\xbd\xed\xb8\x80\0\x02\xc0\x80\x05\0\x01x\x7f\xc0\0\x01\0\0");
-    fs::write(original.join("level.dat"), &bytes).unwrap();
+    let mixed = original.join("Level.dat");
+    fs::write(&mixed, &bytes).unwrap();
+    let case_sensitive = !original.join("level.dat").exists();
+    if case_sensitive {
+        fs::write(original.join("level.dat"), &bytes).unwrap();
+        fs::write(&mixed, b"separate file").unwrap();
+    }
+    fs::create_dir(original.join("nested")).unwrap();
+    fs::write(original.join("nested/level.dat"), b"nested").unwrap();
     assert_eq!(list(&engine, Worlds).items[0].name, "😀");
     for (action, id, name) in [
         (
@@ -250,6 +258,10 @@ fn world_copy_and_rename_preserve_modified_utf8_fields() {
             .edit_files(world_edit(&game, id, action(name.into())))
             .unwrap();
         let world = saves.join(name);
+        assert_eq!(fs::read(world.join("nested/level.dat")).unwrap(), b"nested");
+        if case_sensitive {
+            assert_eq!(fs::read(world.join("Level.dat")).unwrap(), b"separate file");
+        }
         let root = worlds::read_world(&world).unwrap();
         let data = root["Data"].compound().unwrap();
         assert_eq!(data["LevelName"].string(), Some(name));

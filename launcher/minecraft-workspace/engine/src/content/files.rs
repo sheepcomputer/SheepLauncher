@@ -27,6 +27,26 @@ pub(super) fn tree_entries(path: &Path) -> Result<Vec<String>, String> {
         .collect()
 }
 
+fn level_entry<'a>(world: &Path, entries: &'a [String]) -> Reply<&'a str> {
+    if entries.iter().any(|name| name == "level.dat") {
+        return Ok("level.dat");
+    }
+    let level = world
+        .join("level.dat")
+        .symlink_metadata()
+        .map_err(|_| INVALID)?;
+    entries
+        .iter()
+        .find(|name| {
+            world
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.dev() == level.dev() && entry.ino() == level.ino())
+        })
+        .map(String::as_str)
+        .ok_or_else(|| INVALID.into())
+}
+
 pub(super) fn copy(
     work: &mut Work,
     source: &Path,
@@ -40,16 +60,22 @@ pub(super) fn copy(
     let before = source.symlink_metadata().map_err(|_| INVALID)?;
     if before.is_dir() {
         work.create_dir(dest)?;
-        for name in tree_entries(source)? {
-            if !crate::safe_name(&name) {
+        let entries = tree_entries(source)?;
+        let edited = if depth == 0 && level.is_some() {
+            Some(level_entry(source, &entries)?)
+        } else {
+            None
+        };
+        for name in &entries {
+            if !crate::safe_name(name) {
                 return Err(INVALID.into());
             }
             copy(
                 work,
-                &source.join(&name),
-                &dest.join(&name),
+                &source.join(name),
+                &dest.join(name),
                 depth + 1,
-                level.filter(|_| depth == 0 && name == "level.dat"),
+                level.filter(|_| edited == Some(name.as_str())),
             )?;
         }
         if !source
