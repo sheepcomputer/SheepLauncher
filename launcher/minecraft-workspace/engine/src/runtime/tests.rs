@@ -413,6 +413,7 @@ fn synthetic_probe(path: &Path) -> Result<Java, String> {
         version: "21".into(),
         arch: "aarch64".into(),
         vendor: "Synthetic".into(),
+        runtime_home: None,
         warnings: String::new(),
     })
 }

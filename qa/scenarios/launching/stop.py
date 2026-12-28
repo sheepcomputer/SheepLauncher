@@ -128,11 +128,18 @@ def post_exit(ui, app):
         ui.shell(base + r'''
             printf 'OverrideCommands=true\nOverrideConsole=true\nShowConsole=false\n' >> "$instance"
             test ! -e "$marker" && test ! -e "$log" || exit 1
+            mkdir WoolSource/.minecraft/config
+            sed -i '' 's/^fullscreen:false$/fullscreen:true/' WoolSource/.minecraft/options.txt
+            grep -Fxq 'fullscreen:true' WoolSource/.minecraft/options.txt
+            printf 'startInFullscreen=true\n' > WoolSource/.minecraft/config/fullscreenfix.properties
             set -C
             cat > WoolSource/after-game.sh <<'SCRIPT'
 set -eu
 grep -q 'Stopping!' logs/latest.log
 test ! -L ../post-exit-count
+grep -Fxq 'fullscreen:false' options.txt
+grep -Fxq 'startInFullscreen=false' config/fullscreenfix.properties
+printf 'otherSetting=retained\n' >> config/fullscreenfix.properties
 printf 'clean\n' >> ../post-exit-count
 SCRIPT
         ''')
@@ -169,7 +176,12 @@ SCRIPT
             ! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 &&
             test -f "$marker" && printf 'clean\n' | cmp -s - "$marker"''',
                       "Launcher quit did not close the game cleanly and run the post-exit command exactly once", 15)
-        print("The saved post-exit command ran once after the live game stopped on launcher quit.", flush=True)
+        ui.shell(base + r'''
+            grep -Fxq 'fullscreen:true' WoolSource/.minecraft/options.txt
+            printf 'startInFullscreen=true\notherSetting=retained\n' |
+                cmp -s - WoolSource/.minecraft/config/fullscreenfix.properties
+        ''')
+        print("The saved post-exit command ran once before fullscreen restoration and its other edits survived.", flush=True)
 
 
 def quit_after_game(ui, app):
@@ -187,6 +199,8 @@ def quit_after_game(ui, app):
         '''
         ui.shell(base + r'''
             mkdir "$post"
+            mkdir WoolSource/.minecraft/config
+            printf 'startInFullscreen=true\n' > WoolSource/.minecraft/config/fullscreenfix.properties
             printf '%s\n' 'OverrideMiscellaneous=true' 'CloseAfterLaunch=false' 'QuitAfterGameStop=true' \
                 'OverrideConsole=true' 'ShowConsole=false' 'ShowConsoleOnError=false' \
                 'OverrideCommands=true' 'PostExitCommand=/bin/sh ../qa-post/check.sh' >> "$cfg"
@@ -195,6 +209,7 @@ def quit_after_game(ui, app):
 set -eu
 grep -q 'Stopping!' logs/latest.log
 ! /usr/sbin/lsof -a -c java -t logs/latest.log >/dev/null 2>&1 || exit 71
+grep -Fxq 'startInFullscreen=false' config/fullscreenfix.properties
 cd ../qa-post
 test ! -e entered && test ! -e done || exit 72
 touch entered
@@ -222,6 +237,7 @@ CHECK
             wait_for_marker(ui, base, 'test -f "$post/entered"', "The post-exit command did not start.", 45)
             ui.shell(base + r'''
                 pgrep -x SheepLauncher | cmp -s - "$post/owner"
+                grep -Fxq 'startInFullscreen=false' WoolSource/.minecraft/config/fullscreenfix.properties
                 test ! -e "$post/done"
             ''')
             if ui.process.poll() is not None:
@@ -239,6 +255,7 @@ CHECK
             printf 'clean\n' | cmp -s - "$post/done"
             ! pgrep -x SheepLauncher >/dev/null || exit 75
             grep -Fxq 'QuitAfterGameStop=true' "$cfg"
+            grep -Fxq 'startInFullscreen=true' WoolSource/.minecraft/config/fullscreenfix.properties
             grep -q 'Stopping!' "$log"
             ! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 || exit 76
         ''')

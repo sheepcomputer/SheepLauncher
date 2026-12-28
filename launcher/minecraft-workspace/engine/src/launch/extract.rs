@@ -1,4 +1,4 @@
-use super::prepare::Artifacts;
+use super::{Job, prepare::Artifacts};
 use crate::{metadata::files, runtime::Java};
 use std::{
     collections::BTreeSet,
@@ -169,7 +169,7 @@ fn merge(
 impl Artifacts {
     pub(super) fn extract(
         &mut self,
-        path: &Path,
+        job: &Job,
         java: &Java,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Cleanup, String> {
@@ -178,20 +178,53 @@ impl Artifacts {
         }
         let mut cleanup = Cleanup(Vec::new());
         if !self.jar_mods.is_empty() {
-            let target = files::child(path, "bin/minecraft.jar")?;
-            fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
-            if target.exists() {
-                fs::remove_file(&target).map_err(|e| e.to_string())?;
+            let target = files::child(&job.game, "bin/minecraft.jar")?;
+            let bin = target.parent().unwrap();
+            fs::create_dir_all(bin).map_err(|e| e.to_string())?;
+            let directory = File::open(bin).map_err(|e| e.to_string())?;
+            let stamp = || match target.symlink_metadata() {
+                Ok(info) if info.is_file() => {
+                    use std::os::unix::fs::MetadataExt;
+                    Ok(Some((
+                        crate::library::identity(&info),
+                        info.len(),
+                        info.ctime(),
+                        info.ctime_nsec(),
+                    )))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                _ => Err("Could not access the temporary Minecraft jar.".to_string()),
+            };
+            let before = stamp()?;
+            let staged = tempfile::NamedTempFile::new_in(bin).map_err(|e| e.to_string())?;
+            merge(
+                staged.as_file().try_clone().map_err(|e| e.to_string())?,
+                &self.main_jar,
+                &self.jar_mods,
+                cancelled,
+            )?;
+            if cancelled() {
+                return Err("Aborted".into());
             }
-            let jar = File::create_new(&target).map_err(|e| e.to_string())?;
-            cleanup
-                .0
-                .push((jar.try_clone().map_err(|e| e.to_string())?, target.clone()));
-            merge(jar, &self.main_jar, &self.jar_mods, cancelled)?;
+            job.current_config()?;
+            if !crate::library::matches_path(&directory, bin)
+                || !crate::library::matches_path(staged.as_file(), staged.path())
+                || stamp()? != before
+            {
+                return Err("The Minecraft jar changed during launch.".into());
+            }
+            let jar = if before.is_some() {
+                staged.persist(&target)
+            } else {
+                staged.persist_noclobber(&target)
+            }
+            .map_err(|e| e.to_string())?;
+            cleanup.0.push((jar, target.clone()));
             self.main_jar = target;
         }
         if !self.natives.is_empty() {
-            let dest = files::child(path, "natives")?;
+            job.current_config()?;
+            let dest = files::child(&job.path, "natives")?;
             if dest.is_dir() {
                 fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
             }
@@ -199,6 +232,7 @@ impl Artifacts {
             cleanup
                 .0
                 .push((File::open(&dest).map_err(|e| e.to_string())?, dest.clone()));
+            let rename_jni = java.major() >= 8;
             for source in &self.natives {
                 let mut zip = zip(source)?;
                 for index in 0..zip.len() {
@@ -207,11 +241,11 @@ impl Artifacts {
                     }
                     let file = zip.by_index_data(index).map_err(|e| e.to_string())?;
                     let mut name = file.name().map_err(|e| e.to_string())?.into_owned();
-                    if file.is_dir() || name.starts_with("META-INF/") {
+                    if file.is_dir() {
                         continue;
                     }
-                    if java.major() >= 8 && name.ends_with(".jnilib") {
-                        name = name.trim_end_matches(".jnilib").to_owned() + ".dylib";
+                    if rename_jni && let Some(base) = name.strip_suffix(".jnilib") {
+                        name = format!("{base}.dylib");
                     }
                     let mut file =
                         crate::zip_entry::by_index(&mut zip, index).map_err(|e| e.to_string())?;
@@ -317,12 +351,33 @@ mod tests {
 
     #[test]
     fn merged_jar_and_native_extraction_respect_order_and_cleanup_on_cancel() {
-        let (_temp, job, _) = super::super::tests::fixture();
+        check_extraction(".minecraft");
+    }
+
+    #[test]
+    fn jar_mod_and_native_files_stay_in_separate_roots_for_visible_game_directories() {
+        check_extraction("minecraft");
+    }
+
+    fn check_extraction(folder: &str) {
+        let (_temp, mut job, _) = super::super::tests::fixture();
+        if folder == "minecraft" {
+            fs::rename(&job.game, job.path.join(folder)).unwrap();
+            job.game = super::super::GameDirectory::selected(&job.path, String::new()).unwrap();
+        }
+        assert_eq!(job.game.path, job.path.join(folder));
+        let other = job.path.join("bin/minecraft.jar");
+        fs::create_dir(job.path.join("bin")).unwrap();
+        fs::write(&other, b"unrelated").unwrap();
+        let target = job.game.join("bin/minecraft.jar");
+        fs::create_dir(job.game.join("bin")).unwrap();
+        fs::write(&target, b"stale").unwrap();
         let java = Java {
             path: PathBuf::from("/bin/false"),
             version: "17.0.1".into(),
             arch: "aarch64".into(),
             vendor: "fixture".into(),
+            runtime_home: None,
             warnings: String::new(),
         };
         let minecraft = json!({"uid":"net.minecraft","version":"1.5.2","mainJar":{"name":"qa:client:1","MMC-hint":"local"}});
@@ -355,9 +410,26 @@ mod tests {
             artifacts.jar_mods.push(item);
         }
         let native = job.path.join("native.jar");
-        archive(&native, &[("libfixture.jnilib", b"fixture")]);
+        archive(
+            &native,
+            &[
+                ("libfixture.jnilib", b"fixture"),
+                ("META-INF/native/libfixture.jnilib", b"nested"),
+            ],
+        );
         artifacts.natives.push(native);
-        let cleanup = artifacts.extract(&job.path, &java, &|| false).unwrap();
+        let cleanup = artifacts.extract(&job, &java, &|| false).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        assert_eq!(artifacts.main_jar, target);
+        let command = job
+            .game_command_with_jars(&java, &artifacts, &[], |file| Ok(job.path.join(file)))
+            .unwrap();
+        let mut args = command.get_args();
+        args.find(|arg| *arg == "-cp").unwrap();
+        assert_eq!(
+            std::env::split_paths(args.next().unwrap()).last(),
+            Some(target.clone())
+        );
         let mut merged = zip(&artifacts.main_jar).unwrap();
         let mut bytes = Vec::new();
         merged
@@ -372,6 +444,10 @@ mod tests {
             fs::read(job.path.join("natives/libfixture.dylib")).unwrap(),
             b"fixture"
         );
+        assert_eq!(
+            fs::read(job.path.join("natives/META-INF/native/libfixture.dylib")).unwrap(),
+            b"nested"
+        );
         drop(merged);
         drop(cleanup);
         assert!(!job.path.join("natives").exists());
@@ -382,15 +458,38 @@ mod tests {
         fs::write(&single, vec![0; 131072]).unwrap();
         artifacts.jar_mods.push(single);
         let calls = std::cell::Cell::new(0);
-        let result = artifacts.extract(&job.path, &java, &|| {
+        let result = artifacts.extract(&job, &java, &|| {
             calls.set(calls.get() + 1);
             calls.get() >= 5
         });
         assert!(matches!(result,Err(reason) if reason=="Aborted"));
-        assert!(!job.path.join("bin/minecraft.jar").exists());
+        assert!(!target.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        fs::write(&target, b"existing").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let result = artifacts.extract(&job, &java, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                fs::write(&target, b"replacement").unwrap();
+            }
+            false
+        });
+        assert!(matches!(result, Err(reason) if reason.contains("jar changed")));
+        assert_eq!(fs::read(&target).unwrap(), b"replacement");
+        assert_eq!(fs::read_dir(job.game.join("bin")).unwrap().count(), 1);
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&other, &target).unwrap();
+        assert!(artifacts.extract(&job, &java, &|| false).is_err());
+        assert!(target.is_symlink());
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        fs::remove_file(&target).unwrap();
+        fs::remove_dir(job.game.join("bin")).unwrap();
+        std::os::unix::fs::symlink(job.path.join("bin"), job.game.join("bin")).unwrap();
+        assert!(artifacts.extract(&job, &java, &|| false).is_err());
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
         artifacts.jar_mods.clear();
         let calls = std::cell::Cell::new(0);
-        let result = artifacts.extract(&job.path, &java, &|| {
+        let result = artifacts.extract(&job, &java, &|| {
             calls.set(calls.get() + 1);
             calls.get() >= 3
         });

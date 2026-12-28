@@ -208,6 +208,7 @@ impl Running {
     fn game_pid(
         &mut self,
         executable: &Path,
+        runtime_home: Option<&Path>,
         wrapped: bool,
         cancelled: &dyn Fn() -> bool,
         mut log: impl FnMut(&str, &str),
@@ -217,7 +218,20 @@ impl Running {
             return Ok(direct);
         }
         let selected = executable.metadata().map_err(|e| e.to_string())?;
-        let identity = (selected.dev(), selected.ino());
+        let mut identities = vec![crate::library::identity(&selected)];
+        if let Some(home) = runtime_home {
+            let jdk = home.parent().filter(|_| home.ends_with("jre"));
+            for root in std::iter::once(home).chain(jdk) {
+                if let Ok(info) = root.join("bin/java").metadata()
+                    && info.is_file()
+                {
+                    let id = crate::library::identity(&info);
+                    if !identities.contains(&id) {
+                        identities.push(id);
+                    }
+                }
+            }
+        }
         let start = Instant::now();
         loop {
             if cancelled() {
@@ -227,7 +241,7 @@ impl Running {
             if self.0.try_wait().map_err(|e| e.to_string())?.is_some() {
                 return Ok(direct);
             }
-            if let Some(pid) = matching_java(direct, identity) {
+            if let Some(pid) = matching_java(direct, &identities) {
                 return Ok(pid);
             }
             if start.elapsed() >= Duration::from_secs(60) {
@@ -246,7 +260,7 @@ impl Running {
 }
 
 #[cfg(target_os = "macos")]
-fn matching_java(direct: u32, identity: (u64, u64)) -> Option<u32> {
+fn matching_java(direct: u32, identities: &[(u64, u64)]) -> Option<u32> {
     use std::{ffi::CStr, os::unix::ffi::OsStrExt};
     let matches = |pid: i32| {
         let mut bytes = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -260,7 +274,7 @@ fn matching_java(direct: u32, identity: (u64, u64)) -> Option<u32> {
         };
         let path = Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()));
         path.metadata()
-            .is_ok_and(|m| (m.dev(), m.ino()) == identity)
+            .is_ok_and(|m| identities.contains(&crate::library::identity(&m)))
     };
     if matches(direct as i32) {
         return Some(direct);
@@ -322,7 +336,7 @@ fn in_game_tree(mut pid: i32, direct: u32) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn matching_java(_: u32, _: (u64, u64)) -> Option<u32> {
+fn matching_java(_: u32, _: &[(u64, u64)]) -> Option<u32> {
     None
 }
 
@@ -424,19 +438,27 @@ impl Preferences {
         }
         Ok(prefs)
     }
+
+    fn restore(&mut self, mut warning: impl FnMut(&str)) {
+        for (directory, path, key) in self.0.drain(..) {
+            if !path
+                .parent()
+                .is_some_and(|parent| crate::library::matches_path(&directory, parent))
+                || !path.symlink_metadata().is_ok_and(|info| info.is_file())
+                || fullscreen(&path, key, true).is_err()
+            {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                warning(&format!(
+                    "Could not restore the fullscreen preference in {file}."
+                ));
+            }
+        }
+    }
 }
 
 impl Drop for Preferences {
     fn drop(&mut self) {
-        for (directory, path, key) in &self.0 {
-            if path
-                .parent()
-                .is_some_and(|parent| crate::library::matches_path(directory, parent))
-                && path.symlink_metadata().is_ok_and(|info| info.is_file())
-            {
-                let _ = fullscreen(path, key, true);
-            }
-        }
+        self.restore(|_| {});
     }
 }
 
@@ -832,6 +854,7 @@ Launch anyway?"
         }
         let pid = game.game_pid(
             &java.path,
+            java.runtime_home.as_deref(),
             wrapped,
             &|| self.cancelled(),
             |level, message| self.log(level, message),
@@ -860,13 +883,25 @@ Launch anyway?"
     fn run_game(
         &mut self,
         java: &Java,
-        artifacts: &Artifacts,
+        cmd: Command,
         args: &[String],
         script: &str,
     ) -> Result<(), String> {
-        self.current_config()?;
-        let cmd = self.game_command(java, artifacts, args)?;
-        let _prefs = Preferences::windowed(&self.engine, &self.game)?;
+        let mut prefs = Preferences::windowed(&self.engine, &self.game)?;
+        let result = self
+            .run_client(java, cmd, args, script)
+            .and_then(|()| self.custom("PostExitCommand", "Post-Launch", &java.path, args));
+        prefs.restore(|message| self.log("WARNING", message));
+        result
+    }
+
+    fn run_client(
+        &mut self,
+        java: &Java,
+        cmd: Command,
+        args: &[String],
+        script: &str,
+    ) -> Result<(), String> {
         self.log(
             "LAUNCHER",
             &format!("Java arguments:\n  {}", args.join(" ")),
@@ -995,7 +1030,7 @@ Launch anyway?"
         self.engine.log("Launch phase: natives");
         self.check_memory()?;
         self.current_config()?;
-        let _cleanup = artifacts.extract(&self.path, &java, &|| self.cancelled())?;
+        let _cleanup = artifacts.extract(self, &java, &|| self.cancelled())?;
         let args = self.java_args(&profile, &java, &artifacts);
         let script = self.launch_script(&profile, &artifacts)?;
         self.log("LAUNCHER", "Components:");
@@ -1011,8 +1046,9 @@ Launch anyway?"
                 ),
             );
         }
-        self.run_game(&java, &artifacts, &args, &script)?;
-        self.custom("PostExitCommand", "Post-Launch", &java.path, &args)
+        self.current_config()?;
+        let cmd = self.game_command(&java, &artifacts, &args)?;
+        self.run_game(&java, cmd, &args, &script)
     }
 }
 
@@ -1086,7 +1122,7 @@ mod tests {
         let (_temp, mut game) = wrapper("\"$1\" 30 &\nwait \"$!\"\n");
         let direct = game.0.id();
         let pid = game
-            .game_pid(Path::new("/bin/sleep"), true, &|| false, |_, _| {})
+            .game_pid(Path::new("/bin/sleep"), None, true, &|| false, |_, _| {})
             .unwrap();
         assert_ne!(pid, direct);
         assert_eq!(unsafe { libc::getpgid(pid as i32) }, direct as i32);
@@ -1108,6 +1144,7 @@ mod tests {
         let pid = game
             .game_pid(
                 Path::new("/bin/sleep"),
+                None,
                 true,
                 &|| start.elapsed() > Duration::from_secs(6),
                 |_, _| {},
@@ -1146,7 +1183,7 @@ mod tests {
             };
             if count >= 2 {
                 std::thread::sleep(Duration::from_millis(50));
-                assert_eq!(matching_java(direct, identity), None);
+                assert_eq!(matching_java(direct, &[identity]), None);
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -1155,16 +1192,52 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_java_shim_reports_the_runtime_that_passed_the_probe() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("JDK with spaces");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        symlink("/bin/sleep", home.join("bin/java")).unwrap();
+        let shim = temp.path().join("java-shim");
+        fs::write(&shim, "#!/bin/sh\nexec \"$1/bin/java\" 30\n").unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        for nested in [false, true] {
+            let mut cmd = Command::new(if nested { "/bin/sh" } else { "/usr/bin/env" });
+            if nested {
+                cmd.args(["-c", r#""$1" "$2" & wait "$!""#, "wrapper"]);
+            }
+            cmd.arg(&shim).arg(&home);
+            let mut game = Running::spawn(cmd, true, false).unwrap();
+            let start = Instant::now();
+            let pid = game
+                .game_pid(
+                    &shim,
+                    Some(&home),
+                    true,
+                    &|| start.elapsed() > Duration::from_secs(3),
+                    |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(pid != game.0.id(), nested);
+            let expected = fs::metadata("/bin/sleep").unwrap();
+            assert_eq!(
+                matching_java(game.0.id(), &[(expected.dev(), expected.ino())]),
+                Some(pid)
+            );
+        }
+    }
+
+    #[test]
     fn exec_wrapper_uses_the_direct_pid() {
         let (_temp, mut game) = wrapper("exec \"$1\" 30\n");
         let direct = game.0.id();
         let pid = game
-            .game_pid(Path::new("/bin/sleep"), true, &|| false, |_, _| {})
+            .game_pid(Path::new("/bin/sleep"), None, true, &|| false, |_, _| {})
             .unwrap();
         assert_eq!(pid, direct);
         let metadata = fs::metadata("/bin/sleep").unwrap();
         assert_eq!(
-            matching_java(direct, (metadata.dev(), metadata.ino())),
+            matching_java(direct, &[(metadata.dev(), metadata.ino())]),
             Some(direct)
         );
     }
@@ -1174,13 +1247,13 @@ mod tests {
         let (_temp, mut game) = wrapper("exit 0\n");
         let direct = game.0.id();
         let pid = game
-            .game_pid(Path::new("/bin/sleep"), true, &|| false, |_, _| {})
+            .game_pid(Path::new("/bin/sleep"), None, true, &|| false, |_, _| {})
             .unwrap();
         assert_eq!(pid, direct);
         assert!(game.0.try_wait().unwrap().unwrap().success());
         let (_temp, mut game) = wrapper("exec \"$1\" 30\n");
         assert_eq!(
-            game.game_pid(Path::new("/bin/sleep"), true, &|| true, |_, _| {})
+            game.game_pid(Path::new("/bin/sleep"), None, true, &|| true, |_, _| {})
                 .unwrap_err(),
             "Aborted"
         );
@@ -1371,6 +1444,96 @@ mod lifecycle_tests {
             if directory {
                 assert_eq!(fs::read_to_string(&options).unwrap(), "fullscreen:false\n");
             }
+        }
+    }
+
+    #[test]
+    fn fullscreen_restoration_warns_without_writing_through_a_replaced_link() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let options = job.game.join("options.txt");
+        fs::write(&options, "fullscreen:true\n").unwrap();
+        let mut prefs = Preferences::windowed(&job.engine, &job.game).unwrap();
+        let unrelated = job.path.join("other");
+        fs::write(&unrelated, "fullscreen:false\n").unwrap();
+        fs::remove_file(&options).unwrap();
+        std::os::unix::fs::symlink(&unrelated, &options).unwrap();
+        let mut warnings = Vec::new();
+        prefs.restore(|warning| warnings.push(warning.to_string()));
+        assert_eq!(
+            warnings,
+            ["Could not restore the fullscreen preference in options.txt."]
+        );
+        drop(prefs);
+        assert!(options.is_symlink());
+        assert_eq!(
+            fs::read_to_string(&unrelated).unwrap(),
+            "fullscreen:false\n"
+        );
+    }
+
+    #[test]
+    fn post_exit_sees_windowed_settings_until_launch_finalization() {
+        for (game_exit, post_exit) in [(0, 0), (0, 7), (9, 0)] {
+            let (_temp, mut job, _) = super::super::tests::fixture();
+            let options = job.game.join("options.txt");
+            let fix = job.game.join("config/fullscreenfix.properties");
+            fs::create_dir(job.game.join("config")).unwrap();
+            fs::write(&options, "fullscreen:true\n").unwrap();
+            fs::write(&fix, "startInFullscreen=true\n").unwrap();
+            fs::write(
+                job.game.join("after.sh"),
+                r#"set -eu
+cat options.txt config/fullscreenfix.properties > observed
+printf 'fullscreen:false\nvolume:4\n' > options.txt
+exit "$1"
+"#,
+            )
+            .unwrap();
+            job.settings.insert(
+                "PostExitCommand".into(),
+                format!("/bin/sh after.sh {post_exit}"),
+            );
+            let java = Java {
+                path: PathBuf::from("/bin/sh"),
+                version: "17".into(),
+                arch: "aarch64".into(),
+                vendor: "Synthetic".into(),
+                runtime_home: None,
+                warnings: String::new(),
+            };
+            let mut cmd = Command::new(&java.path);
+            cmd.current_dir(&job.game)
+                .arg("-c")
+                .arg(r#"read line && test "$line" = launch || exit 94; exit "$1""#)
+                .arg("client")
+                .arg(game_exit.to_string());
+            let result = job.run_game(&java, cmd, &[], "");
+            if game_exit != 0 {
+                assert_eq!(result.unwrap_err(), "Game crashed.");
+                assert!(!job.game.join("observed").exists());
+                assert_eq!(fs::read_to_string(&options).unwrap(), "fullscreen:true\n");
+            } else {
+                if post_exit == 0 {
+                    result.unwrap();
+                } else {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        "Post-Launch command failed with code 7."
+                    );
+                }
+                assert_eq!(
+                    fs::read_to_string(job.game.join("observed")).unwrap(),
+                    "fullscreen:false\nstartInFullscreen=false\n"
+                );
+                assert_eq!(
+                    fs::read_to_string(&options).unwrap(),
+                    "fullscreen:true\nvolume:4\n"
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(&fix).unwrap(),
+                "startInFullscreen=true\n"
+            );
         }
     }
 

@@ -454,6 +454,7 @@ fn native_script_and_console_preserve_options_without_exposing_session() {
         version: "17.0.1".into(),
         arch: "aarch64".into(),
         vendor: "Fixture".into(),
+        runtime_home: None,
         warnings: String::new(),
     };
     let cfg = &mut job.settings;
@@ -1372,6 +1373,7 @@ fn loader_profiles_preserve_entry_points_jvm_arguments_and_classpath_order() {
             version: java_version.into(),
             arch: "aarch64".into(),
             vendor: "Fixture".into(),
+            runtime_home: None,
             warnings: String::new(),
         };
         let minecraft = json!({
@@ -1478,6 +1480,7 @@ fn legacy_launch_and_service_fixes_select_helpers_independently_of_java_modules(
             version: version.into(),
             arch: "amd64".into(),
             vendor: "Fixture".into(),
+            runtime_home: None,
             warnings: String::new(),
         };
         let minecraft = json!({
@@ -1531,6 +1534,7 @@ fn launch_script_keeps_legacy_session_and_user_type_distinctions() {
         version: "17.0.1".into(),
         arch: "aarch64".into(),
         vendor: "Fixture".into(),
+        runtime_home: None,
         warnings: String::new(),
     };
     let minecraft = json!({

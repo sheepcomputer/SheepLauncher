@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) struct Java {
     pub(crate) path: PathBuf,
+    pub(crate) runtime_home: Option<PathBuf>,
     pub(crate) version: String,
     pub(crate) arch: String,
     pub(crate) vendor: String,
@@ -145,6 +146,7 @@ pub(super) fn check(
     let mut cmd = Command::new(path);
     cmd.current_dir(&engine.data);
     cmd.env_clear().envs(clean_environment());
+    cmd.env("SHEEP_CHECK_JAVA_HOME", "1");
     cmd.args(args)
         .arg("-jar")
         .arg(jar("JavaCheck.jar")?)
@@ -166,7 +168,9 @@ pub(super) fn check(
         .lines()
         .filter(|line| !line.contains("/bedrock/strata"))
         .filter_map(|line| line.trim().split_once('='))
-        .filter(|(key, value)| !key.is_empty() && !value.is_empty() && !value.contains('='))
+        .filter(|(key, value)| {
+            !key.is_empty() && !value.is_empty() && (*key == "java.home" || !value.contains('='))
+        })
         .collect();
     let get = |key: &str| {
         values
@@ -177,6 +181,10 @@ pub(super) fn check(
     };
     Ok(Java {
         path: path.to_owned(),
+        runtime_home: values
+            .get("java.home")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute()),
         version: get("java.version")?,
         arch: get("os.arch")?,
         vendor: get("java.vendor")?,
@@ -825,6 +833,7 @@ mod tests {
                 version: version.into(),
                 arch: "aarch64".into(),
                 vendor: "Synthetic".into(),
+                runtime_home: None,
                 warnings: String::new(),
             })
         };
@@ -853,6 +862,7 @@ mod tests {
             version: version.into(),
             arch: "aarch64".into(),
             vendor: "Synthetic".into(),
+            runtime_home: None,
             warnings: String::new(),
         });
         sort_detected(&mut releases);
@@ -869,6 +879,7 @@ mod tests {
             version: "17.0.12".into(),
             arch: "aarch64".into(),
             vendor: "Synthetic".into(),
+            runtime_home: None,
             warnings: String::new(),
         });
         sort_detected(&mut releases);
@@ -896,6 +907,7 @@ mod tests {
                 path: PathBuf::from("fixture"),
                 arch: "aarch64".into(),
                 vendor: "Synthetic".into(),
+                runtime_home: None,
                 warnings: String::new(),
             });
         sort_detected(&mut versions);

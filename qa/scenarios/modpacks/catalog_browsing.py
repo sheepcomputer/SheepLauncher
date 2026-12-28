@@ -321,9 +321,7 @@ def _visible(item):
         return False
 
 
-def _scroll_to(ui, region, target, *, start=None, boundary=None, first_wheel=4):
-    if _visible(target):
-        return
+def _point_at_viewport(ui, region):
     # The AX driver lacks scroll actions. Use only the identified viewport,
     # trying either wheel direction to account for macOS natural scrolling.
     from PIL import Image
@@ -341,21 +339,61 @@ def _scroll_to(ui, region, target, *, start=None, boundary=None, first_wheel=4):
         raise AssertionError("The catalog scroll region is outside the display")
     ui.screen.mouseMove((x + w // 2) * scale, (y + h // 2) * scale)
     time.sleep(.25)
-    moved = reached = False
-    for direction in (first_wheel, 9 - first_wheel):
-        for step in range(100 if start is not None else 40):
+
+
+def _scroll_to(ui, region, target):
+    if _visible(target):
+        return
+    _point_at_viewport(ui, region)
+    for direction in (4, 5):
+        for _ in range(40):
             ui.screen.mousePress(direction)
             time.sleep(.15)
             if _visible(target):
-                return direction
-            if start is not None and step % 8 == 7:
-                if not _visible(start):
-                    moved = True
-                elif not moved:
-                    break
-                if boundary is not None and _visible(boundary):
-                    reached = True
-    raise AssertionError(f"Catalog target missing after scrolling (moved={moved}, boundary={reached})")
+                return
+    raise AssertionError("Catalog filter missing after scrolling")
+
+
+def _page_to(ui, panel, results, index):
+    target = panel.get_by_id(f"pack-result/{index}")
+    if _visible(target):
+        return
+    down = index > 0
+    origin = panel.get_by_id(f"pack-result/{0 if down else 25}")
+    boundary = panel.get_by_id("pack-result/24")
+
+    def reached():
+        if down and _visible(boundary):
+            panel.get_by_id("pack-loading").expect_absent(timeout=180)
+            panel.get_by_id("pack-status").expect_absent()
+        return _visible(target)
+
+    try:
+        results.focus(2)
+    except AXError as error:
+        if error.reason not in {"unsupported", "action-failed"}:
+            raise
+        print("Catalog viewport cannot take AX focus. Using the wheel.", flush=True)
+    else:
+        for step in range(24):
+            ui.key("pgdn" if down else "pgup")
+            if reached():
+                return
+            if step == 2 and _visible(origin):
+                break
+        print("Page keys did not reach the requested row. Using the wheel.", flush=True)
+
+    _point_at_viewport(ui, results)
+    for wheel in ((5, 4) if down else (4, 5)):
+        for _ in range(40):
+            for _ in range(8):
+                ui.screen.mousePress(wheel)
+                time.sleep(.05)
+            if reached():
+                return
+        rows = [i for i in range(26) if _visible(panel.get_by_id(f"pack-result/{i}"))]
+        print(f"Catalog rows in the first 26 still visible after wheel {wheel}: {rows}", flush=True)
+    raise AssertionError(f"Catalog scrolling did not reveal row {index}")
 
 
 def modrinth_filter(ui, app):
@@ -478,12 +516,11 @@ def catalog_pages(ui, app):
         action(panel, "pack-view/list", "List", "AXRadioButton").click()
         panel.get_by_id("pack-view/list").expect_checked()
         results = panel.get_by_id("pack-results", name="Modpack results").wait_until_visible()
-        first = _result(panel)
-        direction = _scroll_to(ui, results, panel.get_by_id("pack-result/25"), start=first,
-                               boundary=panel.get_by_id("pack-result/24"))
-        second = _result(panel, 25)
+        _result(panel)
+        _page_to(ui, panel, results, 25)
+        _result(panel, 25)
         field.run("value", value="pack")
-        _scroll_to(ui, results, first, start=second, first_wheel=9 - (direction or 4))
+        _page_to(ui, panel, results, 0)
         _result(panel)
         panel.get_by_id("pack-status").expect_absent()
     print("Scrolled beyond the first 25 Modrinth results and returned to the first row.", flush=True)

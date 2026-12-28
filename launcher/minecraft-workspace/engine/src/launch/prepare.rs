@@ -945,6 +945,7 @@ impl Engine {
                 .cloned()
                 .unwrap_or_else(|| std::env::consts::ARCH.to_owned()),
             vendor: String::new(),
+            runtime_home: None,
             warnings: String::new(),
         };
         progress.prepare(self, path, &profile, &java, false)?;
@@ -1034,6 +1035,7 @@ mod tests {
             version: "17.0.1".into(),
             arch: "aarch64".into(),
             vendor: "fixture".into(),
+            runtime_home: None,
             warnings: String::new(),
         }
     }

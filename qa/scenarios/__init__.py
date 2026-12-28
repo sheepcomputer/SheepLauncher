@@ -37,7 +37,7 @@ from .java import automatic, automatic_failures, catalog_sources, global_install
 from .java import managed as managed_java
 from .java import pressure
 from .launching import account as launch_identity
-from .launching import prelaunch_profile, restart, stop
+from .launching import jar_mod, prelaunch_profile, restart, stop
 from .workspace import bundled_tabs, application_icon, caret_blink, library_actions, clear_metadata, pane_drag, pane_regression, single_instance
 
 
@@ -283,6 +283,8 @@ CASES = (
     ), game=True),
     Scenario("launching.prelaunch_profile_nonregular", "Refuse a named pipe in place of the component list without blocking shutdown",
              prelaunch_profile.nonregular, manages_app=True, game=True),
+    Scenario("launching.jar_mod_paths", "Verify the temporary modded JAR and native paths through post-exit and cleanup",
+             jar_mod.exercise, manages_app=True, game=True),
     Scenario("launching.window_preferences_nonregular", "Reject a named pipe in place of window preferences before starting Minecraft",
              partial(prelaunch_profile.nonregular, options=True), manages_app=True, game=True),
     Scenario("launching.prelaunch_profile_latest", "Reapply the selected release channel after a profile change", prelaunch_profile.latest, manages_app=True, game=True),

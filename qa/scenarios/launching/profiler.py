@@ -255,12 +255,31 @@ SCRIPT
 def wrappers(ui, app):
     exercise(ui, app, tool="jvisualvm", wrapped=True)
     exercise(ui, app, tool="jvisualvm", wrapped=True, nested=True)
+    exercise(ui, app, tool="jvisualvm", wrapped=True, nested=True, shim=True)
 
 
-def exercise(ui, app, *, tool, wrapped=False, nested=False):
+def exercise(ui, app, *, tool, wrapped=False, nested=False, shim=False):
     title = "JProfiler" if tool == "jprofiler" else "VisualVM"
     choice = "jprofiler" if tool == "jprofiler" else "visualvm"
     with profiler_fixture(ui, app, tool) as base:
+        if shim:
+            guest(ui, base + r'''
+                set -C
+                cat > "$probe/java shim" <<'SHIM'
+#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+if test "$1" = -jar; then
+    touch "$dir/checked"
+else
+    printf '%s\n' "$$" > "$dir/forwarded"
+fi
+exec "$HOME/SheepQA/runtime/java17/bin/java" "$@"
+SHIM
+                chmod u+x "$probe/java shim"
+                sed -i '' '/^JavaPath=/d' "$instance"
+                printf 'JavaPath=%s\n' "$probe/java shim" >> "$instance"
+            ''')
         if wrapped:
             configure_waiting_wrapper(ui, app, base, nested)
         ax = select_instance(ui, app)
@@ -274,6 +293,12 @@ def exercise(ui, app, *, tool, wrapped=False, nested=False):
         choose(ax, choice)
 
         wait = wait_for_profiler(ui, ax, base, title)
+        if shim:
+            guest(ui, base + r'''
+                test -f "$probe/checked"
+                cmp -s "$probe/forwarded" "$probe/java-pid"
+                grep -Fxq "JavaPath=$probe/java shim" "$instance"
+            ''')
         if wrapped:
             guest(ui, base + r'''
                 child=$(cat "$probe/java-pid")
