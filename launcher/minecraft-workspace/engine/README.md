@@ -40,6 +40,21 @@ jobs. The GUI uses the name `Backend` for this same type.
 | Game startup | [Launch](src/launch.rs), [preparation](src/launch/prepare.rs), [Java](src/runtime/java.rs), [process](src/launch/process.rs) | Keep the instance lock during the session. Run one JVM per game and route output to its [console](../src/launch/console.rs). |
 | World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
 
+## Editing Minecraft data
+
+When reading NBT, expand the containers the editor needs. For example,
+the world editor reads the world name and seed, while the server editor
+needs the list and its individual entries. Validate other nested lists and
+compounds with an explicit stack and retain their original bytes. This
+lets a rename preserve a mod’s data even when one list has hundreds of
+thousands of elements.
+
+Sheep limits each document to 16 MiB, including the uncompressed contents
+of a world file. The reader allows up to 1,024 levels in preserved data.
+The editable tree is limited to 250,000 tags and 64 levels. The reader
+also limits the number of keys it tracks at once in preserved compounds
+to 250,000. Validate the size of the result before replacing a file.
+
 ## Checking changes
 
 Use the [macOS build instructions](../../../README.md#build-and-run-on-macos)

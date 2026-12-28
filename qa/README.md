@@ -428,9 +428,19 @@ moment it opens that path after approval.
 Include `instance_content.world_export` with the world actions. Cancel the menu,
 export a synthetic world and compare each ZIP entry with the original file.
 Only the top-level session lock should be omitted. Reopen Sheep and verify
-that a second export cannot replace the ZIP. World edits and server creation
-also use readable fixtures at the NBT tag limit. Check the error in the
-editor and compare the originals after reopening.
+that a second export cannot replace the ZIP. Copy and rename a world
+containing deeply nested mod data and a list with 251,000 elements. Compare
+the uncompressed bytes after each edit. World edits and server creation also
+use readable fixtures exactly 16 MiB in size. Check that an edit that would
+exceed this limit reports an error in the editor. Reopen Sheep and compare
+the originals.
+
+Run `instance_content.server_drag` with the server editor checks. Use the
+guest pointer over the name cell located from each accessibility frame.
+Move the first server to the third position and then back. Reopen Sheep
+after each move and confirm the order and saved icon. Compare the entire
+file, including each server’s address, policy, mod data and unrelated root
+fields.
 
 Copy a save whose root file is named `Level.dat` on a case-insensitive
 volume. Check both names after reopening and compare unknown tags, nested

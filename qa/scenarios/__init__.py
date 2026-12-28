@@ -629,6 +629,7 @@ CASES = (
     Scenario("instance_content.world_data_pack_remove", "Remove the tagged world pack and verify the installed archive", partial(installed_pack_actions.pack, kind="world", act="remove"), manages_app=True),
     Scenario("instance_content.open_servers", "Verify open servers with tagged fixtures", partial(local_content_actions.server, act="open"), manages_app=True),
     Scenario("instance_content.server_add", "Verify server add with tagged fixtures", partial(local_content_actions.server, act="add"), manages_app=True),
+    Scenario("instance_content.server_drag", "Drag a server across two rows in both directions and preserve nested metadata after reopening", server_refresh.reorder, manages_app=True),
     Scenario("instance_content.server_move_up", "Verify server move up with tagged fixtures", partial(local_content_actions.server, act="up"), manages_app=True),
     Scenario("instance_content.server_move_down", "Verify server move down with tagged fixtures", partial(local_content_actions.server, act="down"), manages_app=True),
     Scenario("instance_content.server_edit_name", "Verify server edit name with tagged fixtures", partial(local_content_actions.server, act="name"), manages_app=True),

@@ -11,6 +11,12 @@ from ax import AXError
 from ..instance_management.copy import fixture
 
 
+def nested_metadata():
+    values = bytes(range(251)) * 1000
+    return (b"\x0a\0\x03mod" + b"\x0a\0\x01x" * 90 + b"\x09\0\x05extra\x01"
+            + struct.pack(">I", len(values)) + values + bytes(91))
+
+
 def world_file(folder, name, extra=b""):
     name_bytes = name.encode("ascii")
     nbt = (
@@ -67,7 +73,8 @@ def exercise(ui, app, *, edits_only=False):
         '''
         before, after = "Canopy Original", "Canopy Updated"
         removed, added, hidden = "Canopy Removed", "Canopy Added", "Meadow Reserve"
-        guest_check(ui, base + world_file("Survivor", before) + world_file("Removed", removed)
+        extra = nested_metadata()
+        guest_check(ui, base + world_file("Survivor", before) + world_file("Removed", removed, extra)
                     + world_file("Hidden", hidden), "Could not seed disposable worlds")
         ui.launch(app)
         ax = ui.ax(app)
@@ -179,7 +186,7 @@ def exercise(ui, app, *, edits_only=False):
                 expected += "mv original-saves/CanopyCopy original-saves/CanopyRenamed\n"
             else:
                 expected += "cp -R original-saves/Removed original-saves/CanopyCopy\n"
-            expected += "mkdir -p expected && cd expected\n" + world_file(target, target)
+            expected += "mkdir -p expected && cd expected\n" + world_file(target, target, extra)
             expected += f"""
                 cd ..
                 /usr/bin/gzip -dc expected/saves/{target}/level.dat > expected.dat
@@ -346,16 +353,16 @@ def check_world_copy_case(ui, app, base):
 def check_world_limit(ui, app, base):
     from .online_resource_common import open_section
 
-    # The root, empty Data and extra list count as three tags. Setting a
-    # missing LevelName would put this otherwise readable file over the limit.
-    nbt = (b"\x0a\0\0\x0a\0\x04Data\0\x09\0\x05extra\x01"
-           + struct.pack(">I", 249997) + bytes(249998))
+    # An extra byte list fills the 16 MiB file. Adding LevelName must fail.
+    prefix = b"\x0a\0\0\x0a\0\x04Data\0\x09\0\x05extra\x01"
+    count = 16 * 1024 * 1024 - len(prefix) - 5
+    nbt = prefix + struct.pack(">I", count) + bytes(count + 1)
     data = base64.b64encode(gzip.compress(nbt, mtime=0)).decode("ascii")
     guest_check(ui, base + f"""
         mkdir saves/Boundary
         printf %s {data} | /usr/bin/base64 -D > saves/Boundary/level.dat
         cp -R saves boundary-saves
-    """, "Could not seed world at the tag limit")
+    """, "Could not seed world at the uncompressed file limit")
     ax = open_section(ui, app, "Worlds", browse=False)
     ax.get_by_name("Boundary").wait_until_visible()
     ax.get_by_name("Mixed Original").wait_until_visible()

@@ -268,7 +268,10 @@ fn server_file(game: &Path, edit: Option<ServerEdit>) -> Reply<ServerList> {
     let path = game.join("servers.dat");
     let save = nbt::Save::read(&path).map_err(|_| BAD)?;
     let mut root = if let Some(bytes) = save.bytes() {
-        nbt::decode(bytes).map_err(|_| BAD)?
+        nbt::decode_selected(bytes, |depth, name, kind| {
+            (depth, name, kind) == (0, "servers", 9)
+        })
+        .map_err(|_| BAD)?
     } else {
         Compound::new()
     };

@@ -141,14 +141,15 @@ def server(ui, app, act):
             ax.get_by_id("cancel-file-edit").click()
         ui.stop(app, menu=False)
         if act == "add":
-            # Root, servers list, compound, name, address and extra list use six tags.
+            # Keep the root terminator within the 16 MiB read limit.
             guest_check(ui, base + servers_dat([("Boundary", "127.0.0.1:1")]) + r"""
                 /usr/bin/perl -0777 -ne '
                     chop;
-                    print $_, pack("CnA5CN", 9, 5, "extra", 1, 249994), ("\0" x 249995)
+                    my $count = 16 * 1024 * 1024 - length($_) - 14;
+                    print $_, pack("CnA5CN", 9, 5, "extra", 1, $count), ("\0" x ($count + 1))
                 ' servers.dat > boundary
                 cp boundary servers.dat
-            """, "Could not create a readable server list at the tag limit")
+            """, "Could not create a readable server list at the file limit")
             ax = open_section(ui, app, "Servers", browse=False)
             readrows(["Boundary"])
             ax.get_by_id("instance-servers-add").click()

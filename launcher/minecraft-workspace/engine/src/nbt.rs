@@ -10,6 +10,8 @@ use std::{
 pub(crate) type Compound = BTreeMap<String, Tag>;
 pub(crate) const LIMIT: usize = 16 * 1024 * 1024;
 const INVALID: &str = "Invalid Minecraft NBT data.";
+const MAX_TAGS: usize = 250_000;
+const MAX_DEPTH: usize = 1024;
 
 struct TagBudget {
     remaining: usize,
@@ -17,7 +19,9 @@ struct TagBudget {
 
 impl TagBudget {
     fn new() -> Self {
-        Self { remaining: 250_000 }
+        Self {
+            remaining: MAX_TAGS,
+        }
     }
 
     fn visit(&mut self, depth: usize) -> Result<(), String> {
@@ -178,9 +182,20 @@ fn read_string(mut bytes: &[u8]) -> Result<String, String> {
     String::from_utf16(&units).map_err(|_| INVALID.into())
 }
 
+fn number_width(kind: u8) -> Option<usize> {
+    match kind {
+        1 => Some(1),
+        2 => Some(2),
+        3 | 5 => Some(4),
+        4 | 6 => Some(8),
+        _ => None,
+    }
+}
+
 struct Reader<'a> {
     data: &'a [u8],
     budget: TagBudget,
+    expand: fn(usize, &str, u8) -> bool,
 }
 
 impl<'a> Reader<'a> {
@@ -203,37 +218,113 @@ impl<'a> Reader<'a> {
         read_string(self.take(count as usize)?)
     }
 
+    fn length(&mut self) -> Result<usize, String> {
+        usize::try_from(self.int()?).map_err(|_| INVALID.into())
+    }
+
+    fn array(&mut self, kind: u8) -> Result<&'a [u8], String> {
+        let data = self.data;
+        let width = match kind {
+            7 => 1,
+            11 => 4,
+            12 => 8,
+            _ => return Err(INVALID.into()),
+        };
+        let len = self.length()?.checked_mul(width).ok_or(INVALID)?;
+        self.take(len)?;
+        Ok(&data[..data.len() - self.data.len()])
+    }
+
+    fn list_header(&mut self) -> Result<(u8, usize), String> {
+        let item = self.byte()?;
+        let count = self.length()?;
+        if item > 12 || (item == 0 && count != 0) || count > self.data.len() {
+            return Err(INVALID.into());
+        }
+        Ok((item, count))
+    }
+
+    fn preserve(&mut self, kind: u8, depth: usize) -> Result<Tag, String> {
+        enum Frame {
+            List(u8, usize),
+            Compound(std::collections::HashSet<String>),
+        }
+
+        let start = self.data;
+        let mut frames = vec![Frame::List(kind, 1)];
+        let mut names = 0;
+        while let Some(frame) = frames.last_mut() {
+            let item = match frame {
+                Frame::List(_, 0) => {
+                    frames.pop();
+                    continue;
+                }
+                Frame::List(item, left) => {
+                    *left -= 1;
+                    *item
+                }
+                Frame::Compound(keys) => {
+                    let item = self.byte()?;
+                    if item == 0 {
+                        names -= keys.len();
+                        frames.pop();
+                        continue;
+                    }
+                    if names >= MAX_TAGS || !keys.insert(self.string()?) {
+                        return Err(INVALID.into());
+                    }
+                    names += 1;
+                    item
+                }
+            };
+            let nesting = depth + frames.len() - 1;
+            if nesting > MAX_DEPTH {
+                return Err(INVALID.into());
+            }
+            match item {
+                7 | 11 | 12 => {
+                    self.array(item)?;
+                }
+                8 => {
+                    self.string()?;
+                }
+                9 => {
+                    let (element, count) = self.list_header()?;
+                    if count != 0 && nesting == MAX_DEPTH {
+                        return Err(INVALID.into());
+                    }
+                    if let Some(width) = number_width(element) {
+                        self.take(count.checked_mul(width).ok_or(INVALID)?)?;
+                    } else if count != 0 {
+                        frames.push(Frame::List(element, count));
+                    }
+                }
+                10 => frames.push(Frame::Compound(Default::default())),
+                _ => {
+                    self.take(number_width(item).ok_or(INVALID)?)?;
+                }
+            }
+        }
+        Ok(Tag::Opaque(
+            kind,
+            start[..start.len() - self.data.len()].to_vec(),
+        ))
+    }
+
     fn tag(&mut self, kind: u8, depth: usize) -> Result<Tag, String> {
         self.budget.visit(depth)?;
         Ok(match kind {
             1 => Tag::Byte(self.byte()?),
             2 | 5 | 6 => Tag::Opaque(
                 kind,
-                self.take(match kind {
-                    2 => 2,
-                    5 => 4,
-                    _ => 8,
-                })?
-                .to_vec(),
+                self.take(number_width(kind).ok_or(INVALID)?)?.to_vec(),
             ),
             3 => Tag::Int(self.int()?),
             4 => Tag::Long(i64::from_be_bytes(self.take(8)?.try_into().unwrap())),
-            7 | 11 | 12 => {
-                let count = usize::try_from(self.int()?).map_err(|_| INVALID)?;
-                let width = match kind {
-                    7 => 1,
-                    11 => 4,
-                    _ => 8,
-                };
-                let raw = self.take(count.checked_mul(width).ok_or(INVALID)?)?;
-                let mut data = (count as i32).to_be_bytes().to_vec();
-                data.extend_from_slice(raw);
-                Tag::Opaque(kind, data)
-            }
+            7 | 11 | 12 => Tag::Opaque(kind, self.array(kind)?.to_vec()),
             8 => Tag::String(self.string()?),
             9 => {
-                let item = self.byte()?;
-                let count = usize::try_from(self.int()?).map_err(|_| INVALID)?;
+                let (item, count) = self.list_header()?;
                 self.budget.check_list(item, count)?;
                 let mut list = Vec::new();
                 for _ in 0..count {
@@ -249,7 +340,13 @@ impl<'a> Reader<'a> {
                         break;
                     }
                     let name = self.string()?;
-                    if compound.insert(name, self.tag(item, depth + 1)?).is_some() {
+                    let value = if matches!(item, 9 | 10) && !(self.expand)(depth, &name, item) {
+                        self.budget.visit(depth + 1)?;
+                        self.preserve(item, depth + 1)?
+                    } else {
+                        self.tag(item, depth + 1)?
+                    };
+                    if compound.insert(name, value).is_some() {
                         return Err(INVALID.into());
                     }
                 }
@@ -393,13 +490,22 @@ impl Save {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decode(bytes: &[u8]) -> Result<Compound, String> {
+    decode_selected(bytes, |_, _, _| true)
+}
+
+pub(crate) fn decode_selected(
+    bytes: &[u8],
+    expand: fn(usize, &str, u8) -> bool,
+) -> Result<Compound, String> {
     if bytes.len() > LIMIT {
         return Err(INVALID.into());
     }
     let mut reader = Reader {
         data: bytes,
         budget: TagBudget::new(),
+        expand,
     };
     if reader.byte()? != 10 || !reader.string()?.is_empty() {
         return Err(INVALID.into());
@@ -507,6 +613,90 @@ mod tests {
         }
         deep.extend([0; 71]);
         assert!(decode(&deep).is_err());
+    }
+
+    fn preserve_containers(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        encode(&Tag::Compound(decode_selected(bytes, |_, _, _| false)?))
+    }
+
+    #[test]
+    fn preserved_fields_honor_the_prism_depth_limit_without_recursive_allocation() {
+        fn nested(depth: usize, last: &[u8]) -> Vec<u8> {
+            let mut bytes = b"\x0a\0\0".to_vec();
+            for _ in 1..depth {
+                bytes.extend_from_slice(b"\x0a\0\x01x");
+            }
+            bytes.extend_from_slice(last);
+            bytes.resize(bytes.len() + depth, 0);
+            bytes
+        }
+        for leaf in [
+            b"\x01\0\x01x\x01".as_slice(),
+            b"\x0a\0\x01x\0",
+            b"\x09\0\x01x\x0a\0\0\0\0",
+        ] {
+            let bytes = nested(1024, leaf);
+            assert_eq!(preserve_containers(&bytes).unwrap(), bytes);
+            assert!(preserve_containers(&nested(1025, leaf)).is_err());
+        }
+        for list in [
+            b"\x09\0\x01x\x03\0\0\0\x01\0\0\0\x02".as_slice(),
+            b"\x09\0\x01x\x0a\0\0\0\x01\0",
+        ] {
+            let bytes = nested(1023, list);
+            assert_eq!(preserve_containers(&bytes).unwrap(), bytes);
+            assert!(preserve_containers(&nested(1024, list)).is_err());
+        }
+    }
+
+    #[test]
+    fn preserved_lists_keep_all_payload_types_and_reject_truncation() {
+        let mut raw = b"\x0a\0\0\x0a\0\x01x".to_vec();
+        for (kind, payload) in [
+            (1, b"\x01".as_slice()),
+            (2, b"ab"),
+            (3, b"abcd"),
+            (4, b"abcdefgh"),
+            (5, b"\x7f\xc0\0\x01"),
+            (6, b"abcdefgh"),
+            (7, b"\0\0\0\x02ab"),
+            (8, b"\0\x02\xc0\x80"),
+            (9, b"\x08\0\0\0\x01\0\x01a"),
+            (10, b"\x01\0\x01y\x01\0"),
+            (11, b"\0\0\0\x01abcd"),
+            (12, b"\0\0\0\x01abcdefgh"),
+        ] {
+            raw.extend_from_slice(&[9, 0, 1, b'a' + kind, kind, 0, 0, 0, 2]);
+            raw.extend_from_slice(payload);
+            raw.extend_from_slice(payload);
+        }
+        raw.extend_from_slice(&[0, 0]);
+        assert!(decode(&raw).is_ok());
+        assert_eq!(preserve_containers(&raw).unwrap(), raw);
+        for end in 0..raw.len() {
+            assert!(preserve_containers(&raw[..end]).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_nested_fields_are_not_silently_carried_into_an_edit() {
+        for invalid in [
+            b"\x01\0\x01a\0\x01\0\x01a\x01".as_slice(),
+            b"\x01\0\x01\0\0\x01\0\x02\xc0\x80\x01",
+            b"\x08\0\x01s\0\x03\xed\xa0\x80",
+            b"\x07\0\x01x\xff\xff\xff\xff",
+            b"\x0c\0\x01x\x7f\xff\xff\xff",
+            b"\x09\0\x01x\x04\0\0\0\x02\0\0",
+            b"\x09\0\x01x\0\0\0\0\x01",
+            b"\x09\0\x01x\x0d\0\0\0\0",
+            b"\x0d\0\x01x",
+        ] {
+            let mut raw = b"\x0a\0\0\x0a\0\x01m".to_vec();
+            raw.extend_from_slice(invalid);
+            raw.extend_from_slice(&[0, 0]);
+            assert!(decode(&raw).is_err());
+            assert!(preserve_containers(&raw).is_err());
+        }
     }
 
     #[test]

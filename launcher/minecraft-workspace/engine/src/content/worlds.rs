@@ -30,7 +30,12 @@ fn read_level(save: &nbt::Save) -> Result<Compound, String> {
         .take(nbt::LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| INVALID_WORLD)?;
-    nbt::decode(&bytes)
+    nbt::decode_selected(&bytes, |depth, name, kind| {
+        matches!(
+            (depth, name, kind),
+            (0, "Data" | "data", 10) | (1, "WorldGenSettings", 10)
+        )
+    })
 }
 
 fn world_data(save: &nbt::Save) -> Result<Compound, String> {

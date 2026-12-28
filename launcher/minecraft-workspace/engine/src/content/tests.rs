@@ -331,12 +331,171 @@ fn server_edit_preserves_modified_utf8_names_and_unknown_tags() {
     assert_eq!(editor.list_servers(()).unwrap().items[0].name, "New 😀");
 }
 
+fn mod_metadata() -> Vec<u8> {
+    let mut raw = b"\x0a\0\x03mod".to_vec();
+    for _ in 0..90 {
+        raw.extend_from_slice(b"\x0a\0\x01x");
+    }
+    raw.extend_from_slice(b"\x09\0\x05extra\x01");
+    raw.extend_from_slice(&250_005_i32.to_be_bytes());
+    raw.extend((0..250_005).map(|n| (n % 251) as u8));
+    raw.extend_from_slice(&[0; 91]);
+    raw
+}
+
+#[test]
+fn world_copy_and_rename_preserve_large_nested_mod_metadata() {
+    let (_temp, engine, game) = fixture();
+    let saves = game.join("saves");
+    let world = saves.join("Forest");
+    fs::create_dir_all(&world).unwrap();
+    let extra = mod_metadata();
+    let level = |name: &str| {
+        let mut raw = b"\x0a\0\0\x0a\0\x04Data\x08\0\x09LevelName".to_vec();
+        raw.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        raw.extend_from_slice(name.as_bytes());
+        raw.extend_from_slice(&extra);
+        raw.extend_from_slice(&[0, 0]);
+        raw
+    };
+    let original = gzip(&level("Forest"));
+    fs::write(world.join("level.dat"), &original).unwrap();
+    let editor = editor(&engine);
+    for (action, source, target) in [
+        (
+            WorldAction::Copy as fn(String) -> WorldAction,
+            "Forest",
+            "Copy",
+        ),
+        (WorldAction::Rename, "Copy", "Renamed"),
+    ] {
+        assert!(
+            editor
+                .list_content(Worlds)
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.name == source)
+        );
+        editor
+            .edit_files(world_edit(&game, source, action(target.into())))
+            .unwrap();
+        let mut output = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(
+                fs::File::open(saves.join(target).join("level.dat")).unwrap(),
+            ),
+            &mut output,
+        )
+        .unwrap();
+        assert!(output == level(target));
+        assert!(
+            editor
+                .list_content(Worlds)
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.name == target)
+        );
+        assert_eq!(fs::read(world.join("level.dat")).unwrap(), original);
+    }
+}
+
+#[test]
+fn server_edits_keep_large_nested_metadata_with_its_original_entry() {
+    let (_temp, engine, game) = fixture();
+    let path = game.join("servers.dat");
+    let extra = mod_metadata();
+    let document = |order: [&str; 3]| {
+        let mut raw =
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x0e\x74\x09\0\x07servers\x0a\0\0\0\x03".to_vec();
+        for name in order {
+            raw.extend_from_slice(b"\x08\0\x02ip\0\x09localhost");
+            if matches!(name, "Old" | "New") {
+                raw.extend_from_slice(&extra);
+            }
+            raw.extend_from_slice(b"\x08\0\x04name");
+            raw.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            raw.extend_from_slice(name.as_bytes());
+            raw.push(0);
+        }
+        raw.push(0);
+        raw
+    };
+    fs::write(&path, document(["Old", "Second", "Third"])).unwrap();
+    let editor = editor(&engine);
+    let list = editor.list_servers(()).unwrap();
+    assert_eq!(list.items[0].name, "Old");
+    editor
+        .update_servers(ServerEdit::Move {
+            id: list.items[0].id.clone(),
+            direction: ServerMove::To(list.items[2].id.clone()),
+        })
+        .unwrap();
+    assert!(fs::read(&path).unwrap() == document(["Second", "Third", "Old"]));
+    let list = editor.list_servers(()).unwrap();
+    editor
+        .update_servers(server_save(
+            Some(list.items[2].id.clone()),
+            "New",
+            "localhost",
+            None,
+        ))
+        .unwrap();
+    assert_eq!(editor.list_servers(()).unwrap().items[2].name, "New");
+    assert!(fs::read(path).unwrap() == document(["Second", "Third", "New"]));
+}
+
+#[test]
+fn adding_a_name_or_a_server_does_not_expand_unrelated_byte_lists() {
+    let (_temp, engine, game) = fixture();
+    let editor = editor(&engine);
+    let payload = |name: &str, tag: Tag, count: usize| {
+        let root = Tag::Compound(Compound::from([
+            (name.into(), tag),
+            ("extra".into(), Tag::List(1, vec![Tag::Byte(23); count])),
+        ]));
+        nbt::encode(&root).unwrap()
+    };
+    let world = game.join("saves/Forest");
+    fs::create_dir_all(&world).unwrap();
+    let original = payload("Data", Tag::Compound(Compound::new()), 249_997);
+    fs::write(world.join("level.dat"), gzip(&original)).unwrap();
+    editor
+        .edit_files(world_edit(
+            &game,
+            "Forest",
+            WorldAction::Rename("River".into()),
+        ))
+        .unwrap();
+    let loaded = worlds::read_world(&game.join("saves/River")).unwrap();
+    assert_eq!(
+        loaded["Data"].compound().unwrap()["LevelName"].string(),
+        Some("River")
+    );
+    assert!(
+        matches!(&loaded["extra"], Tag::Opaque(9, raw) if raw.len() == 250_002 && raw[5..].iter().all(|byte| *byte == 23))
+    );
+    let path = game.join("servers.dat");
+    let original = payload("servers", Tag::List(10, Vec::new()), 249_997);
+    fs::write(&path, &original).unwrap();
+    editor
+        .update_servers(server_save(None, "New", "localhost", None))
+        .unwrap();
+    assert_eq!(editor.list_servers(()).unwrap().items[0].name, "New");
+    let updated = fs::read(path).unwrap();
+    assert!(updated.starts_with(&original[..original.len() - 6]));
+}
+
 fn full_document(name: &str, value: Tag) -> Vec<u8> {
-    let root = Tag::Compound(Compound::from([
-        (name.into(), value),
-        ("extra".into(), Tag::List(1, vec![Tag::Byte(0); 249_997])),
-    ]));
-    nbt::encode(&root).unwrap()
+    let root = Tag::Compound(Compound::from([(name.into(), value)]));
+    let mut bytes = nbt::encode(&root).unwrap();
+    assert_eq!(bytes.pop(), Some(0));
+    bytes.extend_from_slice(b"\x09\0\x05extra\x01");
+    let count = nbt::LIMIT - bytes.len() - 5;
+    bytes.extend_from_slice(&(count as i32).to_be_bytes());
+    bytes.resize(nbt::LIMIT, 0);
+    bytes
 }
 
 #[test]

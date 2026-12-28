@@ -2,12 +2,13 @@
 """Exercise status refresh against a tagged, loopback-only Minecraft mock."""
 
 import base64
+import gzip
 import shlex
 import struct
 import zlib
 from contextlib import contextmanager
 
-from .world_refresh import guest_check
+from .world_refresh import guest_check, nested_metadata
 from ..instance_management.copy import fixture
 
 
@@ -159,6 +160,78 @@ def expect_icon(ax, index):
     icon = ax.get_by_id(f"instance-server-icon/{index}", name="Server icon")
     icon.wait_until_visible()
     icon.run("visible", role="AXImage")
+
+
+def ordered_servers(order):
+    def string(value):
+        raw = value.encode("ascii")
+        return struct.pack(">H", len(raw)) + raw
+
+    root = b"\x0a\0\0\x03" + string("DataVersion") + struct.pack(">I", 3700)
+    root += b"\x09" + string("extra") + b"\x01" + struct.pack(">I", 249994) + bytes(249994)
+    root += b"\x09" + string("servers") + b"\x0a" + struct.pack(">I", len(order))
+    for name in order:
+        port = {"Aster": 1, "Birch": 2, "Cedar": 3}[name]
+        root += b"\x01" + string("acceptTextures") + bytes([port % 2])
+        root += b"\x01" + string("hidden") + bytes([port == 3])
+        if name == "Birch":
+            root += b"\x08" + string("icon") + string(icon_data())
+        root += b"\x08" + string("ip") + string(f"127.0.0.1:{port}")
+        if name == "Aster":
+            root += nested_metadata()
+        root += b"\x08" + string("name") + string(name) + b"\0"
+    return base64.b64encode(gzip.compress(root + b"\0", mtime=0)).decode("ascii")
+
+
+def reorder(ui, app):
+    from ..modpacks.archives import single_pane
+    from ..workspace import pointer_scale
+    from .online_resource_common import content_fixture, open_section
+    from .resource_drag_drop import drag
+
+    before = ("Aster", "Birch", "Cedar")
+    after = ("Birch", "Cedar", "Aster")
+    with single_pane(ui, app), content_fixture(ui, app, "server_order") as base:
+        guest_check(ui, base + f"""
+            printf %s {ordered_servers(before)} | /usr/bin/base64 -D | /usr/bin/gzip -dc > initial
+            printf %s {ordered_servers(after)} | /usr/bin/base64 -D | /usr/bin/gzip -dc > reordered
+            cp initial servers.dat
+        """, "Could not seed three servers with distinct metadata")
+
+        def rows(ax, order):
+            found = []
+            for i, name in enumerate(order):
+                row = ax.get_by_id(f"servers-row/{i}", name=name).wait_until_visible(20)
+                if not {"AXButton", "id", "AXPress"}.issubset(row.inspect()):
+                    raise AssertionError("Server row lacks accessible button semantics")
+                found.append(row.frame())
+            expect_icon(ax, order.index("Birch"))
+            return found
+
+        for source, target, original, expected, file in (
+            (0, 2, before, after, "reordered"),
+            (2, 0, after, before, "initial"),
+        ):
+            ax = open_section(ui, app, "Servers", browse=False)
+            frames = rows(ax, original)
+            scale = pointer_scale(ui)
+
+            def point(frame):
+                x, y, width, height = frame
+                if min(x, y) < 0 or width < 300 or height < 20:
+                    raise AssertionError("Expected a visible server name cell")
+                return ((x + 72) * scale, (y + height // 2) * scale)
+
+            drag(ui, point(frames[source]), point(frames[target]))
+            rows(ax, expected)
+            ui.stop(app, menu=False)
+            guest_check(ui, base + f"cmp -s {file} servers.dat",
+                        "The drag changed a server, its metadata or the root fields")
+        ax = open_section(ui, app, "Servers", browse=False)
+        rows(ax, before)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + "cmp -s initial servers.dat", "Reopening changed the restored server list")
+        print("Both three-row drags used guest pointer input at AX row frames. Reopening preserved all bytes.", flush=True)
 
 
 def exercise(ui, app, status_only=False):
