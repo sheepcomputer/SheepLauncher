@@ -63,6 +63,17 @@ def held_engine(ui, *, operation="engine"):
         ''')
 
 
+def check_loading(ui, action, status, *, role="AXProgressIndicator"):
+    """Observe the real disabled state even for an immediate local read."""
+    with held_engine(ui):
+        action.click()
+        status.run("visible", role=role)
+        action.expect_disabled()
+    action.wait_until_actionable()
+    status.expect_absent()
+    print("Observed loading, disabled action and return to ready", flush=True)
+
+
 def quit_during_save(ui, submit):
     """Hold background dispatch across a real quit, then require a clean exit."""
     import subprocess

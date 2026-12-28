@@ -9,6 +9,7 @@ import zlib
 from contextlib import contextmanager
 
 from .world_refresh import guest_check, nested_metadata
+from ..engine import check_loading
 from ..instance_management.copy import fixture
 
 
@@ -202,8 +203,9 @@ def reorder(ui, app):
             found = []
             for i, name in enumerate(order):
                 row = ax.get_by_id(f"servers-row/{i}", name=name).wait_until_visible(20)
-                if not {"AXButton", "id", "AXPress"}.issubset(row.inspect()):
-                    raise AssertionError("Server row lacks accessible button semantics")
+                # AccessKit exposes selectable ListBoxOption rows as AXStaticText on macOS.
+                if not {"AXStaticText", "id", "AXPress"}.issubset(row.inspect()):
+                    raise AssertionError("Expected an identified, pressable saved server option")
                 found.append(row.frame())
             expect_icon(ax, order.index("Birch"))
             return found
@@ -222,6 +224,7 @@ def reorder(ui, app):
                     raise AssertionError("Expected a visible server name cell")
                 return ((x + 72) * scale, (y + height // 2) * scale)
 
+            print("Dragging saved server", source, "to", target, "at display scale", scale, flush=True)
             drag(ui, point(frames[source]), point(frames[target]))
             rows(ax, expected)
             ui.stop(app, menu=False)
@@ -297,7 +300,8 @@ def exercise(ui, app, status_only=False):
                         + "cp servers.dat baseline", "Could not update the synthetic status and saved list")
             ax.get_by_name("Fixture Grove").wait_until_visible()
             ax.get_by_name("Fixture Birch").expect_absent()
-            refresh.click()
+            loading = ax.get_by_id("instance-servers-loading", name="Loading servers…")
+            check_loading(ui, refresh, loading)
             ax.get_by_name("Fixture Birch").wait_until_visible()
             ax.get_by_name("Fixture Grove").expect_absent()
             ax.get_by_id("instance-server-player-count/1", name="5/8").wait_until_visible(15)

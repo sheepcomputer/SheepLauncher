@@ -435,8 +435,21 @@ use readable fixtures exactly 16 MiB in size. Check that an edit that would
 exceed this limit reports an error in the editor. Reopen Sheep and compare
 the originals.
 
-Run `instance_content.server_drag` with the server editor checks. Use the
-guest pointer over the name cell located from each accessibility frame.
+Hold the QA engine while refreshing worlds, refreshing the server list
+and opening the Quick Play server picker. Check the loading label, role
+and disabled action. Release the worker, then verify the action is enabled,
+the loading label has cleared and the expected rows have appeared.
+
+Run `instance_settings.nested_scroll` with Quick Play. Use the chooser,
+saved list and third destination frames in points and convert to display
+pixels before sending wheel events. Check that the list scrolls in both
+directions and stops at the edge while the chooser stays still. Scroll
+outside the list and confirm the chooser moves. After quitting, verify
+Quick Play is off and compare the original `servers.dat` bytes.
+
+Run `instance_content.server_drag` with the server editor checks. AccessKit
+reports GPUI list options as `AXStaticText` with `AXPress` on macOS.
+Use the guest pointer over the name cell located from each accessibility frame.
 Move the first server to the third position and then back. Reopen Sheep
 after each move and confirm the order and saved icon. Compare the entire
 file, including each server’s address, policy, mod data and unrelated root

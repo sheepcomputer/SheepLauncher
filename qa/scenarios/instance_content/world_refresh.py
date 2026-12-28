@@ -8,6 +8,7 @@ import struct
 import subprocess
 
 from ax import AXError
+from ..engine import check_loading
 from ..instance_management.copy import fixture
 
 
@@ -241,24 +242,8 @@ def exercise(ui, app, *, edits_only=False):
         for name in (after, added):
             row(name).expect_absent()
 
-        refresh.click()
-        try:
-            refresh.run("actionable", timeout=0)
-        except AXError as error:
-            if error.reason != "disabled":
-                raise
-            print("Refresh was disabled while the world list was loading.", flush=True)
-            loading = ax.get_by_id("instance-worlds-status", name="Loading worlds…")
-            try:
-                loading.run("visible", timeout=0, role="AXProgressIndicator")
-            except AXError as error:
-                if error.reason != "missing":
-                    raise
-                loading.expect_absent(timeout=0)
-                print("The loading status cleared before the next AX probe.", flush=True)
-        else:
-            print("The synthetic refresh completed before the next AX probe could see its busy state.",
-                  flush=True)
+        loading = ax.get_by_id("instance-worlds-status", name="Loading worlds…")
+        check_loading(ui, refresh, loading)
         for name in (after, added):
             row(name).wait_until_visible()
         for name in (before, removed, hidden):

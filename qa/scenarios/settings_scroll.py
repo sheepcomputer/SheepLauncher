@@ -120,42 +120,95 @@ def launcher(ui, app):
         packs.guest(ui, base + 'grep -qx DarkTheme=dark "$localcfg" && grep -qx IconTheme=workspace "$localcfg" || exit 75')
 
 
+def picker_points(window, screen, choose, listing, row, scale):
+    """Keep the wheel outside the list until both controls are visible."""
+    left, top, width, height = window
+    x, y, w, h = choose
+    a, b, size, extent = listing
+    rx, ry, rw, rh = row
+    right = min(left + width, screen[0])
+    bottom = min(top + height - 15, screen[1])
+    if not (w >= 60 and h >= 20 and size >= 120 and extent >= 110 and rw >= 120 and rh >= 20
+            and max(left + 45, 45) <= a <= x < x + w <= right + 1
+            and max(top + 75, 0) <= y < y + h <= b + 1
+            and a - 1 <= rx < rx + rw <= min(a + size, right) + 1
+            and b <= ry < ry + rh <= min(b + extent, bottom)):
+        return None
+    heading = (x + w // 2, y + h // 2)
+    # Point at the varying letters of the centered synthetic server names.
+    item = (rx + rw // 2 - min(42, rw // 5), ry + rh // 2)
+    outside = (a - 35, heading[1])
+    return tuple((u * scale, v * scale) for u, v in (heading, item, outside))
+
+
 def instance(ui, app):
-    with fixture(ui, app, "scroll", unique=True) as root:
+    from ax import AXError
+    from .engine import check_loading
+    from .instance_settings.command_variables import guest_check
+    from .modpacks.archives import single_pane
+    from .workspace import pointer_scale
+    from .workspace.custom_title import frame as front_window
+
+    with single_pane(ui, app), fixture(ui, app, "scroll", unique=True) as root:
         base = quick_play.fixture_paths(root)
-        ui.shell(base + 'cd WoolSource/.minecraft\ntest ! -L servers.dat && test ! -e servers.dat.next\n' +
-                 servers_dat([(f"Grove {chr(65+i)*5}", f"127.0.0.1:{26000+i}") for i in range(24)]))
+        entries = [(f"Grove {chr(65+i)*5}", f"127.0.0.1:{26000+i}") for i in range(24)]
+        files = base + "cd WoolSource/.minecraft\n"
+        seed = files + "test ! -L servers.dat && test ! -e servers.dat.next && test ! -L servers.dat.next || exit 91\n"
+        guest_check(ui, seed + servers_dat(entries) + "cp servers.dat baseline\n",
+                    "Could not seed the saved destinations")
         ax = select_instance(ui, app)
         quick_play.open_editor(ax).click()
-        ax.get_by_id("instance-quick-play-choose-server", name="Choose Server").click()
-        ax.within(quick_play.LIST).get_by_id("instance-quick-play-destination-0").wait_until_actionable()
-        w, h = frame(ui).size
-        anchor = (w//2, h//2)
+        choose = ax.get_by_id("instance-quick-play-choose-server", name="Choose Server")
+        loading = ax.get_by_id(quick_play.STATUS, name="Loading saved destinations…")
+        check_loading(ui, choose, loading, role="AXGroup")
+        listing = ax.get_by_id(quick_play.LIST, name="Saved servers")
+
+        def option(i):
+            name, address = entries[i]
+            return ax.within(quick_play.LIST).get_by_id(
+                f"instance-quick-play-destination-{i}", name=f"{name} · {address}")
+
+        target = option(2)
+        scale = pointer_scale(ui)
+        window = front_window(ui)
+        screen = tuple(d // scale for d in frame(ui).size)
+        left, top, width, height = window
+        anchor = ((left + 2 * width // 5) * scale, (top + height // 2) * scale)
+        print("Opened the Quick Play chooser at display scale", scale, flush=True)
         for direction in (5, 4):
-            for _ in range(8):
+            for _ in range(9):
+                # A clipped child can be absent from the guest accessibility tree.
                 try:
-                    x, y = ui.wait("Choose Server", timeout=1)
-                    if y + 135 < frame(ui).height - 80:
+                    points = picker_points(window, screen, choose.frame(0), listing.frame(0),
+                                           target.frame(0), scale)
+                    if points:
                         break
-                except TimeoutError:
-                    pass
-                wheel(ui, anchor, direction, 3)
+                except AXError as error:
+                    if error.reason != "missing":
+                        raise
+                wheel(ui, anchor, direction, 2)
             else:
                 continue
             break
         else:
             raise AssertionError("Could not reveal the saved server list")
+        heading, point, outside = points
+        listing.run("visible", role="AXList")
+        for row in (option(0), target):
+            if not {"id", "AXStaticText", "AXPress"}.issubset(row.wait_until_actionable().inspect()):
+                raise AssertionError("Expected a pressable Quick Play list option")
         ui.wait("Grove", timeout=5)
-        rows = [(a, b) for label, a, b in ui.labels + ui.enlarged_words()
-                if "grove" in label.casefold() and y < b < y+190]
-        if not rows:
-            raise AssertionError("No synthetic destinations visible under Choose Server")
-        point = min(rows, key=lambda row: abs(row[1] - y - 85))
-        print("Quick Play heading, row and visible label count", (x, y), point, len(rows), flush=True)
-        contained(ui, (x, y), point)
+        print("Quick Play heading and row located in the visible list", flush=True)
+        start = choose.frame()
+        contained(ui, heading, point)
+        if choose.frame() != start:
+            raise AssertionError("The chooser moved while scrolling its list")
         ax.get_by_id(quick_play.ADDRESS).run("value", value="")
-        outer(ui, (x, y), (x-125, y))
+        outer(ui, heading, outside)
+        if choose.frame()[1] == start[1]:
+            raise AssertionError("The chooser did not move with the outer Settings page")
         ax.get_by_id("instance-quick-play-enable").click()
         ax.get_by_id(quick_play.ADDRESS).wait_until_visible().expect_disabled()
         ui.stop(app, menu=False)
         quick_play.check_settings(ui, base, None)
+        guest_check(ui, files + "cmp -s baseline servers.dat", "Scrolling modified the saved servers")
