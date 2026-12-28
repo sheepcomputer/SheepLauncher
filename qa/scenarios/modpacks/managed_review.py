@@ -669,11 +669,65 @@ def catalog_links(ui, app):
         """, "Inspecting a release altered the installed project")
 
 
+def broken_catalog_link(ui, ax, base):
+    action(ax, "managed-pack-update-url", "Update From URL…").click()
+    link = platform_archives.field(ax, "managed-pack-link", "Modpack download URL")
+    invalid = platform_archives.URL + "?invalid"
+    link.fill(invalid)
+    check_link = action(ax, "managed-pack-resolve-link", "Check Link")
+    feedback = ax.get_by_id("managed-pack-feedback", name="Modpack status")
+    feedback.run("visible", role="AXGroup")
+    before = (feedback.frame(), check_link.frame(), link.frame())
+    check_link.click()
+    message = "Enter a direct HTTPS download link from Modrinth for a .mrpack file."
+    ax.get_by_id("instance-overview-pack-notice", name=message).run("visible", 30, role="AXGroup")
+    link.run("value", value=invalid)
+    action(ax, "managed-pack-reload", "Reload Versions").wait_until_actionable()
+    if before != (feedback.frame(), check_link.frame(), link.frame()):
+        raise AssertionError("A catalog error moved the overview or link controls")
+    check(ui, base + r"""
+        cd "$key"
+        grep -Fxq 'ManagedPackVersionID=QAPack01' instance.cfg
+        test "$(cat ".minecraft/config/$key")" = local
+        test "$(cat .minecraft/saves/Fixture/marker)" = "$key"
+        grep -Fq '"versionId":"wool1"' mrpack/modrinth.index.json
+    """, "A rejected catalog link changed the installed project")
+    return link
+
+
+def recover_catalog(ui, ax, base):
+    from ..engine import held_engine
+
+    broken_catalog_link(ui, ax, base)
+    action(ax, "managed-pack-open-versions", "Choose Version…").click()
+    search = ax.get_by_id("managed-pack-version-search").wait_until_visible()
+    search.fill("6.0")
+    apply = ax.get_by_id("managed-pack-apply", name="Update Modpack")
+    apply.expect_disabled()
+    reload_versions = action(ax, "managed-pack-reload", "Reload Versions")
+    before = (search.frame(), apply.frame())
+    with held_engine(ui):
+        reload_versions.click()
+        loading = ax.get_by_id("managed-pack-loading", name="Loading Modrinth versions…")
+        loading.run("visible", role="AXProgressIndicator")
+        reload_versions.expect_disabled()
+        apply.expect_disabled()
+        ax.get_by_id("instance-overview-pack-notice").expect_absent()
+        if before != (search.frame(), apply.frame()):
+            raise AssertionError("Reloading the catalog moved the version controls")
+    loading.expect_absent(90)
+    ax.get_by_id("managed-pack-version/12lXTVh0").wait_until_actionable(60)
+    reload_versions.expect_absent()
+    ax.get_by_id("instance-overview-pack-notice").expect_absent()
+    search.run("value", value="6.0")
+    if before != (search.frame(), apply.frame()):
+        raise AssertionError("A successful catalog reload moved the version controls")
+
+
 def direct_url(ui, app, *, catalog=False):
     with managed_fixture(ui, app) as (ax, base, key, _):
         if catalog:
-            action(ax, "managed-pack-open-versions", "Choose Version…").click()
-            ax.get_by_id("managed-pack-version-search").fill("6.0")
+            recover_catalog(ui, ax, base)
             row = ax.get_by_id("managed-pack-version/12lXTVh0").wait_until_actionable(60)
             if not {"AXStaticText", "id", "AXPress"}.issubset(row.inspect()):
                 raise AssertionError("The managed release lacks an actionable, identified list option.")
@@ -695,8 +749,7 @@ def direct_url(ui, app, *, catalog=False):
             dismiss_direct_download(ui, ax, base)
             ax.get_by_id("sidebar-overview").click()
             ax.get_by_id("managed-pack-update-url").wait_until_actionable(60)
-            action(ax, "managed-pack-update-url", "Update From URL…").click()
-            link = platform_archives.field(ax, "managed-pack-link", "Modpack download URL")
+            link = broken_catalog_link(ui, ax, base)
             link.fill(platform_archives.URL)
             action(ax, "managed-pack-resolve-link", "Check Link").click()
         ax.get_by_id("managed-pack-version/12lXTVh0").expect_selected(60)

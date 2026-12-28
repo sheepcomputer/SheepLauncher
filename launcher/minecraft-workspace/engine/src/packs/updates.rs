@@ -485,13 +485,13 @@ impl Engine {
             return Err(BAD_SWITCH.into());
         }
         let previous_files = crate::archive::client_files(&previous.data)?;
-        let incoming_files = crate::archive::client_files(&manifest.data)?;
         if !instance.current() {
             return Err(LOST.into());
         }
         let old = merge::snapshot(path)?;
         let reused =
             self.import_modrinth_pack(&update.install, &incoming, &unpacked, Some(path), &cancel)?;
+        let incoming_files = crate::archive::client_files(&manifest.data)?;
         let changes = self.review_overrides(
             update.install.interactive,
             path,

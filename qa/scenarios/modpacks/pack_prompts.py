@@ -13,7 +13,17 @@ def prompt(ax, title, timeout=40, *, identifier="pack-prompt"):
     role, identity, *_ = dialog.inspect()
     if role != "AXWindow" or identity != "id":
         raise AssertionError("Missing accessible pack dialog")
-    return ax.within(identifier)
+    panel = ax.within(identifier)
+    if identifier == "pack-prompt":
+        slot = panel.get_by_id("pack-prompt-feedback", name="Status")
+        slot.run("visible", role="AXGroup")
+        if "AXPress" in slot.inspect():
+            raise AssertionError("The pack feedback area must be read-only")
+    return panel
+
+
+def layout(panel, *controls):
+    return tuple(panel.get_by_id(key).frame() for key in ("pack-prompt", "pack-prompt-feedback", *controls))
 
 
 def row(dialog, index, name):
@@ -30,7 +40,12 @@ def review_rows(dialog, *names):
 def approve(dialog):
     accept = dialog.get_by_id("pack-prompt-accept", name="OK").wait_until_visible()
     accept.expect_disabled()
+    controls = ("pack-prompt-trust", "pack-prompt-accept", "pack-prompt-cancel")
+    before = layout(dialog, *controls)
     dialog.get_by_id("pack-prompt-trust", name=TRUST_LABEL).wait_until_actionable(10)
+    dialog.get_by_id("pack-prompt-status").expect_absent()
+    if layout(dialog, *controls) != before:
+        raise AssertionError("The trust dialog moved when the review delay ended")
     trust = action(dialog, "pack-prompt-trust", TRUST_LABEL, "AXCheckBox")
     checked(trust, False)
     trust.click()

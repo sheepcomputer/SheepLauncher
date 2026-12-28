@@ -2,10 +2,14 @@ use super::*;
 use std::time::{Duration, Instant};
 
 fn pack(path: &Path, version: &str, rows: &[(&str, &str)]) {
+    pack_with_files(path, version, rows, json!([]));
+}
+
+fn pack_with_files(path: &Path, version: &str, rows: &[(&str, &str)], files: Value) {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     let options = zip::write::SimpleFileOptions::default();
     writer.start_file("modrinth.index.json", options).unwrap();
-    let index = json!({"formatVersion":1,"game":"minecraft","versionId":version,"name":"Wool","files":[],"dependencies":{"minecraft":"1.20.1"}});
+    let index = json!({"formatVersion":1,"game":"minecraft","versionId":version,"name":"Wool","files":files,"dependencies":{"minecraft":"1.20.1"}});
     writer
         .write_all(&serde_json::to_vec(&index).unwrap())
         .unwrap();
@@ -258,6 +262,47 @@ fn changed_files_and_stale_archives_abort_without_rollback_over_external_edits()
         HASH_CHANGED
     );
     assert!(game.join("config/deleted").is_file());
+}
+
+#[test]
+fn broken_managed_downloads_identify_the_missing_link_without_changing_local_files() {
+    let (_tmp, engine, mut params, game) = setup();
+    let missing = "The file 'mods/missing.jar' is missing a download link. This is invalid in the pack format.";
+    let index = game.parent().unwrap().join("mrpack/modrinth.index.json");
+    let before = fs::read(&index).unwrap();
+    for (hash, links, expected) in [
+        ("00".to_owned(), json!([]), missing),
+        ("ab".repeat(64), json!([]), missing),
+        (
+            "00".to_owned(),
+            json!(["https://cdn.modrinth.com/missing.jar"]),
+            "Could not understand pack index.",
+        ),
+    ] {
+        pack_with_files(
+            &params.archive.path,
+            "2",
+            &[("config/replace", "new")],
+            json!([{"path":"mods/missing.jar","hashes":{"sha512":hash},"downloads":links}]),
+        );
+        params.manifest_hash = engine
+            .instances_modpack_preview(params.archive.clone())
+            .unwrap()
+            .manifest_hash;
+        params.interactive = false;
+        assert_eq!(
+            engine.instances_modpack_update(params.clone()).unwrap_err(),
+            expected
+        );
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(game.join("config/replace")).unwrap(), b"edit");
+        assert_eq!(
+            fs::read(game.join("saves/Example/marker")).unwrap(),
+            b"keep"
+        );
+        assert!(!game.join("mods/missing.jar").exists());
+        assert!(engine.packs_prompt(()).unwrap().is_none());
+    }
 }
 
 #[test]

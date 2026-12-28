@@ -40,7 +40,7 @@ pub(crate) fn managed_manifest(index: &Value) -> bool {
         })
 }
 
-fn client_rows(index: &Value, updating: bool) -> Result<Vec<(&Value, String, String)>, String> {
+fn client_rows(index: &Value, updating: bool) -> Result<Vec<(&Value, String, &str)>, String> {
     let files = index["files"]
         .as_array()
         .filter(|files| files.len() <= super::MAX_ENTRIES)
@@ -65,13 +65,17 @@ fn client_rows(index: &Value, updating: bool) -> Result<Vec<(&Value, String, Str
         {
             return Err("Invalid file path in pack index.".into());
         }
-        let hash = file["hashes"]["sha512"]
-            .as_str()
-            .filter(|s| s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or(INDEX_ERROR)?;
-        rows.push((file, path, hash.to_ascii_lowercase()));
+        let hash = file["hashes"]["sha512"].as_str().ok_or(INDEX_ERROR)?;
+        rows.push((file, path, hash));
     }
     Ok(rows)
+}
+
+fn checked_sha512(hash: &str) -> Reply<String> {
+    if hash.len() != 128 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(INDEX_ERROR.into());
+    }
+    Ok(hash.to_ascii_lowercase())
 }
 
 pub(crate) fn client_files(index: &Value) -> Result<BTreeMap<String, String>, String> {
@@ -84,7 +88,7 @@ pub(crate) fn client_files(index: &Value) -> Result<BTreeMap<String, String>, St
         if !valid_path(&path) || !seen.insert(normalized(&path)) {
             return Err("Invalid file path in pack index.".into());
         }
-        files.insert(path, hash);
+        files.insert(path, checked_sha512(hash)?);
     }
     Ok(files)
 }
@@ -95,6 +99,7 @@ fn dependencies(index: &Value, updating: bool) -> Result<Vec<Dependency>, String
         let downloads = file["downloads"].as_array().filter(|urls| !urls.is_empty()).ok_or_else(|| {
             format!("The file '{path}' is missing a download link. This is invalid in the pack format.")
         })?;
+        let hash = checked_sha512(hash)?;
         let mut urls = Vec::new();
         for entry in downloads {
             let url = entry

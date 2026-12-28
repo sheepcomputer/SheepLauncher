@@ -8,7 +8,7 @@ from ax import AXError
 from .archives import action, checked
 from .fixture_downloads import downloads
 from .live_archives import guest, sample, submit_install, wait_done
-from .pack_prompts import ATL_TITLE, prompt, row
+from .pack_prompts import ATL_TITLE, layout, prompt, row
 
 
 def extracted_mods(ui, app):
@@ -247,14 +247,23 @@ def exercise(ui, app):
 
                 inventory.click()
                 checked(inventory, True)
+                controls = ("pack-prompt-item-2", "pack-prompt-share", "pack-prompt-accept")
+                selection.get_by_id("pack-prompt-status").expect_absent()
+                idle = layout(selection, *controls)
                 choose_share(ax, selection, "sheep-qa", cancel=True)
                 prompt(ax, ATL_TITLE)
                 checked(inventory, True)
                 choose_share(ax, selection, "qa/invalid")
-                selection.get_by_id("pack-prompt-error", name="Enter a valid ATLauncher share code.").wait_until_visible()
+                selection.get_by_id("pack-prompt-error", name="Enter a valid ATLauncher share code.").run(
+                    "visible", role="AXGroup"
+                )
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("The error moved the ATLauncher options or controls")
                 checked(inventory, True)
                 choose_share(ax, selection, "sheep-qa")
-                selection.get_by_id("pack-prompt-status", name="Loading share code…").wait_until_visible()
+                selection.get_by_id("pack-prompt-status", name="Loading share code…").run("visible", role="AXGroup")
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("Loading the share code moved the ATLauncher options or controls")
                 for identifier in ("pack-prompt-accept", "pack-prompt-share", "pack-prompt-item-2"):
                     selection.get_by_id(identifier).expect_disabled()
                 unchanged()
@@ -264,6 +273,9 @@ def exercise(ui, app):
                 checked(blur, True)
                 checked(inventory, False)
                 selection.get_by_id("pack-prompt-error").expect_absent()
+                selection.get_by_id("pack-prompt-status").expect_absent()
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("The share response moved the ATLauncher options or controls")
                 print("QA ATLauncher share selection confirmed in AX, accepting installation", flush=True)
                 try:
                     action(selection, "pack-prompt-accept", "Install").click()

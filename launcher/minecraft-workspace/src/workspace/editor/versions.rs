@@ -2137,19 +2137,6 @@ impl Editor {
         }
     }
 
-    pub(super) fn overview_pack_notice(&self) -> Option<gpui::Stateful<Div>> {
-        let notice = self.versions.pack_notice.as_ref()?;
-        Some(
-            div()
-                .id("instance-overview-pack-notice")
-                .accessibility_id("instance-overview-pack-notice")
-                .role(Role::Status)
-                .aria_label(notice.clone())
-                .text_color(color("window.mutedText"))
-                .child(notice.clone()),
-        )
-    }
-
     fn choose_managed_pack(
         &mut self,
         url: Option<String>,

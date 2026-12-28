@@ -88,7 +88,11 @@ def _review(ax, title, project):
 def _choose_mod(ui, app, base, title, newer, older):
     ax = _browse(ui, app, "Mods", title)
     project = older["project"]
-    select = action(ax, "download-project-select/" + project, "Select " + _label(title), "AXCheckBox")
+    # A matching row from the previous query stays visible but disabled until
+    # the current results arrive. Inspect the actions on the current row.
+    key = "download-project-select/" + project
+    ax.get_by_id(key).wait_until_actionable(45)
+    select = action(ax, key, "Select " + _label(title), "AXCheckBox")
     checked(select, False)
     review = identified(ax.get_by_id("download-review-install", name="Review and Install"), "AXButton")
     review.expect_disabled()
@@ -135,7 +139,9 @@ def _choose_mod(ui, app, base, title, newer, older):
 def _choose_data_pack(ui, app, base, title, newer, older, folder):
     ax = _browse(ui, app, "Data Packs", title)
     ax.get_by_id("download-world-target").expect_absent()
-    action(ax, "modrinth-versions/" + older["project"], "Versions").click()
+    versions = "modrinth-versions/" + older["project"]
+    ax.get_by_id(versions).wait_until_actionable(45)
+    action(ax, versions, "Versions").click()
     identified(ax.get_by_id("modrinth-install/" + newer["id"], name="Install"),
                "AXButton", press=True, timeout=45)
     install = action(ax, "modrinth-install/" + older["id"], "Install")

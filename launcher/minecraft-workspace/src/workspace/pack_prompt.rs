@@ -397,6 +397,38 @@ impl PromptWindow {
         })
     }
 
+    fn feedback(&self) -> Stateful<Div> {
+        let status = if self.prompt.busy {
+            Some("Loading share code…")
+        } else if self.responding {
+            Some("Applying selection…")
+        } else if self.prompt.kind == Kind::Trust && !self.prompt.ready {
+            Some("Review the listed files before continuing.")
+        } else {
+            None
+        };
+        let error = self.error.as_ref().or(self.prompt.error.as_ref());
+        div()
+            .id("pack-prompt-feedback")
+            .accessibility_id("pack-prompt-feedback")
+            .role(Role::Group)
+            .aria_label(translate("Status"))
+            .h(px(44.))
+            .flex_none()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .when_some(status, |slot, text| {
+                slot.child(message("pack-prompt-status", Role::Status, translate(text)))
+            })
+            .when_some(error, |slot, text| {
+                slot.child(
+                    message("pack-prompt-error", Role::Alert, text.clone())
+                        .text_color(color("window.danger")),
+                )
+            })
+    }
+
     fn duplicate_body(&self, cx: &Context<Self>) -> Div {
         let enabled = self.can_respond();
         let items = div()
@@ -460,15 +492,7 @@ impl PromptWindow {
                     .border_1()
                     .border_color(color("controls.divider")),
             )
-            .when_some(
-                self.error.as_ref().or(self.prompt.error.as_ref()),
-                |body, error| {
-                    body.child(
-                        message("pack-prompt-error", Role::Alert, error.clone())
-                            .text_color(color("window.danger")),
-                    )
-                },
-            )
+            .child(self.feedback())
             .child(
                 div()
                     .flex()
@@ -572,35 +596,6 @@ impl PromptWindow {
         } else {
             "OK"
         };
-        let status = if self.prompt.busy {
-            Some("Loading share code…")
-        } else if self.responding {
-            Some("Applying selection…")
-        } else if trust && !self.prompt.ready {
-            Some("Review the listed files before continuing.")
-        } else {
-            None
-        };
-        let error = self.error.as_ref().or(self.prompt.error.as_ref());
-        let reserve = self.prompt.kind == Kind::Overrides;
-        let feedback = (reserve || status.is_some() || error.is_some()).then(|| {
-            div()
-                .id("pack-prompt-feedback")
-                .flex()
-                .flex_col()
-                .when(reserve, |slot| {
-                    slot.h(px(44.)).flex_none().overflow_y_scroll()
-                })
-                .when_some(status, |slot, text| {
-                    slot.child(message("pack-prompt-status", Role::Status, translate(text)))
-                })
-                .when_some(error, |slot, text| {
-                    slot.child(
-                        message("pack-prompt-error", Role::Alert, text.clone())
-                            .text_color(color("window.danger")),
-                    )
-                })
-        });
         div().flex().flex_col().flex_1().min_h_0().gap_3()
             .when(self.prompt.kind == Kind::Overrides, |body| {
                 body.child(message("pack-prompt-overrides-help", Role::Label, translate(
@@ -625,7 +620,7 @@ impl PromptWindow {
                         }
                     }))
             })
-            .when_some(feedback, |body, slot| body.child(slot))
+            .child(self.feedback())
             .child(footer.child(div().flex_1())
                 .child(control("pack-prompt-cancel", "Cancel", !self.responding, false, cx, Self::back_or_cancel))
                 .child(control("pack-prompt-accept", label, self.can_accept(), true, cx, |view, _, cx| view.accept(cx))))

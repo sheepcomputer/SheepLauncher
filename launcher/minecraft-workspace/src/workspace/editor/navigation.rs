@@ -508,7 +508,7 @@ impl Editor {
                 .flex_col()
                 .gap_4()
                 .child(self.name_card(self.instance_artwork(cx), cx))
-                .children(self.overview_pack_notice())
+                .children(self.overview_pack_notice(cx))
                 .child(
                     div()
                         .flex_none()

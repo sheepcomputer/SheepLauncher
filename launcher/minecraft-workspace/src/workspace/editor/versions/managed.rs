@@ -262,6 +262,65 @@ impl Editor {
         }
     }
 
+    pub(in crate::workspace::editor) fn overview_pack_notice(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let picker = self.versions.pack_picker.as_ref();
+        let loading = picker.is_some_and(|picker| picker.loading);
+        let notice = self.versions.pack_notice.as_deref().or_else(|| {
+            (loading && self.page == Page::Overview).then_some("Loading Modrinth versions…")
+        });
+        if picker.is_none() && notice.is_none() {
+            return None;
+        }
+        let reload = picker.is_some_and(|picker| picker.catalog.is_none())
+            && self
+                .managed_pack()
+                .is_some_and(|pack| pack.homepage.is_some());
+        Some(
+            div()
+                .id("managed-pack-feedback")
+                .accessibility_id("managed-pack-feedback")
+                .role(Role::Group)
+                .aria_label(super::super::translate("Modpack status"))
+                .flex()
+                .flex_none()
+                .h(px(44.))
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .id("managed-pack-notice-scroll")
+                        .max_h(px(44.))
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(notice, |body, notice| {
+                            let text = super::super::translate(notice);
+                            body.child(
+                                div()
+                                    .id("instance-overview-pack-notice")
+                                    .accessibility_id("instance-overview-pack-notice")
+                                    .role(Role::Status)
+                                    .aria_label(text.clone())
+                                    .text_color(color("window.mutedText"))
+                                    .child(text),
+                            )
+                        }),
+                )
+                .when(reload, |row| {
+                    row.child(self.version_action_button(
+                        "managed-pack-reload",
+                        "Reload Versions",
+                        self.editable() && !self.versions.busy && !loading,
+                        cx,
+                        |editor, cx| editor.fetch_pack_updates(None, cx),
+                    ))
+                }),
+        )
+    }
+
     pub(in crate::workspace::editor) fn overview_pack_section(
         &self,
         cx: &Context<Self>,
@@ -517,7 +576,7 @@ impl Editor {
             .px_5()
             .pt(px(11.))
             .pb_3()
-            .children(self.overview_pack_notice());
+            .children(self.overview_pack_notice(cx));
         let Some(picker) = &self.versions.pack_picker else {
             return page;
         };
