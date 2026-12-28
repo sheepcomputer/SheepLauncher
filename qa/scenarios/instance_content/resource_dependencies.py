@@ -244,6 +244,7 @@ def resolved_version(ui, app):
 
 def exercise(ui, app):
     from .mod_table import choose
+    from ..engine import instance_flag
     from ..launcher_settings.mod_behavior import preferences
 
     with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=False), \
@@ -302,7 +303,8 @@ def exercise(ui, app):
             for metadata in mods/*.pw.toml; do
                 if test -f "$metadata"; then mv "$metadata" saved-queue/ || exit 64; fi
             done
-            stat -f %i mods/Renamed.jar > saved-queue/inode
+            stat -f '%d:%i' mods/Renamed.jar > saved-queue/inode
+            /usr/bin/shasum -a 512 -- mods/Renamed.jar > saved-queue/sha512
         """, "Could not stage the installed dependency check")
         ax = open_section(ui, app, "Mods")
         choose(ui, ax, query, selected)
@@ -317,19 +319,80 @@ def exercise(ui, app):
         ax.get_by_id("download-status", name="Review the installation plan again. The files or dependency settings have changed.").wait_until_visible(60)
         expect_absent(ui, base, "mods", selected)
         guest_check(ui, base + "mv mods/Changed.jar mods/Renamed.jar", "Could not restore the synthetic filename")
+
+        check_installed_conflicts(ui, ax, base, project, name)
+
+        # The guest catalog repeats a real file under a second version ID.
+        # The fixture title proves the extra record reached this review.
+        parent = public_json(ui, "project/" + selected["project"])["title"][:128]
+        instance_flag(ui, base, "shared-artifact", 1)
         submit = review(ax)
+        label = f"Shared archive · Renamed.jar · Required by {parent}"
+        ax.get_by_id("download-plan-installed/" + project, name=label.replace("&", "")).wait_until_visible()
+        ax.get_by_id("download-review-tree/required").expect_absent()
         submit.click(60)
         ax.get_by_id("instance-content-browse-downloads").wait_until_visible(120)
         ui.stop(app, menu=False)
-        exact_file(ui, base, "mods", selected)
-        checks = [
-            'test "$(/usr/bin/shasum -a 512 mods/Renamed.jar | cut -d " " -f1)" = '
-            + shlex.quote(dep["sha512"])
-            for dep in dependencies
-        ]
-        guest_check(ui, base + " || ".join(checks), "Satisfied dependency bytes changed")
-        guest_check(ui, base + f"""
-            for candidate in {files}; do test ! -e "$candidate" || exit 62; done
-            stat -f %i mods/Renamed.jar | cmp -s - saved-queue/inode || exit 65
-            cmp -s ../mmc-pack.json ../original-profile.json
-        """, "Satisfied dependency was rewritten or duplicated")
+        verify_shared_file(ui, base, selected, files, dependencies)
+        ax = open_section(ui, app, "Mods", browse=False)
+        ax.get_by_id("mod-row/1").wait_until_visible(30)
+        ax.get_by_id("mod-row/2").expect_absent()
+        for index in range(2):
+            ax.get_by_id(f"mod-status/{index}").expect_checked()
+        ui.stop(app, menu=False)
+        verify_shared_file(ui, base, selected, files, dependencies)
+        print("Rejected duplicate and disabled files. Reopened one file shared by two versions.", flush=True)
+
+
+def check_installed_conflicts(ui, ax, base, project, name):
+    reason = f"A disabled, duplicate, or different version of {name[:128]} is already installed."
+    error = ax.get_by_id("download-status", name=reason.replace("&", ""))
+
+    def reject():
+        error.expect_absent()
+        ax.get_by_id("download-review-install").click()
+        error.wait_until_visible(60)
+        ax.get_by_id("download-review-tree").expect_absent()
+        ax.get_by_id("download-queue-install").expect_absent()
+
+    guest_check(ui, base + """
+        test ! -e mods/Second.jar && test ! -L mods/Second.jar || exit 66
+        cp mods/Renamed.jar mods/Second.jar
+        cp -R mods saved-queue/duplicates
+    """, "Could not prepare two installed copies")
+    reject()
+    guest_check(ui, base + """
+        diff -qr saved-queue/duplicates mods >/dev/null || exit 67
+        mv mods/Second.jar saved-queue/Second.jar
+    """, "Rejecting a duplicate dependency changed the installed files")
+    review(ax)
+    ax.get_by_id("download-plan-installed/" + project).wait_until_visible()
+    close_review(ax)
+
+    guest_check(ui, base + """
+        test ! -e mods/Renamed.jar.disabled && test ! -L mods/Renamed.jar.disabled || exit 68
+        mv mods/Renamed.jar mods/Renamed.jar.disabled
+        cp -R mods saved-queue/disabled
+    """, "Could not disable the installed dependency")
+    reject()
+    guest_check(ui, base + """
+        diff -qr saved-queue/disabled mods >/dev/null || exit 69
+        mv mods/Renamed.jar.disabled mods/Renamed.jar
+    """, "Rejecting a disabled dependency changed the installed files")
+
+
+def verify_shared_file(ui, base, selected, files, dependencies):
+    exact_file(ui, base, "mods", selected)
+    checks = [
+        'test "$(/usr/bin/shasum -a 512 mods/Renamed.jar | cut -d " " -f1)" = '
+        + shlex.quote(dep["sha512"])
+        for dep in dependencies
+    ]
+    guest_check(ui, base + " || ".join(checks), "Satisfied dependency bytes differ from the public release")
+    guest_check(ui, base + rf"""
+        for candidate in {files}; do test ! -e "$candidate" && test ! -L "$candidate" || exit 62; done
+        stat -f '%d:%i' mods/Renamed.jar | cmp -s - saved-queue/inode || exit 65
+        /usr/bin/shasum -a 512 -- mods/Renamed.jar | cmp -s - saved-queue/sha512 || exit 66
+        test "$(find mods -maxdepth 1 \( -name '*.jar' -o -name '*.jar.disabled' \) | wc -l)" -eq 2 || exit 67
+        cmp -s ../mmc-pack.json ../original-profile.json
+    """, "Satisfied dependency was rewritten or duplicated")

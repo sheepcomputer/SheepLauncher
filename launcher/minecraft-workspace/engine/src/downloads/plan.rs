@@ -233,7 +233,20 @@ impl Catalog<'_> {
                 if self.engine.qa_instance_flag(&self.root, "no-dependency") == Some(b'1') {
                     return Ok(Vec::new());
                 }
-                self.version_list(id, false)
+                let versions = self.version_list(id, false)?;
+                #[cfg(feature = "qa-fixtures")]
+                if self.engine.qa_instance_flag(&self.root, "shared-artifact") == Some(b'1') {
+                    let mut versions = versions;
+                    if let Some(entry) = versions.iter_mut().find(|v| installed.lookup(v).is_some())
+                    {
+                        entry.project["title"] = json!("Shared archive");
+                        let mut alias = entry.clone();
+                        alias.version["id"] = json!("qa-shared-archive");
+                        versions.insert(0, alias);
+                    }
+                    return Ok(versions);
+                }
+                Ok(versions)
             },
             |pin| {
                 #[cfg(feature = "qa-fixtures")]
@@ -326,34 +339,43 @@ impl Catalog<'_> {
             if candidates.first().is_some_and(|entry| entry.id() != id) {
                 return Err("Could not resolve the required Modrinth dependencies.".into());
             }
-            let mut present = None;
+            let mut installed_file = None;
+            let mut matching = None;
             for entry in &candidates {
-                if let Some(files) = installed.lookup(entry) {
-                    if files.len() != 1
-                        || enabled_name(&files[0]) != files[0]
-                        || present.is_some()
-                        || (!pin.is_empty() && entry.version_id() != pin)
-                    {
-                        return Err(conflict());
-                    }
-                    present = Some((entry.clone(), files[0].clone()));
+                let Some(files) = installed.lookup(entry) else {
+                    continue;
+                };
+                let [file] = files else {
+                    return Err(conflict());
+                };
+                if enabled_name(file) != file || installed_file.is_some_and(|prior| prior != file) {
+                    return Err(conflict());
+                }
+                installed_file = Some(file);
+                if pin.is_empty() || entry.version_id() == pin {
+                    matching.get_or_insert(entry);
                 }
             }
-            let resource = if let Some((resource, file)) = present {
-                plan.satisfied.push((resource.clone(), file));
+            let resource = if let Some(file) = installed_file {
+                let resource = matching.ok_or_else(conflict)?;
+                plan.satisfied.push((resource.clone(), file.clone()));
                 resource
             } else {
                 let resource = candidates.iter().find(|v| {
-                        if pin.is_empty() { self.allowed(v) } else { v.version_id() == pin }
-                    }).ok_or_else(|| {
-                        let name = candidates.first().map(Resource::name).unwrap_or_else(|| "a required mod".into());
-                        format!("No compatible version of {name} is available for this instance and its update channels.")
-                    })?;
+                    if pin.is_empty() {
+                        self.allowed(v)
+                    } else {
+                        v.version_id() == pin
+                    }
+                }).ok_or_else(|| {
+                    let name = candidates.first().map(Resource::name).unwrap_or_else(|| "a required mod".into());
+                    format!("No compatible version of {name} is available for this instance and its update channels.")
+                })?;
                 plan.dependencies.push(resource.clone());
-                resource.clone()
+                resource
             };
             selected.insert(id, resource.version_id().to_owned());
-            requirements.collect(&resource, item.depth - 1, &self.loaders)?;
+            requirements.collect(resource, item.depth - 1, &self.loaders)?;
         }
         plan.version_projects = requirements.versions;
         plan.dependencies.sort_by(|a, b| a.id().cmp(b.id()));
@@ -1088,6 +1110,50 @@ mod tests {
         assert!(resolve(&roots, &installed).is_err());
         let conflicting = resource("root", "one", &[("dep", "latest"), ("dep", "pinned")]);
         assert!(resolve(&[conflicting], &Installed::default()).is_err());
+    }
+
+    #[test]
+    fn dependency_versions_sharing_an_installed_file_respect_pins_and_real_conflicts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+        let catalog = super::super::tests::catalog(&engine, "mod");
+        let latest = resource("dep", "latest", &[]);
+        let mut older = resource("dep", "older", &[]);
+        older.hash.clone_from(&latest.hash);
+        let different = resource("dep", "different", &[]);
+        let resolve = |pin: &str, installed: &Installed| {
+            catalog.resolve_with(
+                &[resource("root", "one", &[("dep", pin)])],
+                installed,
+                |_| Ok(vec![latest.clone(), older.clone(), different.clone()]),
+                |_| unreachable!(),
+            )
+        };
+        let mut installed = Installed::default();
+        installed
+            .hashes
+            .insert(latest.hash.clone(), vec!["Renamed.jar".into()]);
+        for (pin, expected) in [("", "latest"), ("latest", "latest"), ("older", "older")] {
+            let plan = resolve(pin, &installed).unwrap();
+            assert!(plan.dependencies.is_empty());
+            assert_eq!(plan.satisfied.len(), 1);
+            assert_eq!(plan.satisfied[0].0.version_id(), expected);
+            assert_eq!(plan.satisfied[0].1, "Renamed.jar");
+        }
+        assert!(resolve("different", &installed).is_err());
+        installed
+            .hashes
+            .insert(different.hash.clone(), vec!["different.jar".into()]);
+        assert!(resolve("older", &installed).is_err());
+        installed.hashes.remove(&different.hash);
+        for copies in [
+            vec!["a.jar".into(), "b.jar".into()],
+            vec!["disabled.jar.disabled".into()],
+        ] {
+            installed.hashes.insert(latest.hash.clone(), copies);
+            assert!(resolve("", &installed).is_err());
+        }
     }
 
     #[test]

@@ -6,7 +6,8 @@ import uuid
 
 def instance_flag(ui, setup, flag, value):
     if (flag, value) not in {("pressure", 1), ("pressure", 2), ("pressure", 4),
-                              ("no-dependency", 1), ("version-dependency", 1)}:
+                              ("no-dependency", 1), ("version-dependency", 1),
+                              ("shared-artifact", 1)}:
         raise ValueError("Unknown guest test flag")
     ui.shell(setup + f"\nflag={flag}\nvalue={value}\n" + r'''
         set -eu
