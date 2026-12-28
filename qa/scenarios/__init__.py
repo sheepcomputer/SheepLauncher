@@ -30,7 +30,7 @@ from .instance_settings import help as instance_help
 from .instance_settings import preferences as minecraft_preferences
 from .instance_settings import hide_launcher, quick_play, window_maximized, window_layout_guards, window_concurrent, window_size, command_variables, open_global, environment_clear
 from .launching import progress, running_session
-from .mod_loaders import component_actions, local_components, version_controls
+from .mod_loaders import component_actions, loader_launch, local_components, version_controls
 from .mod_loaders import download_all, conflicting_loaders, refresh_minecraft_catalog, version_folders, component_warnings, reload_components, recommend_lwjgl, version_open, mappings
 from .java import automatic, automatic_failures, catalog_sources, global_installation, pins, download_abort, instance_download, catalog_filter_refresh, instance_detect, instance_memory_notice, instance_preferences
 from .java import managed as managed_java
@@ -837,6 +837,18 @@ CASES = (
     Scenario("mod_loaders.open_version_page", "Reopen Version after an external edit and recover from malformed JSON",
              version_open.exercise, manages_app=True),
     Scenario("mod_loaders.conflicting_loaders", "Cancel, keep, disable or uninstall conflicting stock loaders", conflicting_loaders.conflicting_loaders, manages_app=True),
+    *grouped_checks(loader_launch.exercise, (
+        ("mod_loaders.keep_conflict_launch", "Check the one-way warning and both enabled loaders at Java handoff after Keep"),
+        ("launching.latest_loader", "Refresh a stale linked loader when Use Latest advances Minecraft, then restart"),
+    ), game=True),
+    Scenario("launching.latest_loader_unavailable", "Keep the original profile when the latest game has no compatible loader",
+             partial(loader_launch.exercise, case="unavailable"), manages_app=True, game=True),
+    Scenario("launching.latest_loader_replaced", "Keep an identical external profile replacement during a held loader update",
+             partial(loader_launch.exercise, case="replaced"), manages_app=True, game=True),
+    Scenario("launching.latest_loader_override", "Keep a new Minecraft override while a loader update is pending",
+             partial(loader_launch.exercise, case="override"), manages_app=True, game=True),
+    Scenario("launching.latest_loader_cancel", "Cancel a held loader upgrade and preserve the cache and profile after restart",
+             partial(loader_launch.exercise, case="cancel"), manages_app=True, game=True),
     Scenario("mod_loaders.recommend_lwjgl", "Check Minecraft-specific LWJGL recommendations and cancel", recommend_lwjgl.recommend_lwjgl, manages_app=True),
     Scenario("mod_loaders.change_mappings_version", "Choose Fabric and Quilt mappings and verify reload and restart", mappings.exercise, manages_app=True),
     Scenario("mod_loaders.change_component_version", "Keep the installed catalog choice across a filter, reload and restart",

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise custom instance creation with controlled signed-in guest fixtures."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import hashlib
 import json
@@ -52,9 +52,24 @@ FORGE_CATALOG = catalog(FORGE, FORGE_CHOICES)
 FABRIC_CATALOG = catalog(FABRIC, [release("0.16.9", "2024-11-01", recommended=True)])
 
 
+@contextmanager
+def cleanup_guard(ui):
+    previous = getattr(ui, "qa_fixture_blocked", False)
+    ui.qa_fixture_blocked = True
+    yield
+    ui.qa_fixture_blocked = previous
+
+
+def stop_before_restore(ui, app):
+    with cleanup_guard(ui):
+        if ui.process and ui.process.poll() is None:
+            ui.stop(app, menu=False)
+
+
 def guest(ui, command, *, cleanup=False):
     try:
-        return ui.shell(command)
+        with cleanup_guard(ui) if cleanup else nullcontext():
+            return ui.shell(command)
     except subprocess.CalledProcessError as error:
         failure = RuntimeError if cleanup else AssertionError
         raise failure(f"Creation guest check failed (status {error.returncode}).") from None
@@ -82,6 +97,9 @@ def creation_data(ui, app, *, group, refresh):
         test ! -L "$guard" && test ! -L "$settings" && test ! -L meta || exit 63
     '''
     guest(ui, base + r'''
+        for previous in ../runtime/WoolCreation*; do
+            [[ ! -e "$previous" && ! -L "$previous" ]] || exit 78
+        done
         for path in instances/"$prefix"*; do
             [[ ! -e "$path" && ! -L "$path" ]] || exit 64
         done
@@ -110,6 +128,7 @@ def creation_data(ui, app, *, group, refresh):
             if [[ -f "meta/$uid/index.json" ]]; then cp -p "meta/$uid/index.json" "$guard/$uid.json"; fi
         done
         touch "$guard/prepared"
+        sync
     ''', cleanup=True)
     try:
         catalogs = ((MINECRAFT, MINECRAFT_CATALOG), (FORGE, FORGE_CATALOG), (FABRIC, FABRIC_CATALOG))
@@ -127,9 +146,10 @@ def creation_data(ui, app, *, group, refresh):
     finally:
         if refresh:
             guest(ui, base + 'rm -f -- "$guard/hold"', cleanup=True)
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        guest(ui, base + r'''
+        stop_before_restore(ui, app)
+        keep_backup = int(getattr(ui, "qa_fixture_blocked", False))
+        guest(ui, base + f"keep_backup={keep_backup}\n" + r'''
+            if pgrep -x SheepLauncher >/dev/null; then exit 79; fi
             test -f "$guard/prepared" && test -f "$guard/config" || exit 70
             if [[ -f "$guard/pid" ]]; then
                 pid=$(cat "$guard/pid")
@@ -152,7 +172,7 @@ def creation_data(ui, app, *, group, refresh):
                 rm -rf -- "$path"
             done
             restore() {
-                test ! -L "$2" || exit 76
+                [[ ! -L "$2" && ( ! -e "$2" || -f "$2" ) ]] || exit 76
                 if [[ -f "$1" ]]; then
                     cp -p "$1" "$2"
                     cmp -s "$1" "$2"
@@ -172,7 +192,8 @@ def creation_data(ui, app, *, group, refresh):
                 restore "$guard/$uid.json" "meta/$uid/index.json"
                 if [[ ! -e "$guard/$uid.dir" && -d "meta/$uid" ]]; then rmdir "meta/$uid"; fi
             done
-            rm -rf -- "$guard"
+            sync
+            if [[ "$keep_backup" == 0 ]]; then rm -rf -- "$guard"; fi
             sync
         ''', cleanup=True)
 
@@ -607,7 +628,11 @@ while (my $socket = $server->accept()) {
              : $request =~ m{^GET /net\.minecraft/index\.json } ? 'minecraft.json'
              : '';
     while (defined(my $header = <$socket>)) { last if $header eq "\r\n"; }
-    while ($file eq 'forge.json' && -f 'hold') { select undef, undef, undef, 0.1; }
+    if ($file eq 'forge.json' && -f 'hold') {
+        open my $waiting, '>', 'waiting' or die;
+        close $waiting;
+        while (-f 'hold') { select undef, undef, undef, 0.1; }
+    }
     my ($status, $body) = ('404 Not Found', '');
     if ($file eq 'forge.json' && -f 'fail') {
         $status = '503 Unavailable';
@@ -622,32 +647,36 @@ while (my $socket = $server->accept()) {
 '''
 
 
+def serve_catalogs(ui, base, minecraft, forge):
+    index = json.dumps(dict(formatVersion=1, packages=[
+        {"uid": uid, "sha256": hashlib.sha256((payload + "\n").encode()).hexdigest()}
+        for uid, payload in ((MINECRAFT, minecraft), (FORGE, forge))
+    ]))
+    files = (("server.pl", CATALOG_SERVER), ("root.json", index), ("forge.json", forge),
+             ("minecraft.json", minecraft))
+    guest(ui, base + "\n".join(
+        f"printf '%s\\n' {shlex.quote(content)} > \"$guard/{name}\"" for name, content in files
+    ) + r'''
+
+        cp "$guard/root.json" meta/index.json
+        nohup /usr/bin/perl "$guard/server.pl" </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$guard/pid"
+        for attempt in {1..30}; do
+            [[ -s "$guard/port" ]] && break
+            sleep 0.1
+        done
+        port=$(cat "$guard/port")
+        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 86
+        sed -Ei '' '/^MetaURLOverride=/d' sheeplauncher.cfg
+        printf 'MetaURLOverride=http://127.0.0.1:%s/\n' "$port" > "$guard/override"
+        sed -i '' "1r $guard/override" sheeplauncher.cfg
+    ''')
+
+
 def refresh_loader_catalog(ui, app):
     with fixture(ui, app, refresh=True) as (base, prefix):
         refreshed = catalog(FORGE, [release("47.4.0", "2024-07-01", game=ALTERNATE), *FORGE_CHOICES])
-        index = json.dumps(dict(formatVersion=1, packages=[
-            {"uid": uid, "sha256": hashlib.sha256((payload + "\n").encode()).hexdigest()}
-            for uid, payload in ((MINECRAFT, MINECRAFT_CATALOG), (FORGE, refreshed))
-        ]))
-        files = (("server.pl", CATALOG_SERVER), ("root.json", index), ("forge.json", refreshed),
-                 ("minecraft.json", MINECRAFT_CATALOG))
-        guest(ui, base + "\n".join(
-            f"printf '%s\\n' {shlex.quote(content)} > \"$guard/{name}\"" for name, content in files
-        ) + r'''
-
-            cp "$guard/root.json" meta/index.json
-            nohup /usr/bin/perl "$guard/server.pl" </dev/null >/dev/null 2>&1 &
-            echo "$!" > "$guard/pid"
-            for attempt in {1..30}; do
-                [[ -s "$guard/port" ]] && break
-                sleep 0.1
-            done
-            port=$(cat "$guard/port")
-            [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 86
-            sed -Ei '' '/^MetaURLOverride=/d' sheeplauncher.cfg
-            printf 'MetaURLOverride=http://127.0.0.1:%s/\n' "$port" > "$guard/override"
-            sed -i '' "1r $guard/override" sheeplauncher.cfg
-        ''')
+        serve_catalogs(ui, base, MINECRAFT_CATALOG, refreshed)
         ax = launch(ui, app)
         form = open_form(ax)
         choose_minecraft(form, ALTERNATE)

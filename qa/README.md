@@ -106,7 +106,9 @@ markers under lock. Accessibility authorization alone cannot enroll a VM.
 An interrupted run can leave the guest's settings backup in a tagged instance
 or next to it. If fixture preparation reports a conflict, stop and verify
 the original settings and workspace inside the guest before clearing the
-fixture. Keep the backup in place until restoration is confirmed.
+fixture. Keep the backup in place until restoration is confirmed. Catalog
+tests keep their original files in a tagged `WoolCreation` directory under
+the guest runtime. A leftover directory blocks the next catalog test.
 
 Select explicit IDs with repeated `--scenario` or a matching feature group.
 The shortcuts group selects eight cases. accounts.instance_profile selects
@@ -181,6 +183,22 @@ record intact. Force a cleanup failure on a tagged folder and check that
 the warning names the remaining files. Restart before removing the fixture
 to verify the retired runtime stays out of the list.
 
+Run `mod_loaders.keep_conflict_launch` and `launching.latest_loader` together
+with `launching.latest_loader_unavailable`, `launching.latest_loader_replaced`,
+`launching.latest_loader_override` and `launching.latest_loader_cancel`.
+Keep both loaders when prompted. Check the warning on Forge, then launch
+with Use Latest enabled. The local catalog offers a compatible release and a
+newer snapshot. A wrapper checks both loaders’ JVM arguments and the selected
+Java path, then runs the bundled Java checker. It leaves the game arguments
+and standard input private.
+
+Check the missing-loader diagnostic. Pause the catalog response for the
+remaining runs. Replace the profile with an identical copy in one run
+and add a Minecraft override in another. In the last run, cancel while the
+server is still waiting and verify that the previous loader catalog survives.
+Check the diagnostic, compare the file identities and bytes after restart
+and confirm that the wrapper never reached the checker on any failed update.
+
 Run `launching.environment_snapshot_quit` with the environment launch cases.
 Confirm an active copy inside the tagged player folder before quitting. Check
 for staging files, partial players or changes to the source immediately and
@@ -225,6 +243,8 @@ lists and escaped section names distinct on disk.
 
 For local additions, include `instance_content.resource_drag_drop`, the Add
 Local pickers and the three entry points for the instance chooser. Compare
+the launcher window and selected editor after Finder releases the drag.
+Verify the accessible count and empty list before adding files. Compare
 the files after a canceled drag, a mixed selection, a late conflict and a
 successful retry. Check both the filename and the file identity. A replacement
 can have the same bytes as the file Sheep copied. Verify the chooser’s
@@ -304,6 +324,12 @@ The online FTB catalog and FTB Legacy are outside this scenario.
 
 The `accounts` group checks offline name validation, local skin files, invalid
 download inputs and confirmation cancellation.
+
+For `accounts.skin_preview` and `accounts.skin_model`, confirm that Sheep is
+frontmost before sending the native Home key. Check the disabled Reset
+control and compare the settled preview pixels in memory. Verify that
+Classic changes the model, Slim restores it and the saved appearance
+remains unchanged after restart.
 
 Run `accounts.skin_rename_quit` with the local skin checks. It pauses a
 confirmed rename while Sheep holds the original PNG and the new name.

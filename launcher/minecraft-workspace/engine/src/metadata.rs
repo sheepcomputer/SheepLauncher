@@ -7,6 +7,8 @@ use std::{
 };
 use url::Url;
 
+pub(crate) const MAX_METADATA: u64 = 32 * 1024 * 1024;
+
 pub(crate) mod files;
 mod profile;
 pub(crate) use profile::{Profile, reset_runtime_dependencies};
@@ -102,7 +104,11 @@ pub(crate) fn loader_supported(uid: &str, base: &str) -> bool {
 }
 
 pub(crate) fn supports_minecraft(version: &Value, base: &str) -> bool {
-    array(&version["requires"]).iter().all(|entry| {
+    requirements_support_minecraft(&version["requires"], base)
+}
+
+fn requirements_support_minecraft(requires: &Value, base: &str) -> bool {
+    array(requires).iter().all(|entry| {
         entry["uid"] != "net.minecraft"
             || entry["equals"]
                 .as_str()
@@ -165,6 +171,27 @@ fn sorted(list: &Value) -> Vec<&Value> {
     rows
 }
 
+fn compatible_component<'a>(list: &'a Value, minecraft: &str) -> Option<&'a str> {
+    sorted(list)
+        .into_iter()
+        .filter(|item| {
+            supports_minecraft(item, minecraft)
+                && array(&item["requires"])
+                    .iter()
+                    .any(|req| req["uid"] == "net.minecraft" && req["equals"] == minecraft)
+        })
+        .min_by_key(|item| {
+            if item["recommended"] == true {
+                0
+            } else if item["type"] == "release" {
+                1
+            } else {
+                2
+            }
+        })
+        .map(|item| text(&item["version"]))
+}
+
 fn release_time(entry: &Value) -> String {
     use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
     let date = text(&entry["releaseTime"]);
@@ -190,7 +217,7 @@ impl Engine {
             .unwrap_or("https://meta.prismlauncher.org/v1/");
         let base = Url::parse(url).map_err(|e| e.to_string())?;
         let url = base.join(relative).map_err(|e| e.to_string())?;
-        files::bytes(&self.http()?, url.as_str(), hash, 32 * 1024 * 1024, &|| {
+        files::bytes(&self.http()?, url.as_str(), hash, MAX_METADATA, &|| {
             self.stopping() || cancelled()
         })
     }
@@ -234,7 +261,61 @@ impl Engine {
             validate_index(&data, uid)?;
             return Ok(data);
         }
-        let index = root.join("index.json");
+        self.download_metadata_list(uid, &path, refresh, cancelled)
+    }
+
+    fn linked_component_version(
+        &self,
+        uid: &str,
+        minecraft: &str,
+        offline: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Reply<String> {
+        let root = self.data.join("meta");
+        let path = files::child(&root, &format!("{uid}/index.json"))?;
+        let missing = || format!("No compatible version of {uid} found for Minecraft {minecraft}.");
+        if offline {
+            let catalog = document(&path)?;
+            validate_index(&catalog, uid)?;
+            return compatible_component(&catalog, minecraft)
+                .map(str::to_owned)
+                .ok_or_else(missing);
+        }
+        let parent = document(&root.join("index.json")).unwrap_or_default();
+        let package = array(&parent["packages"])
+            .iter()
+            .find(|pkg| pkg["uid"] == uid);
+        let hash = package.map_or("", |pkg| text(&pkg["sha256"]));
+        let mut refresh_parent = package.is_none();
+        if path.is_file() {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            if files::verified(&bytes, hash)
+                && let Ok(catalog) = serde_json::from_slice::<Value>(&bytes)
+                && validate_index(&catalog, uid).is_ok()
+            {
+                if let Some(version) = compatible_component(&catalog, minecraft)
+                    && (!hash.is_empty() || !self.stale_metadata_list(uid))
+                {
+                    return Ok(version.to_owned());
+                }
+                refresh_parent |= !hash.is_empty();
+            }
+        }
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let catalog = self.download_metadata_list(uid, &path, refresh_parent, cancelled)?;
+        compatible_component(&catalog, minecraft)
+            .map(str::to_owned)
+            .ok_or_else(missing)
+    }
+
+    fn download_metadata_list(
+        &self,
+        uid: &str,
+        path: &Path,
+        refresh: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Reply<Value> {
+        let index = self.data.join("meta/index.json");
         let fresh = index.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
             SystemTime::now()
                 .duration_since(t)
@@ -253,10 +334,14 @@ impl Engine {
             .iter()
             .find(|p| p["uid"] == uid)
             .ok_or_else(|| format!("No version list in metadata index for {uid}"))?;
-        let bytes = self.metadata_fetch(&relative, text(&package["sha256"]), cancelled)?;
+        let bytes = self.metadata_fetch(
+            &format!("{uid}/index.json"),
+            text(&package["sha256"]),
+            cancelled,
+        )?;
         let data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         validate_index(&data, uid)?;
-        write_atomic(&path, &bytes)?;
+        write_atomic(path, &bytes)?;
         Ok(data)
     }
 

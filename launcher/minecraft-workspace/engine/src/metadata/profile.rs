@@ -1,5 +1,9 @@
-use super::{array, document, enabled, files, text, uid_ok};
-use crate::{Engine, Reply, write_atomic};
+use super::{array, document, enabled, text, uid_ok};
+use crate::{
+    Engine, Reply,
+    storage::documents::{Directory, Revision},
+    versions::OverrideRevisions,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,6 +11,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
+
+#[cfg(test)]
+mod latest_loader;
 
 pub(crate) struct Profile {
     pub(crate) components: Vec<Value>,
@@ -151,16 +158,46 @@ fn manifest_minecraft_version(manifest: &Value) -> Reply<&str> {
         .ok_or_else(|| "The instance has no Minecraft version.".into())
 }
 
-fn read_profile(path: &Path) -> Reply<Value> {
-    let manifest = files::child(path, "mmc-pack.json")?;
-    profile_snapshot(&manifest).map(|(_, value)| value)
+const MAX_COMPONENTS: usize = 256;
+const MANIFEST: &str = "mmc-pack.json";
+const CHANGED: &str =
+    "The component profile changed while reloading. Reload Components to try again.";
+const INVALID: &str = "Could not read the instance’s component profile.";
+
+struct ProfileRevision {
+    directory: Directory,
+    file: Revision,
 }
 
-fn profile_snapshot(file: &Path) -> Result<(Vec<u8>, Value), String> {
-    let bytes = crate::library::config_snapshot(file)
-        .map_err(|e| format!("Could not read the instance’s component profile. {e}"))?;
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Could not read the instance’s component profile. {e}"))?;
+impl ProfileRevision {
+    fn check(&self) -> Reply<()> {
+        self.directory.check(MANIFEST, Some(&self.file))
+    }
+
+    fn save(&self, manifest: &Value, overrides: &OverrideRevisions<'_>) -> Reply<()> {
+        let bytes = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
+        let staged = self.directory.stage(bytes)?;
+        staged.sync_all()?;
+        if !overrides.current()? {
+            return Err(CHANGED.into());
+        }
+        staged.publish(MANIFEST, Some(&self.file))?;
+        Ok(())
+    }
+}
+
+fn read_profile(path: &Path) -> Reply<Value> {
+    profile_snapshot(path).map(|(_, value)| value)
+}
+
+fn profile_snapshot(path: &Path) -> Reply<(ProfileRevision, Value)> {
+    let directory =
+        Directory::open(path, CHANGED, INVALID).map_err(|e| format!("{INVALID} {e}"))?;
+    let file = directory.read(MANIFEST)?.ok_or(INVALID)?;
+    let value: Value = serde_json::from_slice(&file.bytes).map_err(|e| format!("{INVALID} {e}"))?;
+    if array(&value["components"]).len() > MAX_COMPONENTS {
+        return Err("Could not resolve the instance components.".into());
+    }
     let mut ids = BTreeSet::new();
     if value["formatVersion"] != 1
         || !value["components"].is_array()
@@ -170,7 +207,7 @@ fn profile_snapshot(file: &Path) -> Result<(Vec<u8>, Value), String> {
     {
         return Err("Could not reload the instance’s component profile.".into());
     }
-    Ok((bytes, value))
+    Ok((ProfileRevision { directory, file }, value))
 }
 
 fn requirement_version(req: &Value) -> &str {
@@ -208,10 +245,19 @@ pub(crate) fn reset_runtime_dependencies(
             return Err("Aborted".into());
         }
         let uid = text(&row["uid"]);
+        if uid == "net.minecraft" {
+            continue;
+        }
         if engine
             .linked_path(path, &format!("patches/{uid}.json"))?
             .is_file()
         {
+            let patch = engine.component_data(path, row, offline, cancelled)?;
+            if !super::supports_minecraft(&patch, minecraft) {
+                return Err(format!(
+                    "The {uid} override is incompatible with Minecraft {minecraft}."
+                ));
+            }
             continue;
         }
         let automatic = array(&requirements).iter().any(|requirement| {
@@ -231,43 +277,27 @@ pub(crate) fn reset_runtime_dependencies(
             data.retain(|key, _| !key.starts_with("cached"));
             continue;
         }
-        if !super::LOADERS.iter().any(|(loader, _)| *loader == uid) {
+        if row["dependencyOnly"] == true && version(row).is_empty() {
             continue;
         }
-        let requirements = if row.get("cachedRequires").is_some() {
-            row["cachedRequires"].clone()
-        } else {
-            engine.component_data(path, row, offline, cancelled)?["requires"].clone()
-        };
-        if !array(&requirements).iter().any(|req| {
-            req["uid"] == "net.minecraft"
-                && !text(&req["equals"]).is_empty()
-                && req["equals"] != minecraft
-        }) {
-            continue;
-        }
-        let catalog = if offline {
-            document(&path_for_list(engine, uid))?
-        } else {
-            engine.metadata_list_cancellable(uid, false, cancelled)?
-        };
-        let compatible = super::sorted(&catalog)
-            .into_iter()
-            .filter(|item| {
-                super::supports_minecraft(item, minecraft)
-                    && array(&item["requires"])
-                        .iter()
-                        .any(|req| req["uid"] == "net.minecraft" && req["equals"] == minecraft)
-            })
-            .collect::<Vec<_>>();
-        if let Some(replacement) = compatible
-            .iter()
-            .find(|item| item["recommended"] == true)
-            .or_else(|| compatible.first())
+        if super::requirements_support_minecraft(&row["cachedRequires"], minecraft)
+            && super::supports_minecraft(
+                &engine.component_data(path, row, offline, cancelled)?,
+                minecraft,
+            )
         {
-            let data = row.as_object_mut().unwrap();
-            data.retain(|key, _| !key.starts_with("cached"));
-            data.insert("version".into(), replacement["version"].clone());
+            continue;
+        }
+        let replacement = engine.linked_component_version(uid, minecraft, offline, cancelled)?;
+        let data = row.as_object_mut().unwrap();
+        data.retain(|key, _| !key.starts_with("cached"));
+        data.insert("version".into(), json!(replacement));
+        let selected = engine.component_data(path, row, offline, cancelled)?;
+        if !super::supports_minecraft(&selected, minecraft) {
+            return Err(format!(
+                "{} {replacement} is incompatible with Minecraft {minecraft}.",
+                text(&selected["uid"])
+            ));
         }
     }
     Ok(())
@@ -289,9 +319,7 @@ impl Engine {
         release_only: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, String> {
-        let directory = crate::library::directory_identity(path)?;
-        let file = files::child(path, "mmc-pack.json")?;
-        let (original, mut manifest) = profile_snapshot(&file)?;
+        let (revision, mut manifest) = profile_snapshot(path)?;
         let entries = manifest["components"].as_array_mut().unwrap();
         let Some(index) = entries
             .iter()
@@ -299,10 +327,8 @@ impl Engine {
         else {
             return Ok(false);
         };
-        if self
-            .linked_path(path, "patches/net.minecraft.json")?
-            .is_file()
-        {
+        let overrides = OverrideRevisions::capture(self, path, entries, cancelled)?;
+        if overrides.has_override("net.minecraft") {
             return Ok(false);
         }
         let list = self
@@ -315,18 +341,18 @@ impl Engine {
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
-        if crate::library::directory_identity(path)? != directory {
+        if !revision.directory.current_directory() {
             return Err("The instance folder changed while resolving components.".into());
         }
         let Some(latest) = super::sorted(&list)
             .into_iter()
             .find(|row| !release_only || row["type"] == "release")
         else {
-            verify_unchanged(&file, &original)?;
+            revision.check()?;
             return Ok(false);
         };
         if latest["version"] == version(&entries[index]) {
-            verify_unchanged(&file, &original)?;
+            revision.check()?;
             return Ok(false);
         }
         reset_runtime_dependencies(
@@ -343,10 +369,10 @@ impl Engine {
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
-        if crate::library::directory_identity(path)? != directory {
+        if !revision.directory.current_directory() {
             return Err("The instance folder changed while resolving components.".into());
         }
-        save_resolved(&file, &original, &manifest)?;
+        revision.save(&manifest, &overrides)?;
         self.changed();
         Ok(true)
     }
@@ -365,7 +391,8 @@ impl Engine {
         let uid = text(&entry["uid"]);
         let patch = self.linked_path(path, &format!("patches/{uid}.json"))?;
         let mut data = if patch.is_file() {
-            document(&patch).map_err(|e| format!("Cannot read the {uid} override. {e}"))?
+            crate::versions::read_launch_override(&patch)
+                .map_err(|e| format!("Cannot read the {uid} override. {e}"))?
         } else {
             self.metadata_version_cancellable(uid, version(entry), offline, cancelled)?
         };
@@ -501,11 +528,10 @@ impl Engine {
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
-        let directory = crate::library::directory_identity(path)?;
-        let file = files::child(path, "mmc-pack.json")?;
-        let (original_bytes, mut manifest) = profile_snapshot(&file)?;
+        let (revision, mut manifest) = profile_snapshot(path)?;
         let original = manifest.clone();
         let entries = manifest["components"].as_array_mut().unwrap();
+        let mut overrides = OverrideRevisions::capture(self, path, entries, cancelled)?;
         let minecraft = entries
             .iter()
             .find(|v| v["uid"] == "net.minecraft" && enabled(v))
@@ -533,9 +559,10 @@ impl Engine {
                 .collect::<Vec<_>>();
             let signature =
                 Sha256::digest(serde_json::to_vec(&versions).map_err(|e| e.to_string())?);
-            if entries.len() > 256 || seen.len() >= 4096 || !seen.insert(signature) {
+            if entries.len() > MAX_COMPONENTS || seen.len() >= 4096 || !seen.insert(signature) {
                 return Err("Could not resolve the instance components.".into());
             }
+            overrides.observe(entries)?;
             for (index, entry) in entries.iter_mut().enumerate() {
                 if cancelled() || self.stopping() {
                     return Err("Aborted".into());
@@ -652,29 +679,21 @@ impl Engine {
         let mut components = Vec::new();
         for entry in entries.iter().filter(|v| enabled(v)) {
             let uid = text(&entry["uid"]);
-            let data = loaded.remove(uid).ok_or("Failed to resolve component.")?;
-            for conflict in array(&data["conflicts"]) {
-                if entries.iter().any(|v| {
-                    enabled(v)
-                        && v["uid"] == conflict["uid"]
-                        && (text(&conflict["equals"]).is_empty()
-                            || version(v) == text(&conflict["equals"]))
-                }) {
-                    return Err(format!("{uid} conflicts with {}.", text(&conflict["uid"])));
-                }
-            }
-            components.push(data);
+            components.push(loaded.remove(uid).ok_or("Failed to resolve component.")?);
         }
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
-        if crate::library::directory_identity(path)? != directory {
+        if !revision.directory.current_directory() {
             return Err("The instance folder changed while resolving components.".into());
         }
         if manifest != original {
-            save_resolved(&file, &original_bytes, &manifest)?;
+            revision.save(&manifest, &overrides)?;
         } else {
-            verify_unchanged(&file, &original_bytes)?;
+            revision.check()?;
+            if !overrides.current()? {
+                return Err(CHANGED.into());
+            }
         }
         Ok((manifest, components))
     }
@@ -731,21 +750,6 @@ fn path_for_list(engine: &Engine, uid: &str) -> std::path::PathBuf {
     engine.data.join("meta").join(uid).join("index.json")
 }
 
-fn verify_unchanged(file: &Path, original: &[u8]) -> Result<(), String> {
-    if !crate::library::config_snapshot(file).is_ok_and(|bytes| bytes == original) {
-        return Err(
-            "The component profile changed while reloading. Reload Components to try again.".into(),
-        );
-    }
-    Ok(())
-}
-
-fn save_resolved(file: &Path, original: &[u8], manifest: &Value) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
-    verify_unchanged(file, original)?;
-    write_atomic(file, &bytes)
-}
-
 #[test]
 fn cached_profile_rejects_changes_even_when_no_write_is_needed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -783,21 +787,57 @@ fn cached_profile_rejects_changes_even_when_no_write_is_needed() {
 }
 
 #[test]
+fn reload_respects_an_identical_profile_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let file = path.join("mmc-pack.json");
+    let bytes = br#"{"formatVersion":1,"components":[]}"#;
+    std::fs::write(&file, bytes).unwrap();
+    let (engine, _) = Engine::open(path.join("data"), path.clone()).unwrap();
+    let overrides = OverrideRevisions::capture(&engine, &path, &[], &|| false).unwrap();
+    let (original, mut manifest) = profile_snapshot(&path).unwrap();
+    manifest["components"] = json!([{"uid":"net.minecraft","version":"1.21.1"}]);
+    let replacement = path.join("replacement.json");
+    std::fs::write(&replacement, bytes).unwrap();
+    let identity = crate::library::identity(&replacement.metadata().unwrap());
+    std::fs::rename(&replacement, &file).unwrap();
+    assert!(original.check().is_err());
+    assert!(original.save(&manifest, &overrides).is_err());
+    assert_eq!(
+        crate::library::identity(&file.metadata().unwrap()),
+        identity
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert!(std::fs::read_dir(path).unwrap().all(|item| {
+        !item
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".sheep-document-")
+    }));
+}
+
+#[test]
 fn resolving_never_overwrites_an_external_prelaunch_edit() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("mmc-pack.json");
     let old = br#"{"formatVersion":1,"components":[]}"#;
     let user = br#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1"}]}"#;
+    std::fs::write(&file, old).unwrap();
+    let (engine, _) = Engine::open(tmp.path().join("data"), tmp.path().into()).unwrap();
+    let overrides = OverrideRevisions::capture(&engine, tmp.path(), &[], &|| false).unwrap();
+    let (original, mut manifest) = profile_snapshot(tmp.path()).unwrap();
     std::fs::write(&file, user).unwrap();
-    let mut manifest: Value = serde_json::from_slice(old).unwrap();
     manifest["components"] = json!([{"uid":"net.minecraft","version":"1.20.1"}]);
     assert!(
-        save_resolved(&file, old, &manifest)
+        original
+            .save(&manifest, &overrides)
             .unwrap_err()
             .contains("changed while reloading")
     );
     assert_eq!(std::fs::read(&file).unwrap(), user);
-    save_resolved(&file, user, &manifest).unwrap();
+    let (updated, _) = profile_snapshot(tmp.path()).unwrap();
+    updated.save(&manifest, &overrides).unwrap();
     assert_eq!(document(&file).unwrap(), manifest);
 }
 

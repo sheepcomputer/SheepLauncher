@@ -670,6 +670,167 @@ fn loader_preview_and_resolution_are_bound_to_the_reviewed_profile() {
 }
 
 #[test]
+fn loader_conflict_decisions_persist_through_resolution_and_launch() {
+    for action in [
+        ConflictAction::Keep,
+        ConflictAction::Disable,
+        ConflictAction::Uninstall,
+    ] {
+        let f = Fixture::new();
+        let requires = json!([{"uid":MC,"equals":"1.20.1"}]);
+        f.metadata(MC, "1.20.1", json!([]));
+        f.metadata(FORGE, "47.2.0", requires.clone());
+        let metadata = json!({
+            "formatVersion":1,"uid":FABRIC,"name":"Fabric Loader","version":"0.16.0",
+            "releaseTime":"2024-01-01T00:00:00Z","requires":requires,
+            "conflicts":[{"uid":FORGE}]
+        });
+        f.catalog(FABRIC, json!([metadata]));
+        fs::write(
+            f.engine.data.join(format!("meta/{FABRIC}/0.16.0.json")),
+            metadata.to_string(),
+        )
+        .unwrap();
+        let preview = f
+            .editor
+            .preview_loader_install(LoaderPreviewRequest {
+                revision: f.open().unwrap().revision,
+                uid: FABRIC.into(),
+                version: "0.16.0".into(),
+            })
+            .unwrap();
+        let installed = f
+            .editor
+            .instances_versions_update(ComponentUpdate::Install {
+                preview,
+                actions: BTreeMap::from([(FORGE.into(), action)]),
+            })
+            .unwrap();
+        assert_eq!(installed.warning, None);
+        let saved = f.profile();
+        let resolved = f.engine.profile(&f.root, true).unwrap();
+        let applied: Vec<_> = resolved
+            .components
+            .iter()
+            .map(|c| text(&c["uid"]))
+            .collect();
+        let expected = match action {
+            ConflictAction::Keep => vec![MC, FORGE, FABRIC],
+            _ => vec![MC, FABRIC],
+        };
+        assert_eq!(applied, expected);
+        assert_eq!(f.profile(), saved);
+        let reopened = f.open().unwrap();
+        let fabric = reopened
+            .components
+            .iter()
+            .find(|c| c.uid == FABRIC)
+            .unwrap();
+        assert!(fabric.enabled);
+        assert_eq!(
+            fabric.problems.len(),
+            usize::from(!matches!(action, ConflictAction::Uninstall))
+        );
+        if let Some(issue) = fabric.problems.first() {
+            assert_eq!(issue.severity, ProblemSeverity::Warning);
+            assert!(
+                issue.description.contains("Fabric Loader") && issue.description.contains("Forge")
+            );
+        }
+        if matches!(action, ConflictAction::Keep) {
+            let patches = f.root.join("patches");
+            fs::create_dir_all(&patches).unwrap();
+            fs::write(
+                patches.join(format!("{FORGE}.json")),
+                json!({
+                    "formatVersion":1, "uid":FORGE, "version":"47.2.0", "name":"Local Forge"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(f.engine.profile(&f.root, true).unwrap().components.len(), 3);
+            let reloaded = f.reload().unwrap();
+            assert_eq!(reloaded.warning, None);
+            assert!(
+                reloaded
+                    .components
+                    .iter()
+                    .find(|c| c.uid == FABRIC)
+                    .unwrap()
+                    .problems
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn component_diagnostics_follow_loaded_requirements_and_only_outgoing_conflicts() {
+    let f = Fixture::new();
+    let mut manifest = f.profile();
+    let rows = manifest["components"].as_array_mut().unwrap();
+    rows[1].as_object_mut().unwrap().remove("version");
+    rows[1]["cachedVersion"] = json!("47.2.0");
+    rows[1]["disabled"] = json!(true);
+    rows.push(json!({"uid":"qa.local","cachedName":"Local patch","version":"1","disabled":true}));
+    rows.push(json!({"uid":"qa.parent","version":"1"}));
+    fs::write(f.root.join("mmc-pack.json"), manifest.to_string()).unwrap();
+    f.metadata(MC, "1.20.1", json!([]));
+    f.metadata(FORGE, "47.2.0", json!([{"uid": MC,"suggests":"1.20.2"}]));
+    f.metadata(
+        "qa.parent",
+        "1",
+        json!([{"uid":"qa.local","equals":"2"},{"uid":"qa.absent"}]),
+    );
+    let patches = f.root.join("patches");
+    fs::create_dir_all(&patches).unwrap();
+    let local = patches.join("qa.local.json");
+    fs::write(
+        &local,
+        json!({
+            "formatVersion":1, "uid":"qa.local","version":"1",
+            "requires":[{"uid":FORGE}],
+            "conflicts":[{"uid":FORGE,"equals":"not-installed"},{"uid":FORGE},{"uid":"qa.absent"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let view = f.open().unwrap();
+    let rows = &view.components;
+    assert!(rows[0].problems.is_empty());
+    assert_eq!(rows[1].problems.len(), 1);
+    assert_eq!(rows[1].problems[0].severity, ProblemSeverity::Warning);
+    assert!(rows[1].problems[0].description.contains("1.20.2"));
+    assert_eq!(rows[2].problems.len(), 2);
+    assert!(
+        rows[2]
+            .problems
+            .iter()
+            .all(|p| p.severity == ProblemSeverity::Warning)
+    );
+    assert!(
+        rows[2].problems[1]
+            .description
+            .contains("Local patch and Forge")
+    );
+    assert_eq!(
+        rows[3]
+            .problems
+            .iter()
+            .map(|p| p.severity)
+            .collect::<Vec<_>>(),
+        [
+            ProblemSeverity::Warning,
+            ProblemSeverity::Error,
+            ProblemSeverity::Error
+        ]
+    );
+    assert!(rows[3].problems[1].description.contains("2"));
+    assert!(rows[3].problems[2].description.contains("qa.absent"));
+    assert_eq!(f.profile(), manifest);
+}
+
+#[test]
 fn explicit_mappings_survive_reloads_until_minecraft_changes() {
     for (loader, mapping) in [
         (FABRIC, "net.fabricmc.intermediary"),

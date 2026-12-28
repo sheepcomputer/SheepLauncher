@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::identity;
+use crate::{library::identity, metadata::MAX_METADATA};
 use std::{collections::BTreeMap, io::ErrorKind, os::unix::fs::MetadataExt};
 use uuid::Uuid;
 
@@ -48,6 +48,76 @@ impl Stamp {
             && after.ctime() == meta.ctime()
             && after.ctime_nsec() == meta.ctime_nsec())
         .then(|| hash.finalize().into())
+    }
+}
+
+pub(crate) struct OverrideRevisions<'a> {
+    engine: &'a Engine,
+    root: &'a Path,
+    cancelled: &'a dyn Fn() -> bool,
+    originals: BTreeMap<String, (PathBuf, Stamp)>,
+}
+
+impl<'a> OverrideRevisions<'a> {
+    pub(crate) fn capture(
+        engine: &'a Engine,
+        root: &'a Path,
+        rows: &[Value],
+        cancelled: &'a dyn Fn() -> bool,
+    ) -> Reply<Self> {
+        let mut revisions = Self {
+            engine,
+            root,
+            cancelled,
+            originals: BTreeMap::new(),
+        };
+        revisions.observe(rows)?;
+        Ok(revisions)
+    }
+
+    fn check_cancelled(&self) -> Reply<()> {
+        if (self.cancelled)() || self.engine.stopping() {
+            return Err("Aborted".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe(&mut self, rows: &[Value]) -> Reply<()> {
+        for row in rows {
+            let uid = text(&row["uid"]);
+            if self.originals.contains_key(uid) {
+                continue;
+            }
+            self.check_cancelled()?;
+            let path = self
+                .engine
+                .linked_path(self.root, &format!("patches/{uid}.json"))?;
+            let stamp = Stamp::read(&path, MAX_METADATA);
+            if stamp == Stamp::Unavailable {
+                return Err(format!("Cannot read the {uid} override."));
+            }
+            self.originals.insert(uid.to_owned(), (path, stamp));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_override(&self, uid: &str) -> bool {
+        matches!(self.originals.get(uid), Some((_, Stamp::File(_))))
+    }
+
+    pub(crate) fn current(&self) -> Reply<bool> {
+        for (uid, (path, original)) in &self.originals {
+            self.check_cancelled()?;
+            let resolved = self
+                .engine
+                .linked_path(self.root, &format!("patches/{uid}.json"));
+            if resolved.as_ref().ok() != Some(path) || Stamp::read(path, MAX_METADATA) != *original
+            {
+                return Ok(false);
+            }
+        }
+        self.check_cancelled()?;
+        Ok(true)
     }
 }
 

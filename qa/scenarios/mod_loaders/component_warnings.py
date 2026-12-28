@@ -17,7 +17,8 @@ def component_warnings(ui, app):
 {"uid":"qa.warning","version":"1.0","cachedName":"Warning Patch"},
 {"uid":"qa.error","version":"1.0","cachedName":"Error Patch","disabled":true},
 {"uid":"qa.broken","version":"1.0","cachedName":"Broken Patch","disabled":true},
-{"uid":"qa.uncached","version":"1.0","cachedName":"Absent Patch","disabled":true}]}
+{"uid":"qa.uncached","version":"1.0","cachedName":"Absent Patch","disabled":true},
+{"uid":"qa.dependent","version":"1.0","cachedName":"Dependent Patch","disabled":true}]}
 JSON
             cat > patches/qa.healthy.json <<'JSON'
 {"formatVersion":1,"uid":"qa.healthy","name":"Healthy Patch","version":"1.0"}
@@ -27,6 +28,11 @@ JSON
 JSON
             cat > patches/qa.error.json <<'JSON'
 {"formatVersion":1,"uid":"qa.error","name":"Error Patch","version":"1.0","tweakers":[],"-libraries":[]}
+JSON
+            cat > patches/qa.dependent.json <<'JSON'
+{"formatVersion":1,"uid":"qa.dependent","name":"Dependent Patch","version":"1.0",
+ "requires":[{"uid":"qa.warning","suggests":"1.1"},{"uid":"qa.absent","equals":"2"}],
+ "conflicts":[{"uid":"qa.healthy"}]}
 JSON
             printf '%s' '{' > patches/qa.broken.json
             shasum -a 256 mmc-pack.json patches/*.json > original
@@ -92,6 +98,22 @@ JSON
         ax.get_by_id(details, name="Issues with Absent Patch").wait_until_visible()
         ax.within(details).get_by_id(first, name="Error: Patch is not loaded yet.").wait_until_visible()
         print("Component missing metadata verified.", flush=True)
+        filter_field.fill("dependent")
+        dependent = ax.get_by_id("instance-version-component/qa.dependent")
+        dependent.click()
+        dependent.expect_selected()
+        ax.get_by_id(details, name="Issues with Dependent Patch").wait_until_visible()
+        for index, message in enumerate((
+            "Warning: Warning Patch has reported issues.",
+            "Warning: Dependent Patch recommends Warning Patch version 1.1.",
+            "Error: Dependent Patch requires qa.absent 2.",
+        )):
+            issue = ax.within(details).get_by_id(f"instance-version-component-problem/{index}", name=message)
+            issue.wait_until_visible()
+            if not {"id", "AXStaticText"}.issubset(issue.inspect()):
+                raise AssertionError("A dependency problem is missing its accessible label or id.")
+        ax.within(details).get_by_id("instance-version-component-problem/3").expect_absent()
+        print("Dependency problems kept their severity and the custom conflict was excluded.", flush=True)
         ui.stop(app, menu=False)
         ui.shell(root + '''
             cd WoolSource

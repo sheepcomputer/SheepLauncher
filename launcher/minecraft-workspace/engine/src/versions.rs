@@ -18,6 +18,7 @@ mod imports;
 mod managed;
 pub use managed::ManagedPack;
 mod revision;
+pub(crate) use revision::OverrideRevisions;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -202,6 +203,11 @@ fn contents(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub(crate) fn read_launch_override(path: &Path) -> Reply<Value> {
+    let bytes = contents(path, crate::metadata::MAX_METADATA)?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
 fn digest(path: &Path) -> Result<(String, Vec<u8>), String> {
     let bytes = contents(&path.join("mmc-pack.json"), 16 * 1024 * 1024).map_err(|_| BAD_PROFILE)?;
     Ok((hex::encode(Sha256::digest(&bytes)), bytes))
@@ -303,18 +309,100 @@ fn problems(data: &Value) -> Vec<ComponentProblem> {
     issues
 }
 
-fn issues(source: Option<&Path>) -> Vec<ComponentProblem> {
-    let Some(path) = source else {
-        return vec![ComponentProblem {
-            severity: ProblemSeverity::Error,
-            description: "Patch is not loaded yet.".into(),
-        }];
-    };
-    let value = contents(path, MAX_PATCH)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null);
-    problems(&value)
+#[derive(Default)]
+struct Relations {
+    requires: Vec<Value>,
+    conflicts: Vec<Value>,
+}
+
+impl Relations {
+    fn load(&mut self, source: Option<&Path>) -> Vec<ComponentProblem> {
+        let Some(path) = source else {
+            return vec![ComponentProblem {
+                severity: ProblemSeverity::Error,
+                description: "Patch is not loaded yet.".into(),
+            }];
+        };
+        let mut value = contents(path, MAX_PATCH)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let issues = problems(&value);
+        if let Some(Value::Array(entries)) = value.get_mut("requires") {
+            self.requires = std::mem::take(entries);
+        }
+        if let Some(Value::Array(entries)) = value.get_mut("conflicts") {
+            self.conflicts = std::mem::take(entries);
+        }
+        issues
+    }
+
+    fn issues(
+        self,
+        component: &Component,
+        components: &[Component],
+        index: &BTreeMap<&str, usize>,
+    ) -> Vec<ComponentProblem> {
+        let mut issues = Vec::new();
+        let mut report = |severity, description| {
+            issues.push(ComponentProblem {
+                severity,
+                description,
+            })
+        };
+        for requirement in self.requires {
+            let uid = text(&requirement["uid"]);
+            let exact = text(&requirement["equals"]);
+            let suggested = text(&requirement["suggests"]);
+            let Some(&pos) = index.get(uid) else {
+                let version = if exact.is_empty() { suggested } else { exact };
+                let missing = format!("{uid} {version}");
+                report(
+                    ProblemSeverity::Error,
+                    format!("{} requires {}.", component.name, missing.trim_end()),
+                );
+                continue;
+            };
+            let dependency = &components[pos];
+            if let Some(level) = dependency.problems.iter().map(|issue| issue.severity).max() {
+                report(level, format!("{} has reported issues.", dependency.name));
+            }
+            if !exact.is_empty() && exact != dependency.version {
+                report(
+                    ProblemSeverity::Error,
+                    format!(
+                        "{} requires {} version {exact}.",
+                        component.name, dependency.name
+                    ),
+                );
+            } else if !suggested.is_empty() && suggested != dependency.version {
+                report(
+                    ProblemSeverity::Warning,
+                    format!(
+                        "{} recommends {} version {suggested}.",
+                        component.name, dependency.name
+                    ),
+                );
+            }
+        }
+        let mut seen = HashSet::new();
+        for conflict in &self.conflicts {
+            let uid = text(&conflict["uid"]);
+            if let Some(&pos) = index.get(uid)
+                && !components[pos].custom
+                && seen.insert(uid)
+            {
+                report(
+                    ProblemSeverity::Warning,
+                    format!(
+                        "{} and {} may not work together. Enable only one at a time.",
+                        component.name, components[pos].name
+                    ),
+                );
+            }
+        }
+        issues
+    }
 }
 
 impl Profile {
@@ -414,7 +502,10 @@ impl Profile {
     }
     fn cached(&self, engine: &Engine, row: &Value) -> Option<PathBuf> {
         let uid = text(&row["uid"]);
-        let v = text(&row["version"]);
+        let v = match text(&row["version"]) {
+            "" => text(&row["cachedVersion"]),
+            requested => requested,
+        };
         let meta = engine.data.join("meta");
         if !uid_valid(uid) || !safe_name(v) || meta.is_symlink() || meta.join(uid).is_symlink() {
             return None;
@@ -427,7 +518,9 @@ impl Profile {
     }
 
     fn snapshot(self, engine: &Engine) -> Reply<ComponentProfile> {
-        let components = self
+        let mut links = Vec::with_capacity(self.rows.len());
+        let mut indices = BTreeMap::new();
+        let mut components: Vec<Component> = self
             .rows
             .iter()
             .enumerate()
@@ -438,6 +531,10 @@ impl Profile {
                 let custom = file.filter(|p| p.is_file());
                 let cached = self.cached(engine, row);
                 let official = self.official(uid);
+                indices.insert(uid, index);
+                let mut relations = Relations::default();
+                let problems = relations.load(custom.as_deref().or(cached.as_deref()));
+                links.push(relations);
                 Component {
                     uid: uid.into(),
                     name: name(row),
@@ -456,11 +553,15 @@ impl Profile {
                             .is_some_and(|p| p.metadata().is_ok_and(|m| m.len() <= MAX_PATCH)),
                     move_up: managed && index > 0,
                     move_down: managed && index + 1 < self.rows.len(),
-                    problems: issues(custom.as_deref().or(cached.as_deref())),
+                    problems,
                     override_path: custom,
                 }
             })
             .collect();
+        for (index, relations) in links.into_iter().enumerate() {
+            let issues = relations.issues(&components[index], &components, &indices);
+            components[index].problems.extend(issues);
+        }
         let loaders = LOADERS
             .into_iter()
             .filter(|(uid, _)| self.row(uid).is_some() || loader_supported(uid, self.base()))

@@ -36,6 +36,7 @@ jobs. The GUI uses the name `Backend` for this same type.
 | Resource updates | [Version selection](src/downloads/browse.rs), [installation](src/downloads/install.rs) | Recheck the chosen archive and its Packwiz index after downloading. Keep the original file name and an instance-local backup. |
 | ZIP contents | [Entry reader](src/zip_entry.rs) | Use the shared reader when opening entries. It checks decoder memory, length and checksum. The caller still limits the total extracted size and validates destination paths. |
 | Import and updates | [Archives](src/archive.rs), [providers](src/packs.rs), [components](src/versions.rs) | Keep selections and approval prompts tied to the source that was reviewed. Stage files before publishing them. |
+| Version changes | [Component resolution](src/metadata/profile.rs), [catalogs](src/metadata.rs), [overrides](src/versions/revision.rs) | Match stock components to the new Minecraft version. Prefer a compatible recommendation, then a release. Recheck the profile and overrides after fetching metadata and before saving. |
 | Game startup | [Launch](src/launch.rs), [preparation](src/launch/prepare.rs), [Java](src/runtime/java.rs), [process](src/launch/process.rs) | Keep the instance lock during the session. Run one JVM per game and route output to its [console](../src/launch/console.rs). |
 | World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
 
