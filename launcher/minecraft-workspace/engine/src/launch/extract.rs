@@ -8,11 +8,46 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-pub(super) struct Cleanup(Vec<(File, PathBuf)>);
+#[derive(Default)]
+pub(super) struct Cleanup {
+    generated: Vec<(File, PathBuf)>,
+    private_dirs: Vec<(File, PathBuf)>,
+}
+
+impl Cleanup {
+    fn jar_target(&mut self, job: &Job) -> Result<PathBuf, String> {
+        let game = &job.game;
+        let linked_bin = game.join("bin").is_symlink();
+        if !linked_bin && !game.join("bin/minecraft.jar").is_symlink() {
+            return files::child(game, "bin/minecraft.jar");
+        }
+
+        // Earlier linked copies can share the bin folder or just the jar. Only
+        // accept the source recorded by the copy and never publish into it.
+        if linked_bin && !job.engine.game_path(game, "bin")?.is_dir() {
+            return Err("Invalid linked game directory.".into());
+        }
+        let original = job.engine.game_path(game, "bin/minecraft.jar")?;
+        if original.exists() && !original.is_file() {
+            return Err("Invalid linked Minecraft jar.".into());
+        }
+        let scratch = tempfile::Builder::new()
+            .prefix(".sheep-launch-")
+            .tempdir_in(game)
+            .map_err(|e| e.to_string())?;
+        let bin = scratch.path().join("bin");
+        fs::create_dir(&bin).map_err(|e| e.to_string())?;
+        let parent = File::open(scratch.path()).map_err(|e| e.to_string())?;
+        let child = File::open(&bin).map_err(|e| e.to_string())?;
+        self.private_dirs.push((parent, scratch.keep()));
+        self.private_dirs.push((child, bin.clone()));
+        Ok(bin.join("minecraft.jar"))
+    }
+}
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        for (created, path) in &self.0 {
+        for (created, path) in &self.generated {
             if !crate::library::matches_path(created, path) {
                 continue;
             }
@@ -20,6 +55,11 @@ impl Drop for Cleanup {
                 let _ = fs::remove_dir_all(path);
             } else {
                 let _ = fs::remove_file(path);
+            }
+        }
+        for (created, path) in self.private_dirs.iter().rev() {
+            if crate::library::matches_path(created, path) {
+                let _ = fs::remove_dir(path);
             }
         }
     }
@@ -51,6 +91,7 @@ fn copy_data(
 }
 
 fn merge_local(
+    job: &Job,
     source: &Path,
     writer: &mut ZipWriter<File>,
     entries: &mut BTreeSet<String>,
@@ -71,17 +112,33 @@ fn merge_local(
                     return Err("Aborted".into());
                 }
                 let child = child.map_err(|e| e.to_string())?;
-                if child.file_name().as_encoded_bytes().starts_with(b".")
-                    && child.file_type().map_err(|e| e.to_string())?.is_file()
-                {
-                    continue;
-                }
                 pending.push(child.path());
             }
             continue;
         }
-        if !kind.is_file() {
+        let input = if kind.is_symlink() {
+            let relative = path
+                .strip_prefix(&job.path)
+                .ok()
+                .and_then(Path::to_str)
+                .filter(|name| name.starts_with("jarmods/"))
+                .ok_or("Invalid jar mod file.")?;
+            let source = job.engine.linked_path(&job.path, relative)?;
+            if !source.is_file() {
+                return Err("Invalid jar mod file.".into());
+            }
+            source
+        } else if kind.is_file() {
+            path.clone()
+        } else {
             return Err("Invalid jar mod file.".into());
+        };
+        if path != source
+            && path
+                .file_name()
+                .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."))
+        {
+            continue;
         }
         let name = path
             .strip_prefix(parent)
@@ -90,7 +147,7 @@ fn merge_local(
             .filter(|name| name.split('/').all(crate::safe_name))
             .ok_or("Invalid jar mod filename.")?;
         if entries.insert(name.to_owned()) {
-            let mut file = File::open(&path).map_err(|e| e.to_string())?;
+            let mut file = File::open(input).map_err(|e| e.to_string())?;
             writer
                 .start_file(name, SimpleFileOptions::default())
                 .map_err(|e| e.to_string())?;
@@ -101,6 +158,7 @@ fn merge_local(
 }
 
 fn merge(
+    job: &Job,
     dest: File,
     base: &Path,
     mods: &[PathBuf],
@@ -136,7 +194,7 @@ fn merge(
                 if !source.is_dir() && extension == "litemod" {
                     return Err("Unsupported jar mod type.".into());
                 }
-                merge_local(source, &mut writer, &mut entries, cancelled)?;
+                merge_local(job, source, &mut writer, &mut entries, cancelled)?;
                 continue;
             }
         }
@@ -176,9 +234,10 @@ impl Artifacts {
         if cancelled() {
             return Err("Aborted".into());
         }
-        let mut cleanup = Cleanup(Vec::new());
+        let mut cleanup = Cleanup::default();
         if !self.jar_mods.is_empty() {
-            let target = files::child(&job.game, "bin/minecraft.jar")?;
+            job.current_config()?;
+            let target = cleanup.jar_target(job)?;
             let bin = target.parent().unwrap();
             fs::create_dir_all(bin).map_err(|e| e.to_string())?;
             let directory = File::open(bin).map_err(|e| e.to_string())?;
@@ -198,6 +257,7 @@ impl Artifacts {
             let before = stamp()?;
             let staged = tempfile::NamedTempFile::new_in(bin).map_err(|e| e.to_string())?;
             merge(
+                job,
                 staged.as_file().try_clone().map_err(|e| e.to_string())?,
                 &self.main_jar,
                 &self.jar_mods,
@@ -219,7 +279,7 @@ impl Artifacts {
                 staged.persist_noclobber(&target)
             }
             .map_err(|e| e.to_string())?;
-            cleanup.0.push((jar, target.clone()));
+            cleanup.generated.push((jar, target.clone()));
             self.main_jar = target;
         }
         if !self.natives.is_empty() {
@@ -230,7 +290,7 @@ impl Artifacts {
             }
             fs::create_dir(&dest).map_err(|e| e.to_string())?;
             cleanup
-                .0
+                .generated
                 .push((File::open(&dest).map_err(|e| e.to_string())?, dest.clone()));
             let rename_jni = java.major() >= 8;
             for source in &self.natives {
@@ -282,10 +342,13 @@ mod tests {
         let jar = temp.path().join("minecraft.jar");
         let natives = temp.path().join("natives");
         fs::create_dir(&natives).unwrap();
-        let cleanup = Cleanup(vec![
-            (File::create_new(&jar).unwrap(), jar.clone()),
-            (File::open(&natives).unwrap(), natives.clone()),
-        ]);
+        let cleanup = Cleanup {
+            generated: vec![
+                (File::create_new(&jar).unwrap(), jar.clone()),
+                (File::open(&natives).unwrap(), natives.clone()),
+            ],
+            private_dirs: Vec::new(),
+        };
         fs::rename(&jar, temp.path().join("old.jar")).unwrap();
         fs::rename(&natives, temp.path().join("old")).unwrap();
         fs::write(&jar, b"replacement").unwrap();
@@ -321,7 +384,15 @@ mod tests {
         fs::write(folder.join(".DS_Store"), b"hidden").unwrap();
         let output = root.join("output.jar");
         let mods = [lower, single, folder.clone()];
-        merge(File::create_new(&output).unwrap(), &base, &mods, &|| false).unwrap();
+        let (_temp, job, _) = super::super::tests::fixture();
+        merge(
+            &job,
+            File::create_new(&output).unwrap(),
+            &base,
+            &mods,
+            &|| false,
+        )
+        .unwrap();
         let mut merged = zip(&output).unwrap();
         assert_eq!(merged.len(), 2);
         for (name, expected) in [
@@ -339,6 +410,7 @@ mod tests {
         std::os::unix::fs::symlink(&base, folder.join("link")).unwrap();
         assert!(
             merge(
+                &job,
                 File::create_new(root.join("invalid.jar")).unwrap(),
                 &base,
                 &mods,
@@ -347,6 +419,155 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read(&mods[1]).unwrap(), b"single");
+    }
+
+    #[test]
+    fn recursive_jar_mods_read_only_recorded_links_and_leave_the_source_intact() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let source = job.engine.data.join("instances/Original");
+        let folder = "jarmods/package/nested";
+        for parent in [&source, &job.path] {
+            fs::create_dir_all(parent.join(folder)).unwrap();
+        }
+        fs::write(source.join("instance.cfg"), "InstanceType=OneSix\n").unwrap();
+        let config = job.path.join("instance.cfg");
+        let mut settings = crate::read_config(&config).unwrap();
+        settings.insert("linkedInstances".into(), json!(["Original"]).to_string());
+        crate::write_config(&config, &settings).unwrap();
+        let link = job.path.join(folder).join("probe.class");
+        let input = source.join(folder).join("probe.class");
+        fs::write(&input, b"linked").unwrap();
+        std::os::unix::fs::symlink(&input, &link).unwrap();
+        let java = Java {
+            path: PathBuf::from("/bin/false"),
+            version: "17".into(),
+            arch: "aarch64".into(),
+            vendor: "fixture".into(),
+            runtime_home: None,
+            warnings: String::new(),
+        };
+        let minecraft = json!({"uid":"net.minecraft","version":"1.5.2","mainJar":{"name":"qa:client:1","MMC-hint":"local"}});
+        let profile = crate::metadata::Profile {
+            components: vec![
+                minecraft.clone(),
+                json!({"uid":"qa.local","jarMods":[{"name":"qa:folder:1","MMC-hint":"local","MMC-filename":"package"}]}),
+            ],
+            minecraft,
+            majors: vec![8],
+            java_name: String::new(),
+        };
+        let prepare = || Artifacts::new(&job.engine, &job.path, &profile, &java, false).unwrap();
+        let mut artifacts = prepare();
+        fs::create_dir_all(artifacts.main_jar.parent().unwrap()).unwrap();
+        archive(
+            &artifacts.main_jar,
+            &[("package/nested/probe.class", b"base")],
+        );
+        let cleanup = artifacts.extract(&job, &java, &|| false).unwrap();
+        let mut payload = Vec::new();
+        zip(&artifacts.main_jar)
+            .unwrap()
+            .by_name("package/nested/probe.class")
+            .unwrap()
+            .read_to_end(&mut payload)
+            .unwrap();
+        assert_eq!(payload, b"linked");
+        drop(cleanup);
+        assert!(!artifacts.main_jar.exists());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(source.join("instance.cfg"), &link).unwrap();
+        assert!(prepare().extract(&job, &java, &|| false).is_err());
+        assert!(!artifacts.main_jar.exists());
+        assert_eq!(fs::read(input).unwrap(), b"linked");
+    }
+
+    #[test]
+    fn linked_game_bin_uses_a_private_classpath_and_preserves_existing_links() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let source = job.engine.data.join("instances/Original");
+        let game = source.join(".minecraft");
+        let original = game.join("bin/minecraft.jar");
+        fs::create_dir_all(game.join("bin")).unwrap();
+        fs::write(&original, b"source").unwrap();
+        fs::write(source.join("instance.cfg"), "InstanceType=OneSix\n").unwrap();
+        let config = job.path.join("instance.cfg");
+        let mut settings = crate::read_config(&config).unwrap();
+        settings.insert("linkedInstances".into(), json!(["Original"]).to_string());
+        crate::write_config(&config, &settings).unwrap();
+        let java = Java {
+            path: PathBuf::from("/bin/false"),
+            version: "17".into(),
+            arch: "aarch64".into(),
+            vendor: "fixture".into(),
+            runtime_home: None,
+            warnings: String::new(),
+        };
+        let minecraft = json!({"uid":"net.minecraft","version":"1.5.2","mainJar":{"name":"qa:client:1","MMC-hint":"local"}});
+        let profile = crate::metadata::Profile {
+            components: vec![minecraft.clone()],
+            minecraft,
+            majors: vec![8],
+            java_name: String::new(),
+        };
+        let prepare = || {
+            let mut artifacts =
+                Artifacts::new(&job.engine, &job.path, &profile, &java, false).unwrap();
+            artifacts.jar_mods.push(job.path.join("patch.class"));
+            artifacts
+        };
+        fs::write(job.path.join("patch.class"), b"patch").unwrap();
+        let client = prepare().main_jar;
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        archive(&client, &[("app.class", b"base")]);
+        for relative in ["bin", "bin/minecraft.jar"] {
+            let link = job.game.join(relative);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(game.join(relative), &link).unwrap();
+            let mut artifacts = prepare();
+            let cleanup = artifacts.extract(&job, &java, &|| false).unwrap();
+            let target = &artifacts.main_jar;
+            assert!(target.starts_with(&job.game.path) && target.ends_with("bin/minecraft.jar"));
+            assert_ne!(target, &job.game.join("bin/minecraft.jar"));
+            assert_eq!(zip(target).unwrap().len(), 2);
+            let scratch = target.parent().unwrap().parent().unwrap();
+            let command = job
+                .game_command_with_jars(&java, &artifacts, &[], |file| Ok(job.path.join(file)))
+                .unwrap();
+            let mut args = command.get_args();
+            args.find(|arg| *arg == "-cp").unwrap();
+            assert_eq!(
+                std::env::split_paths(args.next().unwrap()).last().unwrap(),
+                *target
+            );
+            drop(cleanup);
+            assert!(!scratch.exists());
+            let attempted = std::cell::Cell::new(false);
+            let cancelled = prepare().extract(&job, &java, &|| attempted.replace(true));
+            assert!(matches!(cancelled,Err(reason) if reason=="Aborted"));
+            assert!(fs::read_dir(&job.game.path).unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".sheep-launch-")
+            }));
+            let mut with_output = prepare();
+            let cleanup = with_output.extract(&job, &java, &|| false).unwrap();
+            let user_file = with_output.main_jar.with_file_name("extra");
+            fs::write(&user_file, b"retained").unwrap();
+            drop(cleanup);
+            assert!(!with_output.main_jar.exists());
+            assert_eq!(fs::read(&user_file).unwrap(), b"retained");
+            fs::remove_file(&user_file).unwrap();
+            fs::remove_dir(user_file.parent().unwrap()).unwrap();
+            fs::remove_dir(user_file.parent().unwrap().parent().unwrap()).unwrap();
+            assert_eq!(fs::read_link(&link).unwrap(), game.join(relative));
+            assert_eq!(fs::read(&original).unwrap(), b"source");
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&client, &link).unwrap();
+            assert!(prepare().extract(&job, &java, &|| false).is_err());
+            fs::remove_file(&link).unwrap();
+        }
     }
 
     #[test]

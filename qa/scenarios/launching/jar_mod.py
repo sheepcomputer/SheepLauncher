@@ -3,14 +3,15 @@
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game
+from ..instance_management.copy import destination
 from ..instance_settings.command_variables import guest_check
 from .stop import preserve_workspace
 
 
 def exercise(ui, app):
-    for folder in (".minecraft", "minecraft"):
+    for folder, shared_bin in ((".minecraft", False), ("minecraft", False), ("minecraft", True)):
         with preserve_workspace(ui, app) as root:
-            base = root + f"\nfolder={folder}\n" + r'''
+            base = root + f"\nfolder={folder}\npeer={destination(root)}\nshared={int(shared_bin)}\n" + r'''
                 test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L "WoolSource/$tag" || exit 62
                 cd WoolSource
             '''
@@ -28,6 +29,29 @@ def exercise(ui, app):
                 cat > patches/custom.jarmod.probe.json <<'PATCH'
 {"formatVersion":1,"uid":"custom.jarmod.probe","name":"QA payload","libraries":[{"name":"qa:probe:1","MMC-hint":"local","MMC-filename":"native.jar","natives":{"osx":"natives-osx","osx-arm64":"natives-osx-arm64"}}],"jarMods":[{"name":"custom.jarmods:probe:1","MMC-filename":"probe.jar","MMC-hint":"local","MMC-displayname":"QA payload"}]}
 PATCH
+                if test "$folder" = minecraft; then
+                    test ! -e "../$peer" && test ! -L "../$peer" || exit 65
+                    mkdir "../$peer"
+                    touch "../$peer/$tag"
+                    printf 'InstanceType=OneSix\nname=%s\n' "$peer" > "../$peer/instance.cfg"
+                    cp mmc-pack.json "../$peer/mmc-pack.json"
+                    printf 'linkedInstances=["%s"]\n' "$peer" >> instance.cfg
+                    if test "$shared" = 1; then
+                        mkdir "../$peer/minecraft"
+                        mv minecraft/bin "../$peer/minecraft/bin"
+                        ln -s "$(cd "../$peer" && pwd -P)/minecraft/bin" minecraft/bin
+                    fi
+                    mkdir -p jarmods/package "../$peer/jarmods/package" "../$peer/libraries" "../$peer/patches"
+                    cp qa-payload.txt jarmods/package/linked.txt
+                    cp source.jar libraries/hook.jar
+                    plutil -insert jarMods.1 -json '{"name":"qa:directory:1","MMC-filename":"package","MMC-hint":"local"}' patches/custom.jarmod.probe.json
+                    plutil -insert +agents -json '[{"name":"qa:hook:1","MMC-filename":"hook.jar","MMC-hint":"local"}]' patches/custom.jarmod.probe.json
+                    for item in jarmods/probe.jar jarmods/package/linked.txt libraries/native.jar libraries/hook.jar patches/custom.jarmod.probe.json; do
+                        target="$(cd "../$peer" && pwd -P)/$item"
+                        mv "$item" "$target"
+                        ln -s "$target" "$item"
+                    done
+                fi
                 cp patches/custom.jarmod.probe.json patch.before
                 plutil -insert components.1 -json '{"uid":"custom.jarmod.probe"}' mmc-pack.json
                 printf '%s\n' 'OverrideCommands=true' 'WrapperCommand=/bin/sh ../verify-jar.sh' \
@@ -38,28 +62,43 @@ set -euC
 test "$1" -ef "$HOME/SheepQA/runtime/java17/bin/java"
 shift
 main=
+hook=
 native=
 while test "$#" -gt 0; do
     case "$1" in
         -Djava.library.path=*) native="${1#*=}" ;;
+        -javaagent:*/libraries/hook.jar) hook="${1#-javaagent:}" ;;
         -cp) shift; main="${1##*:}" ;;
     esac
     shift
 done
-test "$main" = "$(pwd -P)/bin/minecraft.jar"
+if test -L bin; then
+    case "$main" in
+        "$(pwd -P)"/.sheep-launch-*/bin/minecraft.jar) ;;
+        *) exit 1 ;;
+    esac
+    printf 'outdated\n' | cmp -s - bin/minecraft.jar
+else
+    test "$main" = "$(pwd -P)/bin/minecraft.jar"
+fi
 test "$native" = "$(cd .. && pwd -P)/natives"
 cmp -s "$native/META-INF/native/fixture.dylib" ../qa-payload.txt
 test ! -L "$main"
+if test -L ../jarmods/probe.jar; then
+    test "$hook" = "$(readlink ../libraries/hook.jar)"
+    test "$hook" -ef ../libraries/hook.jar
+    unzip -p "$main" package/linked.txt | cmp -s - ../qa-payload.txt
+fi
 unzip -p "$main" qa-payload.txt | cmp -s - ../qa-payload.txt
 printf 'unrelated\n' | cmp -s - ../bin/minecraft.jar
 cat >/dev/null
-touch ../wrapper-checked
+printf '%s\n' "$main" > ../wrapper-checked
 WRAPPER
                 cat > after-jar.sh <<'POST'
 set -euC
 test -f ../wrapper-checked
 cmp -s ../natives/META-INF/native/fixture.dylib ../qa-payload.txt
-unzip -p bin/minecraft.jar qa-payload.txt | cmp -s - ../qa-payload.txt
+unzip -p "$(cat ../wrapper-checked)" qa-payload.txt | cmp -s - ../qa-payload.txt
 printf 'checked\n' > ../post-checked
 POST
             ''', "Could not prepare synthetic JAR-mod launch inputs")
@@ -76,12 +115,31 @@ POST
             guest_check(ui, base + r'''
                 printf 'checked\n' | cmp -s - post-checked
                 printf 'unrelated\n' | cmp -s - bin/minecraft.jar
-                test ! -e "$folder/bin/minecraft.jar" && test ! -L "$folder/bin/minecraft.jar" || exit 63
-                test "$(find "$folder/bin" -mindepth 1 | wc -l)" -eq 0
+                main=$(cat wrapper-checked)
+                test ! -e "$main" && test ! -L "$main" || exit 63
+                if test "$shared" = 1; then
+                    test -L minecraft/bin && test minecraft/bin -ef "../$peer/minecraft/bin" || exit 67
+                    printf 'outdated\n' | cmp -s - minecraft/bin/minecraft.jar
+                    test "$(find minecraft -name '.sheep-launch-*' | wc -l)" -eq 0
+                else
+                    test ! -e "$folder/bin/minecraft.jar" && test ! -L "$folder/bin/minecraft.jar" || exit 63
+                    test "$(find "$folder/bin" -mindepth 1 | wc -l)" -eq 0
+                fi
                 test ! -e "$folder/logs/latest.log"
                 cmp -s patch.before patches/custom.jarmod.probe.json
                 cmp -s source.jar jarmods/probe.jar
                 cmp -s native.before libraries/native.jar
                 test ! -e natives && test ! -L natives || exit 64
+                if test "$folder" = minecraft; then
+                    for item in jarmods/probe.jar jarmods/package/linked.txt libraries/native.jar libraries/hook.jar patches/custom.jarmod.probe.json; do
+                        test -L "$item" && test "$item" -ef "../$peer/$item" || exit 66
+                    done
+                    cmp -s source.jar libraries/hook.jar
+                    cmp -s qa-payload.txt jarmods/package/linked.txt
+                    if test "$shared" = 0; then
+                        test ! -e "../$peer/minecraft/bin/minecraft.jar"
+                    fi
+                    test ! -e "../$peer/natives"
+                fi
             ''', "JAR cleanup changed an input, removed an unrelated file or left generated files")
-    print("Verified JAR merging, classpath and cleanup in both game directory layouts.", flush=True)
+    print("Verified local and linked JARs, native files, classpath, agent and cleanup in both game layouts.", flush=True)

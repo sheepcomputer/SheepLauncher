@@ -113,18 +113,19 @@ fn usable_root(path: &Path) -> bool {
                 .is_err_and(|e| e.kind() == ErrorKind::NotFound))
 }
 
-fn check_tree(path: &Path, destination: bool) -> Result<(), String> {
+fn check_tree(path: &Path, destination: bool) -> Result<bool, String> {
     let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
     if metadata.is_dir() {
+        let mut has_files = false;
         for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-            check_tree(&entry.map_err(|e| e.to_string())?.path(), destination)?;
+            has_files |= check_tree(&entry.map_err(|e| e.to_string())?.path(), destination)?;
         }
-    } else if !metadata.is_file() || (destination && metadata.nlink() != 1) {
-        return Err(
-            "Instances containing symbolic links or special files cannot be copied.".into(),
-        );
+        Ok(has_files)
+    } else if metadata.is_file() && (!destination || metadata.nlink() == 1) {
+        Ok(true)
+    } else {
+        Err("Instances containing symbolic links or special files cannot be copied.".into())
     }
-    Ok(())
 }
 
 impl Engine {
@@ -466,6 +467,10 @@ pub struct CopyRequest {
 }
 
 impl CopyRequest {
+    fn shallow_links(&self) -> bool {
+        self.mode == CopyMode::SymbolicLinks && !self.recursive
+    }
+
     fn validate(&self) -> Reply<()> {
         if !self.mode.uses_links() && (self.recursive || self.private_saves) {
             return Err("Choose symbolic links or hard links to use link options.".into());
@@ -539,17 +544,20 @@ fn copy_tree(
             normalized.as_str(),
             "instance.cfg" | "mmc-pack.json" | "minecraft" | ".minecraft"
         ) || game_entry.is_some_and(|part| {
-            part == "allowed_symlinks.txt"
+            // Keep generated launch output private even if an old merged jar remains.
+            matches!(part, "allowed_symlinks.txt" | "bin" | "bin/minecraft.jar")
                 || (options.private_saves && (part == "saves" || part.starts_with("saves/")))
         });
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if !kind.is_dir() && !kind.is_file() {
             return Err("Instances containing symbolic links cannot be copied.".into());
         }
-        if options.mode == CopyMode::SymbolicLinks
-            && !private
-            && (!kind.is_dir() || !options.recursive)
+        let link_directory = options.shallow_links() && !base.as_os_str().is_empty();
+        if options.mode == CopyMode::SymbolicLinks && !private && (!kind.is_dir() || link_directory)
         {
+            if kind.is_dir() && !check_tree(&path, false)? {
+                continue;
+            }
             symlink(&path, &output).map_err(|e| e.to_string())?;
         } else if kind.is_dir() {
             fs::create_dir_all(&output).map_err(|e| e.to_string())?;
@@ -611,7 +619,9 @@ impl Engine {
             template: None,
         };
         let (created, ()) = self.publish_instance(destination, None, |stage| {
-            check_tree(&source.path, false)?;
+            if !options.shallow_links() {
+                check_tree(&source.path, false)?;
+            }
             copy_tree(&source.path, stage, &options, Path::new(""), &|| {
                 if self.stopping() {
                     Err("Aborted".into())

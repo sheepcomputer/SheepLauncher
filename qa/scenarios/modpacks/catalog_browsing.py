@@ -354,7 +354,7 @@ def _scroll_to(ui, region, target):
     raise AssertionError("Catalog filter missing after scrolling")
 
 
-def _page_to(ui, panel, results, index):
+def _page_to(ui, panel, results, index, *, reverse_wheel=None):
     target = panel.get_by_id(f"pack-result/{index}")
     if _visible(target):
         return
@@ -368,29 +368,35 @@ def _page_to(ui, panel, results, index):
             panel.get_by_id("pack-status").expect_absent()
         return _visible(target)
 
-    try:
-        results.focus(2)
-    except AXError as error:
-        if error.reason not in {"unsupported", "action-failed"}:
-            raise
-        print("Catalog viewport cannot take AX focus. Using the wheel.", flush=True)
-    else:
-        for step in range(24):
-            ui.key("pgdn" if down else "pgup")
-            if reached():
-                return
-            if step == 2 and _visible(origin):
-                break
-        print("Page keys did not reach the requested row. Using the wheel.", flush=True)
+    if reverse_wheel is None:
+        try:
+            results.focus(2)
+        except AXError as error:
+            if error.reason not in {"unsupported", "action-failed"}:
+                raise
+            print("Catalog viewport cannot take AX focus. Using the wheel.", flush=True)
+        else:
+            for step in range(24):
+                ui.key("pgdn" if down else "pgup")
+                if reached():
+                    return
+                if step == 2 and _visible(origin):
+                    break
+            print("Page keys did not reach the requested row. Using the wheel.", flush=True)
 
+    # Reversing the observed direction avoids fetching another page while
+    # trying to return to the start on guests with natural scrolling.
     _point_at_viewport(ui, results)
-    for wheel in ((5, 4) if down else (4, 5)):
-        for _ in range(40):
+    wheels = (9 - reverse_wheel,) if reverse_wheel else ((4, 5) if down else (5, 4))
+    for wheel in wheels:
+        for step in range(64):
             for _ in range(8):
                 ui.screen.mousePress(wheel)
                 time.sleep(.05)
             if reached():
-                return
+                return wheel
+            if down and step == 5 and _visible(origin):
+                break
         rows = [i for i in range(26) if _visible(panel.get_by_id(f"pack-result/{i}"))]
         print(f"Catalog rows in the first 26 still visible after wheel {wheel}: {rows}", flush=True)
     raise AssertionError(f"Catalog scrolling did not reveal row {index}")
@@ -517,10 +523,10 @@ def catalog_pages(ui, app):
         panel.get_by_id("pack-view/list").expect_checked()
         results = panel.get_by_id("pack-results", name="Modpack results").wait_until_visible()
         _result(panel)
-        _page_to(ui, panel, results, 25)
+        wheel = _page_to(ui, panel, results, 25)
         _result(panel, 25)
         field.run("value", value="pack")
-        _page_to(ui, panel, results, 0)
+        _page_to(ui, panel, results, 0, reverse_wheel=wheel)
         _result(panel)
         panel.get_by_id("pack-status").expect_absent()
     print("Scrolled beyond the first 25 Modrinth results and returned to the first row.", flush=True)

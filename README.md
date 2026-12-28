@@ -48,6 +48,13 @@ Quit Sheep and the games it launched before replacing the app. The new app opens
 
 Use **Launcher Settings → General → Folders** to check the library paths. On macOS, Sheep uses saved folder bookmarks to find moved external folders such as an instance template. If a volume is unavailable or a bookmark can't be resolved, reconnect it or choose the folder again. Sheep leaves read-only settings unchanged. If the new location of a Java folder already has its own update history, Sheep keeps both records and leaves the saved location alone. Select the intended folder again in Settings.
 
+Linked copies share selected content with the original. Each copy keeps its
+own top-level folders, including `exports`, and its own generated Minecraft
+JAR. In an older copy where `bin` or `bin/minecraft.jar` links back to
+the original, Sheep builds the temporary JAR in a private directory under
+the game folder. Launch wrappers should read its path from the classpath.
+Sheep removes the generated JAR and extracted natives after post-exit.
+
 Two names for the same instance folder appear once in the library. If Sheep reports an overlap between saved roots, correct the folder entries in `sheeplauncher.cfg` and choose **Retry**.
 
 If two folders contain an instance with the same directory name, Sheep uses the first folder in the list. A broken or unsupported instance there can hide a valid copy in another folder. Quit Sheep before moving either copy. To make an independent copy with its own shortcut, use **Copy Instance** in Sheep. Duplicating its files in Finder can give two instances the same ID, which blocks creating or opening a shortcut and removing an instance that owns one.

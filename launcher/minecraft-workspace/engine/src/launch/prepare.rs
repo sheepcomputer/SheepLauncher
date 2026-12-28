@@ -127,7 +127,7 @@ fn library(
     lib: &Value,
     java: &Java,
     root: &Path,
-    local: &Path,
+    local_path: impl FnOnce(&str) -> Result<PathBuf, String>,
 ) -> Result<Option<Artifact>, String> {
     if !active(lib, java) {
         return Ok(None);
@@ -163,7 +163,7 @@ fn library(
     if lib["MMC-hint"] == "local" {
         return Ok(Some(Artifact {
             always_stale: false,
-            path: files::child(local, &filename)?,
+            path: local_path(&filename)?,
             url: String::new(),
             check: files::FileCheck::Exists,
         }));
@@ -221,7 +221,9 @@ impl Artifacts {
             downloads: Vec::new(),
         };
         let root = engine.data.join("libraries");
-        let local = engine.linked_path(path, "libraries")?;
+        // Shallow and recursive copies can link individual files in a local directory.
+        let local = |filename: &str| engine.linked_path(path, &format!("libraries/{filename}"));
+        let jar_mod = |filename: &str| engine.linked_path(path, &format!("jarmods/{filename}"));
         let mut libraries = Vec::<&Value>::new();
         let mut loaded = BTreeMap::<_, (usize, &str)>::new();
         let mut main = None;
@@ -263,12 +265,14 @@ impl Artifacts {
                     if matches!(key, "mavenFiles" | "+agents") && native(lib) {
                         continue;
                     }
-                    let folder = if key == "jarMods" {
-                        engine.linked_path(path, "jarmods")?
-                    } else {
-                        local.clone()
+                    let local_path = |filename: &str| {
+                        if key == "jarMods" {
+                            jar_mod(filename)
+                        } else {
+                            local(filename)
+                        }
                     };
-                    if let Some(artifact) = library(lib, java, &root, &folder)? {
+                    if let Some(artifact) = library(lib, java, &root, local_path)? {
                         if key == "+agents" {
                             let arg = text(&lib["argument"]);
                             let suffix = if arg.is_empty() {
@@ -290,7 +294,7 @@ impl Artifacts {
                 continue;
             }
             for lib in array(&component["+jarMods"]) {
-                let path = engine.linked_path(path, &format!("jarmods/{}", text(&lib["name"])))?;
+                let path = jar_mod(text(&lib["name"]))?;
                 out.add_jar_mod(Artifact {
                     always_stale: false,
                     path,
@@ -300,7 +304,7 @@ impl Artifacts {
             }
         }
         for lib in libraries {
-            if let Some(artifact) = library(lib, java, &root, &local)? {
+            if let Some(artifact) = library(lib, java, &root, local)? {
                 if native(lib) {
                     out.natives.push(artifact.path.clone());
                 } else {
@@ -310,7 +314,7 @@ impl Artifacts {
             }
         }
         let default = json!({"name":format!("com.mojang:minecraft:{}:client",text(&profile.minecraft["version"])),"downloads":{"artifact":profile.minecraft["downloads"]["client"]}});
-        if let Some(main) = library(main.unwrap_or(&default), java, &root, &local)? {
+        if let Some(main) = library(main.unwrap_or(&default), java, &root, local)? {
             out.main_jar = main.path.clone();
             out.downloads.push(main);
         }
@@ -1342,6 +1346,81 @@ mod tests {
         let embedded = job.launch_script(&profile, &artifacts).unwrap();
         assert!(embedded.contains("windowParams 802x576\n"));
         assert!(!embedded.contains("windowParams maximized"));
+    }
+
+    #[test]
+    fn linked_launch_files_must_match_the_same_location_in_the_source_instance() {
+        let (_temp, job, _) = super::super::tests::fixture();
+        let base = job.engine.data.join("instances/Source");
+        for instance in [&base, &job.path] {
+            for folder in ["libraries", "jarmods"] {
+                fs::create_dir_all(instance.join(folder)).unwrap();
+            }
+        }
+        fs::write(base.join("instance.cfg"), "InstanceType=OneSix\n").unwrap();
+        let cfg = job.path.join("instance.cfg");
+        let mut settings = crate::read_config(&cfg).unwrap();
+        settings.insert("linkedInstances".into(), json!(["Source"]).to_string());
+        crate::write_config(&cfg, &settings).unwrap();
+        let files = [
+            "libraries/client.jar",
+            "libraries/app.jar",
+            "libraries/hook.jar",
+            "jarmods/addition.jar",
+            "jarmods/old.jar",
+        ];
+        for name in files {
+            fs::write(base.join(name), name).unwrap();
+            std::os::unix::fs::symlink(base.join(name), job.path.join(name)).unwrap();
+        }
+        let local = |filename: &str| json!({"name":"qa:probe:1","MMC-hint":"local","MMC-filename":filename});
+        let mc = json!({"uid":"net.minecraft","version":"1.5.2","mainJar":local("client.jar")});
+        let patch = json!({"uid":"qa.patch","libraries":[local("app.jar")],"+agents":[local("hook.jar")],"jarMods":[local("addition.jar")]});
+        let old = json!({"uid":"qa.legacy","+jarMods":[{"name":"old.jar"}]});
+        let profile = Profile {
+            components: vec![mc.clone(), patch, old],
+            minecraft: mc,
+            majors: vec![8],
+            java_name: String::new(),
+        };
+        let prepare = |offline| Artifacts::new(&job.engine, &job.path, &profile, &java(), offline);
+        for offline in [false, true] {
+            let artifacts = prepare(offline).unwrap();
+            assert_eq!(artifacts.main_jar, base.join("libraries/client.jar"));
+            assert_eq!(artifacts.libraries, [base.join("libraries/app.jar")]);
+            assert_eq!(
+                artifacts.agents,
+                [format!(
+                    "-javaagent:{}",
+                    base.join("libraries/hook.jar").display()
+                )]
+            );
+            assert_eq!(
+                artifacts.jar_mods,
+                [
+                    base.join("jarmods/addition.jar"),
+                    base.join("jarmods/old.jar")
+                ]
+            );
+            assert_eq!(artifacts.downloads.len(), files.len());
+            assert!(artifacts.downloads.iter().all(|item| item.url.is_empty()
+                && item.path.starts_with(&base)
+                && !item.path.is_symlink()));
+        }
+        let unrelated = job.engine.data.join("other.jar");
+        fs::write(&unrelated, b"unrelated").unwrap();
+        for name in files {
+            let link = job.path.join(name);
+            fs::remove_file(&link).unwrap();
+            for invalid in [base.join("instance.cfg"), unrelated.clone()] {
+                std::os::unix::fs::symlink(invalid, &link).unwrap();
+                assert!(prepare(true).is_err());
+                fs::remove_file(&link).unwrap();
+            }
+            std::os::unix::fs::symlink(base.join(name), &link).unwrap();
+            assert!(prepare(true).is_ok());
+        }
+        assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
     }
 
     #[test]

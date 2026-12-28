@@ -212,7 +212,15 @@ Run `launching.jar_mod_paths` for both `minecraft` and `.minecraft` layouts. The
 synthetic wrapper inspects the classpath and native directory without running
 the modified client. Check that the merged JAR remains available to the
 post-exit command, the instance-root sentinel survives and temporary files
-are removed. Keep the local JAR editing cases in the same verification pass.
+are removed. The visible game folder case uses a tagged second instance
+with linked patches, a native library, an inert agent, a JAR mod and a file
+inside a directory mod. Verify the agent argument and both merged entries.
+Repeat the launch with an older shared `bin` directory and check the
+private classpath through post-exit. Confirm that the original link and
+source JAR survive and that the temporary directory disappears. New copies
+keep the generated JAR private and link the other files in `bin`.
+Check all link destinations and original bytes after shutdown. Run the local
+JAR editing and instance copy cases on the same build.
 
 In `instance_settings.post_exit` and `launching.quit_after_game`, check the
 temporary windowed settings while the command runs. Verify that the original
@@ -662,6 +670,14 @@ shutdown and writes only to a disposable copied save once it proves the
 source has a separate file. The fixture removes its own tagged data after
 each case. Sheep protects saves by default. Clone checks verify independent
 data after copying and cannot measure physical disk block sharing.
+
+In `instance_management.copy_link`, check that Sheep keeps top-level
+directories local to the copy. This preserves the previous Sheep behavior
+with a link depth of one. The pinned Prism source uses zero for shallow
+links. Confirm that the copy links the existing export and patch files
+and shares the game’s populated mods directory. Check the exports directory
+itself before unlinking the copied ZIP. The original ZIP must survive and
+a new file created in the copy must stay out of the source.
 
 ### Profiler launch
 

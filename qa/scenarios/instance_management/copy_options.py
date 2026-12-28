@@ -31,6 +31,15 @@ def cases(scenario):
 def exercise(ui, app, option):
     with fixture(ui, app, "options", unique=True) as root:
         name = destination(root)
+        if option == "link":
+            ui.shell(root + r"""
+                test -f "WoolSource/$tag" && test ! -L WoolSource || exit 60
+                mkdir WoolSource/exports WoolSource/patches WoolSource/libraries WoolSource/.minecraft/empty WoolSource/.minecraft/bin
+                printf stale > WoolSource/.minecraft/bin/minecraft.jar
+                printf shared > WoolSource/.minecraft/bin/other
+                printf original > WoolSource/exports/old.zip
+                printf '{}' > WoolSource/patches/qa.json
+            """)
         ax = open_copy(ui, app, name)
         if option in CONTENT:
             toggle = ax.get_by_id("copy-content/" + CONTENT[option][0])
@@ -95,7 +104,26 @@ def verify(ui, root, option):
             else:
                 checks.append('[[ -L "$b" && "$a" -ef "$b" ]] || exit 56')
     if option == "link":
-        checks.append('[[ -L "$dst/mods" ]] || exit 57')
+        checks.append(r"""
+            [[ -L "$dst/mods" && ! -L "$dst/empty" ]] || exit 57
+            [[ ! -L "$dst/bin" && ! -L "$dst/bin/minecraft.jar" && -L "$dst/bin/other" ]] || exit 60
+            [[ ! "$dst/bin/minecraft.jar" -ef "$src/bin/minecraft.jar" ]] || exit 60
+            [[ "$dst/bin/other" -ef "$src/bin/other" ]] || exit 60
+            cmp -s "$dst/bin/minecraft.jar" "$src/bin/minecraft.jar" || exit 60
+            for dir in exports patches libraries; do
+                [[ ! -L "wooltwin/$dir" ]] || exit 60
+            done
+            for file in exports/old.zip patches/qa.json; do
+                [[ -L "wooltwin/$file" && "wooltwin/$file" -ef "WoolSource/$file" ]] || exit 60
+            done
+            unlink wooltwin/exports/old.zip
+            set -C
+            printf new > wooltwin/exports/new.zip
+            [[ ! -e WoolSource/exports/new.zip && ! -L WoolSource/exports/new.zip ]] || exit 61
+            [[ ! -e wooltwin/exports/old.zip && ! -L wooltwin/exports/old.zip ]] || exit 61
+            [[ "$(cat WoolSource/exports/old.zip)" == original && "$(cat wooltwin/exports/new.zip)" == new ]] || exit 61
+            [[ "$(find WoolSource/exports -mindepth 1 | wc -l)" -eq 1 ]] || exit 61
+        """)
     if option == "exclude_save_links":
         checks.append('echo changed > "$dst/saves/Example/check"; grep -qx original "$src/saves/Example/check"')
     try:
@@ -103,5 +131,6 @@ def verify(ui, root, option):
     except subprocess.CalledProcessError as error:
         reason = {51: "playtime", 52: "excluded file", 53: "included file", 54: "independence",
                   55: "sharing", 56: "recursive symlink", 57: "directory link",
-                  58: "symbolic link allowlist", 59: "linked instance IDs"}
+                  58: "symbolic link allowlist", 59: "linked instance IDs",
+                  60: "shallow folder ownership", 61: "source export preservation"}
         raise AssertionError(f"Copy {option} mismatch in {reason.get(error.returncode, 'metadata or source')}") from None

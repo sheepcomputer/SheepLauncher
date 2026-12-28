@@ -20,6 +20,111 @@ fn make(engine: &Engine, folder: &str, contents: &[u8]) -> PathBuf {
 }
 
 #[test]
+fn shallow_links_keep_each_top_level_directory_private_across_roots() {
+    let (_temp, engine) = multiple_roots();
+    let src = engine.data.join("extra/Source");
+    fs::create_dir_all(src.join("exports")).unwrap();
+    fs::create_dir_all(src.join("patches")).unwrap();
+    fs::create_dir_all(src.join("libraries")).unwrap();
+    fs::write(
+        src.join("instance.cfg"),
+        "name=Source\nInstanceType=OneSix\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("mmc-pack.json"),
+        r#"{"formatVersion":1,"components":[]}"#,
+    )
+    .unwrap();
+    fs::write(src.join("exports/old.zip"), b"original").unwrap();
+    fs::write(src.join("patches/test.json"), b"{}").unwrap();
+    for root in ["minecraft", ".minecraft"] {
+        let game = src.join(root);
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(game.join("empty")).unwrap();
+        fs::create_dir_all(game.join("bin")).unwrap();
+        fs::write(game.join("bin/minecraft.jar"), b"source").unwrap();
+        fs::write(game.join("bin/other"), b"shared").unwrap();
+        fs::write(game.join("mods/test.jar"), b"mod").unwrap();
+        fs::write(game.join("options.txt"), b"volume:3").unwrap();
+    }
+    let library = list(&engine);
+    let source = library
+        .instances
+        .iter()
+        .find(|row| row.id == "Source")
+        .unwrap();
+    engine
+        .for_editor(source)
+        .instances_copy(CopyRequest {
+            name: "Shared".into(),
+            mode: CopyMode::SymbolicLinks,
+            ..Default::default()
+        })
+        .unwrap();
+    let dest = engine.instance("Shared").unwrap();
+    assert_eq!(dest, engine.data.join("instances/Shared"));
+    for folder in ["exports", "patches", "libraries", "minecraft", ".minecraft"] {
+        assert!(!dest.join(folder).is_symlink(), "{folder} is shared");
+    }
+    for document in ["instance.cfg", "mmc-pack.json"] {
+        assert!(!dest.join(document).is_symlink());
+        assert_ne!(
+            identity(&fs::metadata(dest.join(document)).unwrap()),
+            identity(&fs::metadata(src.join(document)).unwrap())
+        );
+    }
+    for linked in [
+        "exports/old.zip",
+        "patches/test.json",
+        "minecraft/mods",
+        ".minecraft/mods",
+        "minecraft/options.txt",
+        ".minecraft/options.txt",
+    ] {
+        assert_eq!(fs::read_link(dest.join(linked)).unwrap(), src.join(linked));
+    }
+    for root in ["minecraft", ".minecraft"] {
+        assert!(!dest.join(root).join("empty").is_symlink());
+        assert_eq!(
+            engine
+                .linked_path(&dest, &format!("{root}/mods/test.jar"))
+                .unwrap(),
+            src.join(root).join("mods/test.jar")
+        );
+    }
+    engine
+        .for_editor(source)
+        .instances_copy(CopyRequest {
+            name: "Recursive".into(),
+            mode: CopyMode::SymbolicLinks,
+            recursive: true,
+            ..Default::default()
+        })
+        .unwrap();
+    for copy in [&dest, &engine.instance("Recursive").unwrap()] {
+        for root in ["minecraft", ".minecraft"] {
+            let bin = copy.join(root).join("bin");
+            let jar = bin.join("minecraft.jar");
+            assert!(!bin.is_symlink() && !jar.is_symlink());
+            assert_eq!(
+                fs::read_link(bin.join("other")).unwrap(),
+                src.join(root).join("bin/other")
+            );
+            fs::write(jar, b"generated").unwrap();
+            assert_eq!(
+                fs::read(src.join(root).join("bin/minecraft.jar")).unwrap(),
+                b"source"
+            );
+        }
+    }
+    fs::remove_file(dest.join("exports/old.zip")).unwrap();
+    fs::write(dest.join("exports/new.zip"), b"new").unwrap();
+    assert_eq!(fs::read(src.join("exports/old.zip")).unwrap(), b"original");
+    assert!(!src.join("exports/new.zip").exists());
+}
+
+#[test]
 fn first_folder_reserves_the_id_before_instance_type_or_decoding() {
     for rejected in [
         b"InstanceType=Unsupported\nname=Other\nuuid=original\n".as_slice(),
