@@ -368,7 +368,11 @@ fn export_tree(
                             };
                             let checkbox = div()
                                 .id(("export-file", index))
-                                .accessibility_id(format!("export-file-{index}"))
+                                .accessibility_id(if !folder && path == "debug-profile.json" {
+                                    "export-debug-profile".to_owned()
+                                } else {
+                                    format!("export-file-{index}")
+                                })
                                 .role(Role::CheckBox)
                                 .aria_label(label.clone())
                                 .aria_toggled(toggled)

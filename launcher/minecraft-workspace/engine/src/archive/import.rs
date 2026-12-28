@@ -1,6 +1,6 @@
 use super::{
     BOOTSTRAP, MAX_ENTRIES, MAX_EXPANDED, MAX_INDEX, MAX_METADATA, Operation, folder_option,
-    normalized, private_directory, private_file, profile, valid_component, valid_path,
+    normalized, opt_in_file, private_directory, private_file, profile, valid_component, valid_path,
 };
 use crate::{Config, Engine, Reply, write_atomic, write_config};
 use serde_json::{Value, json};
@@ -654,7 +654,8 @@ fn game_entry(
         }
         return Ok(Some((path.into(), MAX_EXPANDED)));
     }
-    if !(matches!(path, "options.txt" | "bin/modpack.jar" | "bin/version.json")
+    if !(opt_in_file(path)
+        || matches!(path, "bin/modpack.jar" | "bin/version.json")
         || trust && path == BOOTSTRAP)
     {
         return Ok(None);

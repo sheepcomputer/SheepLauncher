@@ -364,3 +364,39 @@ impl Workspace {
         .detach();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_debug_display_settings_independently_of_options_and_nested_config() {
+        let mut selection = Selection::new(ArchivePreview {
+            files: [
+                "options.txt",
+                "debug-profile.json",
+                "config/debug-profile.json",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            sizes: vec![11, 22, 33],
+        });
+        let index = selection
+            .nodes
+            .iter()
+            .position(|(path, _)| path == "debug-profile.json")
+            .unwrap();
+        let standard = BTreeSet::from(["config/debug-profile.json".to_owned()]);
+        assert_eq!(selection.selected, standard);
+        assert_eq!(selection.sizes["debug-profile.json"], 22);
+        assert!(!selection.changed());
+        selection.toggle_selected(index);
+        assert!(selection.changed());
+        assert!(selection.selected.contains("debug-profile.json"));
+        assert!(!selection.selected.contains("options.txt"));
+        assert!(selection.selected.contains("config/debug-profile.json"));
+        selection.reset();
+        assert_eq!(selection.selected, standard);
+        assert!(!selection.changed());
+    }
+}

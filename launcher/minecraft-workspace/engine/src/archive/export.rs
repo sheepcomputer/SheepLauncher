@@ -1,6 +1,6 @@
 use super::{
     MAX_DEPTH, MAX_ENTRIES, MAX_EXPANDED, MAX_METADATA, folder_option, fs::Folder, normalized,
-    private_directory, private_file, profile, valid_component,
+    opt_in_file, private_directory, private_file, profile, valid_component,
 };
 use crate::{Engine, Reply, game_root, read_config};
 use rustix::fs::{AtFlags, FileType, RenameFlags, Stat, fstat, renameat_with, unlinkat};
@@ -57,7 +57,7 @@ pub struct ArchivePreview {
 
 impl ArchivePreview {
     pub fn default_file(path: &str) -> bool {
-        path != "options.txt" && !path.starts_with("saves/")
+        !opt_in_file(path) && !path.starts_with("saves/")
     }
 }
 
@@ -231,14 +231,13 @@ impl<'a> Contents<'a> {
             || self
                 .selection
                 .is_some_and(|s| s.files.iter().any(|path| path.starts_with("saves/")));
-        let include_options = self.writer.is_none()
-            || self
-                .selection
-                .is_some_and(|s| s.files.contains("options.txt"));
         for name in game.names()? {
             if folder_option(&name).is_some_and(|key| key != "saves" || include_saves) {
                 self.add(&game, &name, &name, Some(FileType::Directory), 2)?;
-            } else if name == "options.txt" && include_options {
+            } else if opt_in_file(&name)
+                && (self.writer.is_none()
+                    || self.selection.is_some_and(|s| s.files.contains(&name)))
+            {
                 self.add(&game, &name, &name, Some(FileType::RegularFile), 2)?;
             } else if name == "bin" {
                 let bin = game

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import re
 import subprocess
 import time
+import traceback
 import uuid
 
 from ax import AXError
@@ -234,7 +235,11 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
 def install(ui, ax, key, provider, query, title):
     try:
         submit_install(ax, key, provider, query, title)
-    except (AXError, RuntimeError, TimeoutError):
+    except (AXError, RuntimeError, TimeoutError) as error:
+        step = next((frame.lineno for frame in traceback.extract_tb(error.__traceback__)
+                     if frame.name == "submit_install"), None)
+        if step is not None:
+            print(f"Catalog selection stopped at submit_install line {step}", flush=True)
         check_pack_limit(ui, ax, "pack catalog", "pack-status", "pack-filter-status", "creation-error")
         markers = (
             ("loading", "pack-loading", None),
@@ -434,7 +439,7 @@ sub inventory {
         # Hash every game file, including content outside previously supported categories.
         # Never forward file or folder names except fixed public-pack category labels.
         $folder = "other" unless $folder =~ /\A(?:mods|coremods|nilmods|config|defaultconfigs|kubejs|
-            scripts|resourcepacks|texturepacks|shaderpacks|datapacks|resources|fancymenu_data|asm|bin|options\.txt)\z/x;
+            scripts|resourcepacks|texturepacks|shaderpacks|datapacks|resources|fancymenu_data|asm|bin|options\.txt|debug-profile\.json)\z/x;
         open my $fh,'<',$_ or exit 99;
         binmode $fh;
         $files{$path}=Digest::SHA->new(256)->addfile($fh)->hexdigest;
@@ -465,6 +470,7 @@ for my $root ($zip,$copy) {
     my $reason = $root eq $zip ? 104 : 108;
     for my $path (keys %$files) {
         if (!exists $dest->{$path}) {
+            exit($root eq $zip ? 114 : 115) if $path eq "debug-profile.json";
             exit($reason + 1) if $path eq "options.txt" || $path =~ m{^saves/};
             exit($reason);
         }
@@ -502,6 +508,8 @@ COMPARISON_FAILURES = {
     111: "restarted import unexpected extra file",
     112: "wrong FTB project",
     113: "missing or changed verified empty FTB file",
+    114: "ZIP missing the selected debug display settings",
+    115: "restarted import missing the selected debug display settings",
 }
 
 
@@ -515,17 +523,20 @@ def roundtrip(ui, app, ax, base, key, provider):
         game="$key/minecraft"
         if [[ ! -d "$game" ]]; then game="$key/.minecraft"; fi
         [[ -d "$game" && ! -L "$game" ]] || exit 70
-        if [[ -f "$game/options.txt" && ! -L "$game/options.txt" ]]; then echo options.txt; fi
+        for setting in options.txt debug-profile.json; do
+            if [[ -f "$game/$setting" && ! -L "$game/$setting" ]]; then echo "$setting"; fi
+        done
         if [[ -d "$game/saves" && ! -L "$game/saves" ]] && [[ -n "$(find "$game/saves" -type f -print)" ]]; then
             echo saves
         fi
     """, "Check optional files in the synthetic pack").splitlines()
-    if not set(optional) <= {"options.txt", "saves"}:
+    if not set(optional) <= {"options.txt", "debug-profile.json", "saves"}:
         raise AssertionError("Unexpected export category")
     if provider == "atlauncher" and "options.txt" not in optional:
         raise AssertionError("Missing the ATLauncher options fixture")
     for category in optional:
-        item = dialog.get_by_role("AXCheckBox", name=category)
+        item = (action(dialog, "export-debug-profile", category, "AXCheckBox")
+                if category == "debug-profile.json" else dialog.get_by_role("AXCheckBox", name=category))
         checked(item, False)
         item.click()
         item.expect_checked()

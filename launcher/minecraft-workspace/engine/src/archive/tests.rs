@@ -482,6 +482,7 @@ fn import_export_roundtrips() {
             ("manifest.json", CURSE),
             ("overrides/config/fixture", b"before"),
             ("overrides/config/.env", b"hidden"),
+            ("overrides/debug-profile.json", b"{}"),
             ("overrides/saves/test", b"world"),
         ]),
     )
@@ -499,7 +500,11 @@ fn import_export_roundtrips() {
     files.sort();
     assert_eq!(
         files,
-        [("config/fixture".into(), 6), ("saves/test".into(), 5)]
+        [
+            ("config/fixture".into(), 6),
+            ("debug-profile.json".into(), 2),
+            ("saves/test".into(), 5),
+        ]
     );
     let selection = ExportSelection {
         files: files
@@ -541,8 +546,13 @@ fn import_export_roundtrips() {
             selection: Some(selection.clone()),
         };
         engine.instances_export(request.clone()).unwrap();
-        assert!(engine.instances_export(request).is_err());
+        assert!(engine.instances_export(request.clone()).is_err());
         let archive = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        assert!(
+            !archive
+                .file_names()
+                .any(|p| p.unwrap().ends_with("debug-profile.json"))
+        );
         assert!(
             archive
                 .file_names()
@@ -564,8 +574,33 @@ fn import_export_roundtrips() {
             b"before"
         );
         assert!(!instance.join("minecraft/saves").exists());
+        assert!(!instance.join("minecraft/debug-profile.json").exists());
         if name == "curseforge" {
             assert!(instance.join("curseforge-files.json").exists());
+        }
+        if name != "instance" {
+            let mut included = request;
+            included.path = root.path().join(format!("settings-{name}.{suffix}"));
+            included
+                .selection
+                .as_mut()
+                .unwrap()
+                .files
+                .insert("debug-profile.json".into());
+            engine.instances_export(included.clone()).unwrap();
+            let mut pack = zip::ZipArchive::new(fs::File::open(&included.path).unwrap()).unwrap();
+            let mut bytes = Vec::new();
+            std::io::copy(
+                &mut pack.by_name("overrides/debug-profile.json").unwrap(),
+                &mut bytes,
+            )
+            .unwrap();
+            assert_eq!(bytes, b"{}");
+            assert!(
+                !pack
+                    .file_names()
+                    .any(|p| p.unwrap().starts_with("overrides/saves/"))
+            );
         }
     }
     let output = root.path().join("stale.zip");
@@ -583,6 +618,160 @@ fn import_export_roundtrips() {
             .contains("no longer available")
     );
     assert!(!output.exists());
+}
+
+#[test]
+fn root_debug_profile_requires_independent_selection_and_survives_reimport() {
+    let (root, engine) = engine();
+    let input = root.path().join("input.zip");
+    let profile = br#"{"custom":{},"DataVersion":3955}"#;
+    fs::write(
+        &input,
+        zip(&[
+            ("instance.cfg", CONFIG),
+            ("mmc-pack.json", PROFILE),
+            (".minecraft/debug-profile.json", profile),
+            (".minecraft/options.txt", b"options"),
+            (".minecraft/debug-profile.json.bak", b"backup"),
+            (".minecraft/other.json", b"other"),
+            (".minecraft/credentials.json", b"private"),
+        ]),
+    )
+    .unwrap();
+    let original = created(engine.instances_import(local(&input)).unwrap());
+    let game = engine.instance(&original.id).unwrap().join("minecraft");
+    assert_eq!(fs::read(game.join("debug-profile.json")).unwrap(), profile);
+    for name in ["debug-profile.json.bak", "other.json", "credentials.json"] {
+        assert!(!game.join(name).exists());
+        fs::write(game.join(name), b"excluded").unwrap();
+    }
+    let preview = engine
+        .instances_export_preview(original.id.clone())
+        .unwrap();
+    let mut files: Vec<_> = preview.files.into_iter().zip(preview.sizes).collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            ("debug-profile.json".into(), profile.len() as u64),
+            ("options.txt".into(), 7),
+        ]
+    );
+    assert!(
+        files
+            .iter()
+            .all(|(path, _)| !ArchivePreview::default_file(path))
+    );
+    for (name, selected) in [
+        ("implicit", None),
+        ("options", Some(vec!["options.txt"])),
+        ("profile", Some(vec!["debug-profile.json"])),
+        ("both", Some(vec!["options.txt", "debug-profile.json"])),
+    ] {
+        let path = root.path().join(format!("{name}.zip"));
+        let selection = selected.as_ref().map(|files| ExportSelection {
+            files: files.iter().map(|file| file.to_string()).collect(),
+            include_directories: true,
+        });
+        engine
+            .instances_export(ExportRequest {
+                instance_id: original.id.clone(),
+                path: path.clone(),
+                format: ExportFormat::Instance,
+                selection,
+            })
+            .unwrap();
+        let archive = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        let mut included: Vec<_> = archive
+            .file_names()
+            .filter_map(|file| file.unwrap().strip_prefix("minecraft/").map(str::to_owned))
+            .filter(|file| !file.is_empty())
+            .collect();
+        included.sort();
+        let mut expected = selected.unwrap_or_default();
+        expected.sort();
+        assert_eq!(included, expected);
+        let copy = created(engine.instances_import(local(&path)).unwrap());
+        let game = engine.instance(&copy.id).unwrap().join("minecraft");
+        for (file, bytes) in [
+            ("debug-profile.json", profile.as_slice()),
+            ("options.txt", b"options"),
+        ] {
+            if expected.contains(&file) {
+                assert_eq!(fs::read(game.join(file)).unwrap(), bytes);
+            } else {
+                assert!(!game.join(file).exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn root_debug_profile_rejects_non_files_and_unsafe_paths() {
+    let (root, engine) = engine();
+    let input = root.path().join("input.zip");
+    for path in [
+        "minecraft/debug-profile.json/",
+        "minecraft/../debug-profile.json",
+    ] {
+        fs::write(
+            &input,
+            zip(&[
+                ("instance.cfg", CONFIG),
+                ("mmc-pack.json", PROFILE),
+                (path, b""),
+            ]),
+        )
+        .unwrap();
+        assert!(engine.instances_import(local(&input)).is_err());
+    }
+    let mut archive = ZipWriter::new(fs::File::create(&input).unwrap());
+    archive
+        .add_symlink(
+            "minecraft/debug-profile.json",
+            "options.txt",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+    archive.finish().unwrap();
+    assert!(
+        engine
+            .instances_import(local(&input))
+            .unwrap_err()
+            .contains("links")
+    );
+    fs::write(
+        &input,
+        zip(&[("instance.cfg", CONFIG), ("mmc-pack.json", PROFILE)]),
+    )
+    .unwrap();
+    let original = created(engine.instances_import(local(&input)).unwrap());
+    let game = engine.instance(&original.id).unwrap().join("minecraft");
+    let profile = game.join("debug-profile.json");
+    let output = root.path().join("output.zip");
+    let request = ExportRequest {
+        instance_id: original.id.clone(),
+        path: output.clone(),
+        format: ExportFormat::Instance,
+        selection: Some(ExportSelection {
+            files: ["debug-profile.json".into()].into(),
+            include_directories: true,
+        }),
+    };
+    fs::create_dir(&profile).unwrap();
+    for link in [false, true] {
+        if link {
+            fs::remove_dir(&profile).unwrap();
+            std::os::unix::fs::symlink(&input, &profile).unwrap();
+        }
+        assert!(
+            engine
+                .instances_export_preview(original.id.clone())
+                .is_err()
+        );
+        assert!(engine.instances_export(request.clone()).is_err());
+        assert!(!output.exists());
+    }
 }
 
 #[test]
@@ -698,6 +887,7 @@ fn technic_catalog_preserves_pack_files_and_overlays_without_expanding_local_imp
             ("bin/extra/patch.dat", b"other bin payload"),
             ("pack-data/theme.conf", b"initial"),
             ("optionsof.txt", b"mod settings"),
+            ("debug-profile.json", b"{}"),
             ("mods/sample.jar", b"mod"),
             ("pack-data/accounts.json", b"ignored"),
             ("Packwiz-Installer-Bootstrap.JAR", b"ignored"),
@@ -763,6 +953,7 @@ fn technic_catalog_preserves_pack_files_and_overlays_without_expanding_local_imp
     );
     let game = engine.instance(&imported.id).unwrap().join("minecraft");
     assert_eq!(fs::read(game.join("mods/sample.jar")).unwrap(), b"mod");
+    assert_eq!(fs::read(game.join("debug-profile.json")).unwrap(), b"{}");
     for path in ["bin/extra", "pack-data", "optionsof.txt", ".env"] {
         assert!(!game.join(path).exists());
     }

@@ -195,6 +195,10 @@ fn private_file(name: &str) -> bool {
         || name.ends_with(".key")
 }
 
+fn opt_in_file(path: &str) -> bool {
+    matches!(path, "options.txt" | "debug-profile.json")
+}
+
 fn folder_option(folder: &str) -> Option<&'static str> {
     match folder {
         "mods" | "coremods" | "nilmods" => Some("mods"),

@@ -419,21 +419,36 @@ def persisted(ui, app, ax, base, key, mrpack=False, *, saves=False):
         for rel in asm/hammercore.xml datapacks/check fancymenu_data/check resources/check bin/modpack.jar bin/version.json; do
             test "$(cat "$game/$rel")" = "$tag"
         done
-        for rel in bin/unrelated.jar bin/modpack.jar.bak bin/other/version.json options.txt.bak resources/.env; do
+        for rel in bin/unrelated.jar bin/modpack.jar.bak bin/other/version.json options.txt.bak debug-profile.json.bak user-notes.json resources/.env; do
             test ! -e "$game/$rel"
         done
         if [[ -e "$game/saves/Example/check" ]]; then
             test "$(cat "$game/saves/Logs/check")" = "$tag"
             test "$(cat "$game/options.txt")" = original
+            test -f "$game/debug-profile.json" && test ! -L "$game/debug-profile.json" || exit 48
+            cmp -s "$game/debug-profile.json" "$dir/display-settings"
         else
             test ! -f "$game/saves/Logs/check"
             test ! -e "$game/options.txt"
+            test ! -e "$game/debug-profile.json" && test ! -L "$game/debug-profile.json" || exit 49
         fi
     ''' + ('test "$(cat "$game/saves/Example/check")" = original' if saves else 'test ! -f "$game/saves/Example/check"')), "Imported archive metadata, identity or files differ")
     ui.launch(app)
     ax.get_by_id("instance/" + key).click(45)
     ax.get_by_id("instance-sidebar", name="Selected instance: " + key).wait_until_visible()
     print("Imported synthetic instance persisted through restart", flush=True)
+
+
+def debug_settings(ui, base):
+    check(ui, base + r"""
+        test -d "$src" && test ! -L "$src" && test -f "WoolSource/$tag" || exit 70
+        test -d "$dir" && test ! -L "$dir" && test -f "$dir/$tag" || exit 71
+        set -C
+        printf '%s\n' '{"custom":{"minecraft:fps":"always"},"DataVersion":4671}' > "$dir/display-settings"
+        cat "$dir/display-settings" > "$src/debug-profile.json"
+        printf excluded > "$src/debug-profile.json.bak"
+        printf excluded > "$src/user-notes.json"
+    """, "Could not reserve debug display settings in the synthetic instance")
 
 
 def prepare_archive(ui, base, *, mrpack):
@@ -449,11 +464,12 @@ def prepare_archive(ui, base, *, mrpack):
             zip -qr "$key.mrpack" modrinth.index.json overrides
         ''', "Could not prepare local Modrinth sample")
     else:
+        debug_settings(ui, base)
         check(ui, base + r'''
             mkdir "$dir/wrapped"
             cp WoolSource/{instance.cfg,mmc-pack.json} "$dir/wrapped/"
             mkdir "$dir/wrapped/.minecraft"
-            cp -R "$src"/{mods,config,saves,logs,asm,datapacks,fancymenu_data,resources,bin,options.txt,options.txt.bak} "$dir/wrapped/.minecraft/"
+            cp -R "$src"/{mods,config,saves,logs,asm,datapacks,fancymenu_data,resources,bin,options.txt,options.txt.bak,debug-profile.json,debug-profile.json.bak,user-notes.json} "$dir/wrapped/.minecraft/"
             cd "$dir"
             zip -qr "$file" wrapped
             mkdir -p bad/minecraft/bin/modpack.jar
@@ -664,6 +680,7 @@ def export_quit(ui, app):
 def export(ui, app, *, selection):
     with sample(ui, app) as (ax, base, key):
         check(ui, base + '[[ ! -e "$homezip" && ! -L "$homezip" ]]', "Default ZIP target already occupied")
+        debug_settings(ui, base)
         dialog = open_export(ax)
         if not selection:
             action(dialog, "export-instance-cancel", "Cancel").click()
@@ -696,6 +713,13 @@ def export(ui, app, *, selection):
             if selection:
                 item.click()
                 checked(item, optional)
+        profile = action(dialog, "export-debug-profile", "debug-profile.json", "AXCheckBox")
+        checked(profile, False)
+        for filename in ("debug-profile.json.bak", "user-notes.json"):
+            dialog.get_by_role("AXCheckBox", name=filename).expect_absent()
+        if selection:
+            profile.click()
+            profile.expect_checked()
         print("Verified file tree AX state and actions", flush=True)
         save = action(dialog, "export-instance-confirm", "Save ZIP…")
         if selection:
@@ -704,6 +728,7 @@ def export(ui, app, *, selection):
             save.wait_until_actionable()
             dialog.get_by_role("AXCheckBox", name="saves").expect_checked()
             dialog.get_by_role("AXCheckBox", name="options.txt").expect_checked()
+            profile.expect_checked()
             checked(dialog.get_by_role("AXCheckBox", name="datapacks"), False)
             check(ui, base + 'test ! -e "$homezip"', "Cancelled save created a ZIP")
             # A selected file replaced with a link must fail without writing a partial ZIP.
@@ -765,6 +790,7 @@ def export(ui, app, *, selection):
                 dialog.get_by_id("export-instance-status", name="Exporting instance…").wait_until_visible()
                 save.expect_disabled()
                 dialog.get_by_id("export-instance-cancel").expect_disabled()
+                profile.expect_disabled()
                 for name in ("mods", "datapacks", "options.txt"):
                     dialog.get_by_role("AXCheckBox", name=name).expect_disabled()
         ax.get_by_id("export-instance-dialog").expect_absent(60)
@@ -780,19 +806,21 @@ def export(ui, app, *, selection):
             grep -qx 'InstanceType=OneSix' "$dir/cfg"
             if grep -Eqi 'JavaPath|synthetic-only|0123456789abcdef0123456789abcdef|^totalTimePlayed=123' "$dir/cfg"; then exit 46; fi
             unzip -p "$file" mmc-pack.json | grep -q '1.21.1'
-            if grep -Eq 'logs|screenshots|options.txt.bak|servers.dat|copy-check-|unrelated.jar|modpack.jar.bak|bin/other|unselected-link|resources/.env' "$dir/entries"; then exit 47; fi
+            if grep -Eq 'logs|screenshots|options.txt.bak|debug-profile.json.bak|user-notes.json|servers.dat|copy-check-|unrelated.jar|modpack.jar.bak|bin/other|unselected-link|resources/.env' "$dir/entries"; then exit 47; fi
             test "$(cat "$src/saves/Example/check")" = original
+            cmp -s "$src/debug-profile.json" "$dir/display-settings"
             test "$(cat "$src/config/$key")" = "$tag"
         ''' + (r'''
             if grep -Eq 'minecraft/(mods|config|resourcepacks|shaderpacks|bin|asm|datapacks|resources|fancymenu_data)/' "$dir/entries"; then exit 48; fi
             test "$(unzip -p "$file" minecraft/options.txt)" = original
+            unzip -p "$file" minecraft/debug-profile.json | cmp -s - "$dir/display-settings"
             test "$(unzip -p "$file" minecraft/saves/Example/check)" = original
             test "$(unzip -p "$file" minecraft/saves/Logs/check)" = "$tag"
         ''' if selection else r'''
             for rel in asm/hammercore.xml datapacks/check fancymenu_data/check resources/check bin/modpack.jar bin/version.json; do
                 test "$(unzip -p "$file" "minecraft/$rel")" = "$tag"
             done
-            if grep -Eq 'minecraft/(saves/|options.txt$|config/added-after-preview$)' "$dir/entries"; then exit 49; fi
+            if grep -Eq 'minecraft/(saves/|options.txt$|debug-profile.json$|config/added-after-preview$)' "$dir/entries"; then exit 49; fi
             grep -qx 'minecraft/config/empty/' "$dir/entries"
             unzip -p "$file" minecraft/mods/payload | cmp -s - "$src/mods/payload"
             for category in mods config resourcepacks shaderpacks; do
