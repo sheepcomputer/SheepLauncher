@@ -425,6 +425,13 @@ connection exercises download cancellation. The retry checks use disposable
 local packs and a public Modrinth download, then verify files after restart. The native file chooser uses keyboard navigation. The source
 field accepts accessibility input and hides its value from readback.
 
+For `modpacks.duplicate_import_quit`, leave the choice between updating
+and creating a separate instance unanswered. Request Quit through AppKit
+and repeat from the application menu. The native menu uses a visual check.
+After each exit and restart, verify lock release, the shutdown log marker,
+the original instance and its contents, both source archives and the absence
+of a second instance or pending extraction.
+
 Run `modpacks.export_quit` with the instance export cases. Wait for the
 temporary ZIP to contain a tagged source file. Replace it and check that
 Sheep reports the conflict, preserves the replacement and publishes nothing.

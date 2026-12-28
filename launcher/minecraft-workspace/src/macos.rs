@@ -63,6 +63,7 @@ unsafe extern "C" {
         position_titlebar_buttons: bool,
         max_width: f64,
     );
+    fn mw_allow_quit_during_pack_prompt(view: *mut c_void);
     fn mw_prepare_windows_for_shutdown();
     fn mw_reduce_motion() -> bool;
     fn mw_system_accent() -> u32;
@@ -305,6 +306,12 @@ pub(crate) fn configure_settings_window(window: &Window, kind: SettingsWindow) {
         if !matches!(kind, SettingsWindow::JavaDetection) {
             mw_configure_settings_window(view, position_buttons, SETTINGS_MAX_WIDTH);
         }
+    }
+}
+
+pub(crate) fn allow_quit_during_pack_prompt(window: &Window) {
+    if let Some(view) = native_view(window) {
+        unsafe { mw_allow_quit_during_pack_prompt(view) };
     }
 }
 

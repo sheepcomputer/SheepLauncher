@@ -330,6 +330,11 @@ uint32_t mw_restore_overview_frame(double *bounds, double minWidth, double minHe
     return [target.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 }
 
+void mw_allow_quit_during_pack_prompt(void *nativeView) {
+    NSView *view = (__bridge NSView *)nativeView;
+    view.window.preventsApplicationTerminationWhenModal = NO;
+}
+
 void mw_prepare_windows_for_shutdown(void) {
     saveOverviewFrame(boundOverview);
     for (NSWindow *window in NSApp.windows) {

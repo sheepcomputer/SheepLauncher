@@ -422,36 +422,41 @@ def quit_during_duplicate(ui, app):
             stat -f '%d:%i' "$first" > "$dir/first-instance"
             cp -R "$first" "$dir/first"
         """, "The first local archive was not installed intact")
-        ui.launch(app)
-        ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
-        form = open_import(ax)
-        set_source(form, f"/tmp/{tag}/{tag}copy.mrpack")
-        name_field(form).run("value", value=tag + "copy")
-        submit(form).click()
-        dialog = prompt(ax, "Similar Modpack Found")
-        action(dialog, "pack-prompt-update-0", "Update Existing Instance: " + tag + "local")
-        dialog.get_by_id("pack-prompt-update-1").expect_absent()
-        action(dialog, "pack-prompt-create-separate", "Create Separate Instance")
-        action(dialog, "pack-prompt-cancel", "Cancel")
-        ui.stop(app, menu=False, timeout=35)
 
         def compare():
             unchanged(ui, base, imported=("local",))
             guest(ui, base, r"""
+                test -f .sheep-frontend.lock && test ! -L .sheep-frontend.lock || exit 70
+                if /usr/sbin/lsof -t .sheep-frontend.lock >/dev/null 2>&1; then exit 71; fi
+                grep -q '] SheepLauncher stopped$' logs/SheepLauncher-0.log
                 first="instances/${tag}local"
                 stat -f '%d:%i' "$first" | cmp -s - "$dir/first-instance"
                 diff -qr "$dir/first" "$first" >/dev/null
-            """, "Quitting during a duplicate import changed the original instance")
+            """, "Could not verify clean shutdown and the unchanged original instance")
 
-        compare()
-        ui.launch(app)
-        ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
-        ax.get_by_id("instance/" + tag + "copy").expect_absent()
-        ax.get_by_id("pack-prompt").expect_absent()
-        ax.get_by_id("creation-dialog").expect_absent()
-        ui.stop(app, menu=False)
-        compare()
-        print("Quit dismissed the unanswered duplicate prompt without updating or creating an instance.", flush=True)
+        for menu in (False, True):
+            ui.launch(app)
+            ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+            form = open_import(ax)
+            set_source(form, f"/tmp/{tag}/{tag}copy.mrpack")
+            name_field(form).run("value", value=tag + "copy")
+            submit(form).click()
+            dialog = prompt(ax, "Similar Modpack Found")
+            action(dialog, "pack-prompt-update-0", "Update Existing Instance: " + tag + "local")
+            dialog.get_by_id("pack-prompt-update-1").expect_absent()
+            action(dialog, "pack-prompt-create-separate", "Create Separate Instance")
+            action(dialog, "pack-prompt-cancel", "Cancel")
+            ui.stop(app, menu=menu, timeout=20)
+            compare()
+            ui.launch(app)
+            ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+            ax.get_by_id("instance/" + tag + "copy").expect_absent()
+            ax.get_by_id("pack-prompt").expect_absent()
+            ax.get_by_id("creation-dialog").expect_absent()
+            ui.stop(app, menu=False)
+            compare()
+            source = "Application menu" if menu else "AppKit"
+            print(f"{source} quit released the lock and left both the library and source archives intact.", flush=True)
 
 
 def quit_during_extraction(ui, app):
