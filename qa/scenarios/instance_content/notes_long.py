@@ -45,17 +45,18 @@ def exercise(ui, app, view=False):
             cd WoolSource
             set -o pipefail
         '''
-        original = "First synthetic note " + "a" * (70 * 1024) + " original end"
+        original = "First synthetic note 🐑 QA " + "a" * (70 * 1024) + " original end"
+        encoded_original = original.replace("🐑 QA", r"\xd83d\xdc11\040\121\x00000041")
         changed = "First synthetic note " + "a" * (70 * 1024) + "\nRevised end — 音符"
         guest_check(ui, base + f'''
             printf '%s' {shlex.quote(original)} > original-notes
-            printf 'notes=%s\n' {shlex.quote(original)} >> instance.cfg
+            printf 'notes=%s\n' {shlex.quote(encoded_original)} >> instance.cfg
         ''', "Could not create the disposable long notes")
 
         guest_check(ui, base + r"""
             printf '%s\n' 'uuid=871b3f7136fa42e18f12bb046b93af28' 'OverrideCommands=false' \
-                'ConfigVersion=1.1' 'PreLaunchCommand="\"env mesa=true\""' \
-                'linkedInstances=[WoolPrevious], "WoolPeer, 2"' >> instance.cfg
+                'ConfigVersion=1.1' 'PreLaunchCommand="\"env mesa=true LABEL=\xd83d\xdc11\""' \
+                'linkedInstances=[WoolPrevious], "WoolPeer \xd83d\xdc11, 2"' >> instance.cfg
             cp instance.cfg prior-version
         """, "Could not prepare the early Prism settings fixture")
 
@@ -115,8 +116,8 @@ def exercise(ui, app, view=False):
         field.run("value", value=changed)
         guest_check(ui, base + r"""
             grep -Fxq 'ConfigVersion=1.3' instance.cfg
-            grep -Fxq 'PreLaunchCommand="env mesa=true"' instance.cfg
-            grep -Fxq 'linkedInstances="[\"[WoolPrevious]\",\"WoolPeer, 2\"]"' instance.cfg
+            grep -Fxq 'PreLaunchCommand="env mesa=true LABEL=🐑"' instance.cfg
+            grep -Fxq 'linkedInstances="[\"[WoolPrevious]\",\"WoolPeer 🐑, 2\"]"' instance.cfg
             grep -Fxq 'OverrideCommands=false' instance.cfg
         """, "Saving notes lost a command, linked folder or override during settings migration")
         print("Notes and upgraded instance settings survived restart.", flush=True)

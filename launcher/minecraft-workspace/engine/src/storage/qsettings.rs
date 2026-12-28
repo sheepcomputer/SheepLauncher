@@ -1,5 +1,31 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
+use std::{iter::Peekable, str::Chars};
+
+fn code_unit(first: char, chars: &mut Peekable<Chars<'_>>) -> Option<u16> {
+    let (mut value, base) = match first {
+        'x' => (chars.next_if(char::is_ascii_hexdigit)?.to_digit(16)?, 16),
+        digit => (digit.to_digit(8)?, 8),
+    };
+    while let Some(digit) = chars.peek().and_then(|c| c.to_digit(base)) {
+        value = value.wrapping_mul(base).wrapping_add(digit);
+        chars.next();
+    }
+    Some(value as u16)
+}
+
+pub(super) fn numeric_escape(first: char, chars: &mut Peekable<Chars<'_>>) -> Option<char> {
+    let unit = code_unit(first, chars)?;
+    if let Some(value) = char::from_u32(unit.into()) {
+        return Some(value);
+    }
+    let mut tail = chars.clone();
+    tail.next_if_eq(&'\\')?;
+    let second = code_unit(tail.next()?, &mut tail)?;
+    let value = char::decode_utf16([unit, second]).next()?.ok()?;
+    *chars = tail;
+    Some(value)
+}
 
 pub(super) fn typed(value: &str) -> bool {
     let prefix = value.strip_prefix('"').unwrap_or(value);

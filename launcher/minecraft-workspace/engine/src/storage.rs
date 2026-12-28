@@ -517,18 +517,9 @@ fn decode(text: &str, modern: bool) -> String {
                 'n' => result.push('\n'),
                 'r' if modern => result.push('\r'),
                 't' => result.push('\t'),
-                '0' if modern => result.push('\0'),
-                'x' if modern => {
-                    let mut code = 0;
-                    for _ in 0..4 {
-                        let Some(digit) = chars.peek().and_then(|v| v.to_digit(16)) else {
-                            break;
-                        };
-                        code = code * 16 + digit;
-                        chars.next();
-                    }
-                    if let Some(c) = char::from_u32(code) {
-                        result.push(c);
+                'x' | '0'..='7' if modern => {
+                    if let Some(value) = qsettings::numeric_escape(next, &mut chars) {
+                        result.push(value);
                     }
                 }
                 literal => result.push(literal),
@@ -560,7 +551,14 @@ fn encode(value: &str) -> String {
     if value.starts_with('@') {
         result.push('@');
     }
+    let mut after_numeric_escape = false;
     for c in value.chars() {
+        if after_numeric_escape && c.is_ascii_hexdigit() {
+            use std::fmt::Write;
+            write!(result, "\\x{:x}", c as u32).unwrap();
+            continue;
+        }
+        after_numeric_escape = c == '\0';
         match c {
             '\n' => result.push_str("\\n"),
             '\r' => result.push_str("\\r"),
@@ -653,6 +651,49 @@ mod tests {
         values.insert("name".into(), "Corrected".into());
         write_config(&file, &values).unwrap();
         assert_eq!(read_config(&file).unwrap(), values);
+    }
+
+    #[test]
+    fn escaped_qt_names_notes_and_linked_folders_survive_an_unrelated_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("instance.cfg");
+        for version in ["1.1", "1.2", "1.3"] {
+            let links = if version == "1.3" {
+                r#""[\"Wool \xd83d\xdc11\",\"Peer, 2\"]""#
+            } else {
+                r#"Wool \xd83d\xdc11, "Peer, 2""#
+            };
+            let source = format!(
+                r#"[General]
+ConfigVersion={version}
+name=Wool \xD83D\xDC11
+notes=One \xd83d\xdc11\nTwo \xd83d\xdC11\x41\101
+PreLaunchCommand="echo \xd83d\xdc11"
+linkedInstances={links}
+"#
+            );
+            std::fs::write(&file, &source).unwrap();
+            let mut config = read_config(&file).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+            assert_eq!(config["name"], "Wool 🐑");
+            assert_eq!(config["notes"], "One 🐑\nTwo 🐑AA");
+            assert_eq!(config["PreLaunchCommand"], "echo 🐑");
+            assert_eq!(config["linkedInstances"], r#"["Wool 🐑","Peer, 2"]"#);
+            config.insert("OverrideMemory".into(), "false".into());
+            write_config(&file, &config).unwrap();
+            assert_eq!(read_config(&file).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn numeric_escapes_follow_qsettings_boundaries() {
+        assert_eq!(decode(r"\x0000abc\040\101", true), "\u{abc} A");
+        assert_eq!(decode(r"\xd83d\x41!", true), "A!");
+        assert_eq!(decode(r"\xd83d\\xdc11", true), r"\xdc11");
+        assert_eq!(decode(r"\\xd83d\\xdc11", true), r"\xd83d\xdc11");
+        assert_eq!(decode(r"\xd83d\xdc11", false), "xd83dxdc11");
+        assert_eq!(decode(r"\xZ", true), "Z");
+        assert_eq!(decode(&encode("\0a\x00123face"), true), "\0a\x00123face");
     }
 
     #[test]
