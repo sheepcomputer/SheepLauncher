@@ -33,7 +33,7 @@ pub(super) fn catalog<'a>(engine: &'a Engine, kind: &'static str) -> Catalog<'a>
     }
 }
 
-fn download_target(engine: &Engine, section: &str) -> Target {
+pub(super) fn download_target(engine: &Engine, section: &str) -> Target {
     let local = catalog(engine, "mod");
     fs::write(
         local.root.join("mmc-pack.json"),
@@ -105,6 +105,7 @@ fn global_packs_under_saves_install_and_identify_without_a_world() {
     assert!(!expected.exists());
     download_fixture(&install, "fixture.zip", None, || {}).unwrap();
     assert_eq!(fs::read(expected.join("fixture.zip")).unwrap(), b"fixture");
+    assert!(!expected.join(".index").exists());
     assert!(!install.root.join("minecraft/datapacks").exists());
     let identify = engine
         .download_catalog(&target, Purpose::Identify("fixture.zip"))
@@ -499,6 +500,185 @@ fn metadata_round_trips_without_replacing_a_different_index() {
     assert!(install::fingerprint(&link, true).is_none());
     assert!(!valid_file("../escape.jar", "mod"));
     assert!(!valid_file("sample.jar", "resourcepack"));
+}
+
+pub(super) fn data_pack_replacement<'a>(
+    engine: &'a Engine,
+    request: &Target,
+    archive: &Path,
+    channel: Option<&str>,
+) -> (Catalog<'a>, Source) {
+    let world = request.world.as_ref().map(|world| WorldSelection {
+        id: world.name.clone(),
+        identity: world.identity.clone(),
+    });
+    let content = crate::content::ContentFolder::DataPacks(world);
+    let source = Source {
+        file: engine.content_for("Seed", &content).unwrap().items[0].file_selection(),
+        sha512: install::fingerprint(archive, false).unwrap().sha512,
+    };
+    let selection = Selection::Replace {
+        version: VersionRef {
+            project_id: "fixture".into(),
+            version_id: "one".into(),
+        },
+        source: source.clone(),
+        channel: channel.map(str::to_owned),
+    };
+    let target = engine
+        .download_catalog(request, Purpose::Install(&selection))
+        .unwrap();
+    (target, source)
+}
+
+#[test]
+fn manual_data_pack_replacement_updates_only_an_existing_index() {
+    for world in [false, true] {
+        for (tracked, metadata) in [(false, true), (true, false), (true, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().canonicalize().unwrap();
+            let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+            let mut request = download_target(&engine, "datapacks");
+            let saves = engine.data.join("instances/Seed/minecraft/saves");
+            let global = saves.join("shared/packs");
+            let local = saves.join("Canopy/datapacks");
+            fs::create_dir_all(&global).unwrap();
+            fs::create_dir_all(&local).unwrap();
+            if world {
+                let folder = local.parent().unwrap();
+                let stat = folder.metadata().unwrap();
+                request.world = Some(World {
+                    name: "Canopy".into(),
+                    identity: format!("{}:{}", stat.dev(), stat.ino()),
+                });
+                let level = crate::nbt::Tag::Compound(crate::nbt::Compound::from([(
+                    "Data".into(),
+                    crate::nbt::Tag::Compound(Default::default()),
+                )]));
+                let mut gzip = flate2::write::GzEncoder::new(
+                    fs::File::create(folder.join("level.dat")).unwrap(),
+                    Default::default(),
+                );
+                use std::io::Write;
+                gzip.write_all(&crate::nbt::encode(&level).unwrap())
+                    .unwrap();
+                gzip.finish().unwrap();
+            }
+            let (folder, neighbor) = if world {
+                (local, global)
+            } else {
+                (global, local)
+            };
+            let name = "Custom.zip.disabled";
+            let archive = folder.join(name);
+            fs::write(&archive, b"original").unwrap();
+            fs::write(neighbor.join(name), b"other").unwrap();
+            let hash = install::fingerprint(&archive, false).unwrap().sha512;
+            let index = folder.join(".index/custom.pw.toml");
+            if tracked {
+                fs::create_dir(index.parent().unwrap()).unwrap();
+                let saved_hash = if world { "0".repeat(128) } else { hash.clone() };
+                fs::write(
+                    &index,
+                    format!(
+                        r#"filename = "Custom.zip"
+x-prismlauncher-lock-update = true
+[download]
+mode = "url"
+url = "https://example.invalid/old.zip"
+hash-format = "sha512"
+hash = "{saved_hash}"
+[update.modrinth]
+mod-id = "fixture"
+version = "old"
+"#
+                    ),
+                )
+                .unwrap();
+            }
+            if !metadata {
+                fs::write(
+                    engine.data.join("sheeplauncher.cfg"),
+                    "ModMetadataDisabled=true\n",
+                )
+                .unwrap();
+            }
+            let (target, source) = data_pack_replacement(&engine, &request, &archive, None);
+            assert_eq!(target.metadata, metadata);
+            let initial_index = tracked.then(|| fs::read(&index).unwrap());
+            let installed = download_fixture(&target, "new.zip", Some(&source), || {}).unwrap();
+            assert!(!installed.metadata_warning);
+            assert_eq!(installed.filename, name);
+            assert_eq!(fs::read(&archive).unwrap(), b"fixture");
+            assert_eq!(fs::read(neighbor.join(name)).unwrap(), b"other");
+            assert!(!neighbor.join(".index").exists());
+            assert!(!folder.join("new.zip").exists());
+            assert!(!folder.join("Custom.zip").exists());
+            assert_eq!(
+                fs::read(target.root.join(installed.backup_path.unwrap())).unwrap(),
+                b"original"
+            );
+            if tracked && metadata {
+                let entry = fs::read_to_string(&index)
+                    .unwrap()
+                    .parse::<toml::Table>()
+                    .unwrap();
+                assert_eq!(entry["filename"].as_str(), Some("Custom.zip"));
+                assert_eq!(entry["x-prismlauncher-lock-update"].as_bool(), Some(true));
+                assert_eq!(entry["update"]["modrinth"]["version"].as_str(), Some("one"));
+                assert_eq!(
+                    entry["download"]["hash"].as_str(),
+                    Some(hex::encode(sha2::Sha512::digest(b"fixture")).as_str())
+                );
+                assert_eq!(fs::read_dir(index.parent().unwrap()).unwrap().count(), 1);
+            } else if let Some(initial) = initial_index {
+                assert_eq!(fs::read(&index).unwrap(), initial);
+            } else {
+                assert!(!index.parent().unwrap().exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn data_pack_channel_updates_create_or_refresh_an_index() {
+    for tracked in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+        let request = download_target(&engine, "datapacks");
+        let folder = engine
+            .data
+            .join("instances/Seed/minecraft/saves/shared/packs");
+        fs::create_dir_all(&folder).unwrap();
+        let name = "Local.zip";
+        let archive = folder.join(name);
+        fs::write(&archive, b"original").unwrap();
+        let index = folder.join(".index/fixture.pw.toml");
+        if tracked {
+            fs::create_dir(index.parent().unwrap()).unwrap();
+            fs::write(
+                &index,
+                r#"filename = "Local.zip"
+[download]
+[update.modrinth]
+mod-id = "fixture"
+version = "old"
+"#,
+            )
+            .unwrap();
+        }
+        let (target, source) = data_pack_replacement(&engine, &request, &archive, Some("release"));
+        let installed = download_fixture(&target, "new.zip", Some(&source), || {}).unwrap();
+        assert!(!installed.metadata_warning);
+        assert_eq!(fs::read(&archive).unwrap(), b"fixture");
+        let entry = fs::read_to_string(&index)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        assert_eq!(entry["filename"].as_str(), Some(name));
+        assert_eq!(entry["update"]["modrinth"]["version"].as_str(), Some("one"));
+    }
 }
 
 #[test]

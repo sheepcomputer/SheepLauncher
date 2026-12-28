@@ -201,6 +201,7 @@ pub(super) enum ReplacementPhase {
     BeforeBackup,
     BackedUp,
     Exchanged,
+    Commit,
 }
 
 impl Fingerprint {
@@ -352,7 +353,7 @@ impl Fingerprint {
             return Err("The selected file changed while creating its backup.".into());
         }
         after_exchange();
-        let committed = validate(ReplacementPhase::Exchanged);
+        let mut committed = validate(ReplacementPhase::Exchanged);
         let ours = || {
             stage.matches(dest)
                 && destination.current_directory()
@@ -365,7 +366,10 @@ impl Fingerprint {
             && self.matches(backup)
             && unlinkat(&stage.directory.directory, &stage.name, AtFlags::empty()).is_ok()
         {
-            return Ok(relative);
+            committed = validate(ReplacementPhase::Commit);
+            if committed.is_ok() {
+                return Ok(relative);
+            }
         }
         if ours() && self.matches(&original) && exchange().is_ok() {
             if stage.matches(&original) && self.matches(dest) {
@@ -392,7 +396,11 @@ impl Fingerprint {
                 && destination.current_directory()
             {
                 if self.matches(dest) {
-                    let _ = unlinkat(&backups.directory, saved, AtFlags::empty());
+                    if unlinkat(&backups.directory, saved, AtFlags::empty()).is_ok() {
+                        committed.map_err(|error| {
+                            format!("{error} The original archive was restored.")
+                        })?;
+                    }
                     return Err("The replacement changed during installation. The original was restored from its backup. Check the instance folder before trying again.".into());
                 }
                 let _ = renameat_with(
@@ -656,7 +664,21 @@ version = "{}"
     } else {
         None
     };
-    folder.publish(name, previous.as_ref(), data.as_bytes())?;
+    let cannot_save = "Could not save the Packwiz index. Check folder permissions and free space.";
+    if previous.is_some()
+        && folder
+            .directory
+            .metadata()
+            .map_err(|_| cannot_save)?
+            .permissions()
+            .readonly()
+    {
+        return Err(cannot_save.into());
+    }
+    folder
+        .stage(data.into_bytes())
+        .map_err(|_| cannot_save)?
+        .publish(name, previous.as_ref())?;
     Ok(())
 }
 
@@ -691,6 +713,9 @@ impl Catalog<'_> {
             .resource
             .as_ref()
             .filter(|file| file.project == item.id() && !file.index_file.is_empty());
+        if self.tracked_data_pack() && existing.is_none() {
+            return Err("A different resource uses this Packwiz index.".into());
+        }
         let dir = if existing.map_or(self.kind == "shader", |file| file.root_index) {
             folder.to_owned()
         } else {
@@ -738,6 +763,17 @@ impl Catalog<'_> {
             {
                 return Err("A different resource uses this Packwiz index.".into());
             }
+            if self.tracked_data_pack()
+                && (!data["update"]["modrinth"]
+                    .get("version")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(valid_id)
+                    || data
+                        .get("x-prismlauncher-lock-update")
+                        .is_some_and(|lock| !lock.is_bool()))
+            {
+                return Err("Invalid Packwiz index.".into());
+            }
             locked = data
                 .get("x-prismlauncher-lock-update")
                 .and_then(toml::Value::as_bool)
@@ -747,6 +783,15 @@ impl Catalog<'_> {
             None
         };
         write_index(&path, item, filename, locked, existing_revision)
+    }
+
+    fn tracked_data_pack(&self) -> bool {
+        self.metadata
+            && self.kind == "datapack"
+            && self
+                .resource
+                .as_ref()
+                .is_some_and(|file| !file.index_file.is_empty())
     }
 
     fn publish_files(
@@ -775,7 +820,15 @@ impl Catalog<'_> {
             published.check()
         };
         let result = (|| {
-            for (index, Staged { name, verified, .. }) in staged.iter_mut().enumerate() {
+            for (
+                index,
+                Staged {
+                    item,
+                    name,
+                    verified,
+                },
+            ) in staged.iter_mut().enumerate()
+            {
                 if self.engine.stopping() {
                     return Err("The Modrinth download did not complete.".into());
                 }
@@ -791,6 +844,9 @@ impl Catalog<'_> {
                         .selected_fingerprint(&source.file, Some(&source.sha512))
                         .map_err(|_| "The selected file changed during the download. Check its version again.")?;
                     let check_replacement = |phase| {
+                        if matches!(phase, ReplacementPhase::Commit) && !self.tracked_data_pack() {
+                            return Ok(());
+                        }
                         validate(&published)?;
                         if alternate_exists(&self.folder, name) {
                             return Err("The selected resource is missing or has duplicate copies. Refresh the folder before updating.".into());
@@ -802,6 +858,12 @@ impl Catalog<'_> {
                                 "The update metadata changed during download. Check for updates again."
                                     .into(),
                             );
+                        }
+                        if matches!(phase, ReplacementPhase::Commit) {
+                            if !verified.matches(&dest) {
+                                return Err(STAGE_CHANGED.into());
+                            }
+                            self.save_index(&self.folder, item, name)?;
                         }
                         Ok(())
                     };
@@ -938,7 +1000,8 @@ impl Catalog<'_> {
         };
         let backup = self.publish_files(&mut staged, source, &required, current)?;
         let mut metadata_warning = false;
-        if self.metadata && (self.updating || self.kind != "datapack") {
+        if self.metadata && !self.tracked_data_pack() && (self.updating || self.kind != "datapack")
+        {
             for Staged {
                 item,
                 name,

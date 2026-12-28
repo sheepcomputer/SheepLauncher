@@ -124,8 +124,10 @@ def apply(ax, count, ui=None, *, resource_packs=False):
 def expect_backup(ui, base, old):
     original = shlex.quote(old["sha512"])
     guest_check(ui, base + f'''
+        test -d ../.sheep-resource-backups && test ! -L ../.sheep-resource-backups || exit 67
+        shopt -s nullglob dotglob
         set -- ../.sheep-resource-backups/*
-        test "$#" -eq 1 && test -f "$1"
+        test "$#" -eq 1 && test -f "$1" && test ! -L "$1" || exit 68
         test "$(/usr/bin/shasum -a 512 -- "$1" | cut -d " " -f1)" = {original}
     ''', "The resource update did not preserve a backup of the original bytes")
 

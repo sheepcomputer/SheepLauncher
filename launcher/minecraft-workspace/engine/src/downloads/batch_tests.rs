@@ -1,5 +1,5 @@
 use super::*;
-use crate::downloads::tests::catalog;
+use crate::downloads::tests::{catalog, data_pack_replacement, download_target};
 use std::cell::Cell;
 
 fn resource(name: &str) -> Resource {
@@ -283,6 +283,89 @@ fn changed_installed_dependencies_abort_without_deleting_existing_files() {
         if duplicate {
             assert_eq!(fs::read(disabled).unwrap(), b"user copy");
         }
+    }
+}
+
+#[test]
+fn tracked_data_pack_replacement_restores_the_archive_on_a_late_index_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    for change in ["swap", "malformed", "project", "read-only"] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+        let request = download_target(&engine, "datapacks");
+        let folder = engine
+            .data
+            .join("instances/Seed/minecraft/saves/shared/packs");
+        let name = "Local.zip";
+        let archive = folder.join(name);
+        let index = folder.join(".index/custom.pw.toml");
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        fs::write(&archive, b"original").unwrap();
+        let original = archive.metadata().unwrap().ino();
+        let version = if change == "malformed" {
+            "123"
+        } else {
+            r#""old""#
+        };
+        let data = format!(
+            r#"filename = "Local.zip"
+[download]
+[update.modrinth]
+mod-id = "fixture"
+version = {version}
+"#
+        );
+        fs::write(&index, &data).unwrap();
+        let (target, source) = data_pack_replacement(&engine, &request, &archive, None);
+        let mut item = resource(name);
+        item.project["slug"] = json!("fixture");
+        item.version["project_id"] = json!(if change == "project" {
+            "other"
+        } else {
+            "fixture"
+        });
+        let items = [item];
+        let stage = Stage::create(&target.root).unwrap();
+        let mut batch = staged(&stage.0, &items);
+        let swapped = Cell::new(false);
+        let metadata = index.parent().unwrap();
+        let permissions = metadata.metadata().unwrap().permissions();
+        if change == "read-only" {
+            fs::set_permissions(metadata, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let error = target
+            .publish_files(&mut batch, Some(&source), &[], || {
+                if change == "swap" && !stage.0.root.join("0").exists() && !swapped.replace(true) {
+                    fs::rename(&index, target.root.join("held")).unwrap();
+                    fs::write(&index, &data).unwrap();
+                }
+                true
+            })
+            .unwrap_err();
+        if change == "read-only" {
+            fs::set_permissions(metadata, permissions).unwrap();
+            assert_eq!(
+                error,
+                "Could not save the Packwiz index. Check folder permissions and free space. The original archive was restored."
+            );
+        }
+        assert_eq!(swapped.get(), change == "swap");
+        assert!(
+            error.contains("metadata changed") || error.contains("Packwiz index"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&index).unwrap(), data);
+        assert_eq!(fs::read(&archive).unwrap(), b"original");
+        assert_eq!(archive.metadata().unwrap().ino(), original);
+        assert_eq!(archive.metadata().unwrap().nlink(), 1);
+        assert_eq!(fs::read_dir(index.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(target.root.join(".sheep-resource-backups"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }
 

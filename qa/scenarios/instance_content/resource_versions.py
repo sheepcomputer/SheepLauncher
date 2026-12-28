@@ -15,7 +15,7 @@ from ..modpacks.archives import action, checked, single_pane
 from .online_resource_common import (
     catalog, confirm_prompt, content_fixture, exact_file, expect_absent, open_section, public_json, search,
 )
-from .resource_updates import TYPES, expect_backup, expect_index
+from .resource_updates import TYPES, apply, expect_backup, expect_index, review, seed, start
 from .world_refresh import guest_check
 
 
@@ -276,8 +276,8 @@ def _replace(ui, app, base, section, folder, prefix, title, older, newer):
     replace.click()
     ax.get_by_role("AXButton", name="Replace Version").wait_until_actionable(45)
     guest_check(ui, base + f"""
-        test ! -L {folder} && test ! -L {path}
-        test ! -e {duplicate} && test ! -L {duplicate}
+        test -d {folder} && test ! -L {folder} && test -f {path} && test ! -L {path} || exit 68
+        test ! -e {duplicate} && test ! -L {duplicate} || exit 69
         stat -f %i {path} > ../original-inode
         cp {path} {duplicate}
     """, "Could not prepare a duplicate in the disposable content folder")
@@ -306,7 +306,7 @@ def _replace(ui, app, base, section, folder, prefix, title, older, newer):
     expect_backup(ui, base, older)
     guest_check(ui, base + f"""
         set -- ../.sheep-resource-backups/*
-        test "$#" -eq 1 && test ! -L "$1"
+        test "$#" -eq 1 && test -f "$1" && test ! -L "$1" || exit 70
         stat -f %i "$1" | cmp -s - ../original-inode
         test ! {path} -ef "$1"
     """, "The backup did not retain the original archive independently of the replacement")
@@ -373,6 +373,121 @@ def data_packs(ui, app, *, nested=False):
             """, "The global pack workflow changed a world, default pack folder or destination setting")
 
 
+def _tracked_release(ui, base, version):
+    exact_file(ui, base, "datapacks", version, filename="Tracked.zip")
+    expect_index(ui, base, "datapacks", version, "Tracked.zip")
+    guest_check(ui, base + f"""
+        set -- datapacks/.index/*.pw.toml
+        test "$#" -eq 1 && test -f "$1" && test ! -L "$1" || exit 71
+        grep -Fxq 'hash-format = "sha512"' "$1"
+        grep -Fxq 'hash = "{version["sha512"]}"' "$1"
+        grep -Fxq 'mod-id = "{version["project"]}"' "$1"
+        grep -Fxq 'version = "{version["id"]}"' "$1"
+    """, "The saved data pack metadata does not describe the installed release")
+
+
+def _read_only_index(ui, ax, base, replace, newer, older):
+    folder = base + """
+        test -d datapacks && test ! -L datapacks || exit 77
+        index=datapacks/.index
+        test -d "$index" && test ! -L "$index" || exit 78
+    """
+    guest_check(ui, folder + """
+        test -w "$index" || exit 79
+        set -C
+        stat -f '%d:%i' "$index" > ../index-identity
+        stat -f '%Lp' "$index" > ../index-mode
+        stat -f '%d:%i' datapacks/Tracked.zip > ../tracked-identity
+        chmod 500 "$index"
+    """, "Could not protect the tracked data pack index")
+    try:
+        guest_check(ui, folder + 'test ! -w "$index"', "Expected a read-only data pack index")
+        replace.click()
+        confirm_prompt(ui, ax, "Replace Version")
+        error = ("Could not save the Packwiz index. Check folder permissions and free space. "
+                 "The original archive was restored.")
+        identified(ax.get_by_id("download-status", name=error), "AXGroup", timeout=120)
+        action(ax, "download-status-close", "Close").click()
+        ax.get_by_id("download-status").expect_absent()
+        _tracked_release(ui, base, newer)
+        expect_backup(ui, base, older)
+        guest_check(ui, folder + """
+            stat -f '%d:%i' datapacks/Tracked.zip | cmp -s - ../tracked-identity
+            cmp -s "$index"/*.pw.toml ../tracked-before.toml
+            test -z "$(find "$index" -name '.sheep-document-*' -print -quit)"
+            test -z "$(find .. -maxdepth 1 -name '.sheep-install-*' -print -quit)"
+        """, "A failed index write changed the file, index or backup or left staging files")
+    finally:
+        guest_check(ui, folder + """
+            stat -f '%d:%i' "$index" | cmp -s - ../index-identity
+            mode=$(cat ../index-mode)
+            [[ "$mode" =~ ^[0-7]{3,4}$ ]] || exit 80
+            chmod "$mode" "$index"
+            stat -f '%Lp' "$index" | cmp -s - ../index-mode
+        """, "Could not restore the tagged data pack folder permissions")
+
+
+def tracked_data_packs(ui, app):
+    with single_pane(ui, app), preferences(ui, app, ModMetadataDisabled=False):
+        with content_fixture(ui, app, "resource_versions_data", game="1.21.1") as base:
+            title, newer, older = _releases(ui, "data_packs")
+            seed(ui, base, "datapacks", older, "Tracked.zip")
+            ax = open_section(ui, app, "Data Packs", browse=False)
+            start(ax)
+            review(ax)
+            apply(ax, 1)
+            ax.get_by_id("resource-update-failures").expect_absent()
+            ui.stop(app, menu=False)
+            _tracked_release(ui, base, newer)
+            expect_backup(ui, base, older)
+            guest_check(ui, base + "cp datapacks/.index/*.pw.toml ../tracked-before.toml",
+                        "Could not save the original update metadata")
+
+            ax, row = _installed(ui, app, "Data Packs", "data-pack", title)
+            _check_version(ui, ax, row, "data-pack", title)
+            replace = _replacement(ax, newer, older)
+            replace.click()
+            confirm_prompt(ui, ax, "Cancel")
+            replace.wait_until_actionable()
+            _tracked_release(ui, base, newer)
+            expect_backup(ui, base, older)
+            guest_check(ui, base + "cmp -s datapacks/.index/*.pw.toml ../tracked-before.toml",
+                        "Canceling replacement changed the existing data pack metadata")
+            _read_only_index(ui, ax, base, replace, newer, older)
+            ui.stop(app, menu=False)
+
+            ax, row = _installed(ui, app, "Data Packs", "data-pack", title)
+            _check_version(ui, ax, row, "data-pack", title)
+            _replacement(ax, newer, older).click()
+            confirm_prompt(ui, ax, "Replace Version")
+            identified(ax.get_by_id("mods-status-notification", name="Download Complete"), "AXGroup", timeout=120)
+            identified(ax.get_by_id("download-status"), "AXGroup", timeout=120)
+            ui.stop(app, menu=False)
+            _tracked_release(ui, base, older)
+            ax, row = _installed(ui, app, "Data Packs", "data-pack", title)
+            _check_version(ui, ax, row, "data-pack", title)
+            _replacement(ax, older, newer).wait_until_actionable()
+            ui.stop(app, menu=False)
+            _tracked_release(ui, base, older)
+            guest_check(ui, base + rf"""
+                test -d ../.sheep-resource-backups && test ! -L ../.sheep-resource-backups || exit 72
+                shopt -s nullglob dotglob
+                set -- ../.sheep-resource-backups/*
+                test "$#" -eq 2 || exit 73
+                for backup in "$@"; do
+                    test -f "$backup" && test ! -L "$backup" || exit 74
+                    test ! "$backup" -ef datapacks/Tracked.zip || exit 75
+                done
+                actual=$(/usr/bin/shasum -a 512 -- "$@" | cut -d " " -f1 | sort)
+                expected=$(printf '%s\n' {older["sha512"]} {newer["sha512"]} | sort)
+                test "$actual" = "$expected" || exit 76
+                cmp -s ../original-profile.json ../mmc-pack.json
+                test "$(cat saves/Example/check)" = original
+                test ! -e logs/latest.log
+                test -z "$(find .. -maxdepth 1 -name '.sheep-install-*' -print -quit)"
+            """, "Replacing a tracked data pack lost a backup or changed unrelated instance state")
+
+
 def cases(grouped_checks):
     return (
         *grouped_checks(mods, (
@@ -381,6 +496,9 @@ def cases(grouped_checks):
         )),
         *grouped_checks(partial(data_packs, nested=True), (
             ("instance_content.download_nested_global_data_packs", "Identify and replace global data packs inside a non-world folder under saves"),
+        )),
+        *grouped_checks(tracked_data_packs, (
+            ("instance_content.change_version_indexed_data_packs", "Change a tracked global data pack after updating it and verify both backups and the index"),
         )),
         *grouped_checks(data_packs, (
             ("instance_content.download_data_packs", "Install a selected release in a custom global pack folder"),
