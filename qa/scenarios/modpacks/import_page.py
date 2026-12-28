@@ -10,9 +10,9 @@ from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
 from ..engine import held_engine
-from .archives import (action, busy, cancel, cancel_download, choose_import_file, dismiss_launcher_error, expect_error,
-                        name_field, native, open_import, open_palette_import, preserve_import_settings,
-                       set_source, single_pane, submit)
+from .archives import (DOWNLOAD_ERROR, action, busy, cancel, cancel_download, choose_import_file,
+                       dismiss_launcher_error, expect_error, name_field, native, open_import,
+                       open_palette_import, preserve_import_settings, set_source, single_pane, submit)
 from .live_archives import wait_done
 from .pack_prompts import TRUST_TITLE, approve, prompt, review_rows
 from .platform_archives import URL
@@ -20,7 +20,6 @@ from .platform_archives import URL
 
 MISSING_URL = URL.rsplit("/", 1)[0] + "/missing-qa-file.zip"
 HTTPS_ERROR = "Use a direct HTTPS download link without credentials. Import CurseForge files from disk."
-DOWNLOAD_ERROR = "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB)."
 COMMANDS_WARNING = "Imported without the archive's unsupported or unapproved launch commands."
 IMPORTED = ("zip", "local", "remote")
 
@@ -306,14 +305,17 @@ def local_imports(ui, ax, base, tag):
     review = prompt(ax, TRUST_TITLE)
     review_rows(review, "mods/fixture.jar")
     approve(review)
+    ax.get_by_id("pack-prompt", name=TRUST_TITLE).expect_absent(20)
     success(ui, ax, tag + "local")
     print("Create Instance verified the typed Modrinth path, edited name, group and both bundled trust decisions.", flush=True)
 
 
 def remote_imports(ui, ax, base, tag):
-    form = open_import(ax)
-    cancel_download(ui, ax, form, base, "held")
-    unchanged(ui, base, imported=("zip", "local"))
+    def unchanged_after():
+        unchanged(ui, base, imported=("zip", "local"))
+
+    cancel_download(ui, ax, open_import(ax), base, "held", unchanged_after)
+    unchanged_after()
 
     form = open_import(ax)
     set_source(form, MISSING_URL)

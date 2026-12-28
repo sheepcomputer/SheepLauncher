@@ -4,10 +4,9 @@ import json
 import shlex
 
 from ..engine import held_engine
-from .archives import (action, busy, cancel, cancel_download, check, checked, dismiss_launcher_error, expect_error,
-                       expect_submit_disabled,
-                       import_file, name_field, open_import, persisted, sample, set_source,
-                       single_pane, submit, unchanged)
+from .archives import (DOWNLOAD_ERROR, action, busy, cancel, cancel_download, check, checked,
+                       dismiss_launcher_error, expect_error, expect_submit_disabled, import_file,
+                       name_field, open_import, persisted, sample, set_source, single_pane, submit, unchanged)
 from .live_archives import guest, sample as catalog_sample, wait_done
 from .pack_prompts import MR_TITLE, TRUST_LABEL, TRUST_TITLE, approve, prompt, review_rows, row
 
@@ -499,12 +498,12 @@ def direct(ui, app, *, after_import=None):
         dialog = enter_url(ax, key)
         set_source(dialog, "https://cdn.modrinth.com/data/BYfVnHa7/versions/12lXTVh0/missing-qa-file.zip")
         submit(dialog).click()
-        expect_error(dialog, "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB).")
+        expect_error(dialog, DOWNLOAD_ERROR)
         submit(dialog).wait_until_actionable()
         cancel(ax, dialog)
         unchanged_after()
         print("QA checking active URL cancellation", flush=True)
-        cancel_download(ui, ax, enter_url(ax, key), base, key)
+        cancel_download(ui, ax, enter_url(ax, key), base, key, unchanged_after)
         unchanged_after()
         dialog = enter_url(ax, key)
         print("QA checking public pack download",flush=True)

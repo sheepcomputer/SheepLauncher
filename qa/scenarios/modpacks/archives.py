@@ -18,6 +18,9 @@ from ..workspace import open_creation
 from ..zip_fixtures import encoded_zip
 
 
+DOWNLOAD_ERROR = "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB)."
+
+
 def check(ui, script, failure):
     try:
         ui.shell(script)
@@ -241,26 +244,41 @@ def busy(ax, message):
 
 
 @contextmanager
-def held_connection(ui, base):
+def held_connection(ui, base, *, observe=False):
+    if observe:
+        check(ui, base + r"""
+            test -d "$dir" && test ! -L "$dir" || exit 70
+            mkdir "$dir/observation"
+        """, "Could not isolate the observation listener")
+        base += '\ndir="$dir/observation"\n'
     server = subprocess.Popen([*ui.remote, base + r"""
         test -d "$dir" && test ! -L "$dir" || exit 70
         cd "$dir"
-        for marker in port connected cancel-request disconnected; do
+        for marker in port connected cancel-request release disconnected; do
             test ! -e "$marker" && test ! -L "$marker" || exit 70
         done
-        exec /usr/bin/perl -MIO::Socket::INET -MTime::HiRes=time -e '
+        exec /usr/bin/perl -MIO::Socket::INET -MIO::Select -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
             $|=1; alarm 60;
             my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
             open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
             my $client=$server->accept or die;
-            my $start=time;
+            my $start=clock_gettime(CLOCK_MONOTONIC);
             my $buffer; sysread($client,$buffer,4096) or die;
             open my $marker,">","connected" or die; close $marker;
-            while(sysread($client,$buffer,4096)) {}
-            my $elapsed=time-$start;
-            my $requested=-f "cancel-request";
+            my $watch=IO::Select->new($client);
+            my $released=0;
+            while(1) {
+                if ($watch->can_read(.05)) {
+                    last unless sysread($client,$buffer,4096);
+                } elsif (-f "release") {
+                    $released=1;
+                    last;
+                }
+            }
+            my $elapsed=clock_gettime(CLOCK_MONOTONIC)-$start;
+            my $result=$released ? "released" : -f "cancel-request" ? "closed" : "early";
             open my $end,">","disconnected" or die; close $end;
-            print !$requested ? "early\n" : $elapsed < 13 ? "closed\n" : "timeout\n";
+            print $elapsed < 13 ? "$result\n" : "timeout\n";
         '
     """], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
@@ -274,10 +292,16 @@ def held_connection(ui, base):
         if not port.isdecimal() or not 0 < int(port) < 65536:
             raise RuntimeError("Synthetic archive listener did not return a port.")
         yield f"https://127.0.0.1:{port}/held.zip"
+        if observe:
+            mark_active_connection(ui, base, "release")
         try:
             output, _ = server.communicate(timeout=6)
         except subprocess.TimeoutExpired:
-            raise AssertionError("Cancel left the archive connection open.") from None
+            raise AssertionError("The archive connection remained open.") from None
+        if observe:
+            if server.returncode or output.strip() != "released":
+                raise AssertionError("The archive connection did not stay open until deliberate server release.")
+            return
         if output.strip() == "early":
             raise AssertionError("The listener closed before the cancellation request.")
         if server.returncode or output.strip() != "closed":
@@ -290,62 +314,69 @@ def held_connection(ui, base):
 
 
 def mark_cancellation(ui, base):
-    check(ui, base + r"""
+    mark_active_connection(ui, base, "cancel-request")
+
+
+def mark_active_connection(ui, base, marker):
+    if marker not in ("cancel-request", "release"):
+        raise ValueError("Unknown listener marker")
+    check(ui, base + f"marker={marker}\n" + r"""
         test -d "$dir" && test ! -L "$dir" || exit 70
         for attempt in {1..30}; do
             if test -f "$dir/connected"; then
                 test ! -e "$dir/disconnected" && test ! -L "$dir/disconnected" || exit 84
                 set -C
-                : > "$dir/cancel-request"
+                : > "$dir/$marker"
                 exit 0
             fi
             sleep .1
         done
         exit 83
-    """, "Expected an active archive connection immediately before cancellation")
+    """, "Expected an active archive connection before the requested action")
 
 
-def cancel_download(ui, ax, form, base, name):
+def cancel_download(ui, ax, form, base, name, unchanged):
     tile = "pane/0/creating-instance"
     message = "Downloading archive…"
     scope = ax.within(tile)
-    with held_connection(ui, base) as url:
+
+    def start(url):
         set_source(form, url)
         name_field(form).run("value", value=name)
         submit(form).click()
-        started = time.monotonic()
+        return time.monotonic()
+
+    # Each AX helper scans the entire window for duplicate matches. Verify the
+    # pending UI on one live connection and cancel a fresh retry before TLS expires.
+    with held_connection(ui, base, observe=True) as url:
+        started = start(url)
+        pending = ax.get_by_id(tile, name=f"{name} · {message}")
+        status = scope.get_by_id("creation-import-status", name=message)
+        with ThreadPoolExecutor(max_workers=3) as reads:
+            label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
+            line = reads.submit(status.run, "visible", 4, role="AXGroup")
+            dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
+            info = label.result().removeprefix("info:").split(",")
+            line.result()
+            dialog.result()
+        if "id" not in info or "AXPress" in info:
+            raise AssertionError("Pending download is unidentified or actionable")
+        print(f"Verified active HTTPS download after {time.monotonic() - started:.1f}s", flush=True)
+
+    expect_error(form, DOWNLOAD_ERROR)
+    form.get_by_id("creation-import-submit").wait_until_actionable()
+    name_field(form).run("value", value=name)
+    unchanged()
+    with held_connection(ui, base) as url:
+        started = start(url)
+        mark_cancellation(ui, base)
         try:
-            pending = ax.get_by_id(tile, name=f"{name} · {message}")
-            status = scope.get_by_id("creation-import-status", name=message)
-            # LaunchServices starts a new helper for each AX observation. Run
-            # the independent reads together within the live TLS deadline.
-            with ThreadPoolExecutor(max_workers=3) as reads:
-                label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
-                line = reads.submit(status.run, "visible", 4, role="AXGroup")
-                dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
-                info = label.result().removeprefix("info:").split(",")
-                line.result()
-                dialog.result()
-            if "id" not in info or "AXPress" in info:
-                raise AssertionError("Pending download is unidentified or actionable")
-            mark_cancellation(ui, base)
-            print(f"Verified active HTTPS download after {time.monotonic() - started:.1f}s", flush=True)
             scope.get_by_id("creation-import-cancel", name="Cancel").run("press", 3, role="AXButton")
-        except AXError:
-            print(f"AX cancellation check stopped at {time.monotonic() - started:.1f}s", flush=True)
+        except AXError as error:
+            print(f"AX cancellation stopped after {time.monotonic() - started:.1f}s ({error.reason})", flush=True)
             check(ui, base + 'test ! -e "$dir/disconnected"', "Listener had closed at the AX error")
-            for marker, item, method in (
-                    ("parent label", ax.get_by_id(tile, name=f"{name} · {message}"), "visible"),
-                    ("status ID", scope.get_by_id("creation-import-status"), "visible"),
-                    ("Cancel enabled", scope.get_by_id("creation-import-cancel"), "actionable")):
-                try:
-                    item.run(method, 0)
-                except AXError:
-                    print("Pending download check absent:", marker, flush=True)
-                else:
-                    print("Pending download check present:", marker, flush=True)
-            check(ui, base + 'test -f "$dir/connected"', "Download never reached the guest listener")
             raise
+        print(f"Pressed Cancel after {time.monotonic() - started:.1f}s on retry", flush=True)
     identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup")
     form.get_by_id("creation-import-submit").wait_until_actionable()
     name_field(form).run("value", value=name)
