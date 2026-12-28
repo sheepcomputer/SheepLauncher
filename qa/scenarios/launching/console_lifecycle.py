@@ -13,7 +13,7 @@ from ..instance_management import shortcut_game as game
 from ..instance_settings.window_layout_guards import fixture_paths, launch
 from ..instance_settings.window_size import guest_check
 from ..launcher_settings.console_settings import search_console
-from ..modpacks.archives import checked
+from ..modpacks.archives import checked, single_pane
 
 
 FAILURE = "Pre-Launch command failed with code 72."
@@ -30,14 +30,14 @@ def expect_stays_closed(console):
         time.sleep(.25)
 
 
-def console_setup(show_launch, show_error, auto_close):
+def console_setup(show_launch, show_error, auto_close, *, capture=True):
     # command_fixture supplies both console flags as false. Replace those lines
     # in the tagged fixture before Sheep starts so duplicate keys cannot mask a case.
     return f'''
         mkfifo .minecraft/qa-gate
         sed -i '' -e 's/^ShowConsole=false$/ShowConsole={str(show_launch).lower()}/' \\
             -e 's/^ShowConsoleOnError=false$/ShowConsoleOnError={str(show_error).lower()}/' instance.cfg
-        printf '%s\\n' 'AutoCloseConsole={str(auto_close).lower()}' 'LogPrePostOutput=true' >> instance.cfg
+        printf '%s\\n' 'AutoCloseConsole={str(auto_close).lower()}' 'LogPrePostOutput={str(capture).lower()}' >> instance.cfg
         mkdir patches
         cat > patches/net.minecraft.json <<'JSON'
 {{"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"1.20.1","compatibleJavaMajors":[17]}}
@@ -108,9 +108,7 @@ IFS= read -r release < qa-gate
 exit 72
 """
     for capture in (False, True):
-        setup = console_setup(True, False, False).replace(
-            "LogPrePostOutput=true", f"LogPrePostOutput={str(capture).lower()}"
-        ) + r"""
+        setup = console_setup(True, False, False, capture=capture) + r"""
             sed -i '' 's|^PreLaunchCommand=.*|PreLaunchCommand=/bin/sh qa-prelaunch.sh $INST_ID|' instance.cfg
         """
         with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
@@ -138,6 +136,39 @@ exit 72
                 test ! -e .minecraft/logs/latest.log
             """, "The console launch retried, changed settings or ran a game")
         print("Verified command expansion, failure and console capture", capture, flush=True)
+
+
+def hook_start(ui, app):
+    with single_pane(ui, app):
+        for capture, command, reason in (
+            (True, "./qa-missing", "No such file or directory"),
+            (True, "./qa-prelaunch.sh", "Permission denied"),
+            (False, "./qa-missing", None),
+        ):
+            setup = console_setup(True, False, False, capture=capture) + f"""
+                test ! -e .minecraft/qa-missing && test ! -L .minecraft/qa-missing || exit 75
+                test -f .minecraft/qa-prelaunch.sh && test ! -L .minecraft/qa-prelaunch.sh || exit 76
+                chmod 600 .minecraft/qa-prelaunch.sh
+                sed -i '' 's|^PreLaunchCommand=.*|PreLaunchCommand={command}|' instance.cfg
+            """
+            with command_fixture(ui, app, "exit 74", extra_setup=setup) as (base, ax):
+                game.mark_launch(ui, base + "\ncd ..\n")
+                ax.get_by_id("sidebar-launch", name="Launch").click()
+                ax.get_by_id("console-search").wait_until_visible(60)
+                search_console(ax, "[Launcher] Pre-Launch command failed with code -1.", True)
+                search_console(ax, "Running Pre-Launch command: " + command, True)
+                search_console(ax, "The process failed to start:", capture)
+                if reason:
+                    search_console(ax, "The process failed to start: " + reason, True)
+                search_console(ax, "Process exited with code", False)
+                guest_check(ui, base + f"""
+                    test ! -e .minecraft/qa-attempts
+                    test ! -e .minecraft/logs/latest.log
+                    test ! -x .minecraft/qa-prelaunch.sh
+                    grep -Fxq 'PreLaunchCommand={command}' instance.cfg
+                    grep -Fxq 'LogPrePostOutput={str(capture).lower()}' instance.cfg
+                """, "A failed command ran, started Minecraft or changed its saved settings.")
+            print("Verified command startup failure", command, "capture", capture, flush=True)
 
 
 def live_output(ui, app, *, action):

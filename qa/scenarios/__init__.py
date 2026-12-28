@@ -245,6 +245,8 @@ CASES = (
              console_lifecycle.show_on_launch, manages_app=True, game=True),
     Scenario("launching.console_show_on_error", "Verify automatic Logs visibility after a synthetic failed launch",
              console_lifecycle.show_on_error, manages_app=True, game=True),
+    Scenario("launching.console_hook_start", "Show the process startup reason only with command output enabled",
+             console_lifecycle.hook_start, manages_app=True, game=True),
     *grouped_checks(console_lifecycle.command_output, (
         ("launching.console_command_output", "Check command output on and off while retaining launch status and failure"),
         ("launching.console_log4j", "Read a split XML event with quoted tags between plain console messages"),

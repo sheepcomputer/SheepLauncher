@@ -251,6 +251,18 @@ Both runs check that the stored command still contains the variable.
 Check explicit and inferred colors inside the guest console. Keep frames
 in memory.
 
+Run `launching.console_hook_start` with those checks. Use a missing program
+and a script without execute permission. Check the system reason with capture
+on, then repeat the missing program with capture off. In every case, check
+the command, phase and failure code. Confirm that neither the script nor
+Minecraft started and the saved settings stayed unchanged.
+
+In `launching.stop`, confirm the tagged client recorded its normal shutdown,
+released the game log and showed a zero exit code in the console. In
+`launching.restart`, cancel a replacement command held on a pipe. Confirm
+the process ended and only the forced stop produced a kill message.
+Both cases must return to idle without a launch failure prompt.
+
 Run `launching.console_fatal_color` alongside the console and custom
 theme cases. The stock colors can look identical for Error and Fatal.
 Use the tagged theme to distinguish a failed pre-load command from its

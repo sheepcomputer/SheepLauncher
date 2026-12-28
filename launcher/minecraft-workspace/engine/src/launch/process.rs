@@ -6,7 +6,7 @@ use std::{
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawFd,
-        process::CommandExt,
+        process::{CommandExt, ExitStatusExt},
     },
     path::Path,
     process::{Child, Command, Stdio},
@@ -114,7 +114,10 @@ impl Running {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
         let process = Self(
-            cmd.spawn().map_err(|e| e.to_string())?,
+            cmd.spawn().map_err(|error| match error.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
+                None => error.kind().to_string(),
+            })?,
             Output::default(),
             Output::default(),
         );
@@ -480,10 +483,10 @@ impl Job {
                 }
                 process.finish(|level, message| self.log(level, message))?;
                 if game || flag(&self.settings, "LogPrePostOutput") {
-                    if self.cancelled() {
-                        self.log("ERROR", "Process was killed by user.");
-                    } else if let Some(code) = status.code() {
+                    if let Some(code) = status.code() {
                         self.log("LAUNCHER", &format!("Process exited with code {code}."));
+                    } else if self.cancelled() && status.signal() == Some(libc::SIGKILL) {
+                        self.log("ERROR", "Process was killed by user.");
                     } else {
                         self.log("LAUNCHER", "Process crashed.");
                     }
@@ -516,11 +519,14 @@ impl Job {
             self.failure_level = LogLevel::Fatal;
             return Err(format!("{phase} command is empty, skipping."));
         };
-        let mut child = Running::spawn(process, flag(&self.settings, "LogPrePostOutput"), false)
-            .map_err(|_| {
-                self.failure_level = LogLevel::Fatal;
-                format!("{phase} command failed with code -1.")
-            })?;
+        let capture = flag(&self.settings, "LogPrePostOutput");
+        let mut child = Running::spawn(process, capture, false).map_err(|reason| {
+            if capture {
+                self.log("FATAL", &format!("The process failed to start: {reason}"));
+            }
+            self.failure_level = LogLevel::Fatal;
+            format!("{phase} command failed with code -1.")
+        })?;
         let code = self.wait(&mut child, false)?;
         if code != 0 {
             self.failure_level = LogLevel::Fatal;
@@ -1284,12 +1290,7 @@ mod lifecycle_tests {
                 )
                 .unwrap();
                 assert!(job.game.join("complete").is_file());
-                let mut output = Vec::new();
-                while let Ok(crate::Event::Launch(event)) = events.try_recv() {
-                    if let LaunchState::Log { level, message } = event.state {
-                        output.push((level, message));
-                    }
-                }
+                let output = messages(&events);
                 assert_eq!(output.len(), if capture { 5 } else { 2 });
                 assert_eq!(
                     output[0],
@@ -1314,6 +1315,90 @@ mod lifecycle_tests {
                     format!("{phase} command ran successfully.")
                 );
             }
+        }
+    }
+
+    fn messages(events: &async_channel::Receiver<crate::Event>) -> Vec<(LogLevel, String)> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                crate::Event::Launch(event) => match event.state {
+                    LaunchState::Log { level, message } => Some((level, message)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hook_launch_failures_report_the_system_reason_only_when_capture_is_enabled() {
+        for capture in [true, false] {
+            for errno in [libc::ENOENT, libc::EACCES] {
+                let (_temp, mut job, events) = super::super::tests::fixture();
+                if errno == libc::EACCES {
+                    fs::write(job.game.join("hook"), "#!/bin/sh\nexit 0\n").unwrap();
+                }
+                job.settings
+                    .insert("LogPrePostOutput".into(), capture.to_string());
+                job.settings
+                    .insert("PreLaunchCommand".into(), "./hook".into());
+                assert_eq!(
+                    job.custom("PreLaunchCommand", "Pre-Launch", Path::new("java"), &[])
+                        .unwrap_err(),
+                    "Pre-Launch command failed with code -1."
+                );
+                assert_eq!(job.failure_level, LogLevel::Fatal);
+                let mut expected = vec![(
+                    LogLevel::Launcher,
+                    "Running Pre-Launch command: ./hook".to_owned(),
+                )];
+                if capture {
+                    let reason = std::io::Error::from_raw_os_error(errno);
+                    expected.push((
+                        LogLevel::Fatal,
+                        format!("The process failed to start: {reason}"),
+                    ));
+                }
+                assert_eq!(messages(&events), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn stop_reports_a_normal_exit_for_a_cooperative_client_and_an_error_for_a_kill() {
+        for cooperative in [true, false] {
+            let (_temp, mut job, events) = super::super::tests::fixture();
+            let selection = job.game.join("selection");
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c");
+            if cooperative {
+                fs::write(&selection, "").unwrap();
+                job.params.tab_selection = Some(selection.clone());
+                cmd.arg(r#"while ! test -f "$1.close-$$"; do /bin/sleep 0.01; done; printf 'closing\n'; exit 0"#)
+                    .arg("fixture")
+                    .arg(&selection);
+            } else {
+                cmd.arg("exec /bin/sleep 60");
+            }
+            let mut game = Running::spawn(cmd, true, false).unwrap();
+            let marker = PathBuf::from(format!("{}.close-{}", selection.display(), game.0.id()));
+            job.session.stop();
+            assert_eq!(
+                job.wait(&mut game, true).unwrap(),
+                if cooperative { 0 } else { -1 }
+            );
+            assert!(!marker.exists());
+            assert!(job.cancelled());
+            assert!(game.0.try_wait().unwrap().is_some());
+            let expected = if cooperative {
+                vec![
+                    (LogLevel::Unknown, "closing".to_owned()),
+                    (LogLevel::Launcher, "Process exited with code 0.".to_owned()),
+                ]
+            } else {
+                vec![(LogLevel::Error, "Process was killed by user.".to_owned())]
+            };
+            assert_eq!(messages(&events), expected);
         }
     }
 

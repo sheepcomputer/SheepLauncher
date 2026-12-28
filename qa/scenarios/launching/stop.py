@@ -2,10 +2,11 @@
 """Cancel and confirm a force stop at the disposable game's title screen."""
 import time
 from contextlib import contextmanager
-from . import expect_quiet_abort
+from . import expect_process_exit, expect_quiet_abort
 from .restart import show_sidebar
 from ..workspace import enable_sidebar_actions
 from ..instance_management.copy import fixture, preserve_settings
+from ..instance_settings.command_variables import guest_check
 from ..instance_management import shortcut_game as game
 
 
@@ -102,7 +103,12 @@ def exercise(ui, app, *, restart=False):
             ax.get_by_id("instance/WoolSource").wait_until_visible(30)
             ax.get_by_id("stop-game-dialog").expect_absent()
             ax.get_by_id("sidebar-stop").expect_absent()
-            expect_quiet_abort(ax)
+            if restart:
+                expect_quiet_abort(ax)
+            else:
+                guest_check(ui, base + """grep -q 'Stopping!' "$log" """,
+                            "The client did not record a normal Minecraft shutdown.")
+                expect_process_exit(ax, killed=False)
             print("Sheep confirmed stop released Java process and control", flush=True)
         except Exception:
             if ui.shell(base + r'''if /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1; then echo alive; fi''') == "alive":

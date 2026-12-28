@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 from ax import AXError
 
-from . import expect_console_diagnostic, expect_quiet_abort
+from . import expect_console_diagnostic, expect_process_exit, expect_quiet_abort
 from ..accounts.instance_profile import select_instance
 from ..workspace import enable_sidebar_actions
 from ..instance_settings.command_variables import guest_check
@@ -118,6 +118,8 @@ exit 72
 {"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"1.20.1","compatibleJavaMajors":[17]}
 JSON
     '''
+    if surface == "pane" and not replacement_failure:
+        setup += "printf '%s\\n' 'LogPrePostOutput=true' >> instance.cfg\n"
     with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
         if surface == "sidebar":
             enable_sidebar_actions(ax, "restart", "stop")
@@ -177,6 +179,8 @@ JSON
         ax.get_by_id(cancel_id).expect_absent()
         if replacement_failure:
             expect_console_diagnostic(ax, "Pre-Launch command failed with code 72.")
+        elif surface == "pane":
+            expect_process_exit(ax, killed=True)
         else:
             expect_quiet_abort(ax)
         guest_check(ui, base + '''
