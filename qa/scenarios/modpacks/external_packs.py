@@ -164,7 +164,7 @@ def batch(ui, app):
         prepare_archive(ui, base, mrpack=False)
         prepare_archive(ui, base, mrpack=True)
         check(ui, base + r'''
-            test ! -e "${key}zip" && test ! -L "${key}zip"
+            test ! -e "${key}zip" && test ! -L "${key}zip" || exit 1
             cp "$file" "$dir/${key}skip.zip"
             mv "$file" "$dir/${key}zip.zip"
         ''', "Failed to prepare distinct archive names")
@@ -184,7 +184,7 @@ def batch(ui, app):
             action(broken, "creation-import-cancel", "Cancel").click()
             last = draft(names[3])
             check(ui, base + r'''
-                test -f "${key}zip/instance.cfg" && test ! -e "$key"
+                test -f "${key}zip/instance.cfg" && test ! -L "${key}zip/instance.cfg" && test ! -e "$key" && test ! -L "$key" || exit 1
                 (cat "$dir/before"; echo "./${key}zip") | sort > "$dir/expected"
                 find . -mindepth 1 -maxdepth 1 -type d ! -name .tmp | sort | cmp -s - "$dir/expected"
             ''', "Expected only the confirmed ZIP before accepting the last item")

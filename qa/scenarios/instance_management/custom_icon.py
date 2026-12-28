@@ -140,7 +140,7 @@ def exercise(ui, app, *, remove=False, replace=False):
                 ui.shell(base + r'''
                     grep -Fxq "iconKey=$key" "$cfg"
                     cmp -s "$src" "WoolSource/src-$tag"
-                    ! cmp -s "$dest" "WoolSource/installed-$tag"
+                    ! cmp -s "$dest" "WoolSource/installed-$tag" || exit 1
                     sips -g pixelWidth -g pixelHeight "$dest" | awk '
                         /pixelWidth:/ { w = $2 } /pixelHeight:/ { h = $2 } END { exit !(w == 1 && h == 1) }'
                     cp "$dest" "WoolSource/installed-$tag"
@@ -174,7 +174,7 @@ def exercise(ui, app, *, remove=False, replace=False):
                 control("instance-icon-done").click()
                 ui.stop(app, menu=False)
                 ui.shell(base + r'''
-                    test ! -e "$dest" && cmp -s "$src" "WoolSource/src-$tag"
+                    test ! -e "$dest" && cmp -s "$src" "WoolSource/src-$tag" || exit 1
                     cmp -s "$HOME/.Trash/$key.png" "WoolSource/src-$tag"
                 ''')
                 control = picker(ui, app)

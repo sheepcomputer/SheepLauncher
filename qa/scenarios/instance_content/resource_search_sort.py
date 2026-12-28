@@ -78,7 +78,7 @@ def exercise(ui, app, *, artwork=False):
             cache_key = hashlib.sha256(item["icon_url"].encode()).hexdigest()
             verify_artwork = f'''
                 icon="$HOME/SheepQA/sheep/cache/pack-logos/{cache_key}"
-                test -s "$icon" && test ! -L "$icon"
+                test -s "$icon" && test ! -L "$icon" || exit 1
                 /usr/bin/sips -g pixelWidth "$icon" >/dev/null 2>&1
             '''
             guest_check(ui, base + verify_artwork, "The displayed project icon did not have a readable cache entry")

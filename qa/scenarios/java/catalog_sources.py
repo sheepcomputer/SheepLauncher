@@ -67,7 +67,7 @@ def instance_sources(ui, app, case):
         base = root + r"""
             cfg=WoolSource/instance.cfg
             java="$HOME/SheepQA/sheep/java"
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" && test ! -L "$java"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" && test ! -L "$java" || exit 1
         """ + INDEX
         guest_check(ui, base + r"""
             printf 'OverrideJavaLocation=true\nJavaPath=\nAutomaticJava=true\n' >> "$cfg"
@@ -132,10 +132,10 @@ def provider_failure(ui, app):
 
     with fixture(ui, app, "java_error", unique=True) as root:
         base = root + r"""
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
             cfg=../../sheeplauncher.cfg
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
             java=../../java
         """ + INDEX
         try:

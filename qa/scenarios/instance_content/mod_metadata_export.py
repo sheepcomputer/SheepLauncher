@@ -87,11 +87,11 @@ def exercise(ui, app):
 
         def preserved():
             guest_check(ui, base + r'''
-                test -f mods/mod-list.txt && test ! -L mods/mod-list.txt
+                test -f mods/mod-list.txt && test ! -L mods/mod-list.txt || exit 1
                 cmp -s mods/mod-list.txt export-fixture/replacement
                 stat -f '%d:%i' mods/mod-list.txt | cmp -s - export-fixture/identity
                 for pending in mods/.sheep-document-*; do
-                    test ! -e "$pending" && test ! -L "$pending"
+                    test ! -e "$pending" && test ! -L "$pending" || exit 1
                 done
                 cmp -s export-fixture/Juniper.jar mods/Juniper.jar
                 cmp -s export-fixture/Yarrow.jar mods/Yarrow.jar
@@ -204,7 +204,7 @@ def exercise(ui, app):
         save()
         control("status", "Mod metadata saved.").wait_until_visible()
         guest_check(ui, base + r'''
-            test -f mods/mod-list.txt && test ! -L mods/mod-list.txt
+            test -f mods/mod-list.txt && test ! -L mods/mod-list.txt || exit 1
             cmp -s mods/mod-list.txt export-fixture/expected
             mv mods/mod-list.txt export-fixture/first-save
         ''', "The initial mod list did not match the selected template")

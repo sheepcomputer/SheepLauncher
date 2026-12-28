@@ -8,7 +8,7 @@ from ..instance_settings.command_variables import guest_check
 def exercise(ui, app):
     with fixture(ui, app, "version_open", unique=True) as root:
         base = root + '''
-            test ! -L WoolSource && test -f "WoolSource/$tag"
+            test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
         '''
         guest_check(ui, base + '''

@@ -33,7 +33,7 @@ def command_fixture(ui, app, script, *, extra_setup=""):
 
     with preserve_workspace(ui, app) as root:
         base = root + '''
-            test ! -L WoolSource && test -f "WoolSource/$tag"
+            test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
         '''
         guest_check(ui, base + '''

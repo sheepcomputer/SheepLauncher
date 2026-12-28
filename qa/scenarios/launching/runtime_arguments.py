@@ -146,8 +146,8 @@ class SdlProbe {
 def load_sdl(ui, app):
     with preserve_workspace(ui, app) as base:
         guest_check(ui, base + f'''
-            test -f "WoolSource/$tag" && test ! -L WoolSource
-            test -f "$HOME/SheepQA/runtime/qa-sdl.dylib" && test ! -L "$HOME/SheepQA/runtime/qa-sdl.dylib"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
+            test -f "$HOME/SheepQA/runtime/qa-sdl.dylib" && test ! -L "$HOME/SheepQA/runtime/qa-sdl.dylib" || exit 1
             cp "$HOME/SheepQA/runtime/qa-sdl.dylib" WoolSource/qa-sdl.dylib
             cat > WoolSource/SdlProbe.java <<'JAVA'
 {SDL_PROBE}

@@ -102,8 +102,8 @@ def preferences(ui, app, root):
     base = root + f"""
         cfg=../sheeplauncher.cfg
         keys='^({keys})='
-        test -f "WoolSource/$tag" && test ! -L WoolSource
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest_check(ui, base + r"""
@@ -121,7 +121,7 @@ def preferences(ui, app, root):
     finally:
         stop(ui, app)
         guest_check(ui, base + r"""
-            test -f WoolSource/network-before && test ! -L WoolSource/network-before
+            test -f WoolSource/network-before && test ! -L WoolSource/network-before || exit 1
             sed -E -i '' "/$keys/d" "$cfg"
             sed -i '' '1r WoolSource/network-before' "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - WoolSource/network-before

@@ -30,7 +30,7 @@ def check_lock_refresh(ui, ax, base):
     card = ax.get_by_id("instance/" + name, name=name)
     card.expect_absent()
     archives.check(ui, root + r"""
-        test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L WoolSource/instance.cfg
+        test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource && test ! -L WoolSource/instance.cfg || exit 1
         mkdir WoolSource/lock-check
         cp WoolSource/instance.cfg WoolSource/lock-check/before
         nohup /usr/bin/perl -MFcntl=:flock,O_RDONLY -e '
@@ -84,7 +84,7 @@ def availability(ui, app):
     with archives.single_pane(ui, app), preserve_workspace(ui, app, playable=False) as base:
         with isolated_settings(ui, app, ("InstanceDir", "AdditionalInstanceDirs")) as settings:
             archives.check(ui, base + r'''
-                test -f "WoolSource/$tag" && test ! -L WoolSource/instance.cfg
+                test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource/instance.cfg || exit 1
                 mkdir WoolSource/empty
                 mv WoolSource/instance.cfg WoolSource/unlisted
             ''', "Could not isolate an empty library")
@@ -99,7 +99,7 @@ def availability(ui, app):
             expect_quiet_abort(ax)
             ui.stop(app, menu=False)
         archives.check(ui, base + r'''
-            test -f "WoolSource/$tag" && test ! -e WoolSource/instance.cfg
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -e WoolSource/instance.cfg || exit 1
             mv WoolSource/unlisted WoolSource/instance.cfg
         ''', "Could not restore the synthetic instance")
         ax = select_instance(ui, app)
@@ -176,7 +176,7 @@ def exercise(ui, app):
         archives.check(ui, base + r'''
             grep -q 'Stopping!' "$log"
             test "$(grep -c 'Setting user: ' "$log")" -eq 1
-            ! kill -0 "$(cat "$owner")" 2>/dev/null
-            ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1
+            ! kill -0 "$(cat "$owner")" 2>/dev/null || exit 1
+            ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1 || exit 1
             ! grep -Eq '^(InstanceAccountId|JoinWorldOnLaunch|JoinServerOnLaunchAddress)=.' "$cfg"
         ''', "The client did not exit cleanly or changed launch preferences")

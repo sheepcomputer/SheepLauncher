@@ -25,7 +25,7 @@ def timed_instances(ui, app):
         base = root + r"""
             test -f "WoolSource/$tag"
             cfg=../sheeplauncher.cfg
-            test -f "$cfg" && test ! -L "$cfg" && test "$(head -1 "$cfg")" = '[General]'
+            test -f "$cfg" && test ! -L "$cfg" && test "$(head -1 "$cfg")" = '[General]' || exit 1
             keys='^(ShowGlobalGameTime|ShowGameTimeWithoutDays|InstanceDir|AdditionalInstanceDirs)='
             settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             test ! -L "$settings"

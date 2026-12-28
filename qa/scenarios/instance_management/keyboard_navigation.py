@@ -21,8 +21,8 @@ def navigation_fixture(ui, app, *, wrapped=False):
         groups=../instgroups.json
         settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         localcfg="${settings%/*}/library/launcher.cfg"
-        test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings"
-        test -f "$localcfg" && test ! -L "$localcfg"
+        test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings" || exit 1
+        test -f "$localcfg" && test ! -L "$localcfg" || exit 1
     '''
     def group(*numbers):
         return {"hidden": False, "instances": [prefix + str(number) for number in numbers]}
@@ -65,7 +65,7 @@ def navigation_fixture(ui, app, *, wrapped=False):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         ui.shell(base + r'''
-            test -d "$guard" && test ! -L "$guard"
+            test -d "$guard" && test ! -L "$guard" || exit 1
             for name in groups settings localcfg; do
                 dest="$groups"
                 if [[ "$name" == settings ]]; then dest="$settings"; fi
@@ -81,7 +81,7 @@ def navigation_fixture(ui, app, *, wrapped=False):
             for number in $(seq 1 "$count"); do
                 card="$prefix$number"
                 if [[ -d "$card" ]]; then
-                    test ! -L "$card" && test -f "$card/$prefix"
+                    test ! -L "$card" && test -f "$card/$prefix" || exit 1
                     rm -rf -- "$card"
                 fi
             done

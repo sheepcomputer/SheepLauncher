@@ -69,7 +69,7 @@ def exercise(ui, app):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         backup="/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest(ui, base + r"""
@@ -148,7 +148,7 @@ def exercise(ui, app):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest(ui, base + r"""
-            test -f "$backup/saved" && test ! -L "$backup/saved"
+            test -f "$backup/saved" && test ! -L "$backup/saved" || exit 1
             sed -E -i '' "/$keys/d" "$cfg"
             sed -i '' "1r $backup/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$backup/saved"

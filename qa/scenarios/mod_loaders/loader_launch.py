@@ -161,7 +161,7 @@ def change_while_resolving(ui, root, case, old):
     change = (f"""
         test ! -L patches
         mkdir -p patches
-        test ! -e patches/net.minecraft.json && test ! -L patches/net.minecraft.json
+        test ! -e patches/net.minecraft.json && test ! -L patches/net.minecraft.json || exit 1
         printf '%s\\n' {shlex.quote(json.dumps(old))} > external.json
         cp external.json patches/net.minecraft.json
         stat -f '%d:%i' patches/net.minecraft.json > external-id
@@ -174,7 +174,7 @@ def change_while_resolving(ui, root, case, old):
     guest(ui, root + r"""
         test -f "WoolSource/$tag" && test ! -L WoolSource || exit 85
         cd WoolSource
-        test -f mmc-pack.json && test ! -L mmc-pack.json
+        test -f mmc-pack.json && test ! -L mmc-pack.json || exit 1
         cmp -s initial.json mmc-pack.json
     """ + change)
 

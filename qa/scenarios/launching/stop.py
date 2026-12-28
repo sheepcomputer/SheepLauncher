@@ -118,16 +118,16 @@ def post_exit(ui, app):
 
     with preserve_workspace(ui, app) as root:
         base = root + r'''
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             instance=WoolSource/instance.cfg
             log=WoolSource/.minecraft/logs/latest.log
             marker=WoolSource/post-exit-count
             owner=WoolSource/game-owner
-            test ! -L "$marker" && test ! -L "$owner" && test ! -L "$instance"
+            test ! -L "$marker" && test ! -L "$owner" && test ! -L "$instance" || exit 1
         '''
         ui.shell(base + r'''
             printf 'OverrideCommands=true\nOverrideConsole=true\nShowConsole=false\n' >> "$instance"
-            test ! -e "$marker" && test ! -e "$log"
+            test ! -e "$marker" && test ! -e "$log" || exit 1
             set -C
             cat > WoolSource/after-game.sh <<'SCRIPT'
 set -eu
@@ -161,7 +161,7 @@ SCRIPT
         ui.shell(base + r'''
             set -C
             /usr/sbin/lsof -a -c java -t "$log" > "$owner"
-            test "$(wc -l < "$owner")" -eq 1 && test ! -e "$marker"
+            test "$(wc -l < "$owner")" -eq 1 && test ! -e "$marker" || exit 1
         ''')
         ui.stop(app, menu=False, timeout=32)
         game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" &&

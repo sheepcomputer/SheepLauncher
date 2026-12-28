@@ -258,7 +258,7 @@ def run(ui, app, *, library_drop=False):
                 test ! -e shaderpacks/Shade.zip
                 for target in mods/Canopy.jar resourcepacks/Aspen.zip; do
                     original="Incoming/${target##*/}"
-                    test -f "$target" && test ! -L "$target"
+                    test -f "$target" && test ! -L "$target" || exit 1
                     cmp -s "$original" "$target"
                     test "$(stat -f %i "$original")" != "$(stat -f %i "$target")"
                     test ! -e "../../Seed/.minecraft/$target"
@@ -424,11 +424,11 @@ def run(ui, app, *, library_drop=False):
         cancel.expect_absent()
         guest_check(ui, base + r'''
             test ! -e shaderpacks/Wrapped.zip
-            test ! -e mods/FabricFirst.jar && test ! -e mods/ForgeFirst.jar
-            test ! -e mods/WoolLite.litemod && test ! -e mods/Linked.jar
+            test ! -e mods/FabricFirst.jar && test ! -e mods/ForgeFirst.jar || exit 1
+            test ! -e mods/WoolLite.litemod && test ! -e mods/Linked.jar || exit 1
             for loader in Forge Lite; do
                 dir="../../$loader-${tag: -8}"
-                test -f "$dir/$tag" && test ! -e "$dir/.minecraft/mods"
+                test -f "$dir/$tag" && test ! -e "$dir/.minecraft/mods" || exit 1
             done
         ''', "An invalid or canceled import wrote to an instance")
         send("Wrapped.zip")
@@ -442,12 +442,12 @@ def run(ui, app, *, library_drop=False):
         ax.get_by_id("launcher-error").expect_absent()
         ui.stop(app, menu=False)
         guest_check(ui, base + r'''
-            test -f mods/Canopy.jar && test ! -L mods/Canopy.jar
+            test -f mods/Canopy.jar && test ! -L mods/Canopy.jar || exit 1
             cmp -s Incoming/Canopy.jar mods/Canopy.jar
             test "$(stat -f %i Incoming/Canopy.jar)" != "$(stat -f %i mods/Canopy.jar)"
             test ! -e ../../Seed/.minecraft/mods/Canopy.jar
             cmp -s Incoming/Spruce.zip datapacks/Spruce.zip
-            test -f shaderpacks/Wrapped.zip && test ! -L shaderpacks/Wrapped.zip
+            test -f shaderpacks/Wrapped.zip && test ! -L shaderpacks/Wrapped.zip || exit 1
             cmp -s Incoming/Wrapped.zip shaderpacks/Wrapped.zip
             test ! Incoming/Wrapped.zip -ef shaderpacks/Wrapped.zip
             test ! -e "../../Forge-${tag: -8}/.minecraft/shaderpacks/Wrapped.zip"

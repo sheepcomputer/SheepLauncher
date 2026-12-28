@@ -36,7 +36,7 @@ def replaced_game(ui, app):
             download.expect_disabled()
             ax.get_by_id("instance-version-download-cancel").wait_until_actionable()
             guest_check(ui, source + r'''
-                test -d .minecraft && test ! -L .minecraft
+                test -d .minecraft && test ! -L .minecraft || exit 1
                 mv .minecraft original-game
                 cp -R original-game original-before
                 mkdir .minecraft
@@ -76,7 +76,7 @@ JSON
 
         write_profile("1.20.2")
         ui.shell(source + '''
-            test ! -e minecraft && test ! -L minecraft
+            test ! -e minecraft && test ! -L minecraft || exit 1
             mv -- .minecraft fixture-content
         ''')
         client = "libraries/com/mojang/minecraft/1.20.2/minecraft-1.20.2-client.jar"
@@ -151,7 +151,7 @@ JSON
         print("Download status cleared on reload.", flush=True)
         ui.stop(app, menu=False)
         ui.shell(source + r'''
-            test -d minecraft && test ! -L minecraft
+            test -d minecraft && test ! -L minecraft || exit 1
             test ! -e minecraft/logs/latest.log
             osascript -l JavaScript -e '
                 ObjC.import("Foundation");

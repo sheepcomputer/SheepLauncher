@@ -53,7 +53,7 @@ def verify_profiles(ui, apps=("sheep",), *, remember=False):
                 if [[ "$kind" == MSA && $(plutil -extract "accounts.$i.active" raw "$store" 2>/dev/null) == true ]]; then
                     test -z "$active"
                     active=$(plutil -extract "accounts.$i.profile.id" raw "$store")
-                    [[ "$active" =~ ^[a-fA-F0-9]{32}$ ]]
+                    [[ "$active" =~ ^[a-fA-F0-9]{32}$ ]] || exit 59
                 fi
                 i=$((i+1))
             done

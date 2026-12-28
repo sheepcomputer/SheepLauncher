@@ -542,7 +542,7 @@ def engine_denials(ui,base):
     """Run the direct engine regression test built alongside this app."""
     check(ui,base+r"""
         cd "$HOME/SheepQA/runtime"
-        test -f ../.guest-only && test -x engine-checks
+        test -f ../.guest-only && test ! -L ../.guest-only && test -x engine-checks && test ! -L engine-checks || exit 1
         export DYLD_FRAMEWORK_PATH="$PWD/lib" DYLD_LIBRARY_PATH="$PWD/lib"
         ./engine-checks --exact backend::integration::archive::remote_archives_cannot_bypass_local_consent |
             grep -q 'test result: ok. 1 passed'

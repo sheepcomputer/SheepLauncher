@@ -205,7 +205,7 @@ def type_update(ui, app, kind):
             var = "SheepShaderPackUpdateChannel" if kind == "shader_packs" else "SheepTexturePackUpdateChannel"
             guest_check(ui, base + f"""
                 grep -qx '{var}=release' ../instance.cfg
-                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg || exit 1
                 ! grep -q '^SheepResourcePackUpdateChannel=release' ../instance.cfg
             """, f"{section} update channel did not persist independently")
             ax = open_section(ui, app, section, browse=False)

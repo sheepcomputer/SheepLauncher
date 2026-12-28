@@ -60,7 +60,7 @@ def open_minecraft_folder(ui, app):
     with fixture(ui, app, "version-minecraft-folder", unique=True) as root:
         ui.shell(root + r'''
             cd WoolSource
-            test -f "$tag" && test ! -e minecraft && test ! -L minecraft
+            test -f "$tag" && test ! -e minecraft && test ! -L minecraft || exit 1
             mv -- .minecraft fixture-content
             cp mmc-pack.json original.json
         ''')
@@ -81,7 +81,7 @@ def open_minecraft_folder(ui, app):
         ui.stop(app, menu=False)
         ui.shell(root + '''
             cd WoolSource
-            test -f .minecraft/options.txt && test ! -e minecraft
+            test -f .minecraft/options.txt && test ! -e minecraft || exit 1
             cmp -s mmc-pack.json original.json
         ''')
 
@@ -91,7 +91,7 @@ def open_libraries_folder(ui, app):
         root += f"\ntarget={destination(root)}\n"
         ui.shell(root + r'''
             cd WoolSource
-            test -f "$tag" && test ! -e libraries && test ! -L libraries
+            test -f "$tag" && test ! -e libraries && test ! -L libraries || exit 1
             cp mmc-pack.json original.json
         ''')
         _, button = folder_button(ui, app, "libraries", "Open Folder")
@@ -99,8 +99,8 @@ def open_libraries_folder(ui, app):
         verify_destination(ui, root, "libraries")
         ui.stop(app, menu=False)
         ui.shell(root + r'''
-            test -f "WoolSource/$tag" && test -d WoolSource/libraries
-            test ! -e "$target" && test ! -L "$target"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -d WoolSource/libraries || exit 1
+            test ! -e "$target" && test ! -L "$target" || exit 1
             mkdir "$target"
             touch "$target/$tag"
             mv -- WoolSource/libraries WoolSource/libraries-original
@@ -123,7 +123,7 @@ def open_libraries_folder(ui, app):
             cmp -s WoolSource/mmc-pack.json WoolSource/original.json
         ''')
         ui.shell(root + r'''
-            test -f "WoolSource/$tag" && test "$(readlink WoolSource/libraries)" = "../$target"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test "$(readlink WoolSource/libraries)" = "../$target" || exit 1
             unlink WoolSource/libraries
             mv WoolSource/libraries-original WoolSource/libraries
         ''')

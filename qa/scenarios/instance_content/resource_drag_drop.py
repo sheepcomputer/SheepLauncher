@@ -79,7 +79,7 @@ def exercise(ui, app):
     with fixture(ui, app, "resource_drag_drop", unique=True) as root:
         base = game_directory(root)
         disk = r'''
-            test -f WoolDrop/Juniper.zip && test ! -L WoolDrop/Juniper.zip
+            test -f WoolDrop/Juniper.zip && test ! -L WoolDrop/Juniper.zip || exit 1
             test "$(cat resourcepacks/check)" = original
         '''
         guest_check(ui, base + r'''
@@ -171,7 +171,7 @@ def exercise(ui, app):
         ax.get_by_id("installed-resource-empty").expect_absent()
         identified(ax.get_by_id("resource-count", name="1 installed and enabled"), "AXGroup")
         guest_check(ui, base + disk + r'''
-            test -f resourcepacks/Juniper.zip && test ! -L resourcepacks/Juniper.zip
+            test -f resourcepacks/Juniper.zip && test ! -L resourcepacks/Juniper.zip || exit 1
             cmp -s WoolDrop/Juniper.zip resourcepacks/Juniper.zip
             test "$(stat -f %i WoolDrop/Juniper.zip)" != "$(stat -f %i resourcepacks/Juniper.zip)"
         ''', "The installed pack must be a separate copy of the source archive")
@@ -289,7 +289,7 @@ def local_add(ui, app, *, kind):
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic Juniper"}}' > "$src/pack.mcmeta"
             (cd "$src" && /usr/bin/zip -q juniper.zip pack.mcmeta)
             if [[ "$archive" != juniper.zip ]]; then mv "$src/juniper.zip" "$src/$archive"; fi
-            test ! -e "$target/$archive" && test ! -L "$target/$archive"
+            test ! -e "$target/$archive" && test ! -L "$target/$archive" || exit 1
         ''', "Preparing local add source failed")
         if kind == "resource_packs":
             guest_check(ui, base + r'''

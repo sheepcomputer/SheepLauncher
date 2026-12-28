@@ -92,7 +92,7 @@ while (my $socket = $listener->accept()) {
 def mock_upload(ui, app, mode):
     with fixture(ui, app, mode, unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
             set -o pipefail
         '''

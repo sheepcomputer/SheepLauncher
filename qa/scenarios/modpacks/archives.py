@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local archives in the enrolled Sheep guest, with synthetic data only."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 import subprocess
@@ -242,17 +243,24 @@ def busy(ax, message):
 @contextmanager
 def held_connection(ui, base):
     server = subprocess.Popen([*ui.remote, base + r"""
+        test -d "$dir" && test ! -L "$dir" || exit 70
         cd "$dir"
-        [[ ! -e port && ! -L port && ! -e connected && ! -L connected ]] || exit 70
+        for marker in port connected cancel-request disconnected; do
+            test ! -e "$marker" && test ! -L "$marker" || exit 70
+        done
         exec /usr/bin/perl -MIO::Socket::INET -MTime::HiRes=time -e '
             $|=1; alarm 60;
             my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
             open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
             my $client=$server->accept or die;
             my $start=time;
+            my $buffer; sysread($client,$buffer,4096) or die;
             open my $marker,">","connected" or die; close $marker;
-            my $buffer; while(sysread($client,$buffer,4096)) {}
-            print time-$start < 13 ? "closed\n" : "timeout\n";
+            while(sysread($client,$buffer,4096)) {}
+            my $elapsed=time-$start;
+            my $requested=-f "cancel-request";
+            open my $end,">","disconnected" or die; close $end;
+            print !$requested ? "early\n" : $elapsed < 13 ? "closed\n" : "timeout\n";
         '
     """], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
@@ -270,6 +278,8 @@ def held_connection(ui, base):
             output, _ = server.communicate(timeout=6)
         except subprocess.TimeoutExpired:
             raise AssertionError("Cancel left the archive connection open.") from None
+        if output.strip() == "early":
+            raise AssertionError("The listener closed before the cancellation request.")
         if server.returncode or output.strip() != "closed":
             raise AssertionError("Could not confirm cancellation before the TLS timeout.")
     finally:
@@ -277,6 +287,22 @@ def held_connection(ui, base):
             server.terminate()
             server.wait(timeout=5)
         server.stdout.close()
+
+
+def mark_cancellation(ui, base):
+    check(ui, base + r"""
+        test -d "$dir" && test ! -L "$dir" || exit 70
+        for attempt in {1..30}; do
+            if test -f "$dir/connected"; then
+                test ! -e "$dir/disconnected" && test ! -L "$dir/disconnected" || exit 84
+                set -C
+                : > "$dir/cancel-request"
+                exit 0
+            fi
+            sleep .1
+        done
+        exit 83
+    """, "Expected an active archive connection immediately before cancellation")
 
 
 def cancel_download(ui, ax, form, base, name):
@@ -287,22 +313,27 @@ def cancel_download(ui, ax, form, base, name):
         set_source(form, url)
         name_field(form).run("value", value=name)
         submit(form).click()
+        started = time.monotonic()
         try:
-            scope.get_by_id("creation-import-status", name=message).run("visible", 4, role="AXGroup")
             pending = ax.get_by_id(tile, name=f"{name} · {message}")
-            info = pending.run("inspect", 2, role="AXGroup").removeprefix("info:").split(",")
+            status = scope.get_by_id("creation-import-status", name=message)
+            # LaunchServices starts a new helper for each AX observation. Run
+            # the independent reads together within the live TLS deadline.
+            with ThreadPoolExecutor(max_workers=3) as reads:
+                label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
+                line = reads.submit(status.run, "visible", 4, role="AXGroup")
+                dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
+                info = label.result().removeprefix("info:").split(",")
+                line.result()
+                dialog.result()
             if "id" not in info or "AXPress" in info:
                 raise AssertionError("Pending download is unidentified or actionable")
-            ax.get_by_id("creation-dialog").expect_absent(2)
-            check(ui, base + r"""
-                for attempt in {1..30}; do
-                    if test -f "$dir/connected"; then exit 0; fi
-                    sleep .05
-                done
-                exit 83
-            """, "Sheep did not start the archive connection")
+            mark_cancellation(ui, base)
+            print(f"Verified active HTTPS download after {time.monotonic() - started:.1f}s", flush=True)
             scope.get_by_id("creation-import-cancel", name="Cancel").run("press", 3, role="AXButton")
         except AXError:
+            print(f"AX cancellation check stopped at {time.monotonic() - started:.1f}s", flush=True)
+            check(ui, base + 'test ! -e "$dir/disconnected"', "Listener had closed at the AX error")
             for marker, item, method in (
                     ("parent label", ax.get_by_id(tile, name=f"{name} · {message}"), "visible"),
                     ("status ID", scope.get_by_id("creation-import-status"), "visible"),
@@ -370,7 +401,7 @@ def persisted(ui, app, ax, base, key, mrpack=False, *, saves=False):
     ui.stop(app, menu=False)
     check(ui, base + r'''
         cd "$key"
-        test -f instance.cfg && test -f mmc-pack.json
+        test -f instance.cfg && test ! -L instance.cfg && test -f mmc-pack.json && test ! -L mmc-pack.json || exit 1
         grep -qx "name=$key" instance.cfg
         grep -q 'net.minecraft' mmc-pack.json
         grep -q '1.21.1' mmc-pack.json

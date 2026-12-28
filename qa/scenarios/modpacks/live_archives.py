@@ -268,7 +268,7 @@ def technic_zip(ui, app):
         # Fingerprint the sorted SHA-256 inventory from the reviewed technic.zip.
         guest(ui, base, r'''
             cd "$key"
-            test -f instance.cfg && test ! -L instance.cfg && test ! -L mmc-pack.json
+            test -f instance.cfg && test ! -L instance.cfg && test -f mmc-pack.json && test ! -L mmc-pack.json || exit 1
             grep -Fxq "name=$key" instance.cfg
             test "$(plutil -extract components.0.uid raw mmc-pack.json)" = net.minecraft
             test "$(plutil -extract components.0.version raw mmc-pack.json)" = 1.21

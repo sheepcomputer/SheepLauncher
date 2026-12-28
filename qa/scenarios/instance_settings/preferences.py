@@ -48,8 +48,8 @@ def _instance(ui, app, *, defaults=None):
     with single_pane(ui, app), source as root:
         base = root + r"""
             cfg=WoolSource/instance.cfg
-            test ! -L WoolSource && test -f "WoolSource/$tag"
-            test -f "$cfg" && test ! -L "$cfg"
+            test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         """
         guest_check(ui, base + r"""
             printf '%s\n' 'ConfigVersion=1.3' >> "$cfg"

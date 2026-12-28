@@ -68,7 +68,7 @@ def exercise(ui, app):
     with fixture(ui, app, "java_memory_notice", unique=True) as root:
         base = root + '''
             cfg=WoolSource/instance.cfg
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         total = int(guest_check(ui, '''
             bytes=$(/usr/sbin/sysctl -n hw.memsize) || exit 60

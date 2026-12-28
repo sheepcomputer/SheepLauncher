@@ -143,7 +143,7 @@ def failed_group_save(ui, app):
             mode=WoolSource/previous-access
         '''
         ui.shell(guard + r'''
-            test ! -e "$old" && test ! -L "$old" && test ! -e "$mode" && test ! -L "$mode"
+            test ! -e "$old" && test ! -L "$old" && test ! -e "$mode" && test ! -L "$mode" || exit 1
             cp ../instgroups.json "$old"
             stat -f %Lp "$envs" > "$mode"
         ''')
@@ -596,7 +596,7 @@ def export_guard(ui, app):
             save.expect_absent()
             popup(ax, "Choose a folder outside the saved environments.", dismiss=True)
             ui.shell(intact + r"""
-                test ! -e "$envs/Wool QA.json" && test ! -L "$envs/Wool QA.json"
+                test ! -e "$envs/Wool QA.json" && test ! -L "$envs/Wool QA.json" || exit 1
                 test "$(find "$envs" -mindepth 1 -maxdepth 1 -name '*.json' | wc -l)" -eq 1
             """)
             print("Native Save panel used Go to Folder. A live folder alias was rejected.", flush=True)

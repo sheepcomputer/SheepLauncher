@@ -17,11 +17,11 @@ def exercise(ui, app):
         base = fixture_paths(root) + f"follower={follower_id}\n"
         follower = base + '''
             log=$follower/.minecraft/logs/latest.log
-            test -f "$follower/$tag" && test ! -L "$follower"
+            test -f "$follower/$tag" && test ! -L "$follower" || exit 1
         '''
         set_dimensions(ui, base, 800, 500)
         guest_check(ui, base + r'''
-            test ! -e "$follower" && test ! -L "$follower"
+            test ! -e "$follower" && test ! -L "$follower" || exit 1
             mkdir "$follower"
             touch "$follower/$tag"
             cp WoolSource/mmc-pack.json $follower/mmc-pack.json
@@ -39,7 +39,7 @@ def exercise(ui, app):
                 /usr/sbin/lsof -a -c java -t "$log" | sort -u > "WoolSource/owner-$tag"
                 grep -qE '^[0-9]+$' "WoolSource/owner-$tag"
                 test "$(wc -l < "WoolSource/owner-$tag")" -eq 1
-                test -s ../accounts.json && test ! -L ../accounts.json
+                test -s ../accounts.json && test ! -L ../accounts.json || exit 1
                 (set -C; stat -f '%d:%i:%c:%m:%z' ../accounts.json > "WoolSource/session-$tag")
             ''', "Could not identify the first tagged Java process and session revision")
             ax.get_by_id("new-tab", name="New Tab").click()
@@ -61,7 +61,7 @@ def exercise(ui, app):
                 guest_check(ui, follower + r'''
                     second=$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)
                     [[ "$second" =~ ^[1-9][0-9]*$ && "$second" != "$(cat "WoolSource/owner-$tag")" ]] || exit 70
-                    test -s ../accounts.json && test ! -L ../accounts.json
+                    test -s ../accounts.json && test ! -L ../accounts.json || exit 1
                     stat -f '%d:%i:%c:%m:%z' ../accounts.json | cmp -s - "WoolSource/session-$tag"
                 ''', "The second client replaced the active session or shared the first process")
                 print("Two clients kept distinct processes, the active session and the original window geometry.", flush=True)
@@ -100,7 +100,7 @@ def exercise(ui, app):
                 game.wait_for(ui, base, r"""grep -q 'Stopping!' "$log" &&
                     ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1""", "First Minecraft did not exit cleanly.", 60)
             guest_check(ui, base + r'''
-                test -s ../accounts.json && test ! -L ../accounts.json
+                test -s ../accounts.json && test ! -L ../accounts.json || exit 1
                 stat -f '%d:%i:%c:%m:%z' ../accounts.json | cmp -s - "WoolSource/session-$tag"
             ''', "The saved session changed while quitting the two tagged games")
         finally:

@@ -317,7 +317,7 @@ def check_edit(ui, app, operation, neoforge):
             ax.get_by_id("mod-row/0", name="Birch").wait_until_visible()
             ax.get_by_id("mod-row/2" if neoforge else "mod-row/1").expect_absent()
             guest_check(ui, base + """
-                test ! -e mods/Aster.jar && test ! -e mods/Aster.jar.disabled
+                test ! -e mods/Aster.jar && test ! -e mods/Aster.jar.disabled || exit 1
                 cmp -s graph/Birch.jar mods/Birch.jar.disabled
             """, "Removal or dependent disable did not persist")
         else:

@@ -14,7 +14,7 @@ def fixture_paths(root):
     return root + r'''
         cfg=WoolSource/instance.cfg
         log=WoolSource/.minecraft/logs/latest.log
-        test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+        test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
     '''
 
 

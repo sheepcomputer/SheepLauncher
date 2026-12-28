@@ -15,7 +15,7 @@ def preferences(ui, app, root):
     base = root + r"""
         prefs="$HOME/Library/Application Support/SheepLauncher/workspace/library"
         localcfg="$prefs/launcher.cfg"
-        test -d "$prefs" && test ! -L "$prefs" && test -f "$localcfg" && test ! -L "$localcfg"
+        test -d "$prefs" && test ! -L "$prefs" && test -f "$localcfg" && test ! -L "$localcfg" || exit 1
         test -f "WoolSource/$tag"
         # Keep recovery data outside the disposable instance if shutdown fails.
         backup="$prefs/.qa-preferences-$tag"

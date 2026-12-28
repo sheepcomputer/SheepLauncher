@@ -30,7 +30,7 @@ def isolated_installation(ui, app, **overrides):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         guard="/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest_check(ui, base + r"""
@@ -62,7 +62,7 @@ def isolated_installation(ui, app, **overrides):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest_check(ui, base + r"""
-            test -f "$guard/saved" && test ! -L "$guard/saved"
+            test -f "$guard/saved" && test ! -L "$guard/saved" || exit 1
             sed -Ei '' "/$keys/d" "$cfg"
             sed -i '' "1r $guard/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$guard/saved"
@@ -263,7 +263,7 @@ def quit_while_testing(ui, app):
         '''
         try:
             guest_check(ui, fixture + r'''
-                test ! -e "$probe" && test ! -L "$probe" && test ! -e "$marker" && test ! -L "$marker"
+                test ! -e "$probe" && test ! -L "$probe" && test ! -e "$marker" && test ! -L "$marker" || exit 1
                 cat > "$probe" <<'PROBE'
 #!/bin/sh
 set -euC

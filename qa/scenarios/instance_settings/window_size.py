@@ -141,8 +141,8 @@ def exercise(ui, app):
         base = root + r'''
             cfg=WoolSource/instance.cfg
             log=WoolSource/.minecraft/logs/latest.log
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
-            test -f "$cfg" && test ! -L "$cfg"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         guest_check(ui, base + r'''
             printf 'OverrideWindow=true\nOverrideMiscellaneous=true\n' >> "$cfg"

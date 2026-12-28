@@ -11,9 +11,9 @@ def exercise(ui, app):
     with fixture(ui, app, "resource_columns", unique=True) as root:
         peer = destination(root)
         base = root + f"peer={peer}\n" + r'''
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             prefs=../sheeplauncher.cfg
-            test -f "$prefs" && test ! -L "$prefs"
+            test -f "$prefs" && test ! -L "$prefs" || exit 1
             original="WoolSource/columns-original"
             key='^resourcepacks_Page\\ColumnsVisibility='
         '''
@@ -39,7 +39,7 @@ def exercise(ui, app):
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
             guest_check(ui, base + r'''
-                test -f "$original" && test ! -L "$original"
+                test -f "$original" && test ! -L "$original" || exit 1
                 sed -E -i '' "/$key/d" "$prefs"
                 if test -s "$original"; then
                     grep -Fqx '[UI]' "$prefs" || printf '\n[UI]\n' >> "$prefs"

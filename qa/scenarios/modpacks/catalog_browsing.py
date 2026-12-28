@@ -10,8 +10,14 @@ import uuid
 from ax import AXError
 
 from .archives import action, check, checked, single_pane
-from .live_archives import CANDIDATES, LABEL, guest
+from .live_archives import CANDIDATES as ARCHIVE_CANDIDATES, LABEL, guest
 from ..workspace import open_creation
+
+CANDIDATES = {
+    **ARCHIVE_CANDIDATES,
+    "ftb": [*ARCHIVE_CANDIDATES["ftb"], ("FTB Chocolate", "FTB Chocolate"),
+            ("YogCraft Modpack", "YogCraft Modpack")],
+}
 
 SORTS = {
     "modrinth": (("relevance", "Relevance"), ("downloads", "Downloads"),

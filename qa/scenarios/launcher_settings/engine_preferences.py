@@ -44,8 +44,8 @@ def _library(ui, app, **defaults):
                     InstanceDirBookmark="@ByteArray(synthetic-root)")
     with single_pane(ui, app), global_fixture(ui, app, defaults) as base:
         base += r"""
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
-            test -f "$cfg" && test ! -L "$cfg"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
             roots=WoolSource/roots
             test ! -L "$roots"
         """
@@ -805,7 +805,7 @@ def custom_commands(ui, app):
             _field(ax, identifier, label, value, disabled=True)
         guest_check(ui, base + r"""
             file="$roots/qa-primary/QAHome/instance.cfg"
-            ! grep -Eq '^(OverrideCommands|PreLoadCommand|PreLaunchCommand|WrapperCommand|PostExitCommand)=' "$file"
+            ! grep -Eq '^(OverrideCommands|PreLoadCommand|PreLaunchCommand|WrapperCommand|PostExitCommand)=' "$file" || exit 1
             test ! -e "$roots/qa-primary/QAHome/.minecraft/logs/latest.log"
         """, "Global commands were written to the instance or triggered a launch")
         ax = _restart(ui, app, "Minecraft", section)
@@ -831,7 +831,7 @@ def _check_browsed_tool(ui, base):
     # Only the result of the comparison leaves the guest.
     guest_check(ui, base + r"""
         tool="$PWD/$roots/qa-primary/qa-editor"
-        test -x "$tool" && test ! -L "$tool"
+        test -x "$tool" && test ! -L "$tool" || exit 1
         command="$tool \${WORLD_PATH}"
         status=$(mktemp)
         trap 'rm -f "$status"' EXIT
@@ -868,7 +868,7 @@ def workspace_folder(ui, app):
         folder = r"""
             set -eu
             root="$HOME/Library/Application Support/SheepLauncher/workspace"
-            test -d "$root" && test ! -L "$root" && test -d "$root/library"
+            test -d "$root" && test ! -L "$root" && test -d "$root/library" || exit 1
             cd "$root"
         """
         guest_check(ui, folder + "mkdir WoolWorkspace", "Could not create the workspace marker")

@@ -28,7 +28,7 @@ def packs(ui, app, extra_icons=False):
             for dir in themes iconthemes; do
                 test ! -L "$dir"
                 mkdir -p "$dir"
-                test ! -L "$dir/WoolPack" && test ! -L "$dir/WoolForeign" && test ! -L "$dir/WoolBroken"
+                test ! -L "$dir/WoolPack" && test ! -L "$dir/WoolForeign" && test ! -L "$dir/WoolBroken" || exit 1
             done
         """
         try:

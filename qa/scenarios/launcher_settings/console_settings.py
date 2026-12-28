@@ -297,7 +297,7 @@ def overflow_stop(ui, app):
 
     with saved_console_preferences(ui, app) as base, fixture(ui, app, "shortcut_game", unique=True) as root:
         source = root + r"""
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             cd WoolSource
         """
         guest(ui, source + r"""
@@ -340,7 +340,7 @@ SCRIPT
             ui.stop(app, menu=False)
             ax = select_instance(ui, app)
             guest(ui, source + r"""
-                test -f .minecraft/qa-console-lines.sh && test ! -L .minecraft/qa-console-lines.sh
+                test -f .minecraft/qa-console-lines.sh && test ! -L .minecraft/qa-console-lines.sh || exit 1
                 grep -Fxq 'PreLoadCommand=/bin/sh ./qa-console-lines.sh' instance.cfg
                 rm -f -- .minecraft/qa-console-started .minecraft/qa-console-emitted
             """)

@@ -9,7 +9,7 @@ from ..instance_management.copy import fixture
 def exercise(ui, app):
     with fixture(ui, app, "archived_log_refresh", unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
             set -o pipefail
         '''

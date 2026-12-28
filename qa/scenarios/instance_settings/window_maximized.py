@@ -74,7 +74,7 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
-            test ! -e WoolSource/patches && test ! -L WoolSource/patches
+            test ! -e WoolSource/patches && test ! -L WoolSource/patches || exit 1
             mkdir WoolSource/patches
             printf '%s\n' '{"formatVersion":1,"uid":"net.minecraft","name":"Synthetic legacy trait","version":"1.20.1","+traits":["legacyLaunch"]}' \
                 > WoolSource/patches/net.minecraft.json

@@ -25,7 +25,7 @@ def preferences(ui, app, **values):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         backup="/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest(ui, base + r"""
@@ -43,7 +43,7 @@ def preferences(ui, app, **values):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest(ui, base + r"""
-            test -f "$backup/saved" && test ! -L "$backup/saved"
+            test -f "$backup/saved" && test ! -L "$backup/saved" || exit 1
             sed -E -i '' "/$keys/d" "$cfg"
             sed -i '' "1r $backup/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$backup/saved"
@@ -153,7 +153,7 @@ def duplicate_pack_prompt(ui, app, *, skip):
                 remove_copy = base + r"""
                     for copy in "$key-second" "$key-third"; do
                         if test -e "$copy"; then
-                            test -d "$copy" && test ! -L "$copy"
+                            test -d "$copy" && test ! -L "$copy" || exit 1
                             test "$(cat "$copy"/{.,}minecraft/config/"$key" 2>/dev/null || :)" = "$tag"
                             rm -rf -- "$copy"
                         fi
@@ -273,9 +273,9 @@ def duplicate_catalog_update(ui, app):
                 grep -Fxq "name=$key" "$key/instance.cfg"
                 grep -Fxq 'ManagedPackID=1KVo5zza' "$key/instance.cfg"
                 grep -Eq '^ManagedPackVersionID=[A-Za-z0-9]{8}$' "$key/instance.cfg"
-                ! grep -Fxq 'ManagedPackVersionID=QAPack01' "$key/instance.cfg"
+                ! grep -Fxq 'ManagedPackVersionID=QAPack01' "$key/instance.cfg" || exit 1
                 manifest_version=$(plutil -extract versionId raw "$key/mrpack/modrinth.index.json")
-                test -n "$manifest_version" && test "$manifest_version" != wool1
+                test -n "$manifest_version" && test "$manifest_version" != wool1 || exit 1
                 test -n "$(find "$key/.minecraft/mods" -maxdepth 1 -type f -name '*.jar' -print)"
                 test "$(cat "$key/.minecraft/saves/Fixture/marker")" = "$key"
                 cp "$key/instance.cfg" "$dir/catalog-installed.cfg"

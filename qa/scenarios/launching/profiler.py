@@ -19,7 +19,7 @@ def profiler_fixture(ui, app, tool):
         base = root + f"\ntool={tool}\n" + r'''
             test -f "WoolSource/$tag"
             cfg=../sheeplauncher.cfg
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
             test "$(head -1 "$cfg")" = '[General]'
             probe="$PWD/WoolSource/profiler-fixture"
             instance=WoolSource/instance.cfg
@@ -63,7 +63,7 @@ JProfilerPort=43172
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
             guest(ui, base + r'''
-                test -f "$saved" && test ! -L "$saved"
+                test -f "$saved" && test ! -L "$saved" || exit 1
                 sed -i '' -E "/^($keys)=/d" "$cfg"
                 sed -i '' "1r $saved" "$cfg"
                 sed -n -E "/^($keys)=/p" "$cfg" | cmp -s - "$saved"
@@ -109,7 +109,7 @@ def replaced_folder(ui, app):
         submit = dialog.get_by_id("instance-profiler-apply").wait_until_actionable()
         # Keep the old folder and an identical, independent copy, both tagged.
         guest(ui, base + r"""
-            test ! -L WoolSource && test ! -L "$instance"
+            test ! -L WoolSource && test ! -L "$instance" || exit 1
             grep -Eq '^uuid=[a-fA-F0-9]{32}$' "$instance"
             stage="../swap-$tag"
             mkdir "$stage"
@@ -139,7 +139,7 @@ def replaced_folder(ui, app):
         ui.stop(app, menu=False)
         guest(ui, base + r"""
             grep -Fqx 'Profiler=jvisualvm' "$instance"
-            ! grep -q '^Profiler=' "$probe/old/instance.cfg"
+            ! grep -q '^Profiler=' "$probe/old/instance.cfg" || exit 1
             test ! -f "$probe/invocation"
         """)
         print("Stale profiler rejected and reopened selection saved only in the replacement", flush=True)
@@ -174,7 +174,7 @@ def wait_for_profiler(ui, ax, base, title):
     # Confirm the game is still suspended after the prompt has been available.
     time.sleep(2)
     guest(ui, base + r'''
-        test -s "$probe/invocation" && test ! -L "$probe/invocation"
+        test -s "$probe/invocation" && test ! -L "$probe/invocation" || exit 1
         helper=$(head -1 "$probe/invocation")
         pid=$(sed -n '3p' "$probe/invocation")
         [[ "$pid" =~ ^[1-9][0-9]*$ && "$helper" =~ ^[1-9][0-9]*$ ]] || exit 70
@@ -361,7 +361,7 @@ def failures(ui, app):
         ui.stop(app, menu=False)
         ax = select_instance(ui, app)
         guest(ui, base + r'''
-            test ! -e "$log" && test ! -e "$probe/invocation"
+            test ! -e "$log" && test ! -e "$probe/invocation" || exit 1
             grep -qx "Profiler=jprofiler" "$instance"
             printf '#!%s/absent-interpreter\n' "$probe" > "$executable"
             chmod u+x "$executable"
@@ -375,8 +375,8 @@ def failures(ui, app):
         ui.stop(app, menu=False)
         ax = select_instance(ui, app)
         guest(ui, base + r'''
-            test ! -e "$log" && test ! -e "$probe/invocation"
-            ! /usr/sbin/lsof -a -c java -d cwd -t "$PWD/WoolSource/.minecraft" >/dev/null 2>&1
+            test ! -e "$log" && test ! -e "$probe/invocation" || exit 1
+            ! /usr/sbin/lsof -a -c java -d cwd -t "$PWD/WoolSource/.minecraft" >/dev/null 2>&1 || exit 1
             grep -qx "Profiler=jprofiler" "$instance"
         ''')
         guest(ui, base + r'''printf '#!/bin/sh\nexit 7\n' > "$executable"''')
@@ -390,7 +390,7 @@ def failures(ui, app):
         ax = select_instance(ui, app)
         guest(ui, base + r'''
             test ! -e "$log"
-            ! /usr/sbin/lsof -a -c java -d cwd -t "$PWD/WoolSource/.minecraft" >/dev/null 2>&1
+            ! /usr/sbin/lsof -a -c java -d cwd -t "$PWD/WoolSource/.minecraft" >/dev/null 2>&1 || exit 1
             grep -qx "Profiler=jprofiler" "$instance"
         ''')
         choose(ax, "none", apply=True)

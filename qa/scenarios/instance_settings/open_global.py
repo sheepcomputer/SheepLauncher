@@ -36,9 +36,9 @@ def click_point(ui, point):
 def exercise(ui, app, *, page):
     with fixture(ui, app, "open_global", unique=True) as root:
         base = root + '''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cfg=WoolSource/instance.cfg
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         guest_check(ui, base + r'''
             printf 'OverrideWindow=true\nOverrideMiscellaneous=true\nMinecraftWinWidth=854\nMinecraftWinHeight=480\n' >> "$cfg"

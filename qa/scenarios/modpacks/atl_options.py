@@ -74,10 +74,10 @@ def extracted_mods(ui, app):
             cd "$game/mods"
             for pair in "selected.jar addon.jar" "feature.jar feature.jar" "files/kept.jar kept.jar"; do
                 set -- $pair
-                test -f "$2" && test ! -L "$2"
+                test -f "$2" && test ! -L "$2" || exit 1
                 test "$(shasum -a 256 "$dir/$1" | cut -d" " -f1)" = "$(shasum -a 256 "$2" | cut -d" " -f1)"
             done
-            test ! -e outside.jar && test ! -e files
+            test ! -e outside.jar && test ! -e files || exit 1
         ''', "ATLauncher did not retain the selected and extracted files after restart")
 
 

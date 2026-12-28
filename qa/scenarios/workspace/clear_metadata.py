@@ -69,7 +69,7 @@ def retry_engine(ui, app):
     """)
     restore = guard + r"""
         if test -d "$backup"; then
-            test -f logs && test "$(cat logs)" = "$backup"
+            test -f logs && test "$(cat logs)" = "$backup" || exit 1
             unlink logs
             if test -d "$backup/logs"; then mv "$backup/logs" logs; fi
             rmdir "$backup"
@@ -129,7 +129,7 @@ INDEX
         ax.get_by_id("launcher-error-dialog").expect_absent()
         ui.stop(app, menu=False)
         ui.shell(base + r'''
-            test ! -e meta/example && test ! -L meta/link
+            test ! -e meta/example && test ! -L meta/link || exit 1
             test "$(cat "$backup/target/keep")" = keep
             test -f metacache
             grep -q qa-unrelated.jar metacache

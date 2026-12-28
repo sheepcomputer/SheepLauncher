@@ -152,8 +152,8 @@ def pack(ui, app, kind, act):
             guest_check(
                 ui,
                 base + r"""
-                    test ! -e "$d/$file" && test ! -e "$d/$file.disabled"
-                    test -f "$HOME/.Trash/$file" && test ! -L "$HOME/.Trash/$file"
+                    test ! -e "$d/$file" && test ! -e "$d/$file.disabled" || exit 1
+                    test -f "$HOME/.Trash/$file" && test ! -L "$HOME/.Trash/$file" || exit 1
                     cmp -s source/Archive.zip "$HOME/.Trash/$file"
                     test "$(cat "$d/reserve-check")" = sentinel
                 """,

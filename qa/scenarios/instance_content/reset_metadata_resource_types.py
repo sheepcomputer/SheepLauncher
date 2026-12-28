@@ -61,9 +61,9 @@ VERIFY = r'''
     verify_metadata() {
         local path="$1" pack="$2"
         if [[ " $missing " == *" $pack "* ]]; then
-            test ! -e "$path" && test ! -L "$path"
+            test ! -e "$path" && test ! -L "$path" || exit 1
         else
-            test -f "$path" && test ! -L "$path" && cmp -s "$baseline/$pack.pw.toml" "$path"
+            test -f "$path" && test ! -L "$path" && cmp -s "$baseline/$pack.pw.toml" "$path" || exit 1
         fi
     }
     for pack in Aster Birch Reserve; do
@@ -172,7 +172,7 @@ def exercise(ui, app, kind):
     _, prefix, _, extension = SCOPES[kind]
     with fixture(ui, app, "reset_metadata_" + kind, unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
         '''
         if kind == "texture_packs":

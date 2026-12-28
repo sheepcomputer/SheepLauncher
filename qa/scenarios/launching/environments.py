@@ -1148,7 +1148,7 @@ def snapshot_quit(ui, app):
         new_pair(ax)
         source = base + SAVED + OWNERS
         ui.shell(source + r'''
-            test ! -e "$clients/$id" && test ! -L "$clients/$id"
+            test ! -e "$clients/$id" && test ! -L "$clients/$id" || exit 1
             mkdir -p "$clients"
             mkdir "$clients/$id"
             touch "$clients/$id/$tag"
@@ -1169,7 +1169,7 @@ def snapshot_quit(ui, app):
         intact = source + r'''
             cmp -s "$doc" "WoolSource/doc-$tag"
             cmp -s WoolSource/instance.cfg "WoolSource/source-$tag"
-            test -f "$clients/$id/$tag" && test ! -L "$clients/$id"
+            test -f "$clients/$id/$tag" && test ! -L "$clients/$id" || exit 1
             test -z "$(find "$clients/$id" -mindepth 2 -maxdepth 2 -print)"
             test -z "$(find "$clients/$id" -name '.snapshot-*' -print)"
             test "$(find WoolSource/.minecraft/copy-check -type f | wc -l)" -eq 24000
@@ -1223,7 +1223,7 @@ def pair(ui, app):
         for player in ("First", "Second"):
             ax.get_by_role("AXButton", name=f"{player} · Running").wait_until_visible(90)
         ui.shell(base + SAVED + OWNERS + r'''
-            test -f "$a/../$tag" && test -f "$b/../$tag"
+            test -f "$a/../$tag" && test -f "$b/../$tag" || exit 1
             test ! "$a/options.txt" -ef "$b/options.txt"
             test ! "$a/options.txt" -ef WoolSource/.minecraft/options.txt
             test ! "$b/options.txt" -ef WoolSource/.minecraft/options.txt
@@ -1267,7 +1267,7 @@ def pair(ui, app):
         wait_pair(ui, base, restarted=True)
         ui.shell(identities + r'''
             identities | cmp -s - "WoolSource/players-$tag"
-            test "$(cat "$a/saves/$tag")" = first && test "$(cat "$b/saves/$tag")" = second
+            test "$(cat "$a/saves/$tag")" = first && test "$(cat "$b/saves/$tag")" = second || exit 1
             test ! -e "WoolSource/.minecraft/saves/$tag"
         ''')
         print("Reopening preserved independent player IDs and save markers without inheriting links.", flush=True)
@@ -1417,7 +1417,7 @@ def remote(ui, app):
         ax.get_by_id("environment-status", name="Wool QA Remote").wait_until_visible(30)
         command = base + r'''
             set -- "$envs"/*.json
-            test "$#" = 1 && test -f "$1" && test ! -L "$1"
+            test "$#" = 1 && test -f "$1" && test ! -L "$1" || exit 1
             doc=$1
             get() { plutil -extract "environment.$1" raw -o - "$doc"; }
             if get server >/dev/null 2>&1 || get auto_connect >/dev/null 2>&1; then exit 87; fi

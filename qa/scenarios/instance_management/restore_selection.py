@@ -128,7 +128,7 @@ def exercise(ui, app):
         print("Selection restored by stable ID after display name change", flush=True)
         ui.stop(app, menu=False)
         ui.shell(base + r'''
-            test -f "$session" && test ! -L "$session"
+            test -f "$session" && test ! -L "$session" || exit 1
             cp -p "$session" "$savedtabs"
             sed -i '' 's/^RestoreWorkspace=true$/RestoreWorkspace=false/' "$localcfg"
             grep -qx 'RestoreWorkspace=false' "$localcfg"

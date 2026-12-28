@@ -8,7 +8,7 @@ from ..instance_content.online_resource_common import public_json
 from ..instance_content.resource_project_details import browser
 
 from . import live_archives, managed_label, platform_archives
-from .archives import (action, check, checked, held_connection, import_file, native, persisted,
+from .archives import (action, check, checked, held_connection, import_file, mark_cancellation, native, persisted,
                        prepare_archive, sample, single_pane)
 from .fixture_downloads import downloads
 from .import_page import HTTPS_ERROR
@@ -35,7 +35,7 @@ def mismatch(ui, app):
         prepare_archive(ui, base, mrpack=True)
         other = key + "-other"
         check(ui, base + r"""
-            test ! -e "$key-other" && test ! -L "$key-other"
+            test ! -e "$key-other" && test ! -L "$key-other" || exit 1
             cd "$dir"
             printf '{"formatVersion":1,"game":"minecraft","versionId":"other2","name":"%s-other","files":[],"dependencies":{"minecraft":"1.21.1"}}' "$key" > modrinth.index.json
             printf %s "$tag" > overrides/config/second-only
@@ -445,7 +445,7 @@ def override_conflicts(ui, app, *, quit_at_review=False):
             for name in edited delete keep replace collision extra; do
                 test "$(cat "$config/$name")" = local
             done
-            test ! -e "$config/missing" && test ! -e "$config/restore"
+            test ! -e "$config/missing" && test ! -e "$config/restore" || exit 1
             test "$(cat "$config/same")" = new
             test "$(cat "$config/updated")" = client
             test "$(cat "$config/removed")" = old
@@ -582,13 +582,7 @@ def dismiss_direct_download(ui, ax, base):
         resolve.click()
         ax.get_by_id("instance-overview-pack-notice", name="Downloading the modpack…").wait_until_visible()
         resolve.expect_disabled()
-        check(ui, base + r"""
-            for attempt in {1..30}; do
-                if test -f "$dir/connected"; then exit 0; fi
-                sleep .1
-            done
-            exit 1
-        """, "The managed download did not reach the local TLS listener")
+        mark_cancellation(ui, base)
         ui.command_key("w")
         ax.get_by_id("managed-pack-link").expect_absent()
     check(ui, base + r"""
@@ -671,7 +665,7 @@ def catalog_links(ui, app):
             grep -Fxq 'ManagedPackVersionID=QAPack01' instance.cfg
             test "$(cat ".minecraft/config/$key")" = local
             test "$(cat .minecraft/saves/Fixture/marker)" = "$key"
-            test ! -e .minecraft/mods && test ! -L .minecraft/mods
+            test ! -e .minecraft/mods && test ! -L .minecraft/mods || exit 1
         """, "Inspecting a release altered the installed project")
 
 
@@ -694,7 +688,7 @@ def direct_url(ui, app, *, catalog=False):
                 grep -Fxq 'ManagedPackVersionID=QAPack01' instance.cfg
                 test "$(cat ".minecraft/config/$key")" = local
                 test "$(cat .minecraft/saves/Fixture/marker)" = "$key"
-                test ! -e .minecraft/mods && test ! -L .minecraft/mods
+                test ! -e .minecraft/mods && test ! -L .minecraft/mods || exit 1
                 grep -Fq '"versionId":"wool1"' mrpack/modrinth.index.json
             """, "Canceling the selected catalog update changed the installed pack")
         else:

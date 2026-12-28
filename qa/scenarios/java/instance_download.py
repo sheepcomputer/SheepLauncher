@@ -33,8 +33,8 @@ def exercise(ui, app, cancel_only=False):
             java="$HOME/SheepQA/sheep/java"
             global="$HOME/SheepQA/sheep/sheeplauncher.cfg"
             jar="$HOME/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/jars/JavaCheck.jar"
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
-            test -f "$global" && test ! -L "$global" && test ! -L "$java" && test -f "$jar"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
+            test -f "$global" && test ! -L "$global" && test ! -L "$java" && test -f "$jar" || exit 1
             if grep -q '^JavaDir=' "$global" && ! grep -qx 'JavaDir=java' "$global"; then exit 61; fi
         ''' + INDEX
         guest_check(ui, base + r'''

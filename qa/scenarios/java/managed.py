@@ -207,7 +207,7 @@ PROBE
         ui.stop(app, menu=False)
         persisted(ui, base, "JavaDir", root)
         guest_check(ui, base + r'''
-            test ! -e "$folder" && test ! -L "$folder"
+            test ! -e "$folder" && test ! -L "$folder" || exit 1
             cmp -s "$root/keep/original/bin/java" "$root/expected"
             test "$(cat "$root/keep/sibling")" = "$token"
         ''')

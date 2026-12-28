@@ -61,7 +61,7 @@ def exercise(ui, app, *, edits_only=False):
     with fixture(ui, app, "world_refresh", unique=True) as root:
         base = root + r'''
             set -o pipefail
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
         '''
         before, after = "Canopy Original", "Canopy Updated"
@@ -286,7 +286,7 @@ def exercise(ui, app, *, edits_only=False):
         if "AXGroup" not in error.inspect():
             raise AssertionError("A failed refresh should expose an accessible alert.")
         guest_check(ui, base + r'''
-            test -f saves && test ! -L saves && test "$(cat saves)" = fixture
+            test -f saves && test ! -L saves && test "$(cat saves)" = fixture || exit 1
             rm -- saves
             mv saves-parked saves
         ''', "The invalid saves path changed or the fixture could not be restored")

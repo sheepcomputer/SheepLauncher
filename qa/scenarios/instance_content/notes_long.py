@@ -41,7 +41,7 @@ def discard(ui, ax, field, previous):
 def exercise(ui, app, view=False):
     with fixture(ui, app, "notes_long", unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
             set -o pipefail
         '''

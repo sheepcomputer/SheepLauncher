@@ -17,8 +17,8 @@ def exercise(ui, app, *, instance, quit_active=False):
             java="$HOME/SheepQA/sheep/java"
             before=WoolSource/java-before
             after=WoolSource/java-after
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
-            test -f "$prefs" && test ! -L "$prefs" && test ! -L "$java"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
+            test -f "$prefs" && test ! -L "$prefs" && test ! -L "$java" || exit 1
             if grep -q '^JavaDir=' "$prefs" && ! grep -qx 'JavaDir=java' "$prefs"; then exit 61; fi
         ''' + INDEX
         guest_check(ui, base + r'''

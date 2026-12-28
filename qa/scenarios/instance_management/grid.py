@@ -285,12 +285,12 @@ def activation(ui, app, edit):
             cfg="${settings%/*}/library/launcher.cfg"
             guard="../.activation-$tag"
             log=WoolSource/.minecraft/logs/latest.log
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         ui.shell(base + r'''
-            test ! -e "$log" && test ! -L "$log"
+            test ! -e "$log" && test ! -L "$log" || exit 1
             if grep -Fqx "name=Amber Reef" ./*/instance.cfg; then exit 76; fi
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             mkdir -m 700 "$guard"
             cp -p "$cfg" "$guard/original"
             cmp -s "$cfg" "$guard/original"
@@ -326,7 +326,7 @@ def activation(ui, app, edit):
                     ui.stop(app, menu=False)
             finally:
                 ui.shell(base + r'''
-                    test -f "$guard/original" && test ! -L "$guard/original"
+                    test -f "$guard/original" && test ! -L "$guard/original" || exit 1
                     cp -p "$guard/original" "$cfg"
                     cmp -s "$guard/original" "$cfg"
                     rm -- "$guard/original"

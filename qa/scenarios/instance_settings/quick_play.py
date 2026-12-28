@@ -87,7 +87,7 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
-            test -d "$world" && test ! -L "$world" && test ! -e "$spare" && test ! -L "$spare"
+            test -d "$world" && test ! -L "$world" && test ! -e "$spare" && test ! -L "$spare" || exit 1
             mv "$world" "$spare"
             mv "$log" "WoolSource/creation-$tag.log"
         ''', "Could not prepare the empty world picker fixture")
@@ -194,7 +194,7 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
-            test ! -e WoolSource/patches && test ! -L WoolSource/patches
+            test ! -e WoolSource/patches && test ! -L WoolSource/patches || exit 1
             mkdir WoolSource/patches
             printf '%s\n' '{"formatVersion":1,"uid":"net.minecraft","name":"Synthetic version with no Quick Play trait","version":"1.20.1"}' \
                 > WoolSource/patches/net.minecraft.json

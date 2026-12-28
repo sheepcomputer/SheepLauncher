@@ -18,14 +18,14 @@ def isolated_pins(ui, app, *, custom=False):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         guard=".$token"
-        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard"
+        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard" || exit 1
         keys='^(AutomaticJavaSwitch|AutomaticJavaDownload|AutomaticJavaUpdate|PinnedJavaPaths)='
     """
     guest_check(ui, base + r"""
         test "$(head -1 "$cfg")" = '[General]'
         mkdir "$guard"
         sed -En "/$keys/p" "$cfg" > "$guard/saved"
-        test ! -e "$token" && test ! -L "$token"
+        test ! -e "$token" && test ! -L "$token" || exit 1
         if command -v "$token" >/dev/null; then exit 87; fi
         ln -s /bin/sh "$token"
         touch "$guard/plain"
@@ -44,7 +44,7 @@ def isolated_pins(ui, app, *, custom=False):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest_check(ui, base + r"""
-            test -f "$guard/saved" && test ! -L "$guard/saved"
+            test -f "$guard/saved" && test ! -L "$guard/saved" || exit 1
             sed -Ei '' "/$keys/d" "$cfg"
             sed -i '' "1r $guard/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$guard/saved" || exit 88

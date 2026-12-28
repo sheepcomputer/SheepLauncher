@@ -47,12 +47,12 @@ def exercise(ui, app):
             shortcut="$PWD/$guard/WoolDelete.app"
             run="$shortcut/Contents/MacOS/Run.command"
             before="$PWD/$guard/Before.app"
-            test -d "$extra" && test ! -L "$extra" && test -f "$extra/$prefix"
+            test -d "$extra" && test ! -L "$extra" && test -f "$extra/$prefix" || exit 1
         '''
         ui.shell(base + r'''
             mkdir "$target" "$target/.minecraft"
             printf 'InstanceType=OneSix\nname=%s\niconKey=grass\n' "$prefix-target" > "$target/instance.cfg"
-            test ! -e "$shortcut" && test ! -L "$shortcut" && test ! -e "$before" && test ! -L "$before"
+            test ! -e "$shortcut" && test ! -L "$shortcut" && test ! -e "$before" && test ! -L "$before" || exit 1
             mkdir -p "$shortcut/Contents/MacOS"
             printf '#!/bin/bash\nexec "/usr/bin/false" "--launch" "%s" "--data" "%s"\n' "$id" "$PWD" > "$run"
             chmod 700 "$run"
@@ -69,9 +69,9 @@ def exercise(ui, app):
             grep -Fxq "$prefix" "$target/$prefix"
             grep -Fxq "uuid=$id" "$target/instance.cfg"
             grep '^shortcuts=' "$target/instance.cfg" | grep -Fq "$shortcut"
-            test ! -L "$shortcut" && test -x "$run" && test ! -L "$run" && grep -Fq "$id" "$run"
+            test ! -L "$shortcut" && test -x "$run" && test ! -L "$run" && grep -Fq "$id" "$run" || exit 1
             test ! -e "instances/$prefix-target"
-            test -L "$target/.minecraft/outside" && grep -Fxq "$prefix" "$witness"
+            test -L "$target/.minecraft/outside" && grep -Fxq "$prefix" "$witness" || exit 1
         '''
         ui.launch(app)
         ax = ui.ax(app)
@@ -189,10 +189,10 @@ def exercise(ui, app):
         confirm.click()
         ax.get_by_id("delete-fallback-dialog").expect_absent(20)
         deleted = r'''
-            test ! -e "$target" && test ! -L "$target" && grep -Fxq "$prefix" "$witness"
-            test ! -e "$shortcut" && test ! -L "$shortcut"
+            test ! -e "$target" && test ! -L "$target" && grep -Fxq "$prefix" "$witness" || exit 1
+            test ! -e "$shortcut" && test ! -L "$shortcut" || exit 1
             kept="$guard/Kept.app"
-            test ! -L "$kept" && grep -Fq "$id" "$kept/Contents/MacOS/Run.command"
+            test ! -L "$kept" && grep -Fq "$id" "$kept/Contents/MacOS/Run.command" || exit 1
             stat -f %i "$kept" "$kept/Contents/MacOS/Run.command" | cmp -s - "$guard/replacement-id" || exit 82
         '''
         ui.shell(base + deleted)

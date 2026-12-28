@@ -146,7 +146,7 @@ def exercise(ui, app):
         control("creation-icon-built-in/sheep-gradient:benibana").expect_checked()
         imported = prefix + "upload"
         ui.shell(base + r'''
-            test ! -e "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png"
+            test ! -e "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png" || exit 1
             test ! -e "/tmp/${prefix}upload.png" && test ! -L "/tmp/${prefix}upload.png" || exit 73
             set -C
             cat "$guard/image" > "/tmp/${prefix}upload.png"

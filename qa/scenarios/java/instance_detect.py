@@ -40,7 +40,7 @@ def exercise(ui, app, mode="select"):
         if not global_or_pin:
             base += r'''
                 cfg=WoolSource/instance.cfg
-                test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+                test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
             '''
         try:
             guest_check(ui, base + r'''

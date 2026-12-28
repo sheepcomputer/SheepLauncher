@@ -28,7 +28,7 @@ def fixture(ui, app, tool):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         guard="/private/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard"
+        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest(ui, base + r"""
@@ -51,7 +51,7 @@ def fixture(ui, app, tool):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest(ui, base + r"""
-            test -f "$guard/saved" && test ! -L "$guard/saved"
+            test -f "$guard/saved" && test ! -L "$guard/saved" || exit 1
             sed -i '' "/^$key=/d" "$cfg"
             sed -i '' "1r $guard/saved" "$cfg"
             sed -n "/^$key=/p" "$cfg" | cmp -s - "$guard/saved" || exit 88

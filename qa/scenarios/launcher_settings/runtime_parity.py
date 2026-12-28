@@ -20,8 +20,8 @@ def global_fixture(ui, app, seeds, *, mirrored=False):
         base = root + f"""
             cfg=../sheeplauncher.cfg
             keys={shlex.quote(keys)}
-            test -f "WoolSource/$tag" && test ! -L WoolSource
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
             test "$(head -1 "$cfg")" = '[General]'
         """
         guest_check(ui, base + """
@@ -32,7 +32,7 @@ def global_fixture(ui, app, seeds, *, mirrored=False):
             local = base + f"""
                 local_cfg="$HOME/Library/Application Support/SheepLauncher/workspace/library/launcher.cfg"
                 local_keys={shlex.quote("^(" + "|".join((*seeds, "PrismSettingsMigrated")) + ")=")}
-                test -f "$local_cfg" && test ! -L "$local_cfg"
+                test -f "$local_cfg" && test ! -L "$local_cfg" || exit 1
             """
             guest_check(ui, local + """
                 set -C
@@ -54,7 +54,7 @@ def global_fixture(ui, app, seeds, *, mirrored=False):
         finally:
             stop(ui, app)
             guest_check(ui, base + r"""
-                test -f WoolSource/runtime-original && test ! -L WoolSource/runtime-original
+                test -f WoolSource/runtime-original && test ! -L WoolSource/runtime-original || exit 1
                 sed -E -i '' "/$keys/d" "$cfg"
                 sed -i '' '1r WoolSource/runtime-original' "$cfg"
                 sed -En "/$keys/p" "$cfg" | cmp -s - WoolSource/runtime-original
@@ -62,7 +62,7 @@ def global_fixture(ui, app, seeds, *, mirrored=False):
 
             if mirrored:
                 guest_check(ui, local + r"""
-                    test -f WoolSource/runtime-local-original && test ! -L WoolSource/runtime-local-original
+                    test -f WoolSource/runtime-local-original && test ! -L WoolSource/runtime-local-original || exit 1
                     sed -E -i '' "/$local_keys/d" "$local_cfg"
                     cat WoolSource/runtime-local-original >> "$local_cfg"
                     sed -En "/$local_keys/p" "$local_cfg" | cmp -s - WoolSource/runtime-local-original
@@ -224,7 +224,7 @@ def instance_environment(ui, app):
     with preserve_workspace(ui, app, playable=False) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         guest_check(ui, base + r'''
             sed -i '' '/^OverrideEnv=/d; /^Env=/d; /^ConfigVersion=/d' "$cfg"

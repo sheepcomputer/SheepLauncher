@@ -75,10 +75,10 @@ def check_reference(ui, ax, enabled):
 def exercise(ui, app):
     with fixture(ui, app, "command_variables", unique=True) as root:
         base = root + '''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cfg=WoolSource/instance.cfg
             baseline=WoolSource/config-before-view
-            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$baseline"
+            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$baseline" || exit 1
         '''
         for enabled in (False, True):
             state = "true" if enabled else "false"
@@ -108,9 +108,9 @@ def save_on_quit(ui, app):
 
     with fixture(ui, app, "command_variables", unique=True) as root:
         base = root + r'''
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             cfg=WoolSource/instance.cfg
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         guest_check(ui, base + r'''
             printf 'OverrideCommands=true\n' >> "$cfg"

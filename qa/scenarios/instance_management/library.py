@@ -440,8 +440,8 @@ def rename_folder(ui, app, *, physical=True):
         if physical:
             ui.shell(base + r"""
                 missing="$(cd "$guard" && pwd -P)/Removed.app"
-                test ! -e "$missing" && test ! -L "$missing"
-                test -f "$source/$tag" && test ! -L "$source/instance.cfg"
+                test ! -e "$missing" && test ! -L "$missing" || exit 1
+                test -f "$source/$tag" && test ! -L "$source/instance.cfg" || exit 1
                 printf '%s\n' 'ConfigVersion=1.3' \
                     'shortcuts="[{\"filePath\":\"'"$missing"'\",\"name\":\"Removed\",\"target\":2}]"' \
                     >> "$source/instance.cfg"

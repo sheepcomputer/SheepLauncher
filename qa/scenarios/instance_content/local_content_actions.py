@@ -519,7 +519,7 @@ SCRIPT
                     test ! -f "$world/sheep-tool-ran" || break
                     sleep 0.1
                 done
-                test -f "$world/sheep-tool-ran" && test ! -e saves/Example/sheep-tool-ran
+                test -f "$world/sheep-tool-ran" && test ! -e saves/Example/sheep-tool-ran || exit 1
             """, "Selected tool did not receive the correct world directory and arguments")
         finally:
             try:

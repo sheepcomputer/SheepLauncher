@@ -29,7 +29,7 @@ def isolated_settings(ui, app, keys=PASTE_KEYS):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         backup=".$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest_check(ui, commands + r"""
@@ -42,7 +42,7 @@ def isolated_settings(ui, app, keys=PASTE_KEYS):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest_check(ui, commands + r"""
-            test -f "$backup/saved" && test ! -L "$backup/saved"
+            test -f "$backup/saved" && test ! -L "$backup/saved" || exit 1
             sed -Ei '' "/$keys/d" "$cfg"
             sed -i '' "1r $backup/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$backup/saved"

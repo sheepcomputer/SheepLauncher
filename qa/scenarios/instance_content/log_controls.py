@@ -466,7 +466,7 @@ def archived_log_same_name(ui, app):
             printf 'Wool crash report\n' > crash-expected
             cp root-expected "${log##*/}"
             cp crash-expected "crash-reports/${log##*/}"
-            test ! -e "$HOME/.Trash/${log##*/}" && test ! -L "$HOME/.Trash/${log##*/}"
+            test ! -e "$HOME/.Trash/${log##*/}" && test ! -L "$HOME/.Trash/${log##*/}" || exit 1
         ''', "Could not prepare three synthetic archives with a shared filename")
         try:
             ax = _list(ui, app)
@@ -496,9 +496,9 @@ def archived_log_same_name(ui, app):
             action(ax, "logs-view/1", "View " + name).wait_until_actionable()
             ax.get_by_role("AXButton", name="View logs/" + name).expect_absent()
             guest_check(ui, neighbors + r'''
-                test ! -e "$log" && test ! -L "$log"
+                test ! -e "$log" && test ! -L "$log" || exit 1
                 trash="$HOME/.Trash/${log##*/}"
-                test -f "$trash" && test ! -L "$trash" && cmp -s "$trash" expected
+                test -f "$trash" && test ! -L "$trash" && cmp -s "$trash" expected || exit 1
             ''', "Deleting the selected log failed or changed a same-named neighbor")
         finally:
             guest_check(ui, base + r'''
@@ -526,7 +526,7 @@ def archived_log_delete(ui, app):
         ''', "Could not prepare the neighboring archives")
         originals = base + r'''
             cmp -s expected "$log" && cmp -s another "$second" && cmp -s sibling logs/zz-sibling.log || exit 75
-            test ! -e "$HOME/.Trash/${log##*/}" && test ! -e "$HOME/.Trash/${second##*/}"
+            test ! -e "$HOME/.Trash/${log##*/}" && test ! -e "$HOME/.Trash/${second##*/}" || exit 1
         '''
         try:
             ax = _list(ui, app)

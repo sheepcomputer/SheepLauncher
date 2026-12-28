@@ -354,10 +354,10 @@ def guard_copy(ui, app):
         root += f"""
             dest={name}
             cfg=WoolSource/instance.cfg
-            test -f "WoolSource/$tag" && test ! -L "$cfg"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L "$cfg" || exit 1
         """
         untouched = root + """
-            test ! -e "$dest" && test ! -L "$dest"
+            test ! -e "$dest" && test ! -L "$dest" || exit 1
             grep -qx totalTimePlayed=123 "$cfg"
             test "$(cat WoolSource/.minecraft/saves/Example/check)" = original
             test "$(cat WoolSource/.minecraft/mods/check)" = original

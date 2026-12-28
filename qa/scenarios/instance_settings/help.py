@@ -66,10 +66,10 @@ def verify_browser(ui, page):
 def exercise(ui, app):
     with fixture(ui, app, "settings_help", unique=True) as root:
         base = root + '''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cfg=WoolSource/instance.cfg
             baseline=WoolSource/config-before-help
-            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$baseline"
+            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$baseline" || exit 1
         '''
         ui.shell(base + """printf 'OverrideMemory=true\nMinMemAlloc=512\nMaxMemAlloc=2048\n' >> "$cfg" """)
         ax = select_instance(ui, app)

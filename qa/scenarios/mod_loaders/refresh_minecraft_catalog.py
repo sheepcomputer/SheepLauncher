@@ -104,6 +104,6 @@ def refresh_minecraft_catalog(ui, app):
         print("Catalog palette creation cancelled.", flush=True)
         ui.stop(app, menu=False)
         ui.shell(root + f'''
-            test ! -e "{name}" && test ! -L "{name}"
+            test ! -e "{name}" && test ! -L "{name}" || exit 1
             test -s ../meta/net.minecraft/index.json
         ''')

@@ -114,9 +114,9 @@ def check_disk(ui, base, missing, phase):
 def exercise(ui, app):
     with fixture(ui, app, "reset_metadata_resource_packs", unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
-            test -d resourcepacks && test ! -L resourcepacks
+            test -d resourcepacks && test ! -L resourcepacks || exit 1
         '''
         guest_check(ui, base + SETUP, "Could not prepare the tagged resource packs and update sidecars")
         check_disk(ui, base, "", "fixture setup")
@@ -192,7 +192,7 @@ def exercise(ui, app):
         check_disk(ui, base, "Aster Birch Canopy", "restarting Sheep")
 
         guest_check(ui, base + r'''
-            test -d resourcepacks/.index && test ! -L resourcepacks/.index
+            test -d resourcepacks/.index && test ! -L resourcepacks/.index || exit 1
             mv resourcepacks/.index reset-fixture/parked-index
             ln -s ../reset-fixture/parked-index resourcepacks/.index
         ''', "Could not stage a symlink at the tagged metadata directory")

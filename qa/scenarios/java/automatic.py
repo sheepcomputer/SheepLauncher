@@ -248,7 +248,7 @@ def minecraft_runtime(ui, app):
         ''')
         try:
             path = guest_check(ui, base + r'''
-                test -f "$bundle/$tag" && test ! -L "$bundle/$tag"
+                test -f "$bundle/$tag" && test ! -L "$bundle/$tag" || exit 1
                 mkdir -p "$nested/bin"
                 ln -s "$bundle" "$bundle/loop"
                 ln -s "$nested" "$bundle/alias"

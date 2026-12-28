@@ -174,7 +174,7 @@ def information(ui, app, *, help_text):
     with fixture(ui, app, "shortcut") as base:
         shell = base + ENV + r'''
             export SHEEP_DATA_DIR="relative-$tag"
-            test ! -e "$SHEEP_DATA_DIR" && test ! -L "$SHEEP_DATA_DIR"
+            test ! -e "$SHEEP_DATA_DIR" && test ! -L "$SHEEP_DATA_DIR" || exit 1
         '''
         if help_text:
             shell += r'''
@@ -216,7 +216,7 @@ def package_relocation(ui, app):
             mkdir "$standalone"
             cp -p "$exe" "$standalone/SheepLauncher"
             cp -RP "$rt/SheepLauncher.app/Contents/Resources/jars" "$standalone/jars"
-            test ! -e "$bundle/MacOS/sheep-backend" && test ! -e "$standalone/sheep-backend"
+            test ! -e "$bundle/MacOS/sheep-backend" && test ! -e "$standalone/sheep-backend" || exit 1
             test -x "$rt/java17/bin/java"
             version=$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")
             help=$("$exe" --help)
@@ -288,7 +288,7 @@ def startup_marker(ui, app):
             ax.get_by_id("instance/WoolSource").wait_until_visible(45)
             remember(ui, base)
             archives.check(ui, setup + r'''
-                test -f "$marker" && test ! -L "$marker"
+                test -f "$marker" && test ! -L "$marker" || exit 1
                 printf %s "$expected" | cmp -s - "$marker"
                 stat -f '%i %m' "$marker" > "WoolSource/marker-$tag"
             ''', "The startup marker did not match the data directory and version")
@@ -353,7 +353,7 @@ def show_instance(ui, app):
         # Close the local client before the listener sees end of input. The next
         # real CLI activation waits behind it and confirms the queue was drained.
         archives.check(ui, base + r"""
-            test -f ../../.guest-only && test ! -L ../.sheep-frontend.lock
+            test -f ../../.guest-only && test ! -L ../../.guest-only && test ! -L ../.sheep-frontend.lock || exit 1
             /usr/sbin/lsof -a -c SheepLauncher -t ../.sheep-frontend.lock | cmp -s - "WoolSource/primary-$tag"
             /usr/bin/perl -MIO::Socket::UNIX -MSocket=SOCK_STREAM -e '
                 my $peer = <STDIN>;
@@ -396,7 +396,7 @@ def visible_launch(ui, app):
         archives.check(ui, base + r'''
             printf '%s\n' 'OverrideMiscellaneous=true' 'CloseAfterLaunch=true' 'QuitAfterGameStop=false' \
                 'OverrideConsole=true' 'ShowConsole=false' 'ShowConsoleOnError=false' >> "$cfg"
-            test ! -e "$log" && test ! -L "$log"
+            test ! -e "$log" && test ! -L "$log" || exit 1
         ''', "Could not prepare the game-only preference")
         game.mark_launch(ui, base)
         ax = primary(ui, app, base, "--show-window -l WoolSource")
@@ -481,10 +481,10 @@ def env_data_root(ui, app):
     with archives.single_pane(ui, app), fixture(ui, app, "shortcut") as base:
         archives.check(ui, base + ENV + r'''
             bad="relative-$tag"
-            test ! -e "$bad" && test ! -L "$bad"
+            test ! -e "$bad" && test ! -L "$bad" || exit 1
             if error=$(SHEEP_DATA_DIR="$bad" "$exe" 2>&1); then exit 70; else test "$?" = 1; fi
             test "$error" = 'SHEEP_DATA_DIR must be an absolute path.'
-            test ! -e "$bad" && test ! -L "$bad"
+            test ! -e "$bad" && test ! -L "$bad" || exit 1
         ''', "Relative environment data root was not rejected before startup")
         ui.launch(app)
         ax = ui.ax(app)
@@ -495,7 +495,7 @@ def env_data_root(ui, app):
         archives.check(ui, base + ENV + r'''
             /usr/sbin/lsof -a -c SheepLauncher -t "$SHEEP_DATA_DIR/.sheep-frontend.lock" | cmp -s - "WoolSource/primary-$tag"
             SHEEP_DATA_DIR="relative-$tag" "$exe" --dir .. >/dev/null 2>&1
-            test ! -e "relative-$tag" && test ! -L "relative-$tag"
+            test ! -e "relative-$tag" && test ! -L "relative-$tag" || exit 1
         ''', "The enrolled environment root owner did not receive the explicit directory override")
         same_process(ui, base)
         sidebar.wait_until_visible()
@@ -590,7 +590,7 @@ def launch_fixture(ui, app, *, playable=True):
         '''
         archives.check(ui, base + r'''
             printf 'OverrideConsole=true\nShowConsole=false\nShowConsoleOnError=false\n' >> "$cfg"
-            test ! -e "$log" && test ! -e "$world"
+            test ! -e "$log" && test ! -e "$world" || exit 1
         ''', "Launch fixture was not fresh")
         ax = select_instance(ui, app)
         if playable:
@@ -713,7 +713,7 @@ def failed_launch_recovery(ui, app):
         base += r'''
             cfg=WoolSource/instance.cfg
             game=WoolSource/.minecraft
-            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$game"
+            test -f "$cfg" && test ! -L "$cfg" && test ! -L "$game" || exit 1
         '''
         archives.check(ui, base + r'''
             set -C
@@ -724,7 +724,7 @@ exit 73
 SCRIPT
             printf '%s\n' 'OverrideCommands=true' 'PreLoadCommand=/bin/sh qa-recovery.sh' \
                 'OverrideConsole=true' 'ShowConsole=false' 'ShowConsoleOnError=false' >> "$cfg"
-            test ! -e "$game/attempts" && test ! -e "$game/fresh"
+            test ! -e "$game/attempts" && test ! -e "$game/fresh" || exit 1
             cp "$groups" "WoolSource/groups-$tag"
         ''', "Could not prepare the forwarded launch recovery fixture")
         ax = select_instance(ui, app)
@@ -750,7 +750,7 @@ SCRIPT
         ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
         same_process(ui, base)
         archives.check(ui, base + r'''
-            test ! -e "$game/attempts" && test ! -e "$game/logs/latest.log"
+            test ! -e "$game/attempts" && test ! -e "$game/logs/latest.log" || exit 1
             set -C
             echo ready > "$game/fresh"
         ''', "A repaired library replayed the rejected launch")

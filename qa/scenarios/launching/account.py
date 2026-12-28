@@ -365,7 +365,7 @@ def offline(ui, app, *, demo=False):
         # Offline launch checks installed dependencies without resolving new
         # ones. Mirror the component list of a prepared vanilla installation.
         ui.shell(base + r'''
-            test ! -e "$log" && test ! -L "$log"
+            test ! -e "$log" && test ! -L "$log" || exit 1
             test -s ../meta/net.minecraft/1.20.1.json && test -s ../meta/org.lwjgl3/3.3.1.json || exit 67
             cat > WoolSource/mmc-pack.json <<'JSON'
 {"formatVersion":1,"components":[
