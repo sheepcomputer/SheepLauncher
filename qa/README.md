@@ -426,7 +426,9 @@ local packs and a public Modrinth download, then verify files after restart. The
 field accepts accessibility input and hides its value from readback.
 
 For `modpacks.duplicate_import_quit`, leave the choice between updating
-and creating a separate instance unanswered. Request Quit through AppKit
+and creating a separate instance unanswered. The pack sheet allows Quit
+so the engine can cancel the import and remove the staged files.
+Request Quit through AppKit
 and repeat from the application menu. The native menu uses a visual check.
 After each exit and restart, verify lock release, the shutdown log marker,
 the original instance and its contents, both source archives and the absence

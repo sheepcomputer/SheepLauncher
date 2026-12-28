@@ -13,7 +13,7 @@ def check_running_layout(ui, base, expected_host):
     expected_width, expected_height = map(int, expected_host.split())
     command = base + r'''
         pid=$(/usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | sort -u)
-        [[ "$pid" =~ ^[0-9]+$ ]]
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
         "$HOME/SheepQA/runtime/window-bounds" "$pid"
     '''
     deadline = time.monotonic() + 20

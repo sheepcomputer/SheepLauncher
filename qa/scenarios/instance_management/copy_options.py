@@ -64,10 +64,10 @@ def verify(ui, root, option):
         grep -qx name=wooltwin wooltwin/instance.cfg
         grep -qx name=WoolSource WoolSource/instance.cfg
         grep -qx totalTimePlayed=123 WoolSource/instance.cfg
-        [[ ! wooltwin/instance.cfg -ef WoolSource/instance.cfg ]]
+        [[ ! wooltwin/instance.cfg -ef WoolSource/instance.cfg ]] || exit 54
         test -f wooltwin/mmc-pack.json
         test ! -L "$dst" && test ! -e "$src/allowed_symlinks.txt" || exit 57
-        [[ ! wooltwin/mmc-pack.json -ef WoolSource/mmc-pack.json ]]
+        [[ ! wooltwin/mmc-pack.json -ef WoolSource/mmc-pack.json ]] || exit 54
     ''']
     if option == "playtime":
         checks.append("if grep -Eq '^totalTimePlayed=[1-9]' wooltwin/instance.cfg; then exit 51; fi")

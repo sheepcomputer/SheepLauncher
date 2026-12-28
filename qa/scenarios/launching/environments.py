@@ -1241,8 +1241,8 @@ def pair(ui, app):
             }
             alpha=$(player_id "$a")
             beta=$(player_id "$b")
-            [[ "$alpha" =~ ^[a-f0-9]{32}$ && "$beta" =~ ^[a-f0-9]{32}$ ]]
-            [[ "$alpha" != "$uuid" && "$beta" != "$uuid" && "$alpha" != "$beta" ]]
+            [[ "$alpha" =~ ^[a-f0-9]{32}$ && "$beta" =~ ^[a-f0-9]{32}$ ]] || exit 70
+            [[ "$alpha" != "$uuid" && "$beta" != "$uuid" && "$alpha" != "$beta" ]] || exit 70
             identities() { printf '%s\n' "$alpha" "$beta"; }
         '''
         ui.shell(identities + r'''

@@ -580,7 +580,7 @@ PROBE
             guest_check(ui, base + """
                 mv saves/CedarWorld prior-world
                 cp -R prior-world saves/CedarWorld
-                [[ ! saves/CedarWorld -ef prior-world ]]
+                [[ ! saves/CedarWorld -ef prior-world ]] || exit 70
             """, "Could not substitute a disposable world before Join")
             game.mark_launch(ui, root)
             join.click()

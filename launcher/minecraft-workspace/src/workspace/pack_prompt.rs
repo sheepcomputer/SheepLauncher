@@ -229,8 +229,6 @@ impl PromptWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // AppKit normally defers Quit while a sheet is open. Shutdown cancels
-        // pending pack decisions and discards their staging directories.
         crate::macos::allow_quit_during_pack_prompt(window);
         let focus = cx.focus_handle();
         let code = cx.new(|cx| {

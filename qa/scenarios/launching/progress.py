@@ -108,7 +108,7 @@ MOCK
             sleep 0.1
         done
         port=$(cat port)
-        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536
+        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 70
         size=$(stat -f '%z' artifact.jar)
         sha=$(shasum artifact.jar | cut -d' ' -f1)
         cat > ../mmc-pack.json <<JSON
@@ -238,7 +238,7 @@ def exercise(ui, app, mode):
             guest_check(ui, base + r'''
                 if test -f WoolSource/mock/pid; then
                     pid=$(cat WoolSource/mock/pid)
-                    [[ "$pid" =~ ^[0-9]+$ ]]
+                    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
                     if /bin/ps -p "$pid" -o command= | grep -Fq "/$tag.pl"; then
                         kill "$pid"
                     fi

@@ -102,7 +102,7 @@ def pack(ui, app, kind, act):
                     base + """
                     mv saves/CanopyWorld parked
                     cp -R parked saves/CanopyWorld
-                    [[ ! saves/CanopyWorld -ef parked ]]
+                    [[ ! saves/CanopyWorld -ef parked ]] || exit 70
                     """,
                     "Could not replace the selected world during removal",
                 )

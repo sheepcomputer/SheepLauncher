@@ -60,7 +60,7 @@ def exercise(ui, app):
                 ''', "The first game's process changed during the second launch")
                 guest_check(ui, follower + r'''
                     second=$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)
-                    [[ "$second" =~ ^[1-9][0-9]*$ && "$second" != "$(cat "WoolSource/owner-$tag")" ]]
+                    [[ "$second" =~ ^[1-9][0-9]*$ && "$second" != "$(cat "WoolSource/owner-$tag")" ]] || exit 70
                     test -s ../accounts.json && test ! -L ../accounts.json
                     stat -f '%d:%i:%c:%m:%z' ../accounts.json | cmp -s - "WoolSource/session-$tag"
                 ''', "The second client replaced the active session or shared the first process")

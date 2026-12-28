@@ -177,7 +177,7 @@ JSON
                     return Object.values(JSON.parse(text).objects)[0].hash;
                 }
             ' "$PWD/assets/indexes/$index.json")"
-            [[ "$hash" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$hash" =~ ^[a-f0-9]{40}$ ]] || exit 70
             prefix="$(printf %.2s "$hash")"
             test -s "assets/objects/$prefix/$hash"
         ''', timeout=30)

@@ -64,7 +64,7 @@ def exercise(ui, app):
                 raise AssertionError("The live maximized launch did not use the visible screen bounds.")
             guest_check(ui, base + r'''
                 pid=$(/usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | sort -u)
-                [[ "$pid" =~ ^[0-9]+$ ]]
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
                 "$HOME/SheepQA/runtime/window-bounds" "$pid" |
                     awk 'NF==2 && $1>700 && $2>440 {found=1} END {exit !found}'
             ''', "The maximized launch did not enlarge both dimensions of the live game pane")

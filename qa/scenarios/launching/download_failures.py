@@ -90,7 +90,7 @@ def local_downloads(ui, root):
         test -f "WoolSource/$tag"
         if test -f WoolSource/download-pid; then
             pid=$(cat WoolSource/download-pid)
-            [[ "$pid" =~ ^[0-9]+$ ]]
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
             if kill -0 "$pid" 2>/dev/null; then
                 ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/WoolSource/download-fixture.pl"
                 kill "$pid"

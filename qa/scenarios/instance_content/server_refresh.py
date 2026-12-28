@@ -137,7 +137,7 @@ MOCK
         guest_check(ui, base + r'''
             if ! test -f status-pid; then exit 0; fi
             pid=$(cat status-pid)
-            [[ "$pid" =~ ^[0-9]+$ ]]
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
             if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
             ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/status-fixture.pl"
             kill "$pid"

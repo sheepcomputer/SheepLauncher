@@ -177,7 +177,7 @@ def wait_for_profiler(ui, ax, base, title):
         test -s "$probe/invocation" && test ! -L "$probe/invocation"
         helper=$(head -1 "$probe/invocation")
         pid=$(sed -n '3p' "$probe/invocation")
-        [[ "$pid" =~ ^[1-9][0-9]*$ && "$helper" =~ ^[1-9][0-9]*$ ]]
+        [[ "$pid" =~ ^[1-9][0-9]*$ && "$helper" =~ ^[1-9][0-9]*$ ]] || exit 70
         kill -0 "$pid" && kill -0 "$helper"
         /usr/sbin/lsof -a -p "$pid" -d cwd -t "$PWD/WoolSource/.minecraft" | grep -qx "$pid"
         if [[ "$tool" == jprofiler ]]; then
@@ -197,7 +197,7 @@ def wait_for_processes(ui, base):
         if guest(ui, base + r'''
             helper=$(head -1 "$probe/invocation")
             pid=$(sed -n '3p' "$probe/invocation")
-            [[ "$pid" =~ ^[1-9][0-9]*$ && "$helper" =~ ^[1-9][0-9]*$ ]]
+            [[ "$pid" =~ ^[1-9][0-9]*$ && "$helper" =~ ^[1-9][0-9]*$ ]] || exit 70
             if ! kill -0 "$pid" 2>/dev/null && ! kill -0 "$helper" 2>/dev/null; then
                 echo released
             fi

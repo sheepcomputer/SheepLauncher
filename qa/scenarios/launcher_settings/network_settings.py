@@ -157,7 +157,7 @@ PERL
             cd "$mock"
             if test ! -f pid; then exit 0; fi
             pid=$(cat pid)
-            [[ "$pid" =~ ^[0-9]+$ ]]
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
             if kill -0 "$pid" 2>/dev/null; then
                 ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/mock.pl"
                 kill "$pid"

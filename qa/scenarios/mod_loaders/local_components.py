@@ -429,7 +429,7 @@ def _jar(ui, app, key, title, kind, suffix):
             try:
                 uid = ui.shell(base + rf'''
                     uid="$(plutil -extract components.1.uid raw -o - mmc-pack.json)"
-                    [[ "$uid" =~ ^custom\.{kind}\.[a-f0-9]{{8}}-[a-f0-9]{{4}}-[a-f0-9]{{4}}-[a-f0-9]{{4}}-[a-f0-9]{{12}}$ ]]
+                    [[ "$uid" =~ ^custom\.{kind}\.[a-f0-9]{{8}}-[a-f0-9]{{4}}-[a-f0-9]{{4}}-[a-f0-9]{{4}}-[a-f0-9]{{12}}$ ]] || exit 70
                     printf '%s' "$uid"
                 ''')
             except subprocess.CalledProcessError:

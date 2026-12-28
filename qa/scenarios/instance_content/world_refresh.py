@@ -133,7 +133,7 @@ def exercise(ui, app, *, edits_only=False):
                 guest_check(ui, base + """
                     mv saves/Removed parked-row
                     cp -R parked-row saves/Removed
-                    [[ ! saves/Removed -ef parked-row ]]
+                    [[ ! saves/Removed -ef parked-row ]] || exit 70
                 """, "Could not replace the world while an action was pending")
                 if action == "delete":
                     confirm_prompt(ui, ax, "Delete")
@@ -183,7 +183,7 @@ def exercise(ui, app, *, edits_only=False):
                 cd ..
                 /usr/bin/gzip -dc expected/saves/{target}/level.dat > expected.dat
                 /usr/bin/gzip -dc saves/{target}/level.dat | cmp -s - expected.dat
-                [[ ! saves/{target}/check -ef saves/Removed/check ]]
+                [[ ! saves/{target}/check -ef saves/Removed/check ]] || exit 70
                 cp saves/{target}/level.dat original-saves/{target}/level.dat
                 diff -qr original-saves saves >/dev/null
             """

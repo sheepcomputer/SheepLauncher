@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 
+from ..fixture_files import cleanup_guard
 from .creation_icon import creation_fixture
 
 SOURCE = "WoolSource"
@@ -98,6 +99,25 @@ def fixture(ui, app, mode, *, unique=False):
             ui.stop(app, menu=False)
         if getattr(ui, "qa_fixture_blocked", False):
             raise RuntimeError("Retained the fixture for guest settings recovery.")
+        # A symbolic copy links the tag to the source. Only remove that copy
+        # when its exact name, private configuration and link target all match.
+        if mode in ("symbolic", "options"):
+            with cleanup_guard(ui):
+                ui.shell(root + r'''
+                    name="woollink${tag: -6}"
+                    if [[ -e "$name" || -L "$name" ]]; then
+                        [[ -d "$name" && ! -L "$name" && -f "$name/instance.cfg" &&
+                           ! -L "$name/instance.cfg" && -f "$name/$tag" ]] || exit 47
+                        grep -Fxq "name=$name" "$name/instance.cfg"
+                        if [[ -L "$name/$tag" ]]; then
+                            [[ -d WoolSource && ! -L WoolSource && -f "WoolSource/$tag" &&
+                               ! -L "WoolSource/$tag" && "$name/$tag" -ef "WoolSource/$tag" &&
+                               "$(readlink "$name/$tag")" == "$PWD/WoolSource/$tag" ]] || exit 47
+                        fi
+                        rm -rf -- "$name"
+                        [[ ! -e "$name" && ! -L "$name" ]] || exit 48
+                    fi
+                ''')
         # Remove linked destinations first, and never follow directory links.
         ui.shell(root + r'''
             for path in ./*; do
@@ -399,8 +419,8 @@ def verify(ui, root, mode, name="wooltwin"):
             check=52
             src_id=$(sed -n 's/^uuid=//p' WoolSource/instance.cfg)
             dst_id=$(sed -n 's/^uuid=//p' wooltwin/instance.cfg)
-            [[ -n "$dst_id" && "$src_id" != "$dst_id" ]]
-            [[ ! wooltwin/instance.cfg -ef WoolSource/instance.cfg ]]
+            [[ -n "$dst_id" && "$src_id" != "$dst_id" ]] || exit "$check"
+            [[ ! wooltwin/instance.cfg -ef WoolSource/instance.cfg ]] || exit "$check"
             src=WoolSource/.minecraft
             dst=wooltwin/.minecraft
             check=53
@@ -409,7 +429,7 @@ def verify(ui, root, mode, name="wooltwin"):
             done
             check=54
             if [[ "$mode" == selective ]]; then
-                [[ ! -e "$dst/saves/Example/check" && ! -e "$dst/config/check" && ! -e "$dst/mods/check" ]]
+                [[ ! -e "$dst/saves/Example/check" && ! -e "$dst/config/check" && ! -e "$dst/mods/check" ]] || exit "$check"
                 if grep -Eq '^totalTimePlayed=[1-9]' wooltwin/instance.cfg; then exit 1; fi
             else
                 check=55
@@ -425,13 +445,13 @@ def verify(ui, root, mode, name="wooltwin"):
                 fi
                 check=57
                 case "$mode" in
-                    hard) [[ ! -L "$dst/mods/check" && "$dst/mods/check" -ef "$src/mods/check" ]] ;;
-                    symbolic) [[ -L "$dst/mods/check" && "$dst/mods/check" -ef "$src/mods/check" ]] ;;
-                    *) [[ ! "$dst/mods/check" -ef "$src/mods/check" ]] ;;
+                    hard) [[ ! -L "$dst/mods/check" && "$dst/mods/check" -ef "$src/mods/check" ]] || exit "$check" ;;
+                    symbolic) [[ -L "$dst/mods/check" && "$dst/mods/check" -ef "$src/mods/check" ]] || exit "$check" ;;
+                    *) [[ ! "$dst/mods/check" -ef "$src/mods/check" ]] || exit "$check" ;;
                 esac
             fi
-            [[ "$(cat "$src/saves/Example/check")" == original ]]
-            [[ "$(cat "$src/mods/check")" == original ]]
+            [[ "$(cat "$src/saves/Example/check")" == original ]] || exit "$check"
+            [[ "$(cat "$src/mods/check")" == original ]] || exit "$check"
             grep -qx totalTimePlayed=123 WoolSource/instance.cfg
             printf '%s' "$issues"
         '''.replace('wooltwin', name))
