@@ -363,9 +363,6 @@ impl OpenQueue {
 
     pub fn pop_for_engine(&self, policy: OpenPolicy) -> Option<OpenRequest> {
         while let Ok(pending) = self.receiver.try_recv() {
-            // A Finder event belongs to this window and can wait for startup.
-            // A secondary process treats OK as delivery, so fail it while
-            // opening can still discard its work. Activation needs no engine.
             let accept = match policy {
                 OpenPolicy::Ready => true,
                 OpenPolicy::Starting => pending.reply.is_none(),

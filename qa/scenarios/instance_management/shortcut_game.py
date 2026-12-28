@@ -133,6 +133,27 @@ def rate_limit(ui, base):
     return state
 
 
+def check_failed_launch(ui, root):
+    # An AX or pre-launch marker timeout can occur before the normal log poll.
+    # Inspect only this fixture's marked attempt before its offsets are removed.
+    if getattr(ui, "qa_rate_limited", False) or getattr(ui, "qa_session_blocked", False):
+        return
+    guarded = root + r'''
+        test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" &&
+            test ! -L "WoolSource/$tag" && test -f "WoolSource/start-$tag" &&
+            test ! -L "WoolSource/start-$tag" || exit 0
+    '''
+    try:
+        state = rate_limit(ui, guarded)
+    except (OSError, subprocess.SubprocessError):
+        ui.qa_session_blocked = True
+        print("Could not verify the interrupted launch in the guest.", flush=True)
+        return
+    if state == "waiting":
+        ui.qa_rate_limited = True
+        print("The launch ended during service backoff.", flush=True)
+
+
 def wait_for(ui, base, condition, failure, timeout, *, starting=False):
     deadline = time.monotonic() + timeout
     limited = False

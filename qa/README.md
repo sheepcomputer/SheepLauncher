@@ -85,6 +85,8 @@ launches, retries and restarts in the same running app together.
 When a launch reports a saved-account verification failure or a terminal rate
 limit, the runner stops after cleanup and the default-account check. The guest
 reports only the launch phase and a fixed category such as network or timeout.
+If an accessibility or marker check fails first, inspect only the current
+tagged launch before cleanup. Stop if the service is still backing off.
 Leave the remaining cases unverified. Check the saved session before resuming.
 
 Enrollment, Accessibility authorization, account scenarios other than the

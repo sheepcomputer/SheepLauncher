@@ -93,6 +93,11 @@ def fixture(ui, app, mode, *, unique=False):
         raise RuntimeError(f"Copy fixture preparation failed (guest status {error.returncode})") from None
     try:
         yield root
+    except (AssertionError, RuntimeError, TimeoutError):
+        if mode == "shortcut_game":
+            from .shortcut_game import check_failed_launch
+            check_failed_launch(ui, root)
+        raise
     finally:
         if ui.process and ui.process.poll() is None:
             ui.key("esc")
