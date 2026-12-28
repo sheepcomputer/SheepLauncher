@@ -9,9 +9,10 @@ from .stop import preserve_workspace
 
 
 def exercise(ui, app):
-    for folder, shared_bin in ((".minecraft", False), ("minecraft", False), ("minecraft", True)):
+    for folder, shared_bin in ((".minecraft", "private"), ("minecraft", "private"),
+                               ("minecraft", "directory"), ("minecraft", "missing")):
         with preserve_workspace(ui, app) as root:
-            base = root + f"\nfolder={folder}\npeer={destination(root)}\nshared={int(shared_bin)}\n" + r'''
+            base = root + f"\nfolder={folder}\npeer={destination(root)}\nshared={shared_bin}\n" + r'''
                 test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L "WoolSource/$tag" || exit 62
                 cd WoolSource
             '''
@@ -19,7 +20,9 @@ def exercise(ui, app):
                 if test "$folder" = minecraft; then mv .minecraft minecraft; fi
                 mkdir -p bin patches jarmods libraries META-INF/native "$folder/bin"
                 printf 'unrelated\n' > bin/minecraft.jar
-                printf 'outdated\n' > "$folder/bin/minecraft.jar"
+                if test "$shared" != missing; then
+                    printf 'outdated\n' > "$folder/bin/minecraft.jar"
+                fi
                 printf 'inert\n' > qa-payload.txt
                 zip -qX jarmods/probe.jar qa-payload.txt
                 cp jarmods/probe.jar source.jar
@@ -36,10 +39,13 @@ PATCH
                     printf 'InstanceType=OneSix\nname=%s\n' "$peer" > "../$peer/instance.cfg"
                     cp mmc-pack.json "../$peer/mmc-pack.json"
                     printf 'linkedInstances=["%s"]\n' "$peer" >> instance.cfg
-                    if test "$shared" = 1; then
+                    if test "$shared" = directory; then
                         mkdir "../$peer/minecraft"
                         mv minecraft/bin "../$peer/minecraft/bin"
                         ln -s "$(cd "../$peer" && pwd -P)/minecraft/bin" minecraft/bin
+                    elif test "$shared" = missing; then
+                        mkdir -p "../$peer/minecraft/bin"
+                        ln -s "$(cd "../$peer" && pwd -P)/minecraft/bin/minecraft.jar" minecraft/bin/minecraft.jar
                     fi
                     mkdir -p jarmods/package "../$peer/jarmods/package" "../$peer/libraries" "../$peer/patches"
                     cp qa-payload.txt jarmods/package/linked.txt
@@ -72,12 +78,16 @@ while test "$#" -gt 0; do
     esac
     shift
 done
-if test -L bin; then
+if test -L bin || test -L bin/minecraft.jar; then
     case "$main" in
         "$(pwd -P)"/.sheep-launch-*/bin/minecraft.jar) ;;
         *) exit 1 ;;
     esac
-    printf 'outdated\n' | cmp -s - bin/minecraft.jar
+    if test -L bin; then
+        printf 'outdated\n' | cmp -s - bin/minecraft.jar
+    else
+        test ! -e bin/minecraft.jar
+    fi
 else
     test "$main" = "$(pwd -P)/bin/minecraft.jar"
 fi
@@ -117,14 +127,18 @@ POST
                 printf 'unrelated\n' | cmp -s - bin/minecraft.jar
                 main=$(cat wrapper-checked)
                 test ! -e "$main" && test ! -L "$main" || exit 63
-                if test "$shared" = 1; then
+                if test "$shared" = directory; then
                     test -L minecraft/bin && test minecraft/bin -ef "../$peer/minecraft/bin" || exit 67
                     printf 'outdated\n' | cmp -s - minecraft/bin/minecraft.jar
-                    test "$(find minecraft -name '.sheep-launch-*' | wc -l)" -eq 0
+                elif test "$shared" = missing; then
+                    test -L minecraft/bin/minecraft.jar && test ! -e minecraft/bin/minecraft.jar || exit 68
+                    target="$(cd "../$peer" && pwd -P)/minecraft/bin/minecraft.jar"
+                    test "$(readlink minecraft/bin/minecraft.jar)" = "$target"
                 else
                     test ! -e "$folder/bin/minecraft.jar" && test ! -L "$folder/bin/minecraft.jar" || exit 63
                     test "$(find "$folder/bin" -mindepth 1 | wc -l)" -eq 0
                 fi
+                test "$(find "$folder" -name '.sheep-launch-*' | wc -l)" -eq 0
                 test ! -e "$folder/logs/latest.log"
                 cmp -s patch.before patches/custom.jarmod.probe.json
                 cmp -s source.jar jarmods/probe.jar
@@ -136,7 +150,7 @@ POST
                     done
                     cmp -s source.jar libraries/hook.jar
                     cmp -s qa-payload.txt jarmods/package/linked.txt
-                    if test "$shared" = 0; then
+                    if test "$shared" != directory; then
                         test ! -e "../$peer/minecraft/bin/minecraft.jar"
                     fi
                     test ! -e "../$peer/natives"

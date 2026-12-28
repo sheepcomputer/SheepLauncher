@@ -160,6 +160,26 @@ fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<()
 }
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+fn listen_for_shutdown(cx: &gpui::App) {
+    use async_signal::{Signal, Signals};
+    use futures_lite::StreamExt;
+
+    let mut signals = match Signals::new([Signal::Term, Signal::Int, Signal::Hup]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("Could not listen for shutdown signals: {error}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| match signals.next().await {
+        Some(Ok(_)) => cx.update(|app| app.quit()),
+        Some(Err(error)) => eprintln!("Could not receive a shutdown signal: {error}"),
+        None => {}
+    })
+    .detach();
+}
+
+#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn main() {
     use gpui::{QuitMode, TitlebarOptions, WindowOptions, point, prelude::*, px};
 
@@ -212,6 +232,7 @@ fn main() {
             }
             std::process::exit(0);
         };
+        listen_for_shutdown(cx);
         gpui_component::init(cx);
         cx.set_reduce_motion(macos::reduce_motion());
         cx.on_action(|_: &Quit, cx| cx.quit());

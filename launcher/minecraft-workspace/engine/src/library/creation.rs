@@ -544,7 +544,6 @@ fn copy_tree(
             normalized.as_str(),
             "instance.cfg" | "mmc-pack.json" | "minecraft" | ".minecraft"
         ) || game_entry.is_some_and(|part| {
-            // Keep generated launch output private even if an old merged jar remains.
             matches!(part, "allowed_symlinks.txt" | "bin" | "bin/minecraft.jar")
                 || (options.private_saves && (part == "saves" || part.starts_with("saves/")))
         });

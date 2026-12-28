@@ -46,6 +46,11 @@ On first launch, each player gets a private copy of the selected instance under 
 
 Quit Sheep and the games it launched before replacing the app. The new app opens the same Sheep library under `~/Library/Application Support/SheepLauncher`. If you used a separate data directory, keep passing the same `--dir` argument or `SHEEP_DATA_DIR` value. Sheep reads the existing instance files, saved accounts and launcher settings in place. Keep the Prism Launcher data directory separate.
 
+To stop Sheep from a terminal, send TERM to the main launcher process and
+wait for it to close the game and finish saving. INT and HUP request the
+same shutdown. A force kill or fatal crash can interrupt playtime updates,
+post-exit commands and restoration of temporary game settings.
+
 Use **Launcher Settings → General → Folders** to check the library paths. On macOS, Sheep uses saved folder bookmarks to find moved external folders such as an instance template. If a volume is unavailable or a bookmark can't be resolved, reconnect it or choose the folder again. Sheep leaves read-only settings unchanged. If the new location of a Java folder already has its own update history, Sheep keeps both records and leaves the saved location alone. Select the intended folder again in Settings.
 
 Linked copies share selected content with the original. Each copy keeps its

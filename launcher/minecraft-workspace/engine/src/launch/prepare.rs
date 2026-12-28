@@ -221,7 +221,6 @@ impl Artifacts {
             downloads: Vec::new(),
         };
         let root = engine.data.join("libraries");
-        // Shallow and recursive copies can link individual files in a local directory.
         let local = |filename: &str| engine.linked_path(path, &format!("libraries/{filename}"));
         let jar_mod = |filename: &str| engine.linked_path(path, &format!("jarmods/{filename}"));
         let mut libraries = Vec::<&Value>::new();

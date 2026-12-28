@@ -215,12 +215,22 @@ post-exit command, the instance-root sentinel survives and temporary files
 are removed. The visible game folder case uses a tagged second instance
 with linked patches, a native library, an inert agent, a JAR mod and a file
 inside a directory mod. Verify the agent argument and both merged entries.
-Repeat the launch with an older shared `bin` directory and check the
-private classpath through post-exit. Confirm that the original link and
+Repeat the launch with an older shared `bin` directory, then with a
+linked `bin/minecraft.jar` whose source has already been cleaned up.
+Check the private classpath through post-exit in both cases. Confirm that the original link and
 source JAR survive and that the temporary directory disappears. New copies
 keep the generated JAR private and link the other files in `bin`.
 Check all link destinations and original bytes after shutdown. Run the local
 JAR editing and instance copy cases on the same build.
+
+Run `launching.shutdown_signals` with the launch, quit, wrapper and command
+checks. The fixture verifies a single process running the staged guest
+executable and holding the guest library lock before sending any signal.
+Interrupt two pending pre-launch commands with INT and HUP. Send TERM
+during a wrapped game at its title screen. Verify a clean game exit and a
+single post-exit command. During that command, check that Sheep retains
+the lock and handles repeated signals. Check playtime, fullscreen settings,
+lock release and a clean reopening.
 
 In `instance_settings.post_exit` and `launching.quit_after_game`, check the
 temporary windowed settings while the command runs. Verify that the original

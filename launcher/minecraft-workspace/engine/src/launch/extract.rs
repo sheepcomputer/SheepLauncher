@@ -22,12 +22,10 @@ impl Cleanup {
             return files::child(game, "bin/minecraft.jar");
         }
 
-        // Earlier linked copies can share the bin folder or just the jar. Only
-        // accept the source recorded by the copy and never publish into it.
         if linked_bin && !job.engine.game_path(game, "bin")?.is_dir() {
             return Err("Invalid linked game directory.".into());
         }
-        let original = job.engine.game_path(game, "bin/minecraft.jar")?;
+        let original = job.engine.linked_jar_output(game)?;
         if original.exists() && !original.is_file() {
             return Err("Invalid linked Minecraft jar.".into());
         }
@@ -563,6 +561,19 @@ mod tests {
             fs::remove_dir(user_file.parent().unwrap().parent().unwrap()).unwrap();
             assert_eq!(fs::read_link(&link).unwrap(), game.join(relative));
             assert_eq!(fs::read(&original).unwrap(), b"source");
+            if relative == "bin/minecraft.jar" {
+                fs::remove_file(&original).unwrap();
+                assert!(job.engine.game_path(&job.game, relative).is_err());
+                let mut next = prepare();
+                let cleanup = next.extract(&job, &java, &|| false).unwrap();
+                assert_ne!(next.main_jar, link);
+                assert_eq!(zip(&next.main_jar).unwrap().len(), 2);
+                assert!(!original.exists());
+                drop(cleanup);
+                assert!(!next.main_jar.exists());
+                assert_eq!(fs::read_link(&link).unwrap(), original);
+                assert!(!original.exists());
+            }
             fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink(&client, &link).unwrap();
             assert!(prepare().extract(&job, &java, &|| false).is_err());

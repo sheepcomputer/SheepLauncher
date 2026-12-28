@@ -112,7 +112,7 @@ def exercise(ui, app, *, restart=False):
         ui.stop(app, menu=False)
 
 
-def post_exit(ui, app):
+def post_exit(ui, app, *, signal_shutdown=False):
     from ..accounts.instance_profile import select_instance
     from ..instance_settings.window_size import wait_for_saved_settings
 
@@ -143,6 +143,9 @@ printf 'otherSetting=retained\n' >> config/fullscreenfix.properties
 printf 'clean\n' >> ../post-exit-count
 SCRIPT
         ''')
+        if signal_shutdown:
+            from . import signals
+            signals.prepare_game(ui, base)
         command = "/bin/sh ../after-game.sh"
         for first in (True, False):
             ax = select_instance(ui, app)
@@ -170,7 +173,10 @@ SCRIPT
             /usr/sbin/lsof -a -c java -t "$log" > "$owner"
             test "$(wc -l < "$owner")" -eq 1 && test ! -e "$marker" || exit 1
         ''')
-        ui.stop(app, menu=False, timeout=32)
+        if signal_shutdown:
+            signals.shutdown_game(ui, app, base)
+        else:
+            ui.stop(app, menu=False, timeout=32)
         game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" &&
             ! kill -0 "$(head -1 "$owner")" 2>/dev/null &&
             ! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 &&

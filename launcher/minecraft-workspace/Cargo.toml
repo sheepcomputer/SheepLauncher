@@ -19,8 +19,10 @@ qa-fixtures = ["sheep-engine/qa-fixtures"]
 linux-lint = [
     "dep:accesskit",
     "dep:async-channel",
+    "dep:async-signal",
     "dep:base64",
     "dep:block2",
+    "dep:futures-lite",
     "dep:image",
     "dep:libc",
     "dep:percent-encoding",
@@ -43,8 +45,10 @@ gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 sheep-engine = { path = "engine" }
 accesskit = "0.24"
 async-channel = "2"
+async-signal = "0.2"
 base64 = "0.23"
 block2 = "0.6"
+futures-lite = "2"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2"
 percent-encoding = "2"
@@ -59,8 +63,10 @@ zip.workspace = true
 sheep-engine = { path = "engine", optional = true }
 accesskit = { version = "0.24", optional = true }
 async-channel = { version = "2", optional = true }
+async-signal = { version = "0.2", optional = true }
 base64 = { version = "0.23", optional = true }
 block2 = { version = "0.6", features = ["compiler-rt"], optional = true }
+futures-lite = { version = "2", optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
 libc = { version = "0.2", optional = true }
 percent-encoding = { version = "2", optional = true }
