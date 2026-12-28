@@ -8,7 +8,7 @@ from .archives import (DOWNLOAD_ERROR, action, busy, cancel, cancel_download, ch
                        dismiss_launcher_error, expect_error, expect_submit_disabled, import_file,
                        name_field, open_import, persisted, sample, set_source, single_pane, submit, unchanged)
 from .live_archives import guest, sample as catalog_sample, wait_done
-from .pack_prompts import MR_TITLE, TRUST_LABEL, TRUST_TITLE, approve, prompt, review_rows, row
+from .pack_prompts import MR_TITLE, TRUST_TITLE, approve, check_trust_delay, prompt, review_rows, row
 
 URL = "https://cdn.modrinth.com/data/BYfVnHa7/versions/12lXTVh0/Simply%20Optimized-1.21.1-6.0.mrpack"
 FERRITECORE = (
@@ -318,8 +318,8 @@ def bundled(ui, app):
             ax.get_by_id("pack-prompt", name=TRUST_TITLE).wait_until_visible(40)
             print("QA trust dialog is accessible", flush=True)
             if not accept:
-                ax.get_by_id("pack-prompt-trust", name=TRUST_LABEL).expect_disabled()
-                print("QA trust checkbox starts disabled", flush=True)
+                check_trust_delay(ax.within("pack-prompt"))
+                print("The trust delay kept the dialog stable and required explicit consent.", flush=True)
             review = prompt(ax, TRUST_TITLE)
             review_rows(review, "mods/fixture.jar", "mods/fallback.jar")
             print("QA both reviewed file rows are accessible", flush=True)

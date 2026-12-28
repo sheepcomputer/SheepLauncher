@@ -213,7 +213,13 @@ impl Profile {
         changes: &mut Changes,
     ) -> Result<(), String> {
         let uid = text(&doc["uid"]);
-        if !uid_valid(uid) || self.official(uid) || self.official(&uid.to_ascii_lowercase()) {
+        let normalized = uid.to_ascii_lowercase();
+        if !uid_valid(uid)
+            || normalized == MC
+            || loader(&normalized).is_some()
+            || self.catalogued(uid)
+            || (normalized != uid && self.catalogued(&normalized))
+        {
             return Err(RESERVED.into());
         }
         let file = patch_path(&self.root, uid).ok_or(DUPLICATE)?;

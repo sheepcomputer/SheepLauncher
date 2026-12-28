@@ -451,6 +451,199 @@ fn custom_patch_import_keeps_exact_bytes_and_rejects_unsafe_references() {
 }
 
 #[test]
+fn invalid_component_relationships_leave_pack_and_patches_unchanged() {
+    let f = Fixture::new();
+    let file = f.engine.home.join("patch.json");
+    let profile = f.root.join("mmc-pack.json");
+    let original = fs::read(&profile).unwrap();
+    for key in ["requires", "conflicts"] {
+        for relation in [
+            json!(null),
+            json!({}),
+            json!({"uid":""}),
+            json!({"uid":MC,"equals":1}),
+            json!({"uid":MC,"suggests":false}),
+        ] {
+            let patch = json!({"formatVersion":1, "uid":"qa.bad", "name":"Bad", "version":"1",
+                key:[{"uid":"qa.first"}, relation]});
+            fs::write(&file, patch.to_string()).unwrap();
+            let error = f.update(ImportJson(file.clone())).err().unwrap();
+            assert_eq!(fs::read(&profile).unwrap(), original, "{patch}: {error}");
+            assert!(!f.root.join("patches/qa.bad.json").exists());
+            assert_eq!(fs::read_to_string(&file).unwrap(), patch.to_string());
+            assert!(f.open().is_ok());
+        }
+    }
+}
+
+#[test]
+fn bad_catalog_relationships_do_not_poison_the_profile_on_selection_or_reload() {
+    let f = Fixture::new();
+    let original = fs::read(f.root.join("mmc-pack.json")).unwrap();
+    f.catalog(
+        FORGE,
+        json!([{"version":"47.3.0","releaseTime":"2024-01-01T00:00:00Z",
+        "requires":[{"uid":MC,"equals":"1.20.1"}], "conflicts":[{"uid":FABRIC,"suggests":false}]}]),
+    );
+    assert!(f.set(FORGE, "47.3.0").is_err());
+    assert_eq!(fs::read(f.root.join("mmc-pack.json")).unwrap(), original);
+    f.metadata(MC, "1.20.1", json!([]));
+    f.metadata(FORGE, "47.2.0", json!([{"uid":MC,"equals":false}]));
+    assert!(f.engine.resolve_profile(&f.root, true).is_err());
+    assert_eq!(fs::read(f.root.join("mmc-pack.json")).unwrap(), original);
+    assert!(f.open().is_ok());
+}
+
+#[test]
+fn adding_components_cannot_leave_an_unreadable_profile() {
+    let f = Fixture::new();
+    let profile = f.root.join("mmc-pack.json");
+    let add = || {
+        f.update(AddEmpty {
+            uid: "qa.extra".into(),
+            name: "Extra".into(),
+        })
+    };
+    let mut components = vec![json!({"uid":MC,"version":"1.20.1","important":true})];
+    for index in 1..MAX_COMPONENTS {
+        components.push(json!({"uid":format!("qa.component{index}"),"version":"1"}));
+    }
+    let bytes = json!({"formatVersion":1,"components":components}).to_string();
+    fs::write(&profile, &bytes).unwrap();
+    assert!(add().is_err());
+    assert_eq!(fs::read_to_string(&profile).unwrap(), bytes);
+    assert!(!f.root.join("patches/qa.extra.json").exists());
+    let mut doc =
+        json!({"formatVersion":1,"components":[{"uid":MC,"version":"1.20.1"}],"extra":""});
+    let size = MAX_PACK as usize - doc.to_string().len();
+    doc["extra"] = Value::String("a".repeat(size));
+    fs::write(&profile, doc.to_string()).unwrap();
+    assert_eq!(fs::metadata(&profile).unwrap().len(), MAX_PACK);
+    assert!(add().is_err());
+    assert_eq!(f.profile(), doc);
+    assert!(!f.root.join("patches/qa.extra.json").exists());
+}
+
+#[test]
+fn local_components_cannot_claim_uninstalled_catalog_ids() {
+    let f = Fixture::new();
+    let file = f.engine.home.join("patch.json");
+    let original = f.profile();
+    f.catalog("org.lwjgl3", json!([]));
+    fs::write(
+        f.engine.data.join("meta/index.json"),
+        json!({"formatVersion":1,"packages":[{"uid":"org.lwjgl"}]}).to_string(),
+    )
+    .unwrap();
+    for uid in [
+        "org.lwjgl",
+        "Org.Lwjgl",
+        "org.lwjgl3",
+        "Org.Lwjgl3",
+        "qa.bad.",
+    ] {
+        fs::write(
+            &file,
+            json!({"uid":uid,"version":"1","name":"Test"}).to_string(),
+        )
+        .unwrap();
+        for edit in [
+            AddEmpty {
+                uid: uid.into(),
+                name: "Test".into(),
+            },
+            ImportJson(file.clone()),
+        ] {
+            assert!(f.update(edit).is_err(), "{uid}");
+            assert_eq!(f.profile(), original);
+            assert!(!f.root.join(format!("patches/{uid}.json")).exists());
+        }
+    }
+    f.update(AddEmpty {
+        uid: "qa.test".into(),
+        name: "Test".into(),
+    })
+    .unwrap();
+}
+
+#[test]
+fn loader_catalog_matches_displayed_minecraft_version_before_reload() {
+    let f = Fixture::new();
+    let mut manifest = f.profile();
+    manifest["components"][0]["cachedVersion"] = json!("1.20.1");
+    manifest["components"][0]["version"] = json!("1.21.1");
+    fs::write(f.root.join("mmc-pack.json"), manifest.to_string()).unwrap();
+    let linked = |version| json!([{"uid":MC,"equals":version}]);
+    f.catalog(
+        FORGE,
+        json!([
+            {"version":"52.1.0","releaseTime":"2025-01-01T00:00:00Z","requires":linked("1.21.1")},
+            {"version":"47.3.0","releaseTime":"2026-01-01T00:00:00Z","requires":linked("1.20.1")}
+        ]),
+    );
+    assert_eq!(f.open().unwrap().components[0].version, "1.20.1");
+    let catalog = f
+        .editor
+        .instances_versions_catalog((FORGE.into(), false))
+        .unwrap();
+    assert_eq!(catalog.choices.len(), 1);
+    assert_eq!(catalog.choices[0].version, "47.3.0");
+    assert!(f.set(FORGE, "52.1.0").is_err());
+    assert_eq!(f.engine.minecraft_version(&f.root).unwrap(), "1.21.1");
+    assert_eq!(f.profile(), manifest);
+}
+
+#[test]
+fn lwjgl_respects_saved_requirements_even_with_cached_metadata() {
+    let f = Fixture::new();
+    let uid = "org.lwjgl3";
+    f.catalog(
+        uid,
+        json!([
+            {"version":"3.3.1","releaseTime":"2024-01-01T00:00:00Z"},
+            {"version":"3.3.2","releaseTime":"2024-01-02T00:00:00Z"}
+        ]),
+    );
+    f.metadata(MC, "1.20.1", json!([{"uid":uid,"suggests":"3.3.1"}]));
+    for (requires, expected) in [
+        (json!([]), None),
+        (json!([{"uid":"qa.unrelated","suggests":"3.3.2"}]), None),
+        (
+            json!([{"uid":uid,"equals":"missing","suggests":"3.3.1"}]),
+            None,
+        ),
+        (
+            json!([{"uid":uid,"equals":"missing"},{"uid":uid,"suggests":"3.3.2"}]),
+            None,
+        ),
+        (
+            json!([{"uid":uid,"equals":"3.3.2","suggests":"3.3.1"}]),
+            Some("3.3.2"),
+        ),
+        (
+            json!([{"uid":uid,"equals":"","suggests":"3.3.2"}]),
+            Some("3.3.2"),
+        ),
+    ] {
+        let manifest = json!({"formatVersion":1,"components":[
+            {"uid":MC,"version":"1.20.1","important":true,"cachedRequires":requires},
+            {"uid":uid,"version":"3.3.1","dependencyOnly":true}
+        ]});
+        fs::write(f.root.join("mmc-pack.json"), manifest.to_string()).unwrap();
+        let catalog = f
+            .editor
+            .instances_versions_catalog((uid.into(), false))
+            .unwrap();
+        assert_eq!(
+            catalog.recommended_for_minecraft.as_deref(),
+            expected,
+            "{requires}"
+        );
+        assert_eq!(f.profile(), manifest);
+    }
+}
+
+#[test]
 fn saved_lwjgl_choice_survives_reload_until_minecraft_changes() {
     let f = Fixture::new();
     let runtime = "org.lwjgl3";

@@ -18,7 +18,7 @@ _RESERVED = "Choose an identifier that is not reserved for a built-in component.
 
 
 @contextmanager
-def _fixture(ui, app, *, stock=False):
+def _fixture(ui, app, *, stock=False, catalog=False):
     with single_pane(ui, app), fixture(ui, app, "local-components", unique=True) as root:
         tag = re.search(r"tag=(copy-check-[a-f0-9]{32})", root)[1]
         version = tag if stock else "1.20.1"
@@ -29,6 +29,7 @@ def _fixture(ui, app, *, stock=False):
             test -f "$tag" && test ! -L "$tag" || exit 72
             source="/private/tmp/$tag"
             stock="../../meta/net.minecraft/$tag.json"
+            catalog="../../meta/qa.$tag"
         '''
         check(ui, base + rf'''
             mkdir patches
@@ -48,6 +49,14 @@ def _fixture(ui, app, *, stock=False):
                     printf '{"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"%s"}\n' "$tag" > stock.json
                     ln stock.json "$stock"
                 ''', "Could not add the unique cached component")
+            if catalog:
+                check(ui, base + r'''
+                    test ! -L ../../meta || exit 73
+                    mkdir -p ../../meta
+                    mkdir "$catalog" || exit 74
+                    printf '{"formatVersion":1,"uid":"qa.%s","versions":[]}\n' "$tag" > catalog.json
+                    ln catalog.json "$catalog/index.json"
+                ''', "Could not prepare a synthetic catalog for an uninstalled component")
             yield base, tag
         finally:
             if ui.process and ui.process.poll() is None:
@@ -57,6 +66,13 @@ def _fixture(ui, app, *, stock=False):
                 test ! -L "$source" && test -f "$source/$tag" && test ! -L "$source/$tag" || exit 74
                 rm -rf -- "$source"
             ''', "Could not remove the tagged picker inputs")
+            if catalog:
+                check(ui, base + r'''
+                    test ! -L ../../meta && test ! -L "$catalog" && test ! -L "$catalog/index.json" || exit 78
+                    test "$catalog/index.json" -ef catalog.json || exit 79
+                    rm -- "$catalog/index.json"
+                    rmdir "$catalog"
+                ''', "Could not remove the unique fixture catalog safely")
             if stock:
                 check(ui, base + r'''
                     if [[ -e "$stock" || -L "$stock" ]]; then
@@ -307,10 +323,14 @@ def _check_added(ui, base, uid, name, version):
 
 
 def import_component(ui, app):
-    with _fixture(ui, app) as (base, tag):
+    with _fixture(ui, app, catalog=True) as (base, tag):
         check(ui, base + r'''
             printf '%s\n' '{"formatVersion":1,"uid":"qa.imported","name":"Imported Patch","version":"2.4","libraries":[]}' > "$source/input.json"
             printf '%s\n' '{"formatVersion":1,"uid":"qa.invalid","name":"Invalid Patch","version":"1","libraries":[{"name":"qa:bad:1","MMC-filename":"../outside.jar"}]}' > "$source/invalid.json"
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.bad","name":"Bad","version":"1","requires":[{}]}' > "$source/requires.json"
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.bad","name":"Bad","version":"1","conflicts":[{"uid":"qa.other","equals":1}]}' > "$source/conflicts.json"
+            printf '{"formatVersion":1,"uid":"qa.%s","name":"Stock ID","version":"1"}\n' "$tag" > "$source/reserved.json"
+            for file in requires conflicts reserved; do cp "$source/$file.json" "$file.json"; done
             cp "$source/input.json" original.json
             cp "$source/invalid.json" rejected.json
         ''', "Could not prepare synthetic component JSON")
@@ -322,6 +342,10 @@ def import_component(ui, app):
         _picker(ui, ax, *args, f"/private/tmp/{tag}/invalid.json")
         _notice(ax, _PATCH_ERROR)
         _unchanged(ui, base)
+        for filename in ("requires", "conflicts", "reserved"):
+            _picker(ui, ax, *args, path.replace("input.json", f"{filename}.json"))
+            _notice(ax, _RESERVED if filename == "reserved" else "Sheep could not validate this component.")
+            _unchanged(ui, base)
         _picker(ui, ax, *args, path)
         uid, name, version = "qa.imported", "Imported Patch", "2.4"
         _row(ax, uid, name, version)
@@ -334,6 +358,8 @@ def import_component(ui, app):
         check(ui, base + r'''
             cmp -s original.json "$source/input.json"
             cmp -s rejected.json "$source/invalid.json"
+            for file in requires conflicts reserved; do cmp -s "$file.json" "$source/$file.json" || exit 83; done
+            cmp -s catalog.json "$catalog/index.json"
             cmp -s original.json patches/qa.imported.json
         ''', "An import changed its input or did not retain the exact JSON bytes")
 
@@ -356,7 +382,7 @@ def _empty(ax):
 
 
 def add_empty_component(ui, app):
-    with _fixture(ui, app) as (base, _):
+    with _fixture(ui, app, catalog=True) as (base, tag):
         ax = _page(ui, app)
         dialog, name, uid, submit = _empty(ax)
         name.fill("Cancelled Patch")
@@ -366,10 +392,11 @@ def add_empty_component(ui, app):
         _unchanged(ui, base)
         dialog, name, uid, submit = _empty(ax)
         name.fill("Blue Oak")
-        uid.fill(_MC)
-        action(dialog, "add-empty-component", "Add Component").click()
-        dialog.get_by_id("instance-version-notice", name=_RESERVED).wait_until_visible()
-        _unchanged(ui, base)
+        for reserved in (_MC, f"QA.{tag}", "qa.bad."):
+            uid.fill(reserved)
+            action(dialog, "add-empty-component", "Add Component").click()
+            dialog.get_by_id("instance-version-notice", name=_RESERVED).wait_until_visible()
+            _unchanged(ui, base)
         uid.fill("")
         submit.click()
         ax.get_by_id("empty-component-dialog").expect_absent(30)

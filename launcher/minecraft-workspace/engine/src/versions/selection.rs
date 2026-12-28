@@ -28,6 +28,9 @@ impl Profile {
             .iter()
             .find(|entry| entry["version"] == requested)
             .ok_or("Load the component's version catalog before choosing a version.")?;
+        if !valid_relationships(selected, ["requires", "conflicts"]) {
+            return Err("Could not read component metadata.".into());
+        }
         if !supports_minecraft(selected, base) {
             return Err(format!(
                 "This version is incompatible with Minecraft {base}."
@@ -76,7 +79,7 @@ impl Profile {
             conflicts.push(LoaderConflict {
                 uid: text(&row["uid"]).into(),
                 name: name(row),
-                version: version(row).into(),
+                version: stored_version(row).into(),
                 can_disable: toggleable(row),
                 can_uninstall: row["important"] != true,
             });
@@ -124,7 +127,7 @@ impl Profile {
                     .find(|c| c.uid == id)
                     .ok_or(CONFLICTS_CHANGED)?;
                 let action = actions.get(id).ok_or(CONFLICTS_CHANGED)?;
-                if !self.stock(row) || conflict.version != version(row) {
+                if !self.stock(row) || conflict.version != stored_version(row) {
                     return Err(CONFLICTS_CHANGED.into());
                 }
                 if !action.allowed(conflict) {
@@ -187,7 +190,7 @@ impl Profile {
                 self.rows.len() - 1
             });
         let row = &mut self.rows[pos];
-        if version(row) != requested {
+        if stored_version(row) != requested {
             row.as_object_mut().unwrap().remove("cachedVolatile");
         }
         row["version"] = json!(requested);

@@ -11,7 +11,7 @@ pub(crate) const MAX_METADATA: u64 = 32 * 1024 * 1024;
 
 pub(crate) mod files;
 mod profile;
-pub(crate) use profile::{Profile, reset_runtime_dependencies};
+pub(crate) use profile::{MAX_COMPONENTS, Profile, reset_runtime_dependencies};
 
 pub(crate) fn toggleable(row: &Value) -> bool {
     row["important"] != true && row["dependencyOnly"] != true
@@ -132,6 +132,21 @@ pub(crate) fn uid_ok(uid: &str) -> bool {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         })
+}
+
+pub(crate) fn valid_relationships(row: &Value, keys: [&str; 2]) -> bool {
+    keys.iter().all(|key| {
+        row.get(key).is_none_or(|list| {
+            list.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    uid_ok(text(&item["uid"]))
+                        && ["equals", "suggests"]
+                            .iter()
+                            .all(|field| item.get(field).is_none_or(Value::is_string))
+                })
+            })
+        })
+    })
 }
 
 pub(crate) fn document(path: &Path) -> Reply<Value> {

@@ -181,7 +181,42 @@ def _loader_minimum(ui, app):
             """)
 
 
+def _saved_loader_catalog(ui, app):
+    with fixture(ui, app, "loader-saved-version", unique=True) as root:
+        source = root + """
+            cd WoolSource
+            test -f "$tag"
+        """
+        ui.shell(source + """
+            cat > mmc-pack.json <<'JSON'
+{"formatVersion":1,"components":[
+{"uid":"net.minecraft","version":"1.21.1","cachedVersion":"1.20.1","important":true,"cachedName":"Minecraft"},
+{"uid":"net.minecraftforge","version":"47.2.0","cachedName":"Forge"}]}
+JSON
+            cp mmc-pack.json before.json
+        """)
+        ax = _version_page(ui, app)
+        minecraft = ax.get_by_id("instance-version-component/net.minecraft",
+                                 name="Minecraft, net.minecraft, 1.20.1, Enabled")
+        minecraft.wait_until_visible()
+        ax.get_by_id("instance-version-component-actions/net.minecraftforge").click()
+        ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
+        ax.get_by_id("instance-loader-choice/net.minecraftforge").expect_selected()
+        search = ax.get_by_id("instance-version-catalog-search", name="Search versions")
+        search.fill("47.2.0")
+        ax.get_by_id("instance-version-catalog-choice/47.2.0").expect_selected(45)
+        search.fill("52.1.0")
+        ax.get_by_id("instance-version-catalog-status", name="No Results").wait_until_visible()
+        ax.get_by_id("instance-version-catalog-choice/52.1.0").expect_absent()
+        ax.get_by_id("history-back", name="Back").click()
+        minecraft.wait_until_visible()
+        ui.stop(app, menu=False)
+        ui.shell(source + "cmp -s before.json mmc-pack.json")
+
+
 def install_loader(ui, app, uid, minecraft, *, change_version=False):
+    if change_version:
+        _saved_loader_catalog(ui, app)
     if uid == "net.fabricmc.fabric-loader" and not change_version:
         _loader_minimum(ui, app)
     with fixture(ui, app, "loader-accessibility", unique=True) as root:

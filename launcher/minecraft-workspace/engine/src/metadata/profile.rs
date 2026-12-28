@@ -2,7 +2,7 @@ use super::{array, document, enabled, text, uid_ok};
 use crate::{
     Engine, Reply,
     storage::documents::{Directory, Revision},
-    versions::OverrideRevisions,
+    versions::{OverrideRevisions, stored_version},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -149,16 +149,13 @@ fn valid_component(entry: &Value) -> bool {
             .all(|k| entry.get(k).is_none_or(Value::is_boolean))
 }
 
-fn manifest_minecraft_version(manifest: &Value) -> Reply<&str> {
+fn minecraft_component(manifest: &Value) -> Option<&Value> {
     array(&manifest["components"])
         .iter()
         .find(|v| v["uid"] == "net.minecraft" && enabled(v))
-        .map(version)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "The instance has no Minecraft version.".into())
 }
 
-const MAX_COMPONENTS: usize = 256;
+pub(crate) const MAX_COMPONENTS: usize = 256;
 const MANIFEST: &str = "mmc-pack.json";
 const CHANGED: &str =
     "The component profile changed while reloading. Reload Components to try again.";
@@ -378,7 +375,11 @@ impl Engine {
     }
 
     pub(crate) fn minecraft_version(&self, path: &Path) -> Result<String, String> {
-        manifest_minecraft_version(&read_profile(path)?).map(str::to_owned)
+        minecraft_component(&read_profile(path)?)
+            .map(version)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "The instance has no Minecraft version.".into())
     }
 
     fn component_data(
@@ -407,9 +408,8 @@ impl Engine {
             .iter()
             .any(|key| data.get(key).is_some())
             || !data.is_object()
+            || !super::valid_relationships(&data, ["requires", "conflicts"])
             || [
-                "requires",
-                "conflicts",
                 "libraries",
                 "+libraries",
                 "+jvmArgs",
@@ -706,7 +706,10 @@ impl Engine {
         let path = self.instance(id)?;
         let uid = uid.as_str();
         let manifest = read_profile(&path)?;
-        let base = manifest_minecraft_version(&manifest)?;
+        let mc = minecraft_component(&manifest)
+            .filter(|mc| !stored_version(mc).is_empty())
+            .ok_or("The instance has no Minecraft version.")?;
+        let base = stored_version(mc);
         let rows = array(&manifest["components"]);
         let installed = rows.iter().any(|v| v["uid"] == uid);
         if (!installed
@@ -722,20 +725,20 @@ impl Engine {
             choices: self.component_catalog(uid, base, refresh)?,
             recommended_for_minecraft: None,
         };
-        if matches!(uid, "org.lwjgl" | "org.lwjgl3")
-            && let Some(mc) = rows.iter().find(|v| v["uid"] == "net.minecraft")
-        {
-            let metadata = self
-                .component_data(&path, mc, true, &|| self.stopping())
-                .unwrap_or(Value::Null);
-            for req in array(&mc["cachedRequires"])
-                .iter()
-                .chain(array(&metadata["requires"]))
-            {
+        if matches!(uid, "org.lwjgl" | "org.lwjgl3") {
+            let metadata;
+            let requirements = if let Some(cached) = mc.get("cachedRequires") {
+                array(cached)
+            } else {
+                metadata = self
+                    .component_data(&path, mc, true, &|| self.stopping())
+                    .unwrap_or(Value::Null);
+                array(&metadata["requires"])
+            };
+            if let Some(req) = requirements.iter().find(|req| req["uid"] == uid) {
                 let suggested = requirement_version(req);
-                if req["uid"] == uid && result.choices.iter().any(|v| v.version == suggested) {
+                if result.choices.iter().any(|v| v.version == suggested) {
                     result.recommended_for_minecraft = Some(suggested.to_owned());
-                    break;
                 }
             }
         }

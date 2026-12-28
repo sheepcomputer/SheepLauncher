@@ -37,15 +37,26 @@ def review_rows(dialog, *names):
             raise AssertionError("Missing stable ID for untrusted file")
 
 
-def approve(dialog):
-    accept = dialog.get_by_id("pack-prompt-accept", name="OK").wait_until_visible()
-    accept.expect_disabled()
+def check_trust_delay(dialog):
+    trust = dialog.get_by_id("pack-prompt-trust", name=TRUST_LABEL)
+    trust.expect_disabled()
     controls = ("pack-prompt-trust", "pack-prompt-accept", "pack-prompt-cancel")
     before = layout(dialog, *controls)
-    dialog.get_by_id("pack-prompt-trust", name=TRUST_LABEL).wait_until_actionable(10)
+    status = dialog.get_by_id("pack-prompt-status", name="Review the listed files before continuing.")
+    status.run("visible", 0, role="AXGroup")
+    trust.wait_until_actionable(10)
     dialog.get_by_id("pack-prompt-status").expect_absent()
     if layout(dialog, *controls) != before:
         raise AssertionError("The trust dialog moved when the review delay ended")
+    checked(trust, False)
+    dialog.get_by_id("pack-prompt-accept", name="OK").expect_disabled()
+
+
+def approve(dialog):
+    accept = dialog.get_by_id("pack-prompt-accept", name="OK").wait_until_visible()
+    accept.expect_disabled()
+    dialog.get_by_id("pack-prompt-trust", name=TRUST_LABEL).wait_until_actionable(10)
+    dialog.get_by_id("pack-prompt-status").expect_absent()
     trust = action(dialog, "pack-prompt-trust", TRUST_LABEL, "AXCheckBox")
     checked(trust, False)
     trust.click()

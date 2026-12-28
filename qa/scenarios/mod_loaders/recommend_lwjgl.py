@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check the profile-specific recommendation in both LWJGL version pickers."""
+import json
+
 from ax import AXError
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
@@ -11,11 +13,16 @@ def recommend_lwjgl(ui, app):
         ("org.lwjgl3", "1.20.1", "3.3.1", "", "3.3.2"),
         ("org.lwjgl3", "1.20.1", "3.3.1", "qa-missing-version", "3.3.2"),
         ("org.lwjgl3", "1.20.1", "3.3.1", "", ""),
+        ("org.lwjgl3", "1.20.1", "3.3.1", None, ""),
     )
     for component, minecraft, installed, required, suggested in contexts:
         print(f"Checking {component} recommendations for Minecraft {minecraft}.", flush=True)
         recommended = required or suggested
-        requirement_uid = component if recommended else "qa.unrelated"
+        requirements = [] if required is None else [{
+            "uid": component if recommended else "qa.unrelated",
+            "equals": required,
+            "suggests": suggested,
+        }]
         with fixture(ui, app, "recommend-lwjgl", unique=True) as root:
             source = root + '''
                 cd WoolSource
@@ -24,8 +31,7 @@ def recommend_lwjgl(ui, app):
             ui.shell(source + f'''
                 cat > mmc-pack.json <<'JSON'
 {{"formatVersion":1,"components":[
-{{"uid":"net.minecraft","version":"{minecraft}","important":true,"cachedName":"Minecraft","cachedRequires":[
-{{"uid":"{requirement_uid}","equals":"{required}","suggests":"{suggested}"}}]}},
+{{"uid":"net.minecraft","version":"{minecraft}","important":true,"cachedName":"Minecraft","cachedRequires":{json.dumps(requirements)}}},
 {{"uid":"{component}","version":"{installed}","cachedName":"LWJGL"}}]}}
 JSON
                 cp mmc-pack.json original.json
@@ -95,7 +101,8 @@ JSON
                 for version in ("3.3.1", "3.3.2"):
                     search.fill(version)
                     ax.get_by_id(row + version).wait_until_visible()
-                    ax.get_by_id(row + version, name=f"{version}, Recommended for this Minecraft version").expect_absent()
+                    display = f"{version} (installed)" if version == installed else version
+                    ax.get_by_id(row + version, name=f"{display}, Recommended for this Minecraft version").expect_absent()
                 finish.click()
                 ax.get_by_id(f"instance-version-component/{component}").expect_selected()
                 ui.stop(app, menu=False)

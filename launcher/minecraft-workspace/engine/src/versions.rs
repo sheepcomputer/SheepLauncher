@@ -1,7 +1,10 @@
 use crate::{
     Engine, Reply, game_root,
     library::read_file,
-    metadata::{LOADERS, Loader, array, enabled, loader_supported, text, toggleable},
+    metadata::{
+        LOADERS, Loader, MAX_COMPONENTS, array, enabled, loader_supported, text, toggleable,
+        uid_ok, valid_relationships,
+    },
     safe_name, write_atomic,
 };
 use serde_json::{Value, json};
@@ -24,6 +27,7 @@ mod selection;
 mod tests;
 
 const MC: &str = "net.minecraft";
+const MAX_PACK: u64 = 16 * 1024 * 1024;
 const MAX_PATCH: u64 = 4 * 1024 * 1024;
 const BAD_PROFILE: &str = "Could not reload the instance’s component profile.";
 const STALE: &str =
@@ -188,6 +192,7 @@ struct Profile {
     files: revision::Files,
     document: Value,
     rows: Vec<Value>,
+    meta: PathBuf,
     packages: HashSet<String>,
 }
 
@@ -209,7 +214,7 @@ pub(crate) fn read_launch_override(path: &Path) -> Reply<Value> {
 }
 
 fn digest(path: &Path) -> Result<(String, Vec<u8>), String> {
-    let bytes = contents(&path.join("mmc-pack.json"), 16 * 1024 * 1024).map_err(|_| BAD_PROFILE)?;
+    let bytes = contents(&path.join("mmc-pack.json"), MAX_PACK).map_err(|_| BAD_PROFILE)?;
     Ok((hex::encode(Sha256::digest(&bytes)), bytes))
 }
 
@@ -219,10 +224,7 @@ fn uid_valid(uid: &str) -> bool {
             .as_bytes()
             .first()
             .is_some_and(u8::is_ascii_alphanumeric)
-        && !uid.contains("..")
-        && uid
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && uid_ok(uid)
 }
 
 fn safe_dir(path: &Path) -> bool {
@@ -238,7 +240,7 @@ fn patch_path(root: &Path, uid: &str) -> Option<PathBuf> {
     (!file.is_symlink() && (!file.exists() || file.is_file())).then_some(file)
 }
 
-fn version(row: &Value) -> &str {
+pub(crate) fn stored_version(row: &Value) -> &str {
     row["cachedVersion"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -272,16 +274,10 @@ fn problems(data: &Value) -> Vec<ComponentProblem> {
         || ["uid", "name", "version"]
             .iter()
             .any(|key| data.get(key).is_some_and(|v| !v.is_string()))
-        || [
-            "requires",
-            "conflicts",
-            "libraries",
-            "+libraries",
-            "jarMods",
-            "+agents",
-        ]
-        .iter()
-        .any(|key| data.get(key).is_some_and(|v| !v.is_array()))
+        || !valid_relationships(data, ["requires", "conflicts"])
+        || ["libraries", "+libraries", "jarMods", "+agents"]
+            .iter()
+            .any(|key| data.get(key).is_some_and(|v| !v.is_array()))
     {
         return vec![error("Could not read component metadata.")];
     }
@@ -431,17 +427,7 @@ impl Profile {
                 || ["important", "disabled", "dependencyOnly"]
                     .iter()
                     .any(|k| row.get(k).is_some_and(|v| !v.is_boolean()))
-                || ["cachedRequires", "cachedConflicts"].iter().any(|k| {
-                    row.get(k).is_some_and(|l| {
-                        !l.is_array()
-                            || array(l).iter().any(|v| {
-                                text(&v["uid"]).is_empty()
-                                    || ["equals", "suggests"]
-                                        .iter()
-                                        .any(|k| v.get(k).is_some_and(|v| !v.is_string()))
-                            })
-                    })
-                })
+                || !valid_relationships(row, ["cachedRequires", "cachedConflicts"])
             {
                 return Err(malformed.into());
             }
@@ -458,23 +444,10 @@ impl Profile {
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         }
         .unwrap_or_default();
-        let mut packages: HashSet<String> = array(&index["packages"])
+        let packages: HashSet<String> = array(&index["packages"])
             .iter()
             .filter_map(|v| v["uid"].as_str().map(str::to_owned))
             .collect();
-        if safe_dir(&meta) {
-            for row in &rows {
-                let uid = text(&row["uid"]);
-                if !uid_valid(uid) || packages.contains(uid) {
-                    continue;
-                }
-                let directory = meta.join(uid);
-                let catalog = directory.join("index.json");
-                if safe_dir(&directory) && !catalog.is_symlink() && catalog.is_file() {
-                    packages.insert(uid.to_owned());
-                }
-            }
-        }
         let files = revision::Files::capture(root, &rows);
         let revision = ComponentRevision(files.revision(&pack_digest));
         Ok(Self {
@@ -484,6 +457,7 @@ impl Profile {
             files,
             document: doc,
             rows,
+            meta,
             packages,
         })
     }
@@ -492,13 +466,21 @@ impl Profile {
         self.rows.iter().find(|r| r["uid"] == uid)
     }
     fn base(&self) -> &str {
-        self.row(MC).map(version).unwrap_or_default()
+        self.row(MC).map(stored_version).unwrap_or_default()
+    }
+    fn catalogued(&self, uid: &str) -> bool {
+        if self.packages.contains(uid) {
+            return true;
+        }
+        let directory = self.meta.join(uid);
+        let catalog = directory.join("index.json");
+        safe_dir(&self.meta) && safe_dir(&directory) && !catalog.is_symlink() && catalog.is_file()
     }
     fn official(&self, uid: &str) -> bool {
         uid_valid(uid)
             && (uid == MC
                 || loader(uid).is_some()
-                || (self.row(uid).is_some() && self.packages.contains(uid)))
+                || (self.row(uid).is_some() && self.catalogued(uid)))
     }
     fn cached(&self, engine: &Engine, row: &Value) -> Option<PathBuf> {
         let uid = text(&row["uid"]);
@@ -538,7 +520,7 @@ impl Profile {
                 Component {
                     uid: uid.into(),
                     name: name(row),
-                    version: version(row).into(),
+                    version: stored_version(row).into(),
                     enabled: enabled(row),
                     custom: custom.is_some(),
                     changeable: managed
@@ -580,8 +562,15 @@ impl Profile {
     }
 
     fn encoded(&mut self) -> Reply<Vec<u8>> {
+        if self.rows.len() > MAX_COMPONENTS {
+            return Err("The instance would have too many components.".into());
+        }
         self.document["components"] = Value::Array(std::mem::take(&mut self.rows));
-        serde_json::to_vec_pretty(&self.document).map_err(|e| e.to_string())
+        let bytes = serde_json::to_vec_pretty(&self.document).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_PACK {
+            return Err("The edited component profile would be too large.".into());
+        }
+        Ok(bytes)
     }
 
     fn save(&mut self) -> Result<(), String> {
