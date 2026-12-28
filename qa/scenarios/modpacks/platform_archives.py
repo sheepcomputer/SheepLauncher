@@ -245,7 +245,7 @@ def platform(ui, app, *, mode):
         ax.get_by_id("export-instance-dialog").expect_absent(40)
         prefix = "minecraft" if fmt == "instance" else "overrides"
         check(ui,base+f'prefix={prefix}\n'+r"""
-            [[ -s "$out" && ! -L "$out" ]]
+            [[ -s "$out" && ! -L "$out" ]] || exit 70
             test "$(unzip -p "$out" "$prefix/config/$key")" = "$tag"
             mv -n "$out" "$dir/exported"
             test ! -e "$out"

@@ -329,7 +329,7 @@ fn duplicate_import(
     std::thread::spawn(move || worker.instances_import(request))
 }
 
-fn respond(engine: &Engine, kind: PackPromptKind, action: PackAction) {
+fn waiting_prompt(engine: &Engine, kind: PackPromptKind) -> String {
     let limit = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(prompt) = engine
@@ -337,16 +337,65 @@ fn respond(engine: &Engine, kind: PackPromptKind, action: PackAction) {
             .unwrap()
             .filter(|prompt| prompt.kind == kind)
         {
-            engine
-                .packs_respond(PackResponse {
-                    id: prompt.id,
-                    action,
-                })
-                .unwrap();
-            return;
+            return prompt.id;
         }
         assert!(Instant::now() < limit, "Missing {kind:?} prompt");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn respond(engine: &Engine, kind: PackPromptKind, action: PackAction) {
+    let id = waiting_prompt(engine, kind);
+    engine.packs_respond(PackResponse { id, action }).unwrap();
+}
+
+#[test]
+fn shutdown_releases_an_unanswered_duplicate_prompt_without_changing_the_library() {
+    for review in [false, true] {
+        let (_dir, engine, params, game) = setup();
+        let original = game.parent().unwrap();
+        let before = merge::snapshot(original).unwrap();
+        let archive = fs::read(&params.archive.path).unwrap();
+        let task = duplicate_import(&engine, params.archive.path.clone());
+        let prompt = if review {
+            respond(&engine, PackPromptKind::Duplicate, PackAction::Update(0));
+            waiting_prompt(&engine, PackPromptKind::Overrides)
+        } else {
+            waiting_prompt(&engine, PackPromptKind::Duplicate)
+        };
+        let shutdown = engine.clone();
+        let quit = std::thread::spawn(move || shutdown.shutdown());
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !quit.is_finished() || !task.is_finished() {
+            assert!(Instant::now() < limit, "Shutdown waited for an answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        quit.join().unwrap();
+        assert!(matches!(
+            task.join().unwrap().unwrap(),
+            CreationOutcome::Cancelled
+        ));
+        assert!(engine.import_progress("duplicate").is_none());
+        assert!(engine.packs_prompt(()).unwrap().is_none());
+        assert!(
+            engine
+                .packs_respond(PackResponse {
+                    id: prompt,
+                    action: PackAction::Separate
+                })
+                .is_err()
+        );
+        assert!(before == merge::snapshot(original).unwrap());
+        assert_eq!(fs::read(params.archive.path).unwrap(), archive);
+        let parent = original.parent().unwrap();
+        assert!(!parent.join("Incoming").exists());
+        assert!(!fs::read_dir(parent).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".sheep-pack-")
+        }));
     }
 }
 

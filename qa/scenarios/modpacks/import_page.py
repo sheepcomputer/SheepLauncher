@@ -6,11 +6,12 @@ import traceback
 import uuid
 
 from ax import AXError
+from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
 from ..engine import held_engine
 from .archives import (action, busy, cancel, choose_import_file, dismiss_launcher_error, expect_error,
-                        name_field, native, open_import, open_palette_import,
+                        name_field, native, open_import, open_palette_import, preserve_import_settings,
                        set_source, single_pane, submit)
 from .live_archives import wait_done
 from .pack_prompts import TRUST_TITLE, approve, prompt, review_rows
@@ -40,21 +41,10 @@ def fixture(ui, app):
         set -euo pipefail
         umask 077
         cd "$HOME/SheepQA/sheep"
-        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]]
+        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]] || exit 70
         dir="/tmp/$tag"
         groups=instgroups.json
-        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         group="${tag}group"
-        restore() {
-            [[ ! -L "$2" ]]
-            if [[ -f "$1" ]]; then
-                cp -p "$1" "$2"
-                cmp -s "$1" "$2"
-            elif [[ -e "$2" ]]; then
-                [[ -f "$2" ]]
-                rm -- "$2"
-            fi
-        }
         snapshot_instances() {
             find instances -mindepth 1 -maxdepth 1 ! -name .tmp | sort
         }
@@ -67,15 +57,10 @@ def fixture(ui, app):
     '''
     guest(ui, base, r'''
         for item in "$dir" instances/"$tag"*; do
-            [[ ! -e "$item" && ! -L "$item" ]]
-        done
-        for item in "$groups" "$prefs"; do
-            [[ ! -L "$item" && ( ! -e "$item" || -f "$item" ) ]]
+            [[ ! -e "$item" && ! -L "$item" ]] || exit 70
         done
         mkdir "$dir"
         touch "$dir/$tag"
-        if [[ -f "$groups" ]]; then cp -p "$groups" "$dir/groups"; fi
-        if [[ -f "$prefs" ]]; then cp -p "$prefs" "$dir/prefs"; fi
         snapshot_instances > "$dir/before"
         snapshot_staging > "$dir/stages-before"
     ''', "Could not reserve the disposable Create Instance fixtures")
@@ -123,27 +108,26 @@ INI
         ''', "Could not prepare the local ZIP and Modrinth inputs")
         yield base, tag
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.key("esc")
-            ui.stop(app, menu=False)
-        guest(ui, base, r'''
-            [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" ]]
-            for path in instances/"$tag"*; do
-                [[ -e "$path" || -L "$path" ]] || continue
-                [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
-                case "$path" in
-                    "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}technicforge"|"instances/${tag}large"|"instances/${tag}badtechnic") ;;
-                    *) exit 73 ;;
-                esac
-                grep -Fxq "name=${path##*/}" "$path/instance.cfg"
-                rm -rf -- "$path"
-            done
-            snapshot_instances | cmp -s - "$dir/before"
-            snapshot_staging | cmp -s - "$dir/stages-before"
-            restore "$dir/groups" "$groups"
-            restore "$dir/prefs" "$prefs"
-            rm -rf -- "$dir"
-        ''', "Could not confirm archive fixture cleanup or restore guest preferences", cleanup=True)
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.key("esc")
+                ui.stop(app, menu=False)
+            guest(ui, base, r'''
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
+                for path in instances/"$tag"*; do
+                    [[ -e "$path" || -L "$path" ]] || continue
+                    [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
+                    case "$path" in
+                        "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}technicforge"|"instances/${tag}large"|"instances/${tag}copy"|"instances/${tag}badtechnic") ;;
+                        *) exit 73 ;;
+                    esac
+                    grep -Fxq "name=${path##*/}" "$path/instance.cfg"
+                    rm -rf -- "$path"
+                done
+                snapshot_instances | cmp -s - "$dir/before"
+                snapshot_staging | cmp -s - "$dir/stages-before"
+                rm -rf -- "$dir"
+            ''', "Could not confirm archive fixture cleanup or restore guest preferences", cleanup=True)
 
 
 def unchanged(ui, base, *, imported=()):
@@ -167,7 +151,7 @@ def persisted(ui, base, imported=IMPORTED):
     suffixes = " ".join(imported)
     guest(ui, base, f'for suffix in {suffixes}; do\n' + r'''
             path="instances/$tag$suffix"
-            [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
+            [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
             grep -Fxq "name=$tag$suffix" "$path/instance.cfg"
             game="$path/minecraft"
             if [[ -d "$path/.minecraft" ]]; then game="$path/.minecraft"; fi
@@ -177,7 +161,7 @@ def persisted(ui, base, imported=IMPORTED):
                     ! grep -iq '0123456789abcdef0123456789abcdef' "$path/instance.cfg" || exit 84
                     grep -q 1.20.1 "$path/mmc-pack.json"
                     test "$(cat "$game/config/zip-check")" = "$tag"
-                    [[ ! -e "$game/packwiz-installer-bootstrap.jar" && ! -L "$game/packwiz-installer-bootstrap.jar" ]]
+                    [[ ! -e "$game/packwiz-installer-bootstrap.jar" && ! -L "$game/packwiz-installer-bootstrap.jar" ]] || exit 70
                     if grep -Ei '^(PreLoadCommand|PreLaunchCommand|PostExitCommand|WrapperCommand|JvmArgs|JavaPath)=.+$|^(OverrideCommands|OverrideJavaArgs|OverrideJavaLocation)=(true|1)$' "$path/instance.cfg" >/dev/null; then exit 85; fi
                     ;;
                 local)
@@ -335,8 +319,8 @@ def local_imports(ui, ax, base, tag):
     native(ui, zip_path, chooser=chooser)
     browse.wait_until_actionable()
     name_field(form).run("value", value=tag + "zip")
-    form.get_by_id("creation-error").expect_absent()
-    form.get_by_id("creation-import-error").expect_absent()
+    ax.get_by_id("creation-error").expect_absent()
+    ax.get_by_id("creation-import-error").expect_absent()
     with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
@@ -411,8 +395,67 @@ def large_archive(ui, base, tag):
     return f"/tmp/{tag}/{tag}large.zip"
 
 
+def quit_during_duplicate(ui, app):
+    with single_pane(ui, app), preserve_import_settings(ui, app, config=True), fixture(ui, app) as (base, tag):
+        guest(ui, base, r"""
+            test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 70
+            sed -Ei '' '/^SkipModpackUpdatePrompt=/d' sheeplauncher.cfg
+            cd "$dir"
+            zip -qr "${tag}local.zip" modrinth.index.json overrides/config
+            cp "${tag}local.zip" "${tag}copy.mrpack"
+            shasum "${tag}local.zip" "${tag}copy.mrpack" >> sources.sha
+        """, "Could not prepare the tagged archive pair")
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        form = open_import(ax)
+        set_source(form, f"/tmp/{tag}/{tag}local.zip")
+        name_field(form).run("value", value=tag + "local")
+        submit(form).click()
+        success(ui, ax, tag + "local")
+        ui.stop(app, menu=False)
+        unchanged(ui, base, imported=("local",))
+        guest(ui, base, r"""
+            first="instances/${tag}local"
+            test -d "$first" && test ! -L "$first" || exit 71
+            cmp -s "$dir/modrinth.index.json" "$first/mrpack/modrinth.index.json"
+            stat -f '%d:%i' "$first" > "$dir/first-instance"
+            cp -R "$first" "$dir/first"
+        """, "The first local archive was not installed intact")
+        ui.launch(app)
+        ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+        form = open_import(ax)
+        set_source(form, f"/tmp/{tag}/{tag}copy.mrpack")
+        name_field(form).run("value", value=tag + "copy")
+        submit(form).click()
+        dialog = prompt(ax, "Similar Modpack Found")
+        action(dialog, "pack-prompt-update-0", "Update Existing Instance: " + tag + "local")
+        dialog.get_by_id("pack-prompt-update-1").expect_absent()
+        action(dialog, "pack-prompt-create-separate", "Create Separate Instance")
+        action(dialog, "pack-prompt-cancel", "Cancel")
+        ui.stop(app, menu=False, timeout=35)
+
+        def compare():
+            unchanged(ui, base, imported=("local",))
+            guest(ui, base, r"""
+                first="instances/${tag}local"
+                stat -f '%d:%i' "$first" | cmp -s - "$dir/first-instance"
+                diff -qr "$dir/first" "$first" >/dev/null
+            """, "Quitting during a duplicate import changed the original instance")
+
+        compare()
+        ui.launch(app)
+        ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+        ax.get_by_id("instance/" + tag + "copy").expect_absent()
+        ax.get_by_id("pack-prompt").expect_absent()
+        ax.get_by_id("creation-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        compare()
+        print("Quit dismissed the unanswered duplicate prompt without updating or creating an instance.", flush=True)
+
+
 def quit_during_extraction(ui, app):
-    with single_pane(ui, app), fixture(ui, app) as (base, tag):
+    with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
         path = large_archive(ui, base, tag)
         ui.launch(app)
         ax = ui.ax(app)
@@ -470,25 +513,39 @@ def cancel_creation_extraction(ui, ax, form, base, tag, path=None):
     if path is not None:
         set_source(form, path)
     name_field(form).run("value", value=tag + "large")
-    submit(form).click()
-    progress = ax.get_by_id("creation-import-progress", name="Archive extraction")
-    progress.run("visible", timeout=45, role="AXProgressIndicator")
-    if form is ax:
-        form.get_by_id("creation-import-submit").expect_disabled()
-    else:
-        ax.get_by_id("creation-dialog").expect_absent()
-        ax.get_by_id("pane/0/creating-instance").wait_until_visible()
-    close = ax.get_by_id("creation-import-cancel").wait_until_actionable(10)
-    close.click()
+    pending = ax if form is ax else ax.within("pane/0/creating-instance")
+    with held_engine(ui):
+        submit(form).click()
+        if form is ax:
+            form.get_by_id("creation-import-submit").expect_disabled()
+        else:
+            busy(ax, "Importing instance…")
+    try:
+        pending.get_by_id("creation-import-progress", name="Archive extraction").run(
+            "visible", timeout=45, role="AXProgressIndicator"
+        )
+        pending.get_by_id("creation-import-cancel", name="Cancel").run("press", role="AXButton")
+    except AXError:
+        outcome = guest(ui, base, r"""
+            if [[ -e "instances/${tag}large" ]]; then
+                echo completed
+            elif snapshot_staging | cmp -s - "$dir/stages-before"; then
+                echo idle
+            else
+                echo staging
+            fi
+        """, "Could not classify the tagged extraction state")
+        print("Archive state on missed cancellation:", outcome, flush=True)
+        raise
     identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup", timeout=45)
     submit(form).wait_until_actionable()
-    progress.expect_absent()
+    ax.get_by_id("creation-import-progress").expect_absent()
     name_field(form).run("value", value=tag + "large")
     unchanged(ui, base)
 
 
 def exercise_technic(ui, app):
-    with single_pane(ui, app), fixture(ui, app) as (base, tag):
+    with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
         ui.launch(app)
         ax = ui.ax(app)
         form = open_import(ax)
@@ -525,7 +582,7 @@ def exercise_technic(ui, app):
 
 def exercise(ui, app):
     try:
-        with single_pane(ui, app), fixture(ui, app) as (base, tag):
+        with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
             ui.launch(app)
             ax = ui.ax(app)
             palette_import(ui, ax, base, tag)

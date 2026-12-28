@@ -103,12 +103,21 @@ markers under lock. Accessibility authorization alone cannot enroll a VM.
 
 ## Run only the changed feature
 
+Each signed-in recording keeps a guest-only copy of the workspace session,
+selection settings and groups in a tagged `WoolWorkspace` directory beside
+the runtime. After Sheep quits, the runner verifies and restores the files,
+including which ones were absent before the run. If the runner cannot
+confirm cleanup, leave the backup in place and inspect the guest before
+running another check.
+
 An interrupted run can leave the guest's settings backup in a tagged instance
 or next to it. If fixture preparation reports a conflict, stop and verify
 the original settings and workspace inside the guest before clearing the
 fixture. Keep the backup in place until restoration is confirmed. Catalog
-tests keep their original files in a tagged `WoolCreation` directory under
-the guest runtime. A leftover directory blocks the next catalog test.
+and archive import tests store the original files in a tagged `WoolCreation`
+or `WoolArchive` directory next to the guest runtime. Tests that require one
+pane preserve the session separately in `WoolPane`. Reinstalling the app
+preserves these backups. A leftover directory blocks the next protected test.
 
 Select explicit IDs with repeated `--scenario` or a matching feature group.
 The shortcuts group selects eight cases. accounts.instance_profile selects
@@ -250,6 +259,14 @@ successful retry. Check both the filename and the file identity. A replacement
 can have the same bytes as the file Sheep copied. Verify the chooser’s
 Instance and Version headings by their accessible names, positions and
 visible text. Keep the final copy and restart checks.
+
+Run `instance_content.resource_bulk_queue` and
+`instance_content.resource_batch_interrupted` together. After Sheep installs
+the first pack, edit it, replace it with an identical file, add a disabled
+copy and disable it by renaming it in separate attempts. Check the error
+message, which files remain, their identities and the link counts. After
+a successful retry, verify both archive hashes and Packwiz indexes again
+after restarting.
 
 Run `instance_content.mod_replacement` with the resource toggles, removal
 and metadata reset cases. Check the archive and its index separately.
@@ -397,7 +414,8 @@ build/qa/venv/bin/python -B qa/run.py --record \
     --scenario modpacks.mixed_zip_import \
     --scenario modpacks.local_mrpack_import --scenario modpacks.local_curseforge_import \
     --scenario modpacks.modrinth_trust_prompt --scenario modpacks.remote_import \
-    --scenario modpacks.local_technic_import --scenario modpacks.import_quit
+    --scenario modpacks.local_technic_import --scenario modpacks.import_quit \
+    --scenario modpacks.duplicate_import_quit
 ```
 
 The page check cancels extraction after browsing for an archive and after
@@ -425,6 +443,9 @@ to exercise real local files through Create Instance. This opt-in check reads
 only the named files below from the ignored `build/qa/archive-samples/` directory.
 Review public inputs for personal files, links and unexpected content first.
 The runner shares copies read-only. It never launches the imported games.
+When the identical MRPACK triggers the duplicate prompt, verify the previous
+ZIP instance by name, choose **Create Separate Instance** and recheck the
+original instance, its configuration, index and installed files after restart.
 
 | Local filename | Public sample |
 | --- | --- |

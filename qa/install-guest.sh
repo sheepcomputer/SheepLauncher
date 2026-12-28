@@ -12,6 +12,17 @@ if [[ ! -d "$HOME/SheepQA" ]]; then
 fi
 cd "$HOME/SheepQA"
 test -f .guest-only
+test ! -L .guest-only
+
+for root in runtime runtime.previous runtime.next; do
+    test ! -L "$root"
+done
+for backup in WoolWorkspace* WoolCreation* WoolArchive* WoolPane* runtime{,.previous,.next}/WoolCreation*; do
+    if [[ -e "$backup" || -L "$backup" ]]; then
+        echo "A guest fixture needs recovery. The runtime and backups were left in place." >&2
+        exit 78
+    fi
+done
 
 # LaunchServices can restore the previous QA app on login. Ask only the old
 # guest runtime to quit, before moving its files and launching our fresh build.

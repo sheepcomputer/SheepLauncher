@@ -627,7 +627,7 @@ impl Catalog<'_> {
                     || installed.files.get(name).is_none_or(String::is_empty)
             })
         {
-            return Err("Installed dependencies changed during download. Review the installation plan again.".into());
+            return Err(super::install::DEPENDENCY_CHANGED.into());
         }
         Ok(())
     }

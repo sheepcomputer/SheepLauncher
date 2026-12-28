@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise custom instance creation with controlled signed-in guest fixtures."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from functools import partial
 import hashlib
 import json
@@ -9,6 +9,7 @@ import subprocess
 import uuid
 
 from ax import AXError
+from ..fixture_files import CHECKED_FILES, cleanup_guard
 from ..workspace import open_creation
 
 MINECRAFT = "net.minecraft"
@@ -52,14 +53,6 @@ FORGE_CATALOG = catalog(FORGE, FORGE_CHOICES)
 FABRIC_CATALOG = catalog(FABRIC, [release("0.16.9", "2024-11-01", recommended=True)])
 
 
-@contextmanager
-def cleanup_guard(ui):
-    previous = getattr(ui, "qa_fixture_blocked", False)
-    ui.qa_fixture_blocked = True
-    yield
-    ui.qa_fixture_blocked = previous
-
-
 def stop_before_restore(ui, app):
     with cleanup_guard(ui):
         if ui.process and ui.process.poll() is None:
@@ -68,8 +61,10 @@ def stop_before_restore(ui, app):
 
 def guest(ui, command, *, cleanup=False):
     try:
-        with cleanup_guard(ui) if cleanup else nullcontext():
-            return ui.shell(command)
+        if cleanup:
+            with cleanup_guard(ui):
+                return ui.shell(command, timeout=60)
+        return ui.shell(command)
     except subprocess.CalledProcessError as error:
         failure = RuntimeError if cleanup else AssertionError
         raise failure(f"Creation guest check failed (status {error.returncode}).") from None
@@ -83,6 +78,30 @@ def fixture(ui, app, *, group=False, refresh=False):
         yield data
 
 
+CATALOG_BACKUPS = r"""
+    set -o pipefail
+    paths=(sheeplauncher.cfg "$settings")
+    backups=("$guard/config" "$guard/settings")
+    if [[ "$group_case" == 1 ]]; then
+        paths+=(instgroups.json)
+        backups+=("$guard/groups")
+    fi
+    if [[ "$refresh_case" == 1 ]]; then
+        paths+=(meta/index.json metacache)
+        backups+=("$guard/index" "$guard/metacache")
+    fi
+    uids=(net.minecraft net.minecraftforge net.fabricmc.fabric-loader)
+    for uid in "${uids[@]}"; do
+        paths+=("meta/$uid/index.json")
+        backups+=("$guard/$uid.json")
+    done
+    for dir in ../runtime "$HOME/Library/Application Support/SheepLauncher" "${settings%/*}" meta \
+               meta/net.minecraft meta/net.minecraftforge meta/net.fabricmc.fabric-loader; do
+        [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || exit 65
+    done
+""" + CHECKED_FILES
+
+
 @contextmanager
 def creation_data(ui, app, *, group, refresh):
     prefix = "WoolCreation" + uuid.uuid4().hex[:12]
@@ -92,42 +111,22 @@ def creation_data(ui, app, *, group, refresh):
         cd "$HOME/SheepQA/sheep"
         test -f ../.guest-only && test -f instances/Seed/instance.cfg || exit 61
         test ! -L instances && test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 62
-        guard="../runtime/$prefix"
+        guard="../$prefix"
         settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         test ! -L "$guard" && test ! -L "$settings" && test ! -L meta || exit 63
     '''
-    guest(ui, base + r'''
-        for previous in ../runtime/WoolCreation*; do
-            [[ ! -e "$previous" && ! -L "$previous" ]] || exit 78
-        done
+    guest(ui, base + CATALOG_BACKUPS + r'''
         for path in instances/"$prefix"*; do
             [[ ! -e "$path" && ! -L "$path" ]] || exit 64
         done
-        for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-            test ! -L "meta/$uid" && test ! -L "meta/$uid/index.json" || exit 65
-            [[ ! -e "meta/$uid/index.json" || -f "meta/$uid/index.json" ]] || exit 66
+        reserve_backup
+        for uid in "${uids[@]}"; do
+            if [[ -d "meta/$uid" ]]; then
+                stat -f '%d:%i' "meta/$uid" > "$guard/$uid.dir"
+            else
+                echo absent > "$guard/$uid.dir"
+            fi
         done
-        if [[ "$group_case" == 1 ]]; then
-            [[ ! -L instgroups.json && ( ! -e instgroups.json || -f instgroups.json ) ]] || exit 67
-        fi
-        if [[ "$refresh_case" == 1 ]]; then
-            for path in meta/index.json metacache; do
-                [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || exit 68
-            done
-        fi
-        mkdir "$guard"
-        cp -p sheeplauncher.cfg "$guard/config"
-        if [[ -f "$settings" ]]; then cp -p "$settings" "$guard/settings"; fi
-        if [[ "$group_case" == 1 && -f instgroups.json ]]; then cp -p instgroups.json "$guard/groups"; fi
-        if [[ "$refresh_case" == 1 ]]; then
-            if [[ -f meta/index.json ]]; then cp -p meta/index.json "$guard/index"; fi
-            if [[ -f metacache ]]; then cp -p metacache "$guard/metacache"; fi
-        fi
-        for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-            if [[ -d "meta/$uid" ]]; then touch "$guard/$uid.dir"; fi
-            if [[ -f "meta/$uid/index.json" ]]; then cp -p "meta/$uid/index.json" "$guard/$uid.json"; fi
-        done
-        touch "$guard/prepared"
         sync
     ''', cleanup=True)
     try:
@@ -148,10 +147,11 @@ def creation_data(ui, app, *, group, refresh):
             guest(ui, base + 'rm -f -- "$guard/hold"', cleanup=True)
         stop_before_restore(ui, app)
         keep_backup = int(getattr(ui, "qa_fixture_blocked", False))
-        guest(ui, base + f"keep_backup={keep_backup}\n" + r'''
+        guest(ui, base + CATALOG_BACKUPS + f"keep_backup={keep_backup}\n" + r'''
             if pgrep -x SheepLauncher >/dev/null; then exit 79; fi
-            test -f "$guard/prepared" && test -f "$guard/config" || exit 70
+            check_backup
             if [[ -f "$guard/pid" ]]; then
+                regular_file "$guard/pid"
                 pid=$(cat "$guard/pid")
                 [[ "$pid" =~ ^[0-9]+$ ]] || exit 71
                 if kill -0 "$pid" 2>/dev/null; then
@@ -164,6 +164,12 @@ def creation_data(ui, app, *, group, refresh):
                     ! kill -0 "$pid" 2>/dev/null || exit 73
                 fi
             fi
+            for uid in "${uids[@]}"; do
+                regular_file "$guard/$uid.dir"
+                if ! grep -Fxq absent "$guard/$uid.dir"; then
+                    stat -f '%d:%i' "meta/$uid" | cmp -s - "$guard/$uid.dir"
+                fi
+            done
             for path in instances/"$prefix"*; do
                 [[ -e "$path" || -L "$path" ]] || continue
                 name=${path##*/}
@@ -171,26 +177,11 @@ def creation_data(ui, app, *, group, refresh):
                 grep -Fxq "name=$name" "$path/instance.cfg" || exit 75
                 rm -rf -- "$path"
             done
-            restore() {
-                [[ ! -L "$2" && ( ! -e "$2" || -f "$2" ) ]] || exit 76
-                if [[ -f "$1" ]]; then
-                    cp -p "$1" "$2"
-                    cmp -s "$1" "$2"
-                else
-                    rm -f -- "$2"
+            restore_files
+            for uid in "${uids[@]}"; do
+                if grep -Fxq absent "$guard/$uid.dir" && [[ -d "meta/$uid" ]]; then
+                    rmdir "meta/$uid"
                 fi
-            }
-            restore "$guard/config" sheeplauncher.cfg
-            restore "$guard/settings" "$settings"
-            if [[ "$group_case" == 1 ]]; then restore "$guard/groups" instgroups.json; fi
-            if [[ "$refresh_case" == 1 ]]; then
-                restore "$guard/index" meta/index.json
-                restore "$guard/metacache" metacache
-            fi
-            for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-                test ! -L "meta/$uid" || exit 77
-                restore "$guard/$uid.json" "meta/$uid/index.json"
-                if [[ ! -e "$guard/$uid.dir" && -d "meta/$uid" ]]; then rmdir "meta/$uid"; fi
             done
             sync
             if [[ "$keep_backup" == 0 ]]; then rm -rf -- "$guard"; fi

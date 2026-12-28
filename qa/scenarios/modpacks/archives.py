@@ -10,6 +10,7 @@ import zipfile
 
 from ax import AXError
 from ..engine import held_engine
+from ..fixture_files import CHECKED_FILES, WAIT_FOR_EXIT, cleanup_guard, preserve_workspace as preserve_import_settings
 from ..instance_management.copy import fixture
 from ..instance_management.creation_flow import identified
 from ..workspace import open_creation
@@ -23,43 +24,28 @@ def check(ui, script, failure):
         raise AssertionError(f"{failure} (guest status {error.returncode})") from None
 
 
-WAIT_FOR_EXIT = r"""
-    for attempt in {1..100}; do
-        live=false
-        for pid in $(pgrep -x SheepLauncher || :); do
-            state=$(ps -p "$pid" -o state= 2>/dev/null || :)
-            case "$state" in ""|Z*) ;; *) live=true ;; esac
-        done
-        if [[ "$live" = false ]] && ! /usr/sbin/lsof -t .sheep-frontend.lock >/dev/null 2>&1; then break; fi
-        if [[ "$attempt" = 100 ]]; then exit 70; fi
-        sleep .1
-    done
-"""
-
-
 @contextmanager
 def single_pane(ui, app):
     # A restored split uses pane-specific tile IDs. Isolate the test session
     # across restarts and restore the original guest workspace on exit.
-    base = f"token=managed-pack-{uuid.uuid4().hex}\n" + r"""
-        set -eu
+    base = f"guard=../WoolPane{uuid.uuid4().hex[:12]}\n" + r"""
+        set -euo pipefail
+        umask 077
         cd "$HOME/SheepQA/sheep"
-        test -f ../.guest-only && test ! -L ../.guest-only && test ! -L ../sheep || exit 69
+        test -f ../.guest-only && test ! -L ../.guest-only && test ! -L ../sheep && test ! -L "$HOME/SheepQA" || exit 69
         session=workspace-session-v1.json
-        backup="$session.$token"
-        test ! -L "$session"
-        test ! -L "$backup"
-    """
-    saved = ui.shell(base + WAIT_FOR_EXIT + r"""
-        test ! -e "$backup"
-        if test -e "$session"; then
-            test -f "$session"
-            mv "$session" "$backup"
-            echo saved
-        else
-            echo absent
-        fi
-    """)
+        paths=("$session")
+        backups=("$guard/session")
+    """ + WAIT_FOR_EXIT + CHECKED_FILES
+    with cleanup_guard(ui):
+        check(ui, base + r"""
+            original=$(destination_state "$session")
+            reserve_backup
+            sync
+            check_backup
+            test "$original" = "$(destination_state "$session")"
+            if [[ "$original" != absent ]]; then unlink "$session"; fi
+        """, "Could not isolate the original workspace")
     try:
         yield
     except Exception as error:
@@ -68,20 +54,19 @@ def single_pane(ui, app):
         print("Isolated workspace check interrupted", type(error).__name__, sites[-4:], flush=True)
         raise
     finally:
-        try:
-            if ui.process and ui.process.poll() is None:
-                ui.stop(app, menu=False, timeout=32)
-        finally:
-            if saved == "saved":
-                restore = 'test -f "$backup"\nmv "$backup" "$session"\ntest -f "$session"'
-            elif saved == "absent":
-                restore = 'test ! -e "$backup"\nrm -f "$session"'
-            else:
-                raise AssertionError("Could not determine the original workspace state")
-            # Restore even after a nonzero exit, but never race a running launcher.
-            # Flush the original session before Tart stops at the end of the run.
-            check(ui, base + WAIT_FOR_EXIT
-                  + restore + '\ntest ! -e "$backup"\nsync', "Could not restore the original workspace")
+        with cleanup_guard(ui):
+            try:
+                if ui.process and ui.process.poll() is None:
+                    ui.stop(app, menu=False, timeout=32)
+            finally:
+                # Restore even after a nonzero exit, but never race a running launcher.
+                check(ui, base + r"""
+                    check_backup
+                    restore_files
+                    sync
+                    rm -rf -- "$guard"
+                    sync
+                """, "Could not restore the original workspace")
 
 
 @contextmanager
@@ -96,7 +81,7 @@ def sample(ui, app):
             src=WoolSource/.minecraft
         """
         check(ui, base + r'''
-            [[ ! -e "$key" && ! -L "$key" ]]
+            [[ ! -e "$key" && ! -L "$key" ]] || exit 70
             mkdir -m 700 "$dir"
             touch "$dir/$tag"
             printf 'uuid=0123456789abcdef0123456789abcdef\nOverrideJavaLocation=true\nJavaPath=synthetic-only\n' >> WoolSource/instance.cfg
@@ -155,10 +140,10 @@ def sample(ui, app):
                 ui.key("esc")
                 ui.stop(app, menu=False)
             check(ui, base + r'''
-                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" ]]
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
                 if [[ -e "$key" || -L "$key" ]]; then
-                    [[ -d "$key" && ! -L "$key" ]]
-                    [[ "$(cat "$key"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]]
+                    [[ -d "$key" && ! -L "$key" ]] || exit 70
+                    [[ "$(cat "$key"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]] || exit 70
                     rm -rf -- "$key"
                 fi
                 rm -rf -- "$dir"
@@ -241,7 +226,8 @@ def cancel(ax, form):
 
 def expect_error(form, message, *, input_error=False):
     key = "creation-import-error" if input_error else "creation-error"
-    identified(form.get_by_id(key, name=message), "AXGroup", timeout=45)
+    popup = form.within("creation-notification")
+    identified(popup.get_by_id(key, name=message), "AXGroup", timeout=45)
 
 
 def busy(ax, message, *, can_cancel=False):
@@ -674,7 +660,7 @@ def export(ui, app, *, selection):
                     dialog.get_by_role("AXCheckBox", name=name).expect_disabled()
         ax.get_by_id("export-instance-dialog").expect_absent(60)
         check(ui, base + r'''
-            [[ -s "$homezip" && ! -L "$homezip" && ! -e "$file" && ! -L "$file" ]]
+            [[ -s "$homezip" && ! -L "$homezip" && ! -e "$file" && ! -L "$file" ]] || exit 70
             if [[ "$(unzip -p "$homezip" minecraft/config/"$key" 2>/dev/null || :)" != "$tag" &&
                   "$(unzip -p "$homezip" minecraft/saves/Logs/check 2>/dev/null || :)" != "$tag" ]]; then exit 54; fi
             mv -n "$homezip" "$file"

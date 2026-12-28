@@ -152,33 +152,93 @@ def exercise(ui, app, *, subset=False):
         expect_absent(ui, base, "resourcepacks", second)
         print("The folder changed after review, and Sheep preserved both folders.", flush=True)
 
-        plan()
         first_path = shlex.quote("resourcepacks/" + first["file"])
-        with held_engine(ui, operation="resource-published"):
-            submit.click()
-            deadline = time.monotonic() + 115
-            while ui.shell(base + f"if test -f {first_path}; then echo ready; fi") != "ready":
-                if time.monotonic() >= deadline:
-                    raise AssertionError("The batch did not publish its first resource pack")
-                time.sleep(.25)
-            exact_file(ui, base, "resourcepacks", first)
-            guest_check(ui, base + f"""
-                test ! -L {first_path} && test "$(stat -f %l {first_path})" = 2 || exit 74
-                printf edited-in-place > {first_path}
-                set -C
-                printf collision > {path}
-            """, "Could not edit the first pack and introduce the second-file collision")
-        ax.get_by_id("download-status", name=(
-            f"Could not install {second['file']}. A file with this name is already present in the instance. "
-            f"Check these files in the instance: {first['file']}"
-        )).wait_until_visible(45)
+        disabled = shlex.quote("resourcepacks/" + first["file"] + ".disabled")
+        changed = f"The installed file {first['file']} changed during installation."
+        incomplete = f" Check these files in the instance: {first['file']}"
+
+        def interrupt(command):
+            plan()
+            with held_engine(ui, operation="resource-published"):
+                submit.click()
+                deadline = time.monotonic() + 115
+                while ui.shell(base + f"if test -f {first_path}; then echo ready; fi") != "ready":
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("The batch did not publish its first resource pack")
+                    time.sleep(.25)
+                exact_file(ui, base, "resourcepacks", first)
+                guest_check(ui, base + f"""
+                    test ! -L {first_path} && test "$(stat -f %l {first_path})" = 2 || exit 74
+                    test ! -e {path} && test ! -L {path} || exit 75
+                    test ! -e {disabled} && test ! -L {disabled} || exit 76
+                """ + command, "Could not interrupt the first resource before publication of the second")
+
+        def aborted(label, *, collision=False):
+            ax.get_by_id("download-status", name=label).wait_until_visible(45)
+            if not collision:
+                expect_absent(ui, base, "resourcepacks", second)
+            guest_check(ui, base + """
+                shopt -s nullglob
+                test ! -L resourcepacks/.index
+                set -- ../.sheep-install-* resourcepacks/.index/*.pw.toml
+                test "$#" -eq 0
+            """, "An aborted batch left a temporary link, directory or metadata entry")
+
+        interrupt(f"""
+            printf edited-in-place > {first_path}
+            set -C
+            printf collision > {path}
+        """)
+        aborted(f"Could not install {second['file']}. A file with this name is already present in the instance."
+                + incomplete, collision=True)
         guest_check(ui, base + f"""
-            test ! -L {first_path} && test "$(cat {first_path})" = edited-in-place || exit 75
-            test ! -L {path} && test "$(cat {path})" = collision || exit 76
+            test ! -L {first_path} && test "$(cat {first_path})" = edited-in-place || exit 77
+            test "$(stat -f %l {first_path})" = 1
+            test ! -L {path} && test "$(cat {path})" = collision || exit 78
             mv {first_path} ../qa-edited-first
             mv {path} ../qa-second-collision
         """, "Rollback removed a local edit or a conflicting file")
         print("Sheep retained the edited resource and identified it in the rollback notice.", flush=True)
+
+        interrupt(f"""
+            cp -p {first_path} ../qa-new
+            stat -f '%d:%i' ../qa-new > ../qa-replacement-id
+            mv ../qa-new {first_path}
+        """)
+        aborted(changed + incomplete)
+        exact_file(ui, base, "resourcepacks", first)
+        guest_check(ui, base + f"""
+            test "$(stat -f '%d:%i' {first_path})" = "$(cat ../qa-replacement-id)"
+            test "$(stat -f %l {first_path})" = 1
+            mv {first_path} ../qa-replaced-first
+        """, "An identical external replacement was lost during rollback")
+
+        interrupt(f"""
+            set -C
+            printf sibling > {disabled}
+            stat -f '%d:%i' {disabled} > ../qa-sibling-id
+        """)
+        aborted(changed)
+        expect_absent(ui, base, "resourcepacks", first)
+        guest_check(ui, base + f"""
+            test ! -L {disabled} && test "$(cat {disabled})" = sibling || exit 79
+            test "$(stat -f '%d:%i' {disabled})" = "$(cat ../qa-sibling-id)"
+            mv {disabled} ../qa-sibling
+        """, "An external disabled copy was lost during rollback")
+
+        interrupt(f"""
+            stat -f '%d:%i' {first_path} > ../qa-renamed-id
+            mv {first_path} {disabled}
+        """)
+        aborted(changed + incomplete)
+        expect_absent(ui, base, "resourcepacks", first)
+        exact_file(ui, base, "resourcepacks", first, filename=first["file"] + ".disabled")
+        guest_check(ui, base + f"""
+            test "$(stat -f '%d:%i' {disabled})" = "$(cat ../qa-renamed-id)"
+            test "$(stat -f %l {disabled})" = 1
+            mv {disabled} ../qa-renamed-first
+        """, "Disabling the first pack left a link or lost the renamed file")
+        print("Identical replacement, separate disabled copy and disabling by rename verified.", flush=True)
 
         plan()
         submit.click()
@@ -188,12 +248,33 @@ def exercise(ui, app, *, subset=False):
         ui.stop(app, menu=False)
         exact_file(ui, base, "resourcepacks", first)
         exact_file(ui, base, "resourcepacks", second)
-        guest_check(ui, base + """
-            test "$(cat ../qa-edited-first)" = edited-in-place
-            test "$(cat ../qa-second-collision)" = collision
-        """, "The retry discarded a previously preserved file")
         ax = open_section(ui, app, "Resource Packs", browse=False)
         ax.get_by_id("resource-count", name="2 installed and enabled").wait_until_visible()
         ui.stop(app, menu=False)
-        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat resourcepacks/check)" = original',
-                    "Resource pack installation changed unrelated data")
+        guest_check(ui, base + f"""
+            cmp -s ../mmc-pack.json ../original-profile.json
+            test "$(cat resourcepacks/check)" = original
+            test "$(cat ../qa-edited-first)" = edited-in-place
+            test "$(cat ../qa-second-collision)" = collision
+            test "$(cat ../qa-sibling)" = sibling
+            test "$(stat -f '%d:%i' ../qa-sibling)" = "$(cat ../qa-sibling-id)"
+            test "$(stat -f '%d:%i' ../qa-replaced-first)" = "$(cat ../qa-replacement-id)"
+            test "$(stat -f '%d:%i' ../qa-renamed-first)" = "$(cat ../qa-renamed-id)"
+            cmp -s ../qa-replaced-first {first_path}
+            cmp -s ../qa-renamed-first {first_path}
+            shopt -s nullglob
+            set -- ../.sheep-install-*
+            test "$#" -eq 0
+            test -d resourcepacks/.index && test ! -L resourcepacks/.index || exit 80
+            set -- resourcepacks/.index/*.pw.toml
+            test "$#" -eq 2
+        """, "The retry changed unrelated files or lost resource metadata after restart")
+        for version in (first, second):
+            exact_file(ui, base, "resourcepacks", version)
+            guest_check(ui, base + f"""
+                test "$(stat -f %l {shlex.quote("resourcepacks/" + version["file"])})" = 1
+                index=$(grep -lF -- {shlex.quote(version["project"])} resourcepacks/.index/*.pw.toml)
+                test -f "$index" && test ! -L "$index" || exit 81
+                grep -qF -- {shlex.quote(version["id"])} "$index"
+                grep -qF -- {shlex.quote(version["file"])} "$index"
+            """, "An installed pack was still linked or had the wrong project or release after restart")

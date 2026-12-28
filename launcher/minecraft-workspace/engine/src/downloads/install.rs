@@ -118,6 +118,7 @@ pub(super) struct Prepared<'a> {
     name: String,
     file: File,
     revision: fs::Metadata,
+    published: bool,
 }
 
 impl<'a> Prepared<'a> {
@@ -142,6 +143,7 @@ impl<'a> Prepared<'a> {
             name,
             file,
             revision,
+            published: false,
         })
     }
 
@@ -185,10 +187,20 @@ impl Drop for Prepared<'_> {
             && self.directory.current_directory()
             && self.matches(&path)
             && self.file.metadata().is_ok_and(|m| m.nlink() == 1);
-        if self.current() || rolled_back {
+        let linked = self.published
+            && self.directory.current_directory()
+            && matches_path(&self.file, &path)
+            && self.file.metadata().is_ok_and(|info| info.nlink() >= 2);
+        if self.current() || rolled_back || linked {
             let _ = unlinkat(&self.directory.directory, &self.name, AtFlags::empty());
         }
     }
+}
+
+pub(super) enum ReplacementPhase {
+    BeforeBackup,
+    BackedUp,
+    Exchanged,
 }
 
 impl Fingerprint {
@@ -211,7 +223,9 @@ impl Fingerprint {
         root: &Path,
         dest: &Path,
         stage: &Prepared<'_>,
+        validate: impl Fn(ReplacementPhase) -> Reply<()>,
     ) -> Result<String, String> {
+        validate(ReplacementPhase::BeforeBackup)?;
         let directory = files::child(root, ".sheep-resource-backups")?;
         fs::create_dir_all(&directory)
             .map_err(|_| "Could not create an instance-local backup folder.")?;
@@ -255,16 +269,17 @@ impl Fingerprint {
         {
             return Err(changed.into());
         }
-        self.finish_replacement(stage, dest, &backup)
+        self.exchange(stage, dest, &backup, validate, || {})
     }
 
+    #[cfg(test)]
     pub(super) fn finish_replacement(
         &self,
         stage: &Prepared<'_>,
         dest: &Path,
         backup: &Path,
     ) -> Result<String, String> {
-        self.exchange(stage, dest, backup, || {})
+        self.exchange(stage, dest, backup, |_| Ok(()), || {})
     }
 
     fn exchange(
@@ -272,6 +287,7 @@ impl Fingerprint {
         stage: &Prepared<'_>,
         dest: &Path,
         backup: &Path,
+        validate: impl Fn(ReplacementPhase) -> Reply<()>,
         after_exchange: impl FnOnce(),
     ) -> Reply<String> {
         let relative = format!(
@@ -313,7 +329,9 @@ impl Fingerprint {
                 && self.matches(backup)
                 && unlinkat(&backups.directory, saved, AtFlags::empty()).is_ok()
         };
-        if !self.matches(dest)
+        let ready = validate(ReplacementPhase::BackedUp);
+        if ready.is_err()
+            || !self.matches(dest)
             || !destination.current_directory()
             || !stage.current()
             || !backups.current_directory()
@@ -321,6 +339,7 @@ impl Fingerprint {
             || exchange().is_err()
         {
             if discard_backup() {
+                ready?;
                 return Err(
                     "Could not replace the selected file. The original is unchanged.".into(),
                 );
@@ -333,12 +352,14 @@ impl Fingerprint {
             return Err("The selected file changed while creating its backup.".into());
         }
         after_exchange();
+        let committed = validate(ReplacementPhase::Exchanged);
         let ours = || {
             stage.matches(dest)
                 && destination.current_directory()
                 && stage.directory.current_directory()
         };
-        if ours()
+        if committed.is_ok()
+            && ours()
             && self.matches(&original)
             && backups.current_directory()
             && self.matches(backup)
@@ -349,7 +370,9 @@ impl Fingerprint {
         if ours() && self.matches(&original) && exchange().is_ok() {
             if stage.matches(&original) && self.matches(dest) {
                 let _ = unlinkat(&stage.directory.directory, &stage.name, AtFlags::empty());
-                discard_backup();
+                if discard_backup() {
+                    committed?;
+                }
             }
         } else if !self.matches(&original)
             && backups.current_directory()
@@ -453,9 +476,58 @@ struct Staged<'a> {
     verified: Prepared<'a>,
 }
 
+pub(super) const DEPENDENCY_CHANGED: &str =
+    "Installed dependencies changed during download. Review the installation plan again.";
+
+struct RequiredFile {
+    path: PathBuf,
+    info: fs::Metadata,
+    _file: File,
+}
+
+impl RequiredFile {
+    fn capture(folder: &Path, name: &str) -> Reply<Self> {
+        let path = files::child(folder, name)?;
+        let file = crate::library::read_file(&path, MAX_SIZE).map_err(|_| DEPENDENCY_CHANGED)?;
+        let info = file.metadata().map_err(|_| DEPENDENCY_CHANGED)?;
+        if !info.is_file() || info.nlink() != 1 || !matches_resource(&path, &info) {
+            return Err(DEPENDENCY_CHANGED.into());
+        }
+        Ok(Self {
+            path,
+            info,
+            _file: file,
+        })
+    }
+}
+
+fn matches_resource(path: &Path, expected: &fs::Metadata) -> bool {
+    path.symlink_metadata().is_ok_and(|actual| {
+        actual.is_file() && actual.nlink() == expected.nlink() && unchanged(expected, &actual)
+    }) && path
+        .parent()
+        .zip(path.file_name().and_then(|s| s.to_str()))
+        .is_some_and(|(parent, name)| !alternate_exists(parent, name))
+}
+
 struct Published(Vec<(PathBuf, Option<fs::Metadata>)>);
 
 impl Published {
+    fn check(&self) -> Reply<()> {
+        for (path, revision) in &self.0 {
+            if !revision
+                .as_ref()
+                .is_some_and(|before| matches_resource(path, before))
+            {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Err(format!(
+                    "The installed file {name} changed during installation."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn rollback(self, mut error: String, current: impl Fn() -> bool) -> String {
         let mut remaining = Vec::new();
         for (path, revision) in self.0 {
@@ -680,21 +752,30 @@ impl Catalog<'_> {
     fn publish_files(
         &self,
         staged: &mut [Staged<'_>],
-        root: &Resource,
         source: Option<&Source>,
+        required: &[RequiredFile],
         current: impl Fn() -> bool,
     ) -> Reply<Option<String>> {
-        #[cfg(feature = "qa-fixtures")]
-        let multiple = staged.len() > 1;
+        let count = staged.len();
         let mut published = Published(Vec::new());
-        let result = (|| {
-            let mut backup = None;
-            for Staged {
-                item,
-                name,
-                verified,
-            } in staged.iter_mut()
+        let validate = |published: &Published| -> Reply<()> {
+            if self.engine.stopping() {
+                return Err("The Modrinth download did not complete.".into());
+            }
+            if !current() {
+                return Err("The content folder changed during download.".into());
+            }
+            self.recheck_instance()?;
+            if !required
+                .iter()
+                .all(|entry| matches_resource(&entry.path, &entry.info))
             {
+                return Err(DEPENDENCY_CHANGED.into());
+            }
+            published.check()
+        };
+        let result = (|| {
+            for (index, Staged { name, verified, .. }) in staged.iter_mut().enumerate() {
                 if self.engine.stopping() {
                     return Err("The Modrinth download did not complete.".into());
                 }
@@ -705,54 +786,70 @@ impl Catalog<'_> {
                     return Err(STAGE_CHANGED.into());
                 }
                 let dest = files::child(&self.folder, name)?;
-                if let Some(source) = source.filter(|_| item.id() == root.id()) {
+                if let Some(source) = source.filter(|_| index + 1 == count) {
                     let selected = self
                         .selected_fingerprint(&source.file, Some(&source.sha512))
                         .map_err(|_| "The selected file changed during the download. Check its version again.")?;
-                    if !current()
-                        || alternate_exists(&self.folder, name)
-                        || self.resource.as_ref() != Some(&self.update_info(name)?)
-                    {
-                        return Err(
-                            "The update metadata changed during download. Check for updates again."
-                                .into(),
-                        );
-                    }
-                    backup = Some(selected.replace(&self.root, &dest, verified)?);
-                } else {
-                    if dest.symlink_metadata().is_ok() || alternate_exists(&self.folder, name) {
-                        return Err(format!(
-                            "Could not install {name}. A file with this name is already present in the instance."
-                        ));
-                    }
-                    let folder = Directory::open(&self.folder, STAGE_CHANGED, STAGE_FAILED)?;
-                    if !current() || !verified.current() {
-                        return Err(STAGE_CHANGED.into());
-                    }
-                    rustix::fs::linkat(&verified.directory.directory, &verified.name, &folder.directory, *name, AtFlags::empty()).map_err(|_| {
-                        format!(
-                            "Could not install {name}. Could not add the verified file to the instance."
-                        )
-                    })?;
-                    let revision = dest
-                        .symlink_metadata()
-                        .ok()
-                        .filter(|_| verified.matches(&dest) && folder.current_directory());
-                    if revision.is_none() {
-                        published.0.push((dest, None));
-                        return Err(format!(
-                            "The installed file {name} changed during installation."
-                        ));
-                    }
-                    published.0.push((dest, revision));
-                    verified.refresh_revision()?;
-                    #[cfg(feature = "qa-fixtures")]
-                    if published.0.len() == 1 && multiple {
-                        self.engine.hold_qa_operation("resource-published")?;
-                    }
+                    let check_replacement = |phase| {
+                        validate(&published)?;
+                        if alternate_exists(&self.folder, name) {
+                            return Err("The selected resource is missing or has duplicate copies. Refresh the folder before updating.".into());
+                        }
+                        if !matches!(phase, ReplacementPhase::BackedUp)
+                            && self.resource.as_ref() != Some(&self.update_info(name)?)
+                        {
+                            return Err(
+                                "The update metadata changed during download. Check for updates again."
+                                    .into(),
+                            );
+                        }
+                        Ok(())
+                    };
+                    return selected
+                        .replace(&self.root, &dest, verified, check_replacement)
+                        .map(Some);
+                }
+                if dest.symlink_metadata().is_ok() || alternate_exists(&self.folder, name) {
+                    return Err(format!(
+                        "Could not install {name}. A file with this name is already present in the instance."
+                    ));
+                }
+                let folder = Directory::open(&self.folder, STAGE_CHANGED, STAGE_FAILED)?;
+                validate(&published)?;
+                if !verified.current() || !folder.current_directory() {
+                    return Err(STAGE_CHANGED.into());
+                }
+                rustix::fs::linkat(
+                    &verified.directory.directory,
+                    &verified.name,
+                    &folder.directory,
+                    *name,
+                    AtFlags::empty(),
+                )
+                .map_err(|_| {
+                    format!(
+                        "Could not install {name}. Could not add the verified file to the instance."
+                    )
+                })?;
+                verified.published = true;
+                let revision = verified.file.metadata().ok().filter(|info| {
+                    info.nlink() == 2 && verified.matches(&dest) && folder.current_directory()
+                });
+                if revision.is_none() {
+                    published.0.push((dest, None));
+                    return Err(format!(
+                        "The installed file {name} changed during installation."
+                    ));
+                }
+                published.0.push((dest, revision));
+                verified.refresh_revision()?;
+                #[cfg(feature = "qa-fixtures")]
+                if index == 0 && count > 1 {
+                    self.engine.hold_qa_operation("resource-published")?;
                 }
             }
-            Ok(backup)
+            validate(&published)?;
+            Ok(None)
         })();
         result.map_err(|error| published.rollback(error, current))
     }
@@ -788,6 +885,10 @@ impl Catalog<'_> {
         self.approved_folder().map_err(invalid_folder)?;
         let _staging = self.engine.begin_staging()?;
         let temp = Stage::create(&self.root)?;
+        let required = satisfied
+            .iter()
+            .map(|(_, name)| RequiredFile::capture(&self.folder, name))
+            .collect::<Reply<Vec<_>>>()?;
         let mut staged = Vec::new();
         for (index, item) in dependencies.iter().chain(roots).enumerate() {
             let mut verified = Prepared::create(&temp.0, index.to_string())?;
@@ -835,7 +936,7 @@ impl Catalog<'_> {
                 && folder.is_dir()
                 && folder_identity(&self.root, &folder).as_ref() == Ok(&directory)
         };
-        let backup = self.publish_files(&mut staged, &roots[0], source, current)?;
+        let backup = self.publish_files(&mut staged, source, &required, current)?;
         let mut metadata_warning = false;
         if self.metadata && (self.updating || self.kind != "datapack") {
             for Staged {
@@ -846,6 +947,8 @@ impl Catalog<'_> {
             } in staged
             {
                 if !current()
+                    || self.recheck_instance().is_err()
+                    || alternate_exists(&folder, name)
                     || !verified.matches(&folder.join(name))
                     || self.save_index(&folder, item, name).is_err()
                 {
@@ -863,6 +966,10 @@ impl Catalog<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "batch_tests.rs"]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -883,7 +990,9 @@ mod tests {
         fs::write(&path, b"verified").unwrap();
         let inode = path.metadata().unwrap().ino();
         assert_eq!(
-            original.replace(root, &dest, &prepared).unwrap_err(),
+            original
+                .replace(root, &dest, &prepared, |_| Ok(()))
+                .unwrap_err(),
             STAGE_CHANGED
         );
         drop(prepared);
@@ -945,16 +1054,22 @@ mod tests {
             let incoming = root.join("incoming");
             fs::write(&incoming, b"external").unwrap();
             let handle = File::open(&incoming).unwrap();
-            let result = original.exchange(&prepared, &dest, &backup, || {
-                assert_eq!(fs::read(&dest).unwrap(), b"verified");
-                assert_eq!(fs::read(&displaced).unwrap(), b"original");
-                let path = match target {
-                    "backup" => &backup,
-                    "selected" => &dest,
-                    _ => &displaced,
-                };
-                fs::rename(&incoming, path).unwrap();
-            });
+            let result = original.exchange(
+                &prepared,
+                &dest,
+                &backup,
+                |_| Ok(()),
+                || {
+                    assert_eq!(fs::read(&dest).unwrap(), b"verified");
+                    assert_eq!(fs::read(&displaced).unwrap(), b"original");
+                    let path = match target {
+                        "backup" => &backup,
+                        "selected" => &dest,
+                        _ => &displaced,
+                    };
+                    fs::rename(&incoming, path).unwrap();
+                },
+            );
             assert!(result.unwrap_err().contains("changed during installation"));
             drop(prepared);
             drop(stage);
@@ -1050,7 +1165,7 @@ mod tests {
                 }
             });
             let error = target
-                .publish_files(&mut staged, &items[0], None, || {
+                .publish_files(&mut staged, None, &[], || {
                     if first.exists() && !second.exists() {
                         if let Some(edit) = edit {
                             fs::write(&first, edit).unwrap();
@@ -1062,7 +1177,12 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("Could not install second.jar."));
             assert_eq!(fs::read(&second).unwrap(), b"collision");
+            let directory = stage.0.root.clone();
+            drop(staged);
+            drop(stage);
+            assert!(!directory.exists());
             if let Some(edit) = edit {
+                assert_eq!(first.metadata().unwrap().nlink(), 1);
                 assert_eq!(fs::read_to_string(&first).unwrap(), edit);
                 assert!(error.contains("Check these files in the instance: first.jar"));
             } else {

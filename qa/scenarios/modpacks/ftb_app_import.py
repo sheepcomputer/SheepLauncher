@@ -10,11 +10,12 @@ import traceback
 import uuid
 
 from ax import AXError
+from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
 from ..workspace import open_creation
 from ..engine import held_engine
-from .archives import dismiss_launcher_error,  native
+from .archives import dismiss_launcher_error, expect_error, native, preserve_import_settings
 
 
 NAME_FIRST = "Amber Pack 2"
@@ -48,39 +49,27 @@ def fixture(ui, app):
         set -euo pipefail
         umask 077
         cd "$HOME/SheepQA/sheep"
-        [[ -f ../.guest-only && -f instances/Seed/instance.cfg ]]
-        [[ ! -L instances && ! -L icons ]]
+        [[ -f ../.guest-only && -f instances/Seed/instance.cfg ]] || exit 70
+        [[ ! -L instances && ! -L icons ]] || exit 70
         cfg=sheeplauncher.cfg
         groups=instgroups.json
-        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         app_root="$HOME/Library/Application Support/.ftba"
         dir="/tmp/$tag"
         group="${tag}group"
-        for path in "$cfg" "$groups" "$prefs"; do
-            [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]]
+        for path in "$cfg" "$groups"; do
+            [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || exit 70
         done
         test -f "$cfg"
-        restore() {
-            test ! -L "$2"
-            if [[ -f "$1" ]]; then
-                cp -p "$1" "$2"
-                cmp -s "$1" "$2"
-            else
-                rm -f -- "$2"
-            fi
-        }
     '''
     guest(ui, base + r'''
         for path in "$app_root" "$app_root/storage" "$app_root/bin"; do
-            [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]]
+            [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || exit 70
         done
         for path in "$app_root/storage/settings.json" "$app_root/bin/settings.json" "$dir" instances/"$tag"*; do
-            [[ ! -e "$path" && ! -L "$path" ]]
+            [[ ! -e "$path" && ! -L "$path" ]] || exit 70
         done
         mkdir "$dir"
-        cp -p "$cfg" "$dir/config"
-        if [[ -f "$prefs" ]]; then cp -p "$prefs" "$dir/workspace-settings"; fi
-        if [[ -f "$groups" ]]; then cp -p "$groups" "$dir/groups"; fi
+        touch "$dir/$tag"
         if [[ -d icons ]]; then ls -A icons > "$dir/icons-before"; else touch "$dir/icons-before"; fi
     ''', "", "Could not reserve the synthetic FTB App fixture paths", cleanup=True)
     try:
@@ -111,39 +100,37 @@ def fixture(ui, app):
         ''', "Could not prepare FTB App metadata, settings and local game files")
         yield base, tag
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.key("esc")
-            ui.stop(app, menu=False)
-        guest(ui, base, r'''
-            [[ -d "$dir" && ! -L "$dir" && -f "$dir/config" ]]
-            for suffix in cancelled stale unsafe saved direct; do
-                item="${tag}$suffix"
-                path="instances/$item"
-                [[ -e "$path" || -L "$path" ]] || continue
-                [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
-                grep -Fxq "name=$item" "$path/instance.cfg"
-                icon=$(sed -n 's/^iconKey=//p' "$path/instance.cfg")
-                if [[ "$icon" =~ ^ftb-app-[A-Za-z0-9_-]+$ ]] && ! grep -Fxq "$icon.png" "$dir/icons-before"; then
-                    [[ -f "icons/$icon.png" && ! -L "icons/$icon.png" ]]
-                    rm -- "icons/$icon.png"
-                fi
-                rm -rf -- "$path"
-            done
-            restore "$dir/config" "$cfg"
-            restore "$dir/groups" "$groups"
-            restore "$dir/workspace-settings" "$prefs"
-            for part in storage bin; do
-                settings="$app_root/$part/settings.json"
-                if [[ -e "$settings" || -L "$settings" ]]; then
-                    [[ -f "$settings" && ! -L "$settings" ]]
-                    cmp -s "$settings" "$dir/ftb-settings"
-                    rm -- "$settings"
-                fi
-                if [[ -f "$dir/created-$part" ]]; then rmdir "$app_root/$part"; fi
-            done
-            if [[ -f "$dir/created-." ]]; then rmdir "$app_root"; fi
-            rm -rf -- "$dir"
-        ''', "Could not confirm FTB App fixture cleanup or restore preferences", cleanup=True)
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.key("esc")
+                ui.stop(app, menu=False)
+            guest(ui, base, r'''
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
+                for suffix in cancelled stale unsafe saved direct; do
+                    item="${tag}$suffix"
+                    path="instances/$item"
+                    [[ -e "$path" || -L "$path" ]] || continue
+                    [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
+                    grep -Fxq "name=$item" "$path/instance.cfg"
+                    icon=$(sed -n 's/^iconKey=//p' "$path/instance.cfg")
+                    if [[ "$icon" =~ ^ftb-app-[A-Za-z0-9_-]+$ ]] && ! grep -Fxq "$icon.png" "$dir/icons-before"; then
+                        [[ -f "icons/$icon.png" && ! -L "icons/$icon.png" ]] || exit 70
+                        rm -- "icons/$icon.png"
+                    fi
+                    rm -rf -- "$path"
+                done
+                for part in storage bin; do
+                    settings="$app_root/$part/settings.json"
+                    if [[ -e "$settings" || -L "$settings" ]]; then
+                        [[ -f "$settings" && ! -L "$settings" ]] || exit 70
+                        cmp -s "$settings" "$dir/ftb-settings"
+                        rm -- "$settings"
+                    fi
+                    if [[ -f "$dir/created-$part" ]]; then rmdir "$app_root/$part"; fi
+                done
+                if [[ -f "$dir/created-." ]]; then rmdir "$app_root"; fi
+                rm -rf -- "$dir"
+            ''', "Could not confirm FTB App fixture cleanup or restore preferences", cleanup=True)
 
 
 def button(ax, key, name=None):
@@ -213,7 +200,7 @@ def unchanged(ui, base):
     guest(ui, base, r'''
         for suffix in cancelled stale unsafe; do
             path="instances/${tag}$suffix"
-            [[ ! -e "$path" && ! -L "$path" ]]
+            [[ ! -e "$path" && ! -L "$path" ]] || exit 70
         done
         if [[ -f "$groups" ]] && plutil -extract "groups.${tag}discarded" json -o - "$groups" >/dev/null 2>&1; then exit 64; fi
         diff -qr "$dir/expected-auto" "$dir/auto" >/dev/null
@@ -226,7 +213,7 @@ def check_preference(ui, base, expected):
         "unset": r'''if grep -Eq '^FTBAppInstancesPath=.+' "$cfg"; then exit 63; fi''',
         "custom": r'''
             actual=$(sed -n 's/^FTBAppInstancesPath=//p' "$cfg")
-            [[ -n "$actual" && "$actual" -ef "$dir/custom" ]]
+            [[ -n "$actual" && "$actual" -ef "$dir/custom" ]] || exit 70
         ''',
     }
     guest(ui, base, commands[expected], "The persisted FTB App browse path did not match the chosen folder")
@@ -334,7 +321,7 @@ def import_error(ui, base, form, *, before, after, message):
     guest(ui, base, before, "Could not stage the synthetic source failure")
     try:
         submit(form).click()
-        identified(form.get_by_id("creation-error", name=message), "AXGroup")
+        expect_error(form, message)
     finally:
         guest(ui, base, after, "Could not restore the synthetic source after failure", cleanup=True)
     unchanged(ui, base)
@@ -367,7 +354,7 @@ def exercise(ui, app):
 
 
 def run_import(ui, app):
-    with fixture(ui, app) as (base, tag):
+    with preserve_import_settings(ui, app, config=True), fixture(ui, app) as (base, tag):
         ui.launch(app)
         ax = ui.ax(app)
         form = start_form(ax)
@@ -394,7 +381,7 @@ def run_import(ui, app):
         check_preference(ui, base, "custom")
         guest(ui, base, r'''
             cmp -s "$app_root/storage/settings.json" "$dir/ftb-settings"
-            [[ ! -e "$app_root/bin/settings.json" && ! -L "$app_root/bin/settings.json" ]]
+            [[ ! -e "$app_root/bin/settings.json" && ! -L "$app_root/bin/settings.json" ]] || exit 70
             mv "$app_root/storage/settings.json" "$app_root/bin/settings.json"
         ''', "Could not switch the synthetic discovery settings to the fallback location")
 

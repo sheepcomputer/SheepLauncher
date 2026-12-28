@@ -8,8 +8,9 @@ import uuid
 
 from ax import AXError
 
+from ..fixture_files import cleanup_guard
 from ..workspace import open_creation
-from .archives import action, checked, import_file
+from .archives import action, checked, import_file, preserve_import_settings
 from .pack_prompts import default_optional
 
 
@@ -33,6 +34,12 @@ def guest(ui, base, command, step, timeout=180):
 
 @contextmanager
 def sample(ui, app, provider):
+    with preserve_import_settings(ui, app), catalog_fixture(ui, app, provider) as data:
+        yield data
+
+
+@contextmanager
+def catalog_fixture(ui, app, provider):
     key = "wool" + uuid.uuid4().hex[:12]
     base = f"key={key}\nprovider={provider}\nartwork={LABEL[provider]}\n" + r'''
         set -euo pipefail
@@ -44,7 +51,7 @@ def sample(ui, app, provider):
         dst="${key}copy"
     '''
     guest(ui,base,r'''
-        for item in "$key" "$dst" "$archive" "$dir"; do [[ ! -e "$item" && ! -L "$item" ]]; done
+        for item in "$key" "$dst" "$archive" "$dir"; do [[ ! -e "$item" && ! -L "$item" ]] || exit 70; done
         mkdir "$dir"
         touch "$dir/$key"
         touch "$dir/prior-icons"
@@ -58,37 +65,38 @@ def sample(ui, app, provider):
         ax.get_by_id("pane/0/library").wait_until_visible(60)
         yield ax, base, key
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.key("esc")
-            ui.stop(app, menu=False)
-        if getattr(ui, "import_launch_fixture", None):
-            from .import_launch import LaunchBlocked
-            raise LaunchBlocked("Could not confirm shutdown. Preserved the imported fixture.")
-        guest(ui, base, r'''
-            [[ -d "$dir" && ! -L "$dir" && -f "$dir/$key" ]]
-            if [[ -e "$archive" || -L "$archive" ]]; then
-                [[ -f "$archive" && ! -L "$archive" ]]
-                unzip -p "$archive" instance.cfg | grep -Fxq "name=$key"
-                rm -- "$archive"
-            fi
-            for item in "$key" "$dst"; do
-                if [[ -e "$item" || -L "$item" ]]; then
-                    [[ -d "$item" && ! -L "$item" && ! -L "$item/instance.cfg" ]]
-                    grep -Fxq "name=$item" "$item/instance.cfg"
-                    if [[ "$item" == "$key" && ! -L ../icons ]]; then
-                        icon=$(sed -n 's/^iconKey=//p' "$item/instance.cfg")
-                        file="../icons/$icon.png"
-                        if echo "$icon" | grep -Eq "^$artwork-[a-f0-9]{16}$" && [[ -f "$file" && ! -L "$file" && -r "$dir/prior-icons" ]] &&
-                            ! grep -Fxq "$file" "$dir/prior-icons"; then
-                            rm -- "$file"
-                        fi
-                    fi
-                    rm -rf -- "$item"
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.key("esc")
+                ui.stop(app, menu=False)
+            if getattr(ui, "import_launch_fixture", None):
+                from .import_launch import LaunchBlocked
+                raise LaunchBlocked("Could not confirm shutdown. Preserved the imported fixture.")
+            guest(ui, base, r'''
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$key" && ! -L "$dir/$key" ]] || exit 70
+                if [[ -e "$archive" || -L "$archive" ]]; then
+                    [[ -f "$archive" && ! -L "$archive" ]] || exit 70
+                    unzip -p "$archive" instance.cfg | grep -Fxq "name=$key"
+                    rm -- "$archive"
                 fi
-            done
-            rm -rf -- "$dir"
-            sync
-        ''',"Could not confirm disposable catalog instance cleanup")
+                for item in "$key" "$dst"; do
+                    if [[ -e "$item" || -L "$item" ]]; then
+                        [[ -d "$item" && ! -L "$item" && ! -L "$item/instance.cfg" ]] || exit 70
+                        grep -Fxq "name=$item" "$item/instance.cfg"
+                        if [[ "$item" == "$key" && ! -L ../icons ]]; then
+                            icon=$(sed -n 's/^iconKey=//p' "$item/instance.cfg")
+                            file="../icons/$icon.png"
+                            if echo "$icon" | grep -Eq "^$artwork-[a-f0-9]{16}$" && [[ -f "$file" && ! -L "$file" && -r "$dir/prior-icons" ]] &&
+                                ! grep -Fxq "$file" "$dir/prior-icons"; then
+                                rm -- "$file"
+                            fi
+                        fi
+                        rm -rf -- "$item"
+                    fi
+                done
+                rm -rf -- "$dir"
+                sync
+            ''',"Could not confirm disposable catalog instance cleanup")
 
 
 def present(locator):
@@ -102,7 +110,11 @@ def present(locator):
 
 
 def check_pack_limit(ui, ax, stage, *keys):
-    messages = ("The pack server returned HTTP 429.", "Modrinth download failed with HTTP 429 Too Many Requests.")
+    messages = (
+        "The pack server returned HTTP 429.",
+        "Could not load the Technic pack. The pack server returned HTTP 429.",
+        "Modrinth download failed with HTTP 429 Too Many Requests.",
+    )
     limited = getattr(ui, "qa_rate_limited", False) or any(
         present(ax.get_by_id(key, name=message)) for key in keys for message in messages
     )
@@ -156,7 +168,13 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
     save.expect_disabled()
     search.fill(query)
     result = panel.get_by_id("pack-result/0", name=title)
-    result.wait_until_actionable(28)
+    try:
+        result.wait_until_actionable(28)
+    except AXError as error:
+        if error.reason != "missing" or not present(panel.get_by_id("pack-loading")):
+            raise
+        panel.get_by_id("pack-loading").expect_absent(timeout=180)
+        result.wait_until_actionable(10)
     if not {"AXButton","AXPress","id"}.issubset(result.inspect()):
         raise AssertionError("Missing actionable project result")
     result.click()
@@ -213,7 +231,23 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
 
 
 def install(ui, ax, key, provider, query, title):
-    submit_install(ax, key, provider, query, title)
+    try:
+        submit_install(ax, key, provider, query, title)
+    except (AXError, RuntimeError, TimeoutError):
+        check_pack_limit(ui, ax, "pack catalog", "pack-status", "pack-filter-status", "creation-error")
+        markers = (
+            ("loading", "pack-loading", None),
+            ("no matches", "pack-status", "No matching modpacks."),
+            ("connection failed", "pack-status", "Could not load the Technic pack. Could not connect to the pack server."),
+            ("retry available", "pack-retry", None),
+            ("expected result", "pack-result/0", title),
+            ("first result", "pack-result/0", None),
+            ("selected project", "pack-project-name", title),
+            ("first version", "pack-version/0", None),
+        )
+        visible = [label for label, key_id, name in markers if present(ax.get_by_id(key_id, name=name))]
+        print("Catalog state when selection failed:", ", ".join(visible) or "no recognized state", flush=True)
+        raise
     ax.get_by_id("creation-dialog").expect_absent(30)
     optional_provider = provider if provider in ("modrinth", "atlauncher") else None
     wait_done(ui, ax, "instance/"+key, "creation-error", "pack installation", 650,
@@ -323,13 +357,13 @@ def cobbleverse(ui, app):
         ax.get_by_id("instance-sidebar", name=f"Selected instance: {key}").wait_until_visible()
         ui.stop(app, menu=False)
         guest(ui, base, r'''
-            [[ -d "$key" && ! -L "$key" && -f "$key/instance.cfg" && ! -L "$key/instance.cfg" ]]
+            [[ -d "$key" && ! -L "$key" && -f "$key/instance.cfg" && ! -L "$key/instance.cfg" ]] || exit 70
             grep -Fxq "name=$key" "$key/instance.cfg"
             grep -Fxq 'ManagedPackType=modrinth' "$key/instance.cfg"
             grep -Fxq 'ManagedPackID=Jkb29YJU' "$key/instance.cfg"
             icon=$(sed -n 's/^iconKey=//p' "$key/instance.cfg")
             echo "$icon" | grep -Eq '^Modrinth-[a-f0-9]{16}$'
-            [[ -s "../icons/$icon.png" && ! -L "../icons/$icon.png" ]]
+            [[ -s "../icons/$icon.png" && ! -L "../icons/$icon.png" ]] || exit 70
             sips -g format "../icons/$icon.png" | grep -q 'format: png'
         ''', "Verify persisted Modrinth project and disposable instance name")
         guest(ui, base, r'''
@@ -451,7 +485,7 @@ def roundtrip(ui, app, ax, base, key, provider):
     ax.get_by_role("AXButton",name="Save").click()
     ax.get_by_id("export-instance-dialog").expect_absent(240)
     guest(ui,base,r'''
-        [[ -s "$archive" && ! -L "$archive" && -d "$key" && ! -L "$key" ]]
+        [[ -s "$archive" && ! -L "$archive" && -d "$key" && ! -L "$key" ]] || exit 70
         unzip -p "$archive" instance.cfg | grep -Fxq "name=$key"
         mv -n "$archive" "$dir/$dst.zip"
         mkdir "$dir/zip"

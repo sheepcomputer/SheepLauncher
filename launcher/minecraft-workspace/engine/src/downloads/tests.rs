@@ -614,7 +614,9 @@ fn replacement_checks_the_hashed_file_before_publishing() {
     fs::write(&dest, b"original").unwrap();
     let changed = "The selected file changed while creating its backup.";
     assert_eq!(
-        fingerprint.replace(root, &dest, &stage).unwrap_err(),
+        fingerprint
+            .replace(root, &dest, &stage, |_| Ok(()))
+            .unwrap_err(),
         changed
     );
     assert_eq!(fs::read(&dest).unwrap(), b"original");
@@ -625,14 +627,18 @@ fn replacement_checks_the_hashed_file_before_publishing() {
     let fingerprint = install::fingerprint(&dest, false).unwrap();
     fs::write(&dest, b"updated externally").unwrap();
     assert_eq!(
-        fingerprint.replace(root, &dest, &stage).unwrap_err(),
+        fingerprint
+            .replace(root, &dest, &stage, |_| Ok(()))
+            .unwrap_err(),
         changed
     );
     assert_eq!(fs::read(&dest).unwrap(), b"updated externally");
     assert!(fs::read_dir(&backups).unwrap().next().is_none());
 
     let fingerprint = install::fingerprint(&dest, false).unwrap();
-    let backup = fingerprint.replace(root, &dest, &stage).unwrap();
+    let backup = fingerprint
+        .replace(root, &dest, &stage, |_| Ok(()))
+        .unwrap();
     assert_eq!(fs::read(&dest).unwrap(), b"update");
     assert_eq!(fs::read(root.join(backup)).unwrap(), b"updated externally");
 }
@@ -648,7 +654,7 @@ fn failed_replacement_keeps_the_backup_when_the_destination_disappears() {
     fs::write(&dest, b"original").unwrap();
     let fingerprint = install::fingerprint(&dest, false).unwrap();
     let unchanged = fingerprint
-        .replace(root, &dest, &missing_stage)
+        .replace(root, &dest, &missing_stage, |_| Ok(()))
         .unwrap_err();
     assert_eq!(
         unchanged,

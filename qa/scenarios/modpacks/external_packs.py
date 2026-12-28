@@ -202,8 +202,8 @@ def batch(ui, app):
         finally:
             check(ui, base + r'''
                 if [[ -e "${key}zip" || -L "${key}zip" ]]; then
-                    [[ -d "${key}zip" && ! -L "${key}zip" ]]
-                    [[ "$(cat "${key}zip"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]]
+                    [[ -d "${key}zip" && ! -L "${key}zip" ]] || exit 70
+                    [[ "$(cat "${key}zip"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]] || exit 70
                     rm -rf -- "${key}zip"
                 fi
             ''', "Could not verify the extra ZIP fixture before cleanup")

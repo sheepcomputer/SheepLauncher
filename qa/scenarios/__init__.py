@@ -10,6 +10,7 @@ from typing import Callable
 from ax import AXError
 
 from . import accounts, instance_settings, java, launcher_settings, launching, mod_loaders, modpacks, workspace
+from .fixture_files import preserve_workspace
 from .workspace import custom_title, launcher_logs, lifetime, session_restore
 from .instance_content import console_empty, log_controls
 from .instance_management import copy_options, groups, library, creation_flow
@@ -548,7 +549,10 @@ CASES = (
     Scenario("instance_content.resource_dependencies", "Review required dependencies, preserve installed archives and reject stale plans", resource_dependencies.exercise, manages_app=True),
     Scenario("instance_content.resource_version_dependency", "Persist a version-only dependency after loader substitution", resource_dependencies.resolved_version, manages_app=True),
     Scenario("instance_content.resource_missing_dependency", "Reject incomplete automatic plans and allow an explicitly manual installation", resource_dependencies.unavailable, manages_app=True),
-    Scenario("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects", with_pack_metadata(resource_bulk_queue.exercise), manages_app=True),
+    *grouped_checks(with_pack_metadata(resource_bulk_queue.exercise), (
+        ("instance_content.resource_bulk_queue", "Review, cancel, recover and install multiple queued projects"),
+        ("instance_content.resource_batch_interrupted", "Retain edited, replaced and disabled files during a queued install"),
+    )),
     Scenario("instance_content.resource_install_loader_prompt", "Install a loader from a missing-loader prompt and resume mod browsing", resource_install_loader_prompt.exercise, manages_app=True),
     Scenario("instance_content.resource_project_details", "Open two Modrinth projects from their row menus and verify exact browser URLs", resource_project_details.exercise, manages_app=True),
     Scenario("instance_content.resource_pack_filters", "Browse resource packs without filters and show CurseForge availability", resource_filters.resource_pack, manages_app=True),
@@ -901,6 +905,8 @@ CASES = (
     Scenario("modpacks.remote_modrinth_project", "Drop a Modrinth project link, check exact selection and cancel without installing", external_packs.project, manages_app=True),
     Scenario("workspace.link_modrinth", "Open a cold and running Sheep via LaunchServices and check invalid links", external_packs.links, manages_app=True),
     Scenario("modpacks.remote_import", "Cancel idle and downloading URLs, reject invalid and missing archives, import and verify a public pack", platform_archives.direct, manages_app=True),
+    Scenario("modpacks.duplicate_import_quit", "Quit at a duplicate pack prompt and keep the original instance intact",
+             import_page.quit_during_duplicate, manages_app=True),
     Scenario("modpacks.import_quit", "Quit during local extraction, then check staging, inputs and library after restart",
              import_page.quit_during_extraction, manages_app=True),
     Scenario("modpacks.import_page", "Browse or enter archives in Create Instance, retry errors, cancel downloads, and verify imports after restart", import_page.exercise, manages_app=True),
@@ -1118,7 +1124,10 @@ def run_suite(ui, cases, *, authenticated, record):
         raise ValueError("Signed-in runs must start with the account check")
     if record and not authenticated:
         raise ValueError("Only signed-in runs may record results")
-    with accounts.preserve_default(ui) if authenticated else nullcontext():
+    with (
+        accounts.preserve_default(ui) if authenticated else nullcontext(),
+        preserve_workspace(ui, app, session=True) if record else nullcontext(),
+    ):
         failures = []
         for case in cases:
             print(f"RUN {case.id}", flush=True)

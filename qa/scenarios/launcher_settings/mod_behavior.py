@@ -246,7 +246,7 @@ def duplicate_catalog_update(ui, app):
         with live_archives.sample(ui, app, "modrinth") as (ax, base, key):
             ui.stop(app, menu=False)
             live_archives.guest(ui, base, f"project={project}\nuuid={uuid.uuid4().hex}\n" + r"""
-                [[ ! -e "$key" && ! -L "$key" ]]
+                [[ ! -e "$key" && ! -L "$key" ]] || exit 70
                 mkdir -p "$key/.minecraft/saves/Fixture" "$key/mrpack"
                 printf '%s\n' 'InstanceType=OneSix' "name=$key" "uuid=$uuid" 'ManagedPack=true' \
                     'ManagedPackType=modrinth' "ManagedPackID=$project" 'ManagedPackVersionID=QAPack01' \

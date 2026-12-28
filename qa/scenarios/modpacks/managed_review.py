@@ -96,8 +96,8 @@ def mismatch(ui, app):
                 ui.stop(app, menu=False)
             check(ui, base + r"""
                 if [[ -e "$key-other" || -L "$key-other" ]]; then
-                    [[ -d "$key-other" && ! -L "$key-other" ]]
-                    [[ "$(cat "$key-other"/{.,}minecraft/config/second-only 2>/dev/null || :)" == "$tag" ]]
+                    [[ -d "$key-other" && ! -L "$key-other" ]] || exit 70
+                    [[ "$(cat "$key-other"/{.,}minecraft/config/second-only 2>/dev/null || :)" == "$tag" ]] || exit 70
                     rm -rf -- "$key-other"
                 fi
             """, "Could not verify ownership of the separate fixture")
