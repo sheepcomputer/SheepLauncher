@@ -5,7 +5,8 @@ use crate::{
         LOADERS, Loader, MAX_COMPONENTS, array, enabled, loader_supported, text, toggleable,
         uid_ok, valid_relationships,
     },
-    safe_name, write_atomic,
+    safe_name,
+    storage::documents::Directory,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -573,16 +574,17 @@ impl Profile {
         Ok(bytes)
     }
 
-    fn save(&mut self) -> Result<(), String> {
-        let path = self.root.join("mmc-pack.json");
-        let bytes = self.encoded()?;
-        if digest(&self.root)?.0 != self.pack_digest {
-            return Err(
-                "The component profile changed while editing. Reload Components to try again."
-                    .into(),
-            );
+    fn save(&mut self, changes: &imports::Changes) -> Reply<()> {
+        let directory = Directory::open(&self.root, CHANGED, BAD_PROFILE)?;
+        let pack = directory.read("mmc-pack.json")?.ok_or(CHANGED)?;
+        if hex::encode(Sha256::digest(&pack.bytes)) != self.pack_digest {
+            return Err(CHANGED.into());
         }
-        write_atomic(&path, &bytes)
+        let staged = directory.stage(self.encoded()?)?;
+        staged.sync_all()?;
+        changes.check()?;
+        staged.publish("mmc-pack.json", Some(&pack))?;
+        Ok(())
     }
 
     fn edit(
@@ -740,6 +742,7 @@ impl Engine {
         let reload = matches!(update, ComponentUpdate::Reload);
         let mut resolve = reload;
         let mut minecraft_selection = false;
+        let mut warning = None;
         if !reload {
             match &update {
                 ComponentUpdate::Edit { revision, edit } => {
@@ -798,11 +801,10 @@ impl Engine {
             if minecraft_selection {
                 profile.save_minecraft(self, &locked)?;
             } else {
-                profile.save()?;
+                profile.save(&changes)?;
             }
-            changes.commit();
+            warning = changes.commit();
         }
-        let mut warning = None;
         if resolve && let Err(error) = self.resolve_profile(&locked.path, false) {
             if error.contains("changed while") || error.contains("changed on disk") {
                 return Err(error);

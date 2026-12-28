@@ -1,6 +1,8 @@
 use super::{MOJANG, flag, install::AutomaticRuntime, pins, setting};
 use crate::{Config, Engine, metadata::Profile, order::natural_cmp};
+use regex::Regex;
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsString,
     fs,
@@ -8,7 +10,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, mpsc},
+    sync::{LazyLock, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -240,18 +242,44 @@ fn run_checker(
     }
 }
 
-fn version_key(version: &str) -> ([u64; 3], bool, &str) {
-    let version = version.strip_prefix("1.").unwrap_or(version);
-    let (numbers, prerelease) = version.split_once('-').unwrap_or((version, ""));
-    let mut parts = numbers.split(['.', '_', '+']);
-    let numbers = std::array::from_fn(|_| parts.next().and_then(|s| s.parse().ok()).unwrap_or(0));
-    (numbers, prerelease.is_empty(), prerelease)
+fn version_parts(version: &str) -> Option<([u64; 3], &str)> {
+    static LEGACY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"1\.([0-9]+)(?:\.([0-9]+))?(?:_([0-9]+)?)?(?:-([a-zA-Z0-9]+))?").unwrap()
+    });
+    static MODERN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:-([a-zA-Z0-9]+))?").unwrap()
+    });
+    let pattern = if version.starts_with("1.") {
+        &LEGACY
+    } else {
+        &MODERN
+    };
+    let matched = pattern.captures(version)?;
+    let parts = std::array::from_fn(|i| {
+        matched
+            .get(i + 1)
+            .and_then(|v| v.as_str().parse::<i32>().ok())
+            .unwrap_or_default() as u64
+    });
+    Some((parts, matched.get(4).map_or("", |v| v.as_str())))
+}
+
+fn compare_versions(left: &str, right: &str) -> Ordering {
+    match (version_parts(left), version_parts(right)) {
+        (Some((a, pre_a)), Some((b, pre_b))) => a
+            .cmp(&b)
+            .then_with(|| pre_a.is_empty().cmp(&pre_b.is_empty()))
+            .then_with(|| natural_cmp(pre_a, pre_b)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => natural_cmp(left, right),
+    }
 }
 
 fn sort_detected(versions: &mut [Java]) {
     versions.sort_by(|a, b| {
         natural_cmp(&a.arch.to_lowercase(), &b.arch.to_lowercase())
-            .then_with(|| version_key(&a.version).cmp(&version_key(&b.version)))
+            .then_with(|| compare_versions(&a.version, &b.version))
             .then_with(|| {
                 natural_cmp(
                     &a.path.to_string_lossy().to_lowercase(),
@@ -264,13 +292,7 @@ fn sort_detected(versions: &mut [Java]) {
 
 impl Java {
     pub(crate) fn major(&self) -> u64 {
-        self.version
-            .strip_prefix("1.")
-            .unwrap_or(&self.version)
-            .split(|c: char| !c.is_ascii_digit())
-            .next()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_default()
+        version_parts(&self.version).map_or(0, |(parts, _)| parts[0])
     }
     pub(crate) fn is_64bit(&self) -> bool {
         matches!(
@@ -816,6 +838,31 @@ mod tests {
     }
 
     #[test]
+    fn detection_orders_java_prereleases_naturally_and_ignores_build_suffixes() {
+        let mut releases = [
+            ("jdk3", "21+35"),
+            ("jdk10", "21-ea10"),
+            ("jdk1", "21-ea9"),
+            ("jdk11", "21"),
+            ("jdk2", "21-ea+26"),
+            ("jdk9", "21.0.1+12-LTS"),
+            ("jdk4", "21.0.1"),
+        ]
+        .map(|(dir, version)| Java {
+            path: dir.into(),
+            version: version.into(),
+            arch: "aarch64".into(),
+            vendor: "Synthetic".into(),
+            warnings: String::new(),
+        });
+        sort_detected(&mut releases);
+        assert_eq!(
+            releases.map(|java| java.path),
+            ["jdk2", "jdk1", "jdk10", "jdk3", "jdk11", "jdk4", "jdk9"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
     fn equal_versions_prefer_natural_path_order() {
         let mut releases = ["JDK10", "jdk2", "jdk1"].map(|dir| Java {
             path: PathBuf::from(dir).join("bin/java"),
@@ -829,6 +876,16 @@ mod tests {
             releases.map(|item| item.path),
             ["jdk1", "jdk2", "JDK10"].map(|dir| PathBuf::from(dir).join("bin/java"))
         );
+    }
+
+    #[test]
+    fn mixed_java_probe_versions_keep_a_consistent_order() {
+        let versions = ["1.8.0_432", "C17", "A21", "Alpha", "B", "unknown"];
+        for (i, a) in versions.iter().enumerate() {
+            for (j, b) in versions.iter().enumerate() {
+                assert_eq!(compare_versions(a, b), i.cmp(&j), "{a} vs {b}");
+            }
+        }
     }
 
     #[test]

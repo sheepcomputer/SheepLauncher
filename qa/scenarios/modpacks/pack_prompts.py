@@ -27,7 +27,9 @@ def layout(panel, *controls):
 
 
 def row(dialog, index, name):
-    return action(dialog, f"pack-prompt-item-{index}", name, "AXCheckBox")
+    key = f"pack-prompt-item-{index}"
+    dialog.get_by_id(key, name=name).wait_until_actionable()
+    return action(dialog, key, name, "AXCheckBox")
 
 
 def review_rows(dialog, *names):

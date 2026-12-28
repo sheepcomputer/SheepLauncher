@@ -1,11 +1,11 @@
-use super::{Resource, valid_name};
+use super::{Resource, enabled_name, metadata, valid_name};
 use crate::{
     Engine, Reply,
     content::{ModMetadataSave, ResourceExport},
     storage::documents::Directory,
 };
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 const CHANGED: &str = "The export destination changed. Choose it again.";
@@ -64,13 +64,53 @@ fn homepage(resource: &Resource) -> String {
         .unwrap_or_default()
 }
 
-fn line(resource: &Resource, format: &str, fields: u64, template: &str) -> String {
+fn fallback_id(resource: &Resource, index: Option<&metadata::Index>) -> String {
+    if let Some(index) = index
+        && !index.name.is_empty()
+    {
+        return metadata::display(&index.name, 256);
+    }
+    let mut name = resource.id.as_str();
+    if !resource.directory {
+        name = enabled_name(name);
+        for extension in [".jar", ".zip", ".nilmod", ".litemod"] {
+            if let Some(stem) = name.strip_suffix(extension) {
+                name = stem;
+                break;
+            }
+        }
+    }
+    metadata::display(name, 256)
+}
+
+fn line(
+    resource: &Resource,
+    index: Option<&metadata::Index>,
+    format: &str,
+    fields: u64,
+    template: &str,
+) -> String {
     let url = homepage(resource);
     let name = &resource.name;
-    let version = &resource.version;
+    let fallback_version;
+    let version = if resource.version.is_empty()
+        && let Some(index) = index
+    {
+        fallback_version = metadata::display(&index.file_id, 256);
+        &fallback_version
+    } else {
+        &resource.version
+    };
     let authors = resource.authors.join(", ");
     let id = &resource.id;
     if format == "custom" {
+        let fallback;
+        let mod_id = if resource.mod_id.is_empty() {
+            fallback = fallback_id(resource, index);
+            &fallback
+        } else {
+            &resource.mod_id
+        };
         let mut out = String::new();
         let mut input = template;
         while let Some((prefix, next)) = input.split_once('{') {
@@ -78,7 +118,7 @@ fn line(resource: &Resource, format: &str, fields: u64, template: &str) -> Strin
             if let Some((key, tail)) = next.split_once('}') {
                 let value = match key {
                     "name" => Some(name),
-                    "mod_id" => Some(&resource.mod_id),
+                    "mod_id" => Some(mod_id),
                     "url" => Some(&url),
                     "version" => Some(version),
                     "authors" => Some(&authors),
@@ -165,7 +205,11 @@ fn line(resource: &Resource, format: &str, fields: u64, template: &str) -> Strin
     }
 }
 
-pub(super) fn write(resources: &[Resource], export: &ResourceExport) -> Reply<(String, u64)> {
+pub(super) fn write(
+    resources: &[Resource],
+    indexes: &[metadata::Index],
+    export: &ResourceExport,
+) -> Reply<(String, u64)> {
     let error = "Choose an export format and a supported template.";
     let format = export.format.as_str();
     let fields = export.fields;
@@ -206,11 +250,16 @@ pub(super) fn write(resources: &[Resource], export: &ResourceExport) -> Reply<(S
         _ => "",
     }
     .to_owned();
+    let by_name: HashMap<_, _> = indexes
+        .iter()
+        .map(|index| (enabled_name(&index.filename), index))
+        .collect();
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
             output.push_str(if format == "json" { ",\n  " } else { "\n" });
         }
-        output.push_str(&line(item, format, fields, template));
+        let metadata = by_name.get(enabled_name(&item.id)).copied();
+        output.push_str(&line(item, metadata, format, fields, template));
         if output.len() > LIMIT {
             return Err(TOO_LARGE.into());
         }

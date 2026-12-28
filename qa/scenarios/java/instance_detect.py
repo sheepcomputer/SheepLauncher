@@ -64,6 +64,23 @@ printf 'os.arch=x86\njava.version=1.8.0_432\njava.vendor=Sheep QA probe\n'
 EOF
                 chmod 700 "$fake/bin/java"
             ''')
+            if mode == "global":
+                guest_check(ui, base + r'''
+                    for build in 9 10 Unknown; do
+                        probe_version="1.8.0_432-ea$build"
+                        if [[ "$build" == Unknown ]]; then probe_version="-unknown"; fi
+                        probe_dir="$sdk/WoolEarly$build-$tag"
+                        mkdir "$probe_dir"
+                        touch "$probe_dir/$tag"
+                        mkdir "$probe_dir/bin"
+                        cat > "$probe_dir/bin/java" <<EOF
+#!/bin/bash
+[[ "\$#" = 2 && "\$1" = -jar && "\$2" = */JavaCheck.jar ]] || exit 1
+printf 'os.arch=aarch64\njava.version=$probe_version\njava.vendor=Sheep QA probe\n'
+EOF
+                        chmod 700 "$probe_dir/bin/java"
+                    done
+                ''')
             if not global_or_pin:
                 guest_check(ui, base + r'''
                     printf 'OverrideJavaLocation=true\nJavaPath=\nAutomaticJava=true\n' >> "$cfg"
@@ -173,13 +190,26 @@ EOF
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
             guest_check(ui, base + r'''
-                for path in "$real" "$fake"; do
+                for path in "$real" "$fake" "$sdk/WoolEarly9-$tag" "$sdk/WoolEarly10-$tag" "$sdk/WoolEarlyUnknown-$tag"; do
                     if [[ -e "$path" || -L "$path" ]]; then
                         test -d "$path" && test ! -L "$path" && test -f "$path/$tag" || exit 68
                         rm -rf -- "$path"
                     fi
                 done
             ''')
+
+
+def _prerelease_order(picker, fake_path):
+    positions = []
+    for build, version in ((9, "1.8.0_432-ea9"), (10, "1.8.0_432-ea10"), ("Unknown", "-unknown")):
+        path = fake_path.replace("/Wool32-", f"/WoolEarly{build}-")
+        label = f"Java {version} · aarch64 · {path}"
+        row = picker.get_by_name(label).wait_until_actionable()
+        if not {"id", "AXPress"}.issubset(row.inspect()):
+            raise AssertionError("The prerelease Java result is not an identified action.")
+        positions.append(row.frame()[1])
+    if not positions[0] < positions[1] < positions[2]:
+        raise AssertionError("Expected ea9 before ea10, followed by the unrecognized Java version.")
 
 
 def check_global(ui, app, mode, config, real_details, real_path, fake_path):
@@ -199,6 +229,7 @@ def check_global(ui, app, mode, config, real_details, real_path, fake_path):
     real_choice.wait_until_visible()
     warning = picker.get_by_id("java-detect-32-bit-warning")
     if mode == "global":
+        _prerelease_order(picker, fake_path)
         fake_choice.click()
         fake_choice.expect_selected()
         warning.wait_until_visible()
@@ -209,6 +240,7 @@ def check_global(ui, app, mode, config, real_details, real_path, fake_path):
         warning.expect_absent()
         real_choice.wait_until_visible()
         fake_choice.wait_until_visible()
+        _prerelease_order(picker, fake_path)
         picker.get_by_id("java-detect-cancel").click()
         ax.get_by_id("java-detection").expect_absent()
         detect.wait_until_actionable()

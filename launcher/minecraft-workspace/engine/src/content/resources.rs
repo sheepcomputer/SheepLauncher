@@ -14,6 +14,7 @@ use std::{
 mod columns;
 mod export;
 pub(crate) mod metadata;
+pub(super) mod pack_format;
 
 #[derive(Default)]
 struct Resource {
@@ -31,7 +32,7 @@ struct Resource {
     license: String,
     homepage: String,
     provider: String,
-    format: Option<u64>,
+    format: Option<pack_format::PackFormat>,
     loaders: String,
     side: String,
     release: String,
@@ -868,7 +869,7 @@ impl Engine {
         let instance = self.instance(self.editor_id()?)?;
         let location = self.content_path(&instance, section, None, false)?;
         let assets = scan(self, &instance, &location, section, false)?;
-        export::write(&assets.items, &request)
+        export::write(&assets.items, &assets.indexes, &request)
     }
 
     pub(crate) fn installed_modrinth_projects(&self, id: &str) -> Reply<BTreeSet<String>> {

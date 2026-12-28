@@ -9,6 +9,17 @@ from ..accounts.order import option_move
 from ..instance_management.copy import fixture
 
 
+def feedback_layout(dialog, identifier, *controls):
+    slot = dialog.get_by_id(identifier, name="Status").wait_until_visible()
+    traits = slot.inspect()
+    if not {"id", "AXGroup"}.issubset(traits) or "AXPress" in traits:
+        raise AssertionError("The dialog feedback area is not identified and read-only.")
+    frames = (slot.frame(), *(dialog.get_by_id(key).frame() for key in controls))
+    if any(min(frame[2:]) <= 0 for frame in frames):
+        raise AssertionError("Missing component dialog or feedback bounds.")
+    return frames
+
+
 def _version_page(ui, app):
     ax = select_instance(ui, app)
     ax.get_by_id("sidebar-overview").click()

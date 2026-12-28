@@ -138,6 +138,14 @@ def run(ui, app, *, library_drop=False):
             touch assets/marker data/marker shaders/marker
             zip -qr Aspen.zip pack.mcmeta assets
             zip -qr Spruce.zip pack.mcmeta data
+            printf '%s' '{"pack":{"description":"No format"}}' > pack.mcmeta
+            zip -qr MissingFormat.zip pack.mcmeta assets
+            printf '%s' '{"pack":{"pack_format":0}}' > pack.mcmeta
+            zip -qr Zero.zip pack.mcmeta assets
+            printf '%s' '{"pack":{"min_format":15}}' > pack.mcmeta
+            zip -qr Half.zip pack.mcmeta assets
+            printf '%s' '{"pack":{"min_format":[15,0],"max_format":[16,0]}}' > pack.mcmeta
+            zip -qr Range.zip pack.mcmeta assets
             zip -qr Shade.zip shaders
             printf 'Legacy' > pack.txt
             zip -q Legacy.zip pack.txt
@@ -298,10 +306,13 @@ def run(ui, app, *, library_drop=False):
         cancel.click()
         cancel.expect_absent()
         guest_check(ui, base + "test ! -e mods/Canopy.jar", "Cancel wrote resource")
-        send("Invalid.zip")
-        dialog.get_by_id("resource-target-status", name="This file is not a supported Minecraft resource.").wait_until_visible(25)
-        done.click()
-        done.expect_absent()
+        for invalid in ("Invalid.zip", "MissingFormat.zip", "Zero.zip", "Half.zip"):
+            send(invalid)
+            dialog.get_by_id("resource-target-status", name="This file is not a supported Minecraft resource.").wait_until_visible(25)
+            done.click()
+            done.expect_absent()
+            guest_check(ui, base + f"test ! -e resourcepacks/{invalid} && test ! -e datapacks/{invalid}",
+                        "An unsupported archive was imported")
         for change, command in (
             ("source", "mv Incoming/Canopy.jar Incoming/held.jar && cp Incoming/held.jar Incoming/Canopy.jar"),
             ("link", "mv Incoming/Canopy.jar Incoming/replaced.jar && ln -s held.jar Incoming/Canopy.jar"),
@@ -334,6 +345,7 @@ def run(ui, app, *, library_drop=False):
         choose()
         refused("The destination already contains content with this name.")
         for name, kind, folder in (("Forest.zip", "world save", "saves"), ("Aspen.zip", "resource pack", "resourcepacks"),
+                                   ("Range.zip", "resource pack", "resourcepacks"),
                                    ("Shade.zip", "shader pack", "shaderpacks"), ("Legacy.zip", "texture pack", "texturepacks"),
                                    ("Spruce.zip", "data pack", "datapacks")):
             send(name)

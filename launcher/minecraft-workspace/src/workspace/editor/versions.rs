@@ -1508,6 +1508,47 @@ impl Editor {
         }
     }
 
+    fn component_feedback(
+        &self,
+        id: &'static str,
+        progress_id: &'static str,
+        progress: &'static str,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .accessibility_id(id)
+            .role(Role::Group)
+            .aria_label(super::translate("Status"))
+            .h(px(44.))
+            .flex_none()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .when(self.versions.busy, |slot| {
+                slot.child(
+                    div()
+                        .id(progress_id)
+                        .accessibility_id(progress_id)
+                        .role(Role::Status)
+                        .aria_label(progress)
+                        .flex_none()
+                        .child(progress),
+                )
+            })
+            .when_some(self.versions.notice.as_ref(), |slot, error| {
+                slot.child(
+                    div()
+                        .id("instance-version-notice")
+                        .accessibility_id("instance-version-notice")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .text_color(color("window.warning"))
+                        .flex_none()
+                        .child(error.clone()),
+                )
+            })
+    }
+
     pub(super) fn empty_component_popup(&self, cx: &Context<Self>) -> Option<Div> {
         if self.page != Page::Version || !self.versions.empty_form {
             return None;
@@ -1596,27 +1637,11 @@ impl Editor {
                     .text_color(color("window.mutedText"))
                     .child("Leave the component ID empty to generate one from the name."),
             )
-            .when_some(self.versions.notice.clone(), |dialog, error| {
-                dialog.child(
-                    div()
-                        .id("instance-version-notice")
-                        .accessibility_id("instance-version-notice")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
-                        .text_color(color("window.warning"))
-                        .child(error),
-                )
-            })
-            .when(self.versions.busy, |dialog| {
-                dialog.child(
-                    div()
-                        .id("empty-component-saving")
-                        .accessibility_id("empty-component-saving")
-                        .role(Role::Status)
-                        .aria_label("Adding component…")
-                        .child("Adding component…"),
-                )
-            })
+            .child(self.component_feedback(
+                "empty-component-feedback",
+                "empty-component-saving",
+                "Adding component…",
+            ))
             .child(
                 div()
                     .flex()
@@ -2012,17 +2037,11 @@ impl Editor {
                     .aria_label(conflict_label.clone())
                     .child(conflict_label),
             )
-            .when_some(self.versions.notice.as_ref(), |dialog, notice| {
-                dialog.child(
-                    div()
-                        .id("instance-version-notice")
-                        .accessibility_id("instance-version-notice")
-                        .role(Role::Alert)
-                        .aria_label(notice.clone())
-                        .text_color(color("window.warning"))
-                        .child(notice.clone()),
-                )
-            })
+            .child(self.component_feedback(
+                "instance-loader-conflict-feedback",
+                "instance-loader-conflict-saving",
+                "Installing loader…",
+            ))
             .child(
                 div()
                     .flex()

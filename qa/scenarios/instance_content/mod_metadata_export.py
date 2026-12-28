@@ -12,7 +12,56 @@ from ..zip_fixtures import encoded_zip
 from .world_refresh import guest_check
 
 
+def check_fallbacks(ui, app):
+    with fixture(ui, app, "mod_export_fallbacks", unique=True) as root:
+        base = game_directory(root)
+        guest_check(ui, base + r'''
+            mkdir -p export-fixture/META-INF mods/.index
+            cd export-fixture
+            printf opaque > Base.jar
+            printf opaque > Other.jar.disabled
+            printf '%s' '[{"modid":"legacy","url":"example.invalid/project"}]' > mcmod.info
+            zip -q Legacy.jar mcmod.info
+            printf '%s\n' 'displayURL = "example.invalid/forge"' '[[mods]]' 'modId = "forge"' 'version = "2"' > META-INF/mods.toml
+            zip -q Forge.jar META-INF/mods.toml
+            printf '%s\n' '[{"modid":"unsafe","url":"user@example.invalid"}]' > mcmod.info
+            zip -q Unsafe.jar mcmod.info
+            printf '%s\n' 'name = "Tracked"' 'filename = "Base.jar"' '[download]' 'mode = "url"' \
+                '[update.modrinth]' 'mod-id = "base"' 'version = "v123"' > base.pw.toml
+            cp base.pw.toml ../mods/.index/
+            cp *.jar Other.jar.disabled ../mods/
+            printf '%s\n' 'Tracked,v123,https://modrinth.com/mod/base' 'Other,,' 'legacy,,http://example.invalid/project' \
+                'forge,2,http://example.invalid/forge' 'unsafe,,' | LC_ALL=C sort > expected
+        ''', "Could not seed tracked, disabled and legacy mods")
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-overview").click()
+        ax.get_by_id("editor-nav-Mods", name="Mods").click()
+
+        def control(key, name=None):
+            return ax.get_by_id(f"mod-metadata-export-{key}", name=name)
+
+        control("open", "Export").click(30)
+        control("count", "5 mods").wait_until_visible()
+        control("format", "Format").click()
+        control("format-custom", "Custom Template").click()
+        control("copy", "Copy").wait_until_actionable()
+        control("template", "Export template").fill("{mod_id},{version},{url}")
+        control("copy", "Copy").expect_disabled()
+        control("preview", "Refresh Preview").click()
+        control("copy", "Copy").click()
+        control("status", "Mod metadata copied.").wait_until_visible()
+        guest_check(ui, base + r'''
+            /usr/bin/pbpaste | LC_ALL=C sort | cmp -s - export-fixture/expected
+            cmp -s mods/.index/base.pw.toml export-fixture/base.pw.toml
+            for jar in Base.jar Other.jar.disabled Legacy.jar Forge.jar Unsafe.jar; do
+                cmp -s "mods/$jar" "export-fixture/$jar"
+            done
+        ''', "Export lost fallback identifiers or versions, exposed an unsafe link or changed installed mods")
+        ui.stop(app, menu=False)
+
+
 def exercise(ui, app):
+    check_fallbacks(ui, app)
     with fixture(ui, app, "mod_metadata_export", unique=True) as root:
         base = game_directory(root)
         descriptor = ('{"schemaVersion":1,"id":"woolyarrow","name":"=Wool & <Yarrow>",'

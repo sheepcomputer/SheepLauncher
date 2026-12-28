@@ -183,6 +183,7 @@ impl ColumnLayout for ResourceColumn {
     fn width(&self) -> Pixels {
         px(match self.key.as_str() {
             "Name" => 184.,
+            "Pack Format" => 224.,
             "Last Modified" | "Minecraft Versions" | "File Name" => 148.,
             "Enable" => 88.,
             _ => 108.,
@@ -4131,7 +4132,20 @@ impl Editor {
                             name
                         };
                     }
-                    cell.child(text).text_color(color("window.mutedText"))
+                    let cell = cell.text_color(color("window.mutedText"));
+                    if column.key == "Pack Format" {
+                        let id: SharedString = c
+                            .section
+                            .resource_accessibility_id(&format!("pack-format/{index}"))
+                            .into();
+                        return cell.child(
+                            text.id(id.clone())
+                                .accessibility_id(id)
+                                .role(Role::Label)
+                                .aria_label(format!("Pack format {value}")),
+                        );
+                    }
+                    cell.child(text)
                 }))
                 .when(c.section.is_mod(), |row| {
                     row.child(self.mod_row_actions(index, cx))

@@ -24,7 +24,9 @@ def exercise(ui, app):
             sed 's/name=WoolSource/name=WoolPeer/' WoolSource/instance.cfg > "$peer/instance.cfg"
             printf '\nUI/resourcepacks_Page/ColumnsOverride=true\n' >> "$peer/instance.cfg"
             mkdir -p "$peer/.minecraft/resourcepacks"
-            mkdir WoolSource/.minecraft/resourcepacks/Willow
+            mkdir WoolSource/.minecraft/resourcepacks/{Willow,Yarrow}
+            printf '%s' '{"pack":{"min_format":[15,0],"max_format":16}}' > WoolSource/range-original
+            cp WoolSource/range-original WoolSource/.minecraft/resourcepacks/Yarrow/pack.mcmeta
             mkdir "$peer/.minecraft/resourcepacks/Meadow"
             for target in WoolSource/.minecraft/resourcepacks/Willow "$peer/.minecraft/resourcepacks/Meadow"; do
                 printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic columns"}}' > "$target/pack.mcmeta"
@@ -50,6 +52,14 @@ def exercise(ui, app):
             print("Columns QA restored global setting", flush=True)
 
 
+def pack_format_cell(ax, section, index, value):
+    cell = ax.get_by_id(f"{section}-pack-format/{index}", name="Pack format " + value).wait_until_visible()
+    traits = cell.inspect()
+    if not {"id", "AXStaticText"}.issubset(traits) or "AXPress" in traits:
+        raise AssertionError("The pack format must be exposed as read-only text")
+    return cell
+
+
 def check_columns(ui, app, base, peer):
     ax = open_resource_packs(ui, app)
     columns = ax.get_by_id("installed-resource-columns", name="Columns")
@@ -72,6 +82,23 @@ def check_columns(ui, app, base, peer):
             raise AssertionError("Missing accessible column checkbox")
         unchecked(option)
     ax.get_by_id("installed-resource-column-size").expect_checked()
+    pack_format = ax.get_by_id("installed-resource-column-pack-format")
+    pack_format.click()
+    pack_format.expect_checked()
+    columns.click()
+    single = pack_format_cell(ax, "resource-pack", 0, "15 (1.20 - 1.20.1)")
+    span = pack_format_cell(ax, "resource-pack", 1, "[15 - 16] (1.20 - 23w31a)")
+    header = ax.get_by_id("installed-resource-sort-pack-format")
+    header.click()
+    ax.get_by_id("installed-resource-sort-pack-format", name="Pack Format, ascending").wait_until_actionable()
+    if span.frame()[1] >= single.frame()[1]:
+        raise AssertionError("The range without a single format must sort before format 15")
+    columns.click()
+    pack_format.click()
+    unchecked(pack_format)
+    header.expect_absent()
+    single.expect_absent()
+    span.expect_absent()
     version.click()
     version.expect_checked()
     columns.click()
@@ -105,5 +132,6 @@ def check_columns(ui, app, base, peer):
     guest_check(ui, base + r'''
         grep -Eq "$key" "$prefs"
         test "$(cat WoolSource/.minecraft/resourcepacks/check)" = original
+        cmp -s WoolSource/range-original WoolSource/.minecraft/resourcepacks/Yarrow/pack.mcmeta
         cmp -s WoolSource/.minecraft/resourcepacks/Willow/pack.mcmeta "$peer/.minecraft/resourcepacks/Meadow/pack.mcmeta"
     ''', "Expected persisted shared columns and unchanged pack files")

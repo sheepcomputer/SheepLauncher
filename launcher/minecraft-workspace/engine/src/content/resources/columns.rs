@@ -389,7 +389,10 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
                     .copied()
                     .unwrap_or_default()
                     .to_string(),
-                "Pack Format" => item.format.map(|n| n.to_string()).unwrap_or_default(),
+                "Pack Format" => item
+                    .format
+                    .map(|format| format.display(section))
+                    .unwrap_or_default(),
                 "File Name" => item.id.clone(),
                 _ => String::new(),
             };
@@ -421,7 +424,14 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
                         .trim()
                         .to_owned()
                 }
-                "Pack Format" | "Requires" | "Required By" => format!(
+                "Pack Format" => format!(
+                    "{:020}",
+                    items[index]
+                        .format
+                        .and_then(|format| format.numeric())
+                        .unwrap_or_default()
+                ),
+                "Requires" | "Required By" => format!(
                     "{:020}",
                     values[index][column].parse::<u64>().unwrap_or_default()
                 ),

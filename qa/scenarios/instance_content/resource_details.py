@@ -5,6 +5,7 @@ from ax import AXError
 
 from ..instance_management.copy import fixture, game_directory
 from .reset_metadata_resource_packs import open_resource_packs, row
+from .resource_columns import pack_format_cell
 from .world_refresh import guest_check
 
 
@@ -33,7 +34,10 @@ def exercise(ui, app):
                 /usr/bin/zip -q Elm.jar sample.nilmod.css META-INF/nil/mappings.json
                 cp Birch.jar Cedar.jar Elm.jar ../mods/
             )
-            mkdir datapacks/Maple
+            printf '\nUI/datapacks_Page/ColumnsOverride=true\n' >> ../instance.cfg
+            mkdir datapacks/{Maple,Moss}
+            printf '%s' '{"pack":{"min_format":[15,0],"max_format":[16,0]}}' > details-fixture/range
+            cp details-fixture/range datapacks/Moss/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":16,"description":{"text":"Bold ","bold":true,"extra":[{"text":"Willow","italic":true,"extra":[{"text":" tree","underlined":true}]}]}}}' > datapacks/Maple/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic Willow description"}}' > details-fixture/pack.mcmeta
             (cd details-fixture && /usr/bin/zip -q Willow.zip pack.mcmeta)
@@ -144,10 +148,20 @@ EOF
         selected("Maple", "data-pack", 0)
         value("description", "Bold Willow tree")
         value("pack-format", "Pack format 16")
+        columns = ax.get_by_id("installed-resource-columns", name="Columns")
+        columns.click()
+        pack_format = ax.get_by_id("installed-resource-column-pack-format")
+        pack_format.click()
+        pack_format.expect_checked()
+        columns.click()
+        pack_format_cell(ax, "data-pack", 0, "16 (23w31a - 23w31a)")
+        pack_format_cell(ax, "data-pack", 1, "[15 - 16] (1.20 - 23w31a)")
+        value("pack-format", "Pack format 16")
         print("Details QA styled data pack", flush=True)
         ax.get_by_id("editor-nav-Resource Packs").click()
         willow.wait_until_visible()
         guest_check(ui, base + r'''
+            cmp -s datapacks/Moss/pack.mcmeta details-fixture/range
             cmp -s mods/Atlas.jar.disabled details-fixture/Atlas.jar
             for jar in Birch Cedar Elm; do cmp -s "mods/$jar.jar" "details-fixture/$jar.jar"; done
             cmp -s details-fixture/sidecar resourcepacks/.index/Zephyr.pw.toml

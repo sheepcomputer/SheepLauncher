@@ -81,10 +81,12 @@ def _browser(ui, app, provider, *, expected_filter=None):
             check(ui, base + r'''
                 test ! -L "$guard" && test -f "$guard/$token" || exit 62
                 trap 'rm -f "$guard/before" "$guard/filter" "$guard/$token"; rmdir "$guard"' EXIT
-                inventory | cmp -s - "$guard/before"
+                result=0
+                inventory | cmp -s - "$guard/before" || result=1
                 (grep '^DisclosureFilter=' sheeplauncher.cfg || :) | /usr/bin/shasum -a 256 |
-                    cmp -s - "$guard/filter"
-            ''', "Browsing changed the instance inventory or saved disclosure filters")
+                    cmp -s - "$guard/filter" || result=$((result+2))
+                exit "$result"
+            ''', "Catalog guard failed (1 inventory, 2 saved disclosure filters, 3 both)")
 
 
 def _result(panel, index=0, *, title=None, timeout=90):
@@ -205,13 +207,16 @@ def sort(ui, app, provider):
         _ready(panel)
         _result(panel, 1)
         menu = action(panel, "pack-sort", "Sort modpacks by")
+        ax = ui.ax(app)
+        popup = ax.get_by_id("pack-sort-options", name="Sort modpacks by")
+        choices = ax.within("pack-sort-options")
         options = SORTS[provider]
         previous = options[0]
         for key, label in (*options[1:], options[0]):
             menu.click()
-            panel.get_by_id("pack-sort-options", name="Sort modpacks by").wait_until_visible()
-            action(panel, "pack-sort/" + previous[0], previous[1], "AXRadioButton").expect_checked()
-            choice = action(panel, "pack-sort/" + key, label, "AXRadioButton")
+            popup.wait_until_visible()
+            action(choices, "pack-sort/" + previous[0], previous[1], "AXRadioButton").expect_checked()
+            choice = action(choices, "pack-sort/" + key, label, "AXRadioButton")
             checked(choice, False)
             choice.click()
             choice.expect_absent()
@@ -221,8 +226,10 @@ def sort(ui, app, provider):
             if provider == "modrinth":
                 _modrinth_order(ui, key)
             menu.click()
+            popup.wait_until_visible()
             choice.expect_checked()
             menu.click()
+            popup.expect_absent()
             choice.expect_absent()
             previous = (key, label)
         panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
@@ -314,7 +321,7 @@ def _visible(item):
         return False
 
 
-def _scroll_to(ui, region, target):
+def _scroll_to(ui, region, target, *, start=None, boundary=None, first_wheel=4):
     if _visible(target):
         return
     # The AX driver lacks scroll actions. Use only the identified viewport,
@@ -334,14 +341,21 @@ def _scroll_to(ui, region, target):
         raise AssertionError("The catalog scroll region is outside the display")
     ui.screen.mouseMove((x + w // 2) * scale, (y + h // 2) * scale)
     time.sleep(.25)
-    for direction in (5, 4):
-        for _ in range(24):
-            for _ in range(3):
-                ui.screen.mousePress(direction)
-                time.sleep(.1)
+    moved = reached = False
+    for direction in (first_wheel, 9 - first_wheel):
+        for step in range(100 if start is not None else 40):
+            ui.screen.mousePress(direction)
+            time.sleep(.15)
             if _visible(target):
-                return
-    raise AssertionError("Could not reveal the requested row inside the catalog viewport")
+                return direction
+            if start is not None and step % 8 == 7:
+                if not _visible(start):
+                    moved = True
+                elif not moved:
+                    break
+                if boundary is not None and _visible(boundary):
+                    reached = True
+    raise AssertionError(f"Catalog target missing after scrolling (moved={moved}, boundary={reached})")
 
 
 def modrinth_filter(ui, app):
@@ -361,10 +375,12 @@ def modrinth_filter(ui, app):
         games = panel.get_by_id("pack-game-version", name="Minecraft versions")
         _scroll_to(ui, filters, games)
         games.click()
-        options = panel.get_by_id("pack-game-version-choices", name="Minecraft versions").wait_until_visible()
-        version = panel.get_by_id("pack-game-version/1.21.1", name="1.21.1")
+        ax = ui.ax(app)
+        options = ax.get_by_id("pack-game-version-choices", name="Minecraft versions").wait_until_visible()
+        choices = ax.within("pack-game-version-choices")
+        version = choices.get_by_id("pack-game-version/1.21.1", name="1.21.1")
         _scroll_to(ui, options, version)
-        action(panel, "pack-game-version/1.21.1", "1.21.1", "AXCheckBox")
+        action(choices, "pack-game-version/1.21.1", "1.21.1", "AXCheckBox")
         checked(version, False)
         version.click()
         version.expect_checked()
@@ -393,7 +409,7 @@ def disclosure_filter(ui, app):
     from ..instance_content.online_resource_common import GAME, open_section, set_game_profile
     from ..launcher_settings.runtime_parity import global_fixture
 
-    excluded = r'DisclosureFilter="[\"telemetry\"]"'
+    excluded = r'DisclosureFilter=[\"telemetry\"]'
     empty = "DisclosureFilter=[]"
 
     def saved(value):
@@ -462,10 +478,12 @@ def catalog_pages(ui, app):
         action(panel, "pack-view/list", "List", "AXRadioButton").click()
         panel.get_by_id("pack-view/list").expect_checked()
         results = panel.get_by_id("pack-results", name="Modpack results").wait_until_visible()
-        _scroll_to(ui, results, panel.get_by_id("pack-result/25"))
-        _result(panel, 25)
+        first = _result(panel)
+        direction = _scroll_to(ui, results, panel.get_by_id("pack-result/25"), start=first,
+                               boundary=panel.get_by_id("pack-result/24"))
+        second = _result(panel, 25)
         field.run("value", value="pack")
-        _scroll_to(ui, results, panel.get_by_id("pack-result/0"))
+        _scroll_to(ui, results, first, start=second, first_wheel=9 - (direction or 4))
         _result(panel)
         panel.get_by_id("pack-status").expect_absent()
     print("Scrolled beyond the first 25 Modrinth results and returned to the first row.", flush=True)

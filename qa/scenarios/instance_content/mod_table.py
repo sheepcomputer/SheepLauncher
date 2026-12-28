@@ -271,9 +271,10 @@ def edit(ui, app, *, operation):
     """Confirm required dependencies and leave incompatible or discouraged mods alone."""
     for neoforge in (False, True):
         check_edit(ui, app, operation, neoforge)
+    check_edit(ui, app, operation, True, mixed=True)
 
 
-def check_edit(ui, app, operation, neoforge):
+def check_edit(ui, app, operation, neoforge, *, mixed=False):
     with content_fixture(ui, app, "mod_dependency_" + operation, fabric=not neoforge) as base:
         if neoforge:
             guest_check(ui, base + r"""
@@ -299,6 +300,12 @@ def check_edit(ui, app, operation, neoforge):
                 printf '%s' '{"schemaVersion":1,"id":"qa_child","name":"Birch","version":"1.0","depends":{"qa_base":"*"}}' > graph/fabric.mod.json
                 (cd graph && zip -q Birch.jar fabric.mod.json)
             """, "Could not create Fabric dependency fixtures")
+        if mixed:
+            guest_check(ui, base + r"""
+                cd graph
+                printf '%s' '{"schemaVersion":1,"id":"qa_child","name":"Shadow","version":"1.0"}' > fabric.mod.json
+                zip -q Birch.jar fabric.mod.json
+            """, "Could not append a conflicting second descriptor to the dependency fixture")
         suffix = ".disabled" if operation == "enable" else ""
         if neoforge:
             guest_check(ui, base + f"cp graph/Cedar.jar mods/Cedar.jar{suffix}",

@@ -7,7 +7,7 @@ import subprocess
 
 from ..instance_management.copy import fixture
 from ..modpacks.archives import action, check, native, single_pane
-from .version_controls import _version_page
+from .version_controls import _version_page, feedback_layout
 
 _MC = "net.minecraft"
 _IMPORT = "local-version-component"
@@ -381,7 +381,50 @@ def _empty(ax):
     return dialog, name, uid, submit
 
 
+def _full_profile_rollback(ui, app):
+    with _fixture(ui, app) as (base, _):
+        check(ui, base + r'''
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.keep","name":"Kept Patch","version":"1"}' > patches/qa.keep.json
+            cp patches/qa.keep.json kept.json
+            {
+                printf '%s' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1","important":true}'
+                printf '%s' ',{"uid":"qa.keep","cachedName":"Kept Patch","cachedVersion":"1"}'
+                for ((i = 2; i < 256; i++)); do
+                    printf ',{"uid":"qa.row%s","version":"1","disabled":true}' "$i"
+                done
+                printf ']}\n'
+            } > mmc-pack.json
+            cp mmc-pack.json before.json
+        ''', "Could not prepare an instance at the component limit")
+        unchanged = base + r'''
+            cmp -s before.json mmc-pack.json
+            test ! -L patches/qa.keep.json && cmp -s kept.json patches/qa.keep.json || exit 84
+            test "$(find patches -mindepth 1 -print)" = patches/qa.keep.json
+            test -z "$(find . -name '.sheep-component-*' -o -name '.sheep-document-*')"
+        '''
+        ax = _page(ui, app)
+        _row(ax, "qa.keep", "Kept Patch", "1")
+        dialog, name, uid, submit = _empty(ax)
+        name.fill("Overflow")
+        uid.fill("qa.overflow")
+        controls = ("empty-component-feedback", "empty-component-name", "empty-component-uid",
+                    "cancel-empty-component", "add-empty-component")
+        before = feedback_layout(dialog, *controls)
+        submit.wait_until_actionable().click()
+        _notice(dialog, "The instance would have too many components.")
+        dialog.get_by_id("empty-component-saving").expect_absent()
+        submit.wait_until_actionable()
+        if feedback_layout(dialog, *controls) != before:
+            raise AssertionError("A failed addition moved a component field or button.")
+        check(ui, unchanged, "The rejected component left files behind or changed the existing component")
+        action(dialog, "cancel-empty-component", "Cancel").click()
+        _restart(ui, app, "qa.keep", "Kept Patch", "1")
+        ui.stop(app, menu=False)
+        check(ui, unchanged, "The component profile or an existing patch changed after restart")
+
+
 def add_empty_component(ui, app):
+    _full_profile_rollback(ui, app)
     with _fixture(ui, app, catalog=True) as (base, tag):
         ax = _page(ui, app)
         dialog, name, uid, submit = _empty(ax)

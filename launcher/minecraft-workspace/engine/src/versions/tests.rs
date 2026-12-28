@@ -852,7 +852,9 @@ fn loader_preview_and_resolution_are_bound_to_the_reviewed_profile() {
                 _ => None,
             }
         );
-        profile.save().unwrap();
+        profile
+            .save(&imports::Changes::new(revision::Files::default()))
+            .unwrap();
         assert_eq!(
             f.editor
                 .instances_versions_update(ComponentUpdate::Install { preview, actions })
@@ -1134,6 +1136,102 @@ fn replacement_after_review_is_preserved_even_during_transaction_rollback() {
     }
     assert_eq!(fs::read(&path).unwrap(), b"external edit");
     assert_eq!(fs::read(&added).unwrap(), b"external replacement");
+}
+
+#[test]
+fn rollback_preserves_same_inode_edits_to_published_components() {
+    let f = Fixture::new();
+    let original = f.profile();
+    let added = f.root.join("patches/qa.test.json");
+    let pending = f.root.join("libraries/qa.jar");
+    let mut profile = Profile::load(&f.engine, &f.root, None).unwrap();
+    {
+        let mut changes = imports::Changes::new(std::mem::take(&mut profile.files));
+        changes.create(&added, b"staged".as_slice()).unwrap();
+        changes.create(&pending, b"payload".as_slice()).unwrap();
+        fs::write(&added, b"edited").unwrap();
+        assert_eq!(profile.save(&changes).unwrap_err(), CHANGED);
+        profile.rows.resize(MAX_COMPONENTS + 1, Value::Null);
+        assert!(profile.save(&changes).is_err());
+    }
+    assert_eq!(fs::read(&added).unwrap(), b"edited");
+    assert!(!pending.exists());
+    assert_eq!(f.profile(), original);
+}
+
+#[test]
+fn component_cleanup_keeps_edits_to_moved_originals() {
+    use std::io::Seek;
+    let f = Fixture::new();
+    let folder = f.root.join("patches");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(format!("{FORGE}.json"));
+    let mut writer = fs::File::create(&path).unwrap();
+    writer.write_all(b"original").unwrap();
+    let reviewed = Profile::load(&f.engine, &f.root, None).unwrap();
+    let mut changes = imports::Changes::new(reviewed.files);
+    changes.remove(&path).unwrap();
+    assert!(!path.exists());
+    writer.rewind().unwrap();
+    writer.write_all(b"modified").unwrap();
+    assert_eq!(changes.check().unwrap_err(), CHANGED);
+    assert!(changes.commit().is_some());
+    assert_eq!(fs::read(&path).unwrap(), b"modified");
+}
+
+#[test]
+fn rollback_preserves_both_edits_when_a_jar_replacement_changes() {
+    use std::io::Seek;
+    let f = Fixture::new();
+    let folder = f.root.join("libraries");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("customjar-1.jar");
+    let mut writer = fs::File::create(&path).unwrap();
+    writer.write_all(b"original").unwrap();
+    let mut profile = Profile::load(&f.engine, &f.root, None).unwrap();
+    let original = f.profile();
+    {
+        let mut changes = imports::Changes::new(std::mem::take(&mut profile.files));
+        changes.remove(&path).unwrap();
+        changes.create(&path, b"new jar".as_slice()).unwrap();
+        assert!(changes.check().is_ok());
+        fs::write(&path, b"changed").unwrap();
+        writer.rewind().unwrap();
+        writer.write_all(b"modified").unwrap();
+        assert_eq!(profile.save(&changes).unwrap_err(), CHANGED);
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+    let retained = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|file| *file != path)
+        .collect::<Vec<_>>();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(fs::read(&retained[0]).unwrap(), b"modified");
+    assert_eq!(f.profile(), original);
+}
+
+#[test]
+fn changed_patch_target_blocks_removal_before_profile_publication() {
+    let f = Fixture::new();
+    let folder = f.root.join("patches");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(format!("{FORGE}.json"));
+    fs::write(&path, b"original").unwrap();
+    let original = f.profile();
+    {
+        let mut profile = Profile::load(&f.engine, &f.root, None).unwrap();
+        let mut changes = imports::Changes::new(std::mem::take(&mut profile.files));
+        profile
+            .edit(&f.engine, &Remove(FORGE.into()), &mut changes)
+            .unwrap();
+        assert!(!path.exists());
+        fs::write(&path, b"external").unwrap();
+        assert_eq!(profile.save(&changes).unwrap_err(), CHANGED);
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"external");
+    assert_eq!(f.profile(), original);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
 }
 
 #[test]

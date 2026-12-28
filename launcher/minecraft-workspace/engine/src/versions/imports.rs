@@ -1,10 +1,11 @@
 use super::*;
 use crate::library::rename_exclusive;
+use revision::Stamp;
 use std::{
     fs::File,
     io::{self, Seek},
 };
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::NamedTempFile;
 use url::Url;
 use uuid::Uuid;
 
@@ -14,10 +15,46 @@ const DUPLICATE: &str =
     "The component identifier already exists or its patch directory is unavailable.";
 const INVALID_PATCH: &str = "The component JSON is invalid or uses unsupported file paths or URLs.";
 
+struct Addition {
+    path: PathBuf,
+    file: File,
+    stamp: Stamp,
+}
+
+impl Addition {
+    fn matches(&self, path: &Path) -> bool {
+        matches!((self.file.metadata(), path.symlink_metadata()), (Ok(added), Ok(current))
+            if crate::library::identity(&added) == crate::library::identity(&current))
+            && Stamp::read(path, MAX_JAR) == self.stamp
+    }
+
+    fn rollback(&self) {
+        if !self.matches(&self.path) {
+            return;
+        }
+        let backup = backup_path(&self.path);
+        if rename_exclusive(&self.path, &backup).is_ok()
+            && (!self.matches(&backup) || fs::remove_file(&backup).is_err())
+        {
+            restore(&backup, &self.path);
+        }
+    }
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".sheep-component-{}", Uuid::new_v4().simple()))
+}
+
+fn restore(backup: &Path, destination: &Path) {
+    if backup.parent().is_some_and(safe_dir) {
+        let _ = rename_exclusive(backup, destination);
+    }
+}
+
 pub(super) struct Changes {
     reviewed: revision::Files,
-    added: Vec<(PathBuf, File)>,
-    removed: Vec<(PathBuf, TempPath)>,
+    added: Vec<Addition>,
+    removed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Changes {
@@ -37,10 +74,18 @@ impl Changes {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let mut staged = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         io::copy(&mut input, &mut staged).map_err(|e| e.to_string())?;
+        let stamp = Stamp::read(staged.path(), MAX_JAR);
+        if !matches!(stamp, Stamp::File(_)) {
+            return Err(CHANGED.into());
+        }
         let added = staged
             .persist_noclobber(path)
             .map_err(|e| e.error.to_string())?;
-        self.added.push((path.to_path_buf(), added));
+        self.added.push(Addition {
+            path: path.to_path_buf(),
+            file: added,
+            stamp,
+        });
         Ok(())
     }
 
@@ -48,10 +93,8 @@ impl Changes {
         if !self.reviewed.present(path)? {
             return Err(CHANGED.into());
         }
-        let backup = NamedTempFile::new_in(path.parent().unwrap())
-            .map_err(|e| e.to_string())?
-            .into_temp_path();
-        fs::rename(path, &backup).map_err(|e| e.to_string())?;
+        let backup = backup_path(path);
+        rename_exclusive(path, &backup)?;
         let unchanged = self.reviewed.matches_backup(path, &backup);
         self.removed.push((path.to_path_buf(), backup));
         if !unchanged {
@@ -89,25 +132,45 @@ impl Changes {
         self.remove(patch)
     }
 
-    pub(super) fn commit(mut self) {
+    pub(super) fn check(&self) -> Reply<()> {
+        for addition in &self.added {
+            if !addition.matches(&addition.path) {
+                return Err(CHANGED.into());
+            }
+        }
+        for (path, backup) in &self.removed {
+            if !self.reviewed.matches_backup(path, backup)
+                || (!self.added.iter().any(|added| &added.path == path)
+                    && !path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+            {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit(mut self) -> Option<String> {
         self.added.clear();
-        self.removed.clear();
+        let mut warning = None;
+        for (dest, backup) in self.removed.drain(..) {
+            if !self.reviewed.matches_backup(&dest, &backup) || fs::remove_file(&backup).is_err() {
+                restore(&backup, &dest);
+                warning = Some("The profile was saved, but a component file could not be removed safely. Check the instance folder.".into());
+            }
+        }
+        warning
     }
 }
 
 impl Drop for Changes {
     fn drop(&mut self) {
-        for (path, file) in self.added.iter().rev() {
-            if let (Ok(added), Ok(current)) = (file.metadata(), path.symlink_metadata())
-                && crate::library::identity(&added) == crate::library::identity(&current)
-            {
-                let _ = fs::remove_file(path);
-            }
+        for addition in self.added.iter().rev() {
+            addition.rollback();
         }
         for (dest, backup) in self.removed.drain(..).rev() {
-            if rename_exclusive(&backup, &dest).is_err() {
-                let _ = backup.keep();
-            }
+            restore(&backup, &dest);
         }
     }
 }

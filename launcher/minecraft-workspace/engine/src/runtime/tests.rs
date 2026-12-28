@@ -1012,6 +1012,41 @@ fn java_downloads_return_sorted_local_builds_with_matching_install_ids() {
 }
 
 #[test]
+fn tied_java_downloads_use_release_instants_then_natural_names() {
+    let (_temp, engine) = fixture();
+    let root = engine.data.join("meta").join(MOJANG);
+    fs::create_dir_all(&root).unwrap();
+    let index = json!({"formatVersion":1,"uid":MOJANG,"versions":[{"version":"java21","releaseTime":"2025-01-01"}]});
+    fs::write(root.join("index.json"), index.to_string()).unwrap();
+    let runtime = |name: &str, release: &str| {
+        json!({
+            "name":name, "version":{"major":21,"build":9}, "runtimeOS":install::platform(),
+            "downloadType":"archive", "packageType":"JDK", "releaseTime":release
+        })
+    };
+    let data = json!({"formatVersion":1, "uid":MOJANG, "version":"java21","runtimes":[
+        runtime("JDK2","2026-01-01T01:00:00Z"),
+        runtime("jdk10","2026-01-01T01:00:00Z"),
+        runtime("jdk9","2026-01-01T02:00:00+01:00"),
+        runtime("older","2026-01-01T02:30:00+02:00"),
+        runtime("newer","2025-12-31T22:00:00-05:00")
+    ]});
+    fs::write(root.join("java21.json"), data.to_string()).unwrap();
+    let builds = engine
+        .settings_java_downloads(JavaBuildRequest {
+            provider: MOJANG.into(),
+            major: 21,
+            refresh: false,
+        })
+        .unwrap();
+    assert_eq!(
+        builds.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+        ["newer", "jdk10", "jdk9", "JDK2", "older"]
+    );
+    assert_eq!(builds[1].id, "jdk10|21.0.0.9|JDK");
+}
+
+#[test]
 fn invalid_java_major_fails_without_loading_metadata() {
     let (_temp, engine) = fixture();
     for major in [0, i32::MAX as u32 + 1] {

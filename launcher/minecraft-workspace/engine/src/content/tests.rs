@@ -755,6 +755,212 @@ fn resource_and_screenshot_actions_require_the_files_selected_before_confirmatio
 }
 
 #[test]
+fn mixed_loader_dependency_prompts_follow_archive_order_and_recheck_pending_changes() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    fs::create_dir(&mods).unwrap();
+    let base = mods.join("Base.jar");
+    let child = mods.join("Child.jar");
+    zip(
+        &base,
+        &[("fabric.mod.json", br#"{"id":"base","name":"Base"}"#)],
+    );
+    let forge = (
+        "META-INF/mods.toml",
+        br#"[[mods]]
+modId = "child"
+displayName = "Forge Child"
+version = "1"
+[[dependencies.child]]
+modId = "base"
+mandatory = true
+"#
+        .as_slice(),
+    );
+    let fabric = (
+        "fabric.mod.json",
+        br#"{"id":"child","name":"Fabric Child"}"#.as_slice(),
+    );
+    let editor = editor(&engine);
+    let disable = || ResourceEdit {
+        files: vec![
+            list(&engine, Mods)
+                .items
+                .iter()
+                .find(|item| item.id == "Base.jar")
+                .unwrap()
+                .file_selection(),
+        ],
+        action: ResourceAction::Enable(false),
+        confirmation: None,
+    };
+    let prompt = |edit: ResourceEdit| {
+        let ResourceResult::Confirm {
+            token,
+            related,
+            enable,
+        } = editor.edit_resources((Mods, edit)).unwrap()
+        else {
+            panic!("Expected the Forge dependency prompt");
+        };
+        assert_eq!(related, ["Forge Child (Child.jar)"]);
+        assert!(!enable);
+        assert!(base.exists() && child.exists());
+        token
+    };
+
+    zip(&child, &[forge, fabric]);
+    let mut edit = disable();
+    let token = prompt(edit.clone());
+    edit.confirmation = Some(RelatedChoice {
+        token: token.clone(),
+        apply: true,
+    });
+    zip(&mods.join("replacement"), &[forge, fabric]);
+    fs::rename(mods.join("replacement"), &child).unwrap();
+    let replacement = prompt(edit.clone());
+    assert_ne!(replacement, token);
+    edit.confirmation = Some(RelatedChoice {
+        token: replacement,
+        apply: true,
+    });
+    let ResourceResult::Toggled(result) = editor.edit_resources((Mods, edit)).unwrap() else {
+        panic!("Expected both mods to be disabled");
+    };
+    assert_eq!(result.resource_changes.len(), 2);
+    assert!(mods.join("Base.jar.disabled").exists() && mods.join("Child.jar.disabled").exists());
+
+    fs::rename(mods.join("Base.jar.disabled"), &base).unwrap();
+    fs::remove_file(mods.join("Child.jar.disabled")).unwrap();
+    zip(&child, &[fabric, forge]);
+    let ResourceResult::Toggled(result) = editor.edit_resources((Mods, disable())).unwrap() else {
+        panic!("Expected the Fabric descriptor to take precedence");
+    };
+    assert_eq!(result.resource_changes.len(), 1);
+    assert!(mods.join("Base.jar.disabled").exists() && child.exists());
+}
+
+#[test]
+fn installed_pack_columns_map_ranges_and_sort_by_numeric_format() {
+    let (_temp, engine, game) = fixture();
+    for (folder, expected) in [
+        (ResourcePacks, "8 (1.18 - 1.18.2)"),
+        (DataPacks(None), "8 (1.18 - 1.18.1)"),
+    ] {
+        let path = game.join(folder.key());
+        fs::create_dir(&path).unwrap();
+        zip(
+            &path.join("A.zip"),
+            &[("pack.mcmeta", br#"{"pack":{"pack_format":15}}"#)],
+        );
+        zip(
+            &path.join("B.zip"),
+            &[("pack.mcmeta", br#"{"pack":{"pack_format":8}}"#)],
+        );
+        fs::create_dir(path.join("C")).unwrap();
+        fs::write(
+            path.join("C/pack.mcmeta"),
+            br#"{"pack":{"min_format":[15,0],"max_format":16}}"#,
+        )
+        .unwrap();
+        let rows = list(&engine, folder).items;
+        assert_eq!(rows[0].resource_cells[3], "15 (1.20 - 1.20.1)");
+        assert_eq!(rows[1].resource_cells[3], expected);
+        assert_eq!(rows[2].resource_cells[3], "[15 - 16] (1.20 - 23w31a)");
+        assert_eq!(
+            rows[0].resource_details.as_ref().unwrap().pack_format,
+            Some(15)
+        );
+        assert_eq!(rows[2].resource_details.as_ref().unwrap().pack_format, None);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.resource_ranks[3])
+                .collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
+    }
+}
+
+#[test]
+fn mod_exports_preserve_fallback_ids_versions_and_safe_forge_homepages() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    fs::create_dir_all(mods.join(".index")).unwrap();
+    fs::write(mods.join("Base.jar"), b"opaque").unwrap();
+    fs::write(mods.join("Other.nilmod.disabled"), b"opaque").unwrap();
+    fs::write(
+        mods.join(".index/base.pw.toml"),
+        r#"name = "Tracked"
+filename = "Base.jar"
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "base"
+version = "v123"
+"#,
+    )
+    .unwrap();
+    zip(
+        &mods.join("Legacy.jar"),
+        &[(
+            "mcmod.info",
+            br#"[{"modid":"legacy","url":"example.invalid/project"}]"#,
+        )],
+    );
+    zip(
+        &mods.join("Forge.jar"),
+        &[(
+            "META-INF/mods.toml",
+            br#"displayURL = "example.invalid/forge"
+[[mods]]
+modId = "forge"
+version = "2"
+"#,
+        )],
+    );
+    zip(
+        &mods.join("Unsafe.jar"),
+        &[(
+            "mcmod.info",
+            br#"[{"modid":"unsafe","url":"user@example.invalid"}]"#,
+        )],
+    );
+    let export = |id: &str, format: &str| {
+        editor(&engine)
+            .export_mod_metadata((
+                Mods,
+                ResourceExport {
+                    ids: vec![id.to_owned()],
+                    format: format.into(),
+                    fields: 6,
+                    template: if format == "custom" {
+                        "{mod_id},{version},{url}".into()
+                    } else {
+                        String::new()
+                    },
+                },
+            ))
+            .unwrap()
+            .0
+    };
+    assert_eq!(
+        export("Base.jar", "custom"),
+        "Tracked,v123,https://modrinth.com/mod/base"
+    );
+    assert!(export("Base.jar", "json").contains(r#""version":"v123""#));
+    assert_eq!(export("Other.nilmod.disabled", "custom"), "Other,,");
+    assert_eq!(
+        export("Legacy.jar", "custom"),
+        "legacy,,http://example.invalid/project"
+    );
+    assert_eq!(
+        export("Forge.jar", "custom"),
+        "forge,2,http://example.invalid/forge"
+    );
+    assert_eq!(export("Unsafe.jar", "custom"), "unsafe,,");
+}
+
+#[test]
 fn related_mods_require_confirmation_and_export_is_safe() {
     let (_temp, engine, game) = fixture();
     let mods = game.join("mods");

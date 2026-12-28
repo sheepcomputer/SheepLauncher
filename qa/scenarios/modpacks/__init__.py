@@ -52,6 +52,8 @@ def managed_label(ax, key, name):
 
 
 def curseforge_notice(ui, app):
+    import uuid
+
     from ..accounts.instance_profile import select_instance
     from ..instance_management.copy import fixture
 
@@ -60,8 +62,8 @@ def curseforge_notice(ui, app):
             cd WoolSource
             test -f "$tag"
         """
-        ui.shell(source + r"""
-            printf '%s\n' 'ManagedPack=true' 'ManagedPackType=flame' 'ManagedPackID=123456' \
+        ui.shell(source + f"uuid={uuid.uuid4().hex}\n" + r"""
+            printf '%s\n' "uuid=$uuid" 'ManagedPack=true' 'ManagedPackType=flame' 'ManagedPackID=123456' \
                 'ManagedPackName=Wool fixture' 'ManagedPackVersionName=1.2' 'ManagedPackVersionID=234567' >> instance.cfg
             grep '^ManagedPack' instance.cfg > before
         """)

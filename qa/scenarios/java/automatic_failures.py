@@ -45,8 +45,13 @@ INDEX
         cat > "$staged/java17.json" <<VERSION
 {"formatVersion":1,"uid":"net.minecraft.java","version":"java17","runtimes":[{"name":"java-runtime-gamma","runtimeOS":"$platform","version":{"major":17,"build":9},"releaseTime":"2025-01-01T12:00:00Z","downloadType":"archive","checksum":{"hash":"invalid"}}]}
 VERSION
-        cat > "$staged/java21.json" <<'VERSION'
-{"formatVersion":1,"uid":"net.minecraft.java","version":"java21","runtimes":[]}
+        cat > "$staged/java21.json" <<VERSION
+{"formatVersion":1,"uid":"net.minecraft.java","version":"java21","runtimes":[
+{"name":"JDK2","runtimeOS":"$platform","version":{"major":21,"build":9},"releaseTime":"2026-01-01T01:00:00Z","downloadType":"archive"},
+{"name":"jdk10","runtimeOS":"$platform","version":{"major":21,"build":9},"releaseTime":"2026-01-01T01:00:00Z","downloadType":"archive"},
+{"name":"jdk9","runtimeOS":"$platform","version":{"major":21,"build":9},"releaseTime":"2026-01-01T02:00:00+01:00","downloadType":"archive"},
+{"name":"older","runtimeOS":"$platform","version":{"major":21,"build":9},"releaseTime":"2026-01-01T02:30:00+02:00","downloadType":"archive"}
+]}
 VERSION
         cp "$patch" "$instance/original-patch"
         if test -d "$list"; then mv "$list" "$saved"; fi
@@ -104,7 +109,11 @@ def build_choice(ui, app, base):
     panel = ax.within("java-download-catalog")
     panel.get_by_id("java-catalog-refresh").wait_until_actionable(60)
     panel.get_by_id("java-catalog-recommended", name="Recommended").expect_checked()
-    action(panel, "java-catalog-major/21", "Java 21")
+    action(panel, "java-catalog-major/21", "Java 21").click()
+    for position, name in enumerate(("jdk10", "jdk9", "JDK2", "older")):
+        action(panel, f"java-catalog-release/{position}", f"21.0.0.9 · {name} · 2026-01-01")
+    panel.get_by_id("java-catalog-release/4").expect_absent()
+    panel.get_by_id("java-catalog-download").expect_disabled()
     action(panel, "java-catalog-major/17", "Java 17").click()
     release = action(panel, "java-catalog-release/0", "17.0.0.9 · java-runtime-gamma · 2025-01-01")
     panel.get_by_id("java-catalog-download").expect_disabled()

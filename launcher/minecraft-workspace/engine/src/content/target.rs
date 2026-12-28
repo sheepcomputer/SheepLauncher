@@ -127,8 +127,9 @@ fn identify(file: File, lite: bool) -> Result<(&'static str, &'static str, &'sta
             }
             "forgeversion.properties" => loader = Some("forge"),
             "pack.mcmeta" => {
-                pack = serde_json::from_slice::<Value>(&descriptor()?)
-                    .is_ok_and(|m| m["pack"].is_object());
+                pack = serde_json::from_slice::<Value>(&descriptor()?).is_ok_and(|m| {
+                    super::resources::pack_format::PackFormat::parse(&m["pack"]).is_some()
+                });
             }
             _ => {
                 nil_mappings |= name == "META-INF/nil/mappings.json";
@@ -475,6 +476,32 @@ version="${file.jarVersion}""#
         assert_eq!(
             identify(archive(&[fabric, lite]).finish().unwrap(), true).unwrap(),
             ("mods", "mod", "liteloader")
+        );
+    }
+
+    #[test]
+    fn chooser_requires_a_pack_format_or_complete_range() {
+        for invalid in [
+            br#"{"pack":{"description":"Missing format"}}"#.as_slice(),
+            br#"{"pack":{"pack_format":0}}"#,
+            br#"{"pack":{"pack_format":-1}}"#,
+            br#"{"pack":{"min_format":[15,0]}}"#,
+            br#"{"pack":{"min_format":16,"max_format":15}}"#,
+            br#"{"pack":{"min_format":15,"max_format":[16,-1]}}"#,
+        ] {
+            assert!(target(&[("pack.mcmeta", invalid)]).is_err());
+        }
+        let range = (
+            "pack.mcmeta",
+            br#"{"pack":{"min_format":[15,0],"max_format":16}}"#.as_slice(),
+        );
+        assert_eq!(
+            target(&[range]).unwrap(),
+            ("resourcepacks", "resource pack", "")
+        );
+        assert_eq!(
+            target(&[range, ("data/fixture", b"")]).unwrap(),
+            ("datapacks", "data pack", "")
         );
     }
 

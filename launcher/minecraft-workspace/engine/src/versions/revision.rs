@@ -4,14 +4,14 @@ use std::{collections::BTreeMap, io::ErrorKind, os::unix::fs::MetadataExt};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stamp {
+pub(super) enum Stamp {
     Missing,
     Unavailable,
     File([u8; 32]),
 }
 
 impl Stamp {
-    fn read(path: &Path, limit: u64) -> Self {
+    pub(super) fn read(path: &Path, limit: u64) -> Self {
         if path.parent().is_none_or(|parent| !safe_dir(parent)) {
             return Self::Unavailable;
         }

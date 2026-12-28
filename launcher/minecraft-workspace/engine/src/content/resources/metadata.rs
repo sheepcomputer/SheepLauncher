@@ -1,4 +1,4 @@
-use super::{Resource, enabled_name};
+use super::{Resource, enabled_name, pack_format::PackFormat};
 use crate::content::ResourceDetails;
 use crate::content::{names, read_bounded, read_file, regular, revision, valid_name};
 use serde_json::Value;
@@ -26,6 +26,7 @@ pub(crate) struct Index {
     pub revision: String,
     pub filename: String,
     pub project: String,
+    pub file_id: String,
     pub curseforge: bool,
     pub locked: bool,
     pub name: String,
@@ -70,11 +71,27 @@ fn read_index(path: PathBuf) -> Option<Index> {
         return None;
     }
     let updates = data.get("update")?;
-    let (curseforge, project) = if let Some(entry) = updates.get("modrinth") {
-        (false, entry.get("mod-id")?.as_str()?.to_owned())
+    let (curseforge, project, file_id) = if let Some(entry) = updates.get("modrinth") {
+        (
+            false,
+            entry.get("mod-id")?.as_str()?.to_owned(),
+            entry
+                .get("version")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )
     } else {
         let entry = updates.get("curseforge")?;
-        (true, entry.get("project-id")?.as_integer()?.to_string())
+        (
+            true,
+            entry.get("project-id")?.as_integer()?.to_string(),
+            entry
+                .get("file-id")
+                .and_then(toml::Value::as_integer)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        )
     };
     if project.is_empty() {
         return None;
@@ -96,6 +113,7 @@ fn read_index(path: PathBuf) -> Option<Index> {
         revision: revision(&meta),
         filename,
         project,
+        file_id,
         curseforge,
         locked: data
             .get("x-prismlauncher-lock-update")
@@ -331,30 +349,236 @@ fn nil_metadata(resource: &mut Resource, id: &str, bytes: &[u8]) {
     }
 }
 
+fn forge_homepage(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains("://") {
+        return raw.to_owned();
+    }
+    let host = raw.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.contains(['@', '\\']) || raw.chars().any(char::is_control) {
+        return String::new();
+    }
+    let candidate = format!("http://{raw}");
+    if url::Url::parse(&candidate)
+        .is_ok_and(|url| url.has_host() && url.username().is_empty() && url.password().is_none())
+    {
+        candidate
+    } else {
+        String::new()
+    }
+}
+
+fn json_mod(resource: &mut Resource, kind: &str, bytes: &[u8]) -> Option<String> {
+    let data = serde_json::from_slice::<Value>(bytes).ok()?;
+    let data = if kind == "forge" {
+        data.get("modlist")
+            .or_else(|| data.get("modList"))
+            .unwrap_or(&data)
+    } else {
+        &data
+    };
+    let data = if data.is_array() { &data[0] } else { data };
+    if !data.is_object() || (kind == "quilt" && data["schema_version"] != 1) {
+        return None;
+    }
+    let info = if kind == "quilt" {
+        &data["quilt_loader"]
+    } else {
+        data
+    };
+    let metadata = if kind == "quilt" {
+        &info["metadata"]
+    } else {
+        info
+    };
+    resource.mod_id = text(&info["id"]);
+    if resource.mod_id.is_empty() {
+        resource.mod_id = text(&info["modid"]);
+    }
+    if kind == "forge"
+        && let Some(id) = resource.mod_id.strip_prefix("mod_")
+    {
+        resource.mod_id = id.to_owned();
+    }
+    resource.name = text(&metadata["name"]);
+    if kind == "liteloader" && resource.mod_id.is_empty() {
+        resource.mod_id.clone_from(&resource.name);
+    }
+    if resource.mod_id.trim().is_empty() {
+        return None;
+    }
+    if resource.name.is_empty() || (kind == "forge" && resource.name == "Example Mod") {
+        resource.name = resource.mod_id.clone();
+    }
+    resource.version = text(&info["version"]);
+    if kind == "liteloader" && resource.version.is_empty() {
+        resource.version = text(&info["revision"]);
+    }
+    resource.description = text(&metadata["description"]);
+    resource.license = text(&metadata["license"]);
+    resource.homepage = text(&metadata["contact"]["homepage"]);
+    if resource.homepage.is_empty() {
+        resource.homepage = text(&metadata["url"]);
+    }
+    if kind == "forge" {
+        resource.homepage = forge_homepage(&resource.homepage);
+    }
+    let authors = if kind == "forge"
+        && metadata["authorList"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+    {
+        &metadata["authorList"]
+    } else {
+        &metadata["authors"]
+    };
+    resource.authors = authors
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| {
+            v.as_str()
+                .unwrap_or_else(|| v["name"].as_str().unwrap_or_default())
+                .to_owned()
+        })
+        .collect();
+    if let Some(contributors) = metadata["contributors"].as_object() {
+        resource.authors = contributors.keys().cloned().collect();
+    }
+    if kind == "liteloader"
+        && resource.authors.is_empty()
+        && let Some(author) = metadata["author"]
+            .as_str()
+            .filter(|author| !author.is_empty())
+    {
+        resource.authors.push(author.to_owned());
+    }
+    if kind == "forge" {
+        resource.requires.extend(legacy_dependencies(info));
+    }
+    let depends = if kind == "quilt" {
+        data.get("depends").unwrap_or(&info["depends"])
+    } else {
+        &info["depends"]
+    };
+    if let Some(values) = depends.as_object() {
+        resource.requires.extend(
+            values
+                .keys()
+                .filter(|key| {
+                    !matches!(key.as_str(), "minecraft" | "java" | "fabricloader")
+                        && !key.starts_with("fabric-")
+                })
+                .cloned(),
+        );
+    } else if let Some(values) = depends.as_array() {
+        resource.requires.extend(
+            values
+                .iter()
+                .filter(|value| value["optional"] != true)
+                .filter_map(|v| v.as_str().or_else(|| v["id"].as_str()))
+                .filter(|id| *id != "minecraft" && !id.starts_with("quilt_"))
+                .map(str::to_owned),
+        );
+    }
+    resource.loaders = kind.to_owned();
+    resource.side = text(&info["environment"]);
+    let mut icon = metadata["icon"]
+        .as_str()
+        .or_else(|| metadata["icon"].as_object()?.values().next_back()?.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    if kind == "forge" && icon.is_empty() {
+        icon = text(&metadata["logoFile"]);
+    }
+    Some(icon)
+}
+
+fn toml_mod(resource: &mut Resource, kind: &str, bytes: &[u8]) -> Option<String> {
+    let data = std::str::from_utf8(bytes)
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let first = data.get("mods")?.as_array()?.first()?;
+    let field = |key: &str| {
+        first
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let optional = |key: &str| {
+        data.get(key)
+            .and_then(toml::Value::as_str)
+            .map_or_else(|| field(key), str::to_owned)
+    };
+    resource.mod_id = field("modId");
+    if resource.mod_id.trim().is_empty() {
+        return None;
+    }
+    resource.name = field("displayName");
+    resource.version = field("version");
+    resource.description = field("description");
+    resource.homepage = forge_homepage(&optional("displayURL"));
+    let icon = optional("logoFile");
+    resource.license = optional("license");
+    let authors = optional("authors");
+    if !authors.is_empty() {
+        resource.authors = authors.split(',').map(|s| s.trim().to_owned()).collect();
+    }
+    if let Some(deps) = data.get("dependencies").and_then(|value| {
+        value.as_array().or_else(|| {
+            let table = value.as_table()?;
+            table
+                .get(&resource.mod_id)
+                .or_else(|| table.values().next())?
+                .as_array()
+        })
+    }) {
+        resource.requires.extend(
+            deps.iter()
+                .filter(|v| {
+                    v.get("mandatory").and_then(toml::Value::as_bool) == Some(true)
+                        || v.get("type").and_then(toml::Value::as_str) == Some("required")
+                })
+                .filter_map(|v| v.get("modId")?.as_str())
+                .filter(|v| !matches!(*v, "" | "minecraft" | "forge" | "neoforge"))
+                .map(str::to_owned),
+        );
+    }
+    resource.loaders = kind.to_owned();
+    Some(icon)
+}
+
 fn mod_info(resource: &mut Resource, path: &Path) -> Option<()> {
     let file = read_file(path, 512 * 1024 * 1024).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
     if archive.len() > 100_000 {
         return None;
     }
-    let manifest = archive
+    let descriptors = archive
         .file_names()
         .flatten()
-        .find(|name| name.eq_ignore_ascii_case("META-INF/MANIFEST.MF"))
-        .map(|name| name.into_owned());
+        .filter(|name| {
+            matches!(
+                name.as_ref(),
+                "fabric.mod.json"
+                    | "quilt.mod.json"
+                    | "mcmod.info"
+                    | "litemod.json"
+                    | "META-INF/mods.toml"
+                    | "META-INF/neoforge.mods.toml"
+                    | "forgeversion.properties"
+                    | "META-INF/nil/mappings.json"
+            ) || name.eq_ignore_ascii_case("META-INF/MANIFEST.MF")
+                || nil_descriptor(name).is_some()
+        })
+        .map(|name| name.into_owned())
+        .collect::<Vec<_>>();
     let marker = archive
         .index_for_name("META-INF/nil/mappings.json")
         .and_then(|index| archive.by_index_data(index).ok())
         .is_some_and(|entry| entry.is_file() && !entry.is_symlink() && entry.size() <= 1024 * 1024);
-    let nil = marker
-        .then(|| {
-            archive
-                .file_names()
-                .flatten()
-                .find(|name| nil_descriptor(name).is_some())
-        })
-        .flatten()
-        .map(|name| name.into_owned());
     let mut get = |name: &str| -> Option<Vec<u8>> {
         let entry = crate::zip_entry::by_name(&mut archive, name).ok()?;
         if !entry.is_file() || entry.is_symlink() || entry.size() > 1024 * 1024 {
@@ -364,218 +588,77 @@ fn mod_info(resource: &mut Resource, path: &Path) -> Option<()> {
         entry.take(1024 * 1024 + 1).read_to_end(&mut data).ok()?;
         (data.len() <= 1024 * 1024).then_some(data)
     };
-    let mut icon = String::new();
-    for (key, kind) in [
-        ("fabric.mod.json", "fabric"),
-        ("quilt.mod.json", "quilt"),
-        ("mcmod.info", "forge"),
-        ("litemod.json", "liteloader"),
-    ] {
-        let Some(bytes) = get(key) else { continue };
-        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        let data = if kind == "forge" {
-            data.get("modlist")
-                .or_else(|| data.get("modList"))
-                .unwrap_or(&data)
-        } else {
-            &data
-        };
-        let data = if data.is_array() { &data[0] } else { data };
-        if !data.is_object() {
-            continue;
-        }
-        let info = if kind == "quilt" {
-            &data["quilt_loader"]
-        } else {
-            data
-        };
-        let metadata = if kind == "quilt" {
-            &info["metadata"]
-        } else {
-            info
-        };
-        resource.mod_id = text(&info["id"]);
-        if resource.mod_id.is_empty() {
-            resource.mod_id = text(&info["modid"]);
-        }
-        if kind == "forge"
-            && let Some(id) = resource.mod_id.strip_prefix("mod_")
-        {
-            resource.mod_id = id.to_owned();
-        }
-        resource.name = text(&metadata["name"]);
-        if kind == "liteloader" && resource.mod_id.is_empty() {
-            resource.mod_id.clone_from(&resource.name);
-        }
-        if resource.name.is_empty() || (kind == "forge" && resource.name == "Example Mod") {
-            resource.name = resource.mod_id.clone();
-        }
-        resource.version = text(&info["version"]);
-        if kind == "liteloader" && resource.version.is_empty() {
-            resource.version = text(&info["revision"]);
-        }
-        resource.description = text(&metadata["description"]);
-        resource.license = text(&metadata["license"]);
-        resource.homepage = text(&metadata["contact"]["homepage"]);
-        if resource.homepage.is_empty() {
-            resource.homepage = text(&metadata["url"]);
-        }
-        let authors = if kind == "forge"
-            && metadata["authorList"]
-                .as_array()
-                .is_some_and(|list| !list.is_empty())
-        {
-            &metadata["authorList"]
-        } else {
-            &metadata["authors"]
-        };
-        resource.authors = authors
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|v| {
-                v.as_str()
-                    .unwrap_or_else(|| v["name"].as_str().unwrap_or_default())
-                    .to_owned()
-            })
-            .collect();
-        if let Some(contributors) = metadata["contributors"].as_object() {
-            resource.authors = contributors.keys().cloned().collect();
-        }
-        if kind == "liteloader"
-            && resource.authors.is_empty()
-            && let Some(author) = metadata["author"]
-                .as_str()
-                .filter(|author| !author.is_empty())
-        {
-            resource.authors.push(author.to_owned());
-        }
-        if kind == "forge" {
-            resource.requires.extend(legacy_dependencies(info));
-        }
-        let depends = if kind == "quilt" {
-            data.get("depends").unwrap_or(&info["depends"])
-        } else {
-            &info["depends"]
-        };
-        if let Some(values) = depends.as_object() {
-            resource.requires.extend(
-                values
-                    .keys()
-                    .filter(|key| {
-                        !matches!(key.as_str(), "minecraft" | "java" | "fabricloader")
-                            && !key.starts_with("fabric-")
-                    })
-                    .cloned(),
-            );
-        } else if let Some(values) = depends.as_array() {
-            resource.requires.extend(
-                values
-                    .iter()
-                    .filter(|value| value["optional"] != true)
-                    .filter_map(|v| v.as_str().or_else(|| v["id"].as_str()))
-                    .filter(|id| *id != "minecraft" && !id.starts_with("quilt_"))
-                    .map(str::to_owned),
-            );
-        }
-        resource.loaders = kind.to_owned();
-        resource.side = text(&info["environment"]);
-        icon = metadata["icon"]
-            .as_str()
-            .or_else(|| metadata["icon"].as_object()?.values().next_back()?.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        if kind == "forge" && icon.is_empty() {
-            icon = text(&metadata["logoFile"]);
-        }
-        break;
-    }
-    if resource.mod_id.is_empty() {
-        for (name, kind) in [
-            ("META-INF/neoforge.mods.toml", "neoforge"),
-            ("META-INF/mods.toml", "forge"),
-        ] {
-            let Some(bytes) = get(name) else { continue };
-            let Some(data) = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|s| s.parse::<toml::Table>().ok())
-            else {
-                continue;
-            };
-            let Some(first) = data
-                .get("mods")
-                .and_then(toml::Value::as_array)
-                .and_then(|mods| mods.first())
-            else {
-                continue;
-            };
-            let field = |key: &str| {
-                first
-                    .get(key)
-                    .and_then(toml::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            let optional = |key: &str| {
-                data.get(key)
-                    .and_then(toml::Value::as_str)
-                    .map_or_else(|| field(key), str::to_owned)
-            };
-            resource.mod_id = field("modId");
-            resource.name = field("displayName");
-            resource.version = field("version");
-            resource.description = field("description");
-            if resource.version == "${file.jarVersion}"
-                && let Some(bytes) = manifest.as_deref().and_then(&mut get)
+    let mut manifest = None;
+    let mut nil = None;
+    let mut mappings = false;
+    let mut parsed: Option<(Resource, String)> = None;
+    for name in descriptors {
+        if name.eq_ignore_ascii_case("META-INF/MANIFEST.MF") {
+            manifest = get(&name).map(|bytes| manifest_version(&bytes));
+            if let Some((pending, _)) = &mut parsed
+                && let Some(version) = manifest.take()
             {
-                resource.version = manifest_version(&bytes);
+                pending.version = version;
+                break;
             }
-            resource.homepage = optional("displayURL");
-            icon = optional("logoFile");
-            resource.license = optional("license");
-            let authors = optional("authors");
-            if !authors.is_empty() {
-                resource.authors = authors.split(',').map(|s| s.trim().to_owned()).collect();
+            continue;
+        }
+        if name == "META-INF/nil/mappings.json" {
+            mappings = marker;
+        } else if marker && nil_descriptor(&name).is_some() {
+            nil = Some(name);
+        } else {
+            let Some(bytes) = get(&name) else { continue };
+            let mut candidate = Resource::default();
+            let icon = match name.as_str() {
+                "fabric.mod.json" => json_mod(&mut candidate, "fabric", &bytes),
+                "quilt.mod.json" => json_mod(&mut candidate, "quilt", &bytes),
+                "mcmod.info" => json_mod(&mut candidate, "forge", &bytes),
+                "litemod.json" => json_mod(&mut candidate, "liteloader", &bytes),
+                "META-INF/mods.toml" => toml_mod(&mut candidate, "forge", &bytes),
+                "META-INF/neoforge.mods.toml" => toml_mod(&mut candidate, "neoforge", &bytes),
+                "forgeversion.properties" => {
+                    forge_properties(&mut candidate, &bytes);
+                    Some(String::new())
+                }
+                _ => None,
+            };
+            let Some(icon) = icon else { continue };
+            let pending = matches!(
+                name.as_str(),
+                "META-INF/mods.toml" | "META-INF/neoforge.mods.toml"
+            ) && candidate.version == "${file.jarVersion}";
+            let waiting = pending && manifest.is_none();
+            if pending && let Some(version) = manifest.take() {
+                candidate.version = version;
             }
-            if let Some(deps) = data.get("dependencies").and_then(|value| {
-                value.as_array().or_else(|| {
-                    let table = value.as_table()?;
-                    table
-                        .get(&resource.mod_id)
-                        .or_else(|| table.values().next())?
-                        .as_array()
-                })
-            }) {
-                resource.requires.extend(
-                    deps.iter()
-                        .filter(|v| {
-                            v.get("mandatory").and_then(toml::Value::as_bool) == Some(true)
-                                || v.get("type").and_then(toml::Value::as_str) == Some("required")
-                        })
-                        .filter_map(|v| v.get("modId")?.as_str())
-                        .filter(|v| !matches!(*v, "" | "minecraft" | "forge" | "neoforge"))
-                        .map(str::to_owned),
-                );
+            parsed = Some((candidate, icon));
+            if !waiting {
+                break;
             }
-            resource.loaders = kind.to_owned();
+        }
+        if mappings
+            && let Some(path) = &nil
+            && let Some(id) = nil_descriptor(path)
+            && let Some(bytes) = get(path)
+        {
+            let mut candidate = Resource::default();
+            nil_metadata(&mut candidate, id, &bytes);
+            parsed = Some((candidate, String::new()));
             break;
         }
     }
-    if resource.mod_id.is_empty() {
-        if let Some(bytes) = get("forgeversion.properties") {
-            forge_properties(resource, &bytes);
-        } else if let Some(path) = nil
-            && let Some(id) = nil_descriptor(&path)
-            && let Some(bytes) = get(&path)
-        {
-            nil_metadata(resource, id, &bytes);
-        }
-    }
+    let (mut details, icon) = parsed?;
     if !icon.is_empty() && !icon.starts_with('/') && !icon.contains("..") {
-        resource.icon = get(&icon).and_then(|bytes| image(&bytes));
+        details.icon = get(&icon).and_then(|bytes| image(&bytes));
     }
+    *resource = Resource {
+        id: std::mem::take(&mut resource.id),
+        revision: std::mem::take(&mut resource.revision),
+        metadata_revision: std::mem::take(&mut resource.metadata_revision),
+        identity: resource.identity,
+        ..details
+    };
     Some(())
 }
 
@@ -598,9 +681,7 @@ pub(super) fn inspect(
         && let Ok(data) = serde_json::from_slice::<Value>(&raw)
     {
         resource.description = description(&data["pack"]["description"], 0);
-        resource.format = data["pack"]["pack_format"]
-            .as_u64()
-            .filter(|n| *n > 0 && *n <= u32::MAX as u64);
+        resource.format = PackFormat::parse(&data["pack"]);
     }
     if matches!(section, "resourcepacks" | "datapacks" | "texturepacks") {
         resource.icon = read_archive(&path, "pack.png")
@@ -673,7 +754,7 @@ pub(super) fn details(resource: &Resource) -> ResourceDetails {
         version: value(&resource.version),
         provider: value(&resource.provider),
         homepage: value(&resource.homepage),
-        pack_format: resource.format,
+        pack_format: resource.format.and_then(PackFormat::numeric),
     }
 }
 
@@ -846,6 +927,42 @@ version = "defined"
             ("META-INF/MANIFEST.MF", &oversized),
         ]);
         assert_eq!(item.version, "${file.jarVersion}");
+    }
+
+    #[test]
+    fn provisional_forge_descriptors_yield_to_the_next_loader_until_manifest() {
+        let forge = (
+            "META-INF/mods.toml",
+            br#"[[mods]]
+modId = "forge"
+version = "${file.jarVersion}"
+[[dependencies.forge]]
+modId = "base"
+mandatory = true
+"#
+            .as_slice(),
+        );
+        let fabric = (
+            "fabric.mod.json",
+            br#"{"id":"fabric","version":"2"}"#.as_slice(),
+        );
+        let manifest = (
+            "META-INF/MANIFEST.MF",
+            b"Implementation-Version: 1.0".as_slice(),
+        );
+        let item = mod_file(&[forge, fabric, manifest]);
+        assert_eq!(item.mod_id, "fabric");
+        assert_eq!(item.version, "2");
+        assert!(item.requires.is_empty());
+        for entries in [[forge, manifest, fabric], [manifest, forge, fabric]] {
+            let item = mod_file(&entries);
+            assert_eq!(item.mod_id, "forge");
+            assert_eq!(item.version, "1.0");
+            assert_eq!(item.requires, ["base"]);
+        }
+        let item = mod_file(&[forge]);
+        assert_eq!(item.version, "${file.jarVersion}");
+        assert_eq!(item.requires, ["base"]);
     }
 
     #[test]

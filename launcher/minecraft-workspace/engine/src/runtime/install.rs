@@ -6,6 +6,7 @@ use crate::{
     Engine, Reply,
     library::rename_exclusive,
     metadata::{array, document, files, text},
+    order::natural_cmp,
 };
 use serde_json::Value;
 #[cfg(test)]
@@ -139,6 +140,26 @@ fn version_parts(runtime: &Value) -> [u64; 4] {
         .map(|key| runtime["version"][key].as_u64().unwrap_or_default())
 }
 
+fn release_instant(runtime: &Value) -> Option<time::OffsetDateTime> {
+    use time::{
+        Date, OffsetDateTime, PrimitiveDateTime,
+        format_description::well_known::{Iso8601, Rfc3339},
+    };
+    let date = text(&runtime["releaseTime"]);
+    OffsetDateTime::parse(date, &Rfc3339)
+        .ok()
+        .or_else(|| {
+            PrimitiveDateTime::parse(date, &Iso8601::DEFAULT)
+                .ok()
+                .map(PrimitiveDateTime::assume_utc)
+        })
+        .or_else(|| {
+            Date::parse(date, &Iso8601::DEFAULT)
+                .ok()
+                .map(|d| d.midnight().assume_utc())
+        })
+}
+
 fn compare_builds(a: &Value, b: &Value) -> std::cmp::Ordering {
     let key = |runtime: &Value| {
         let [major, minor, security, build] = version_parts(runtime);
@@ -146,11 +167,12 @@ fn compare_builds(a: &Value, b: &Value) -> std::cmp::Ordering {
     };
     key(a)
         .cmp(&key(b))
-        .then_with(|| text(&a["releaseTime"]).cmp(text(&b["releaseTime"])))
+        .then_with(|| release_instant(a).cmp(&release_instant(b)))
         .then_with(|| {
-            text(&a["name"])
-                .to_lowercase()
-                .cmp(&text(&b["name"]).to_lowercase())
+            natural_cmp(
+                &text(&a["name"]).to_lowercase(),
+                &text(&b["name"]).to_lowercase(),
+            )
         })
 }
 

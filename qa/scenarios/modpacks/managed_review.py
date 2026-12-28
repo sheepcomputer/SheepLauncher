@@ -478,13 +478,15 @@ def override_conflicts(ui, app, *, quit_at_review=False):
         dialog = review_changes(ax, *conflicts)
         if quit_at_review:
             check(ui, base + r"""
-                found=false
+                unzip -p "$dir/update.mrpack" modrinth.index.json > "$dir/submitted.json" || exit 84
+                test "$(plutil -extract versionId raw -o - "$dir/submitted.json")" = wool2 || exit 85
+                matches=0
                 for index in .sheep-pack-*/incoming/mrpack/modrinth.index.json; do
-                    if test -f "$index" && cmp -s "$dir/2/modrinth.index.json" "$index"; then
-                        found=true
+                    if test -f "$index" && test ! -L "$index" && cmp -s "$dir/submitted.json" "$index"; then
+                        matches=$((matches + 1))
                     fi
                 done
-                "$found"
+                test "$matches" -eq 1
             """, "No active replacement was staged at the review prompt")
             ui.stop(app, menu=False, timeout=35)
             unchanged = base + r"""
