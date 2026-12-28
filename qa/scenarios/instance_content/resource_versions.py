@@ -63,7 +63,7 @@ def _browse(ui, app, section, title):
 def _picker(ax, title, project):
     trigger = action(ax, "download-version/" + project, "Choose Version for " + _label(title))
     trigger.wait_until_actionable().click()
-    identified(ax.get_by_id("download-version-popup", name="Choose Version"), "AXGroup")
+    identified(ax.get_by_id("download-version-popup", name="Choose Version"), "AXWindow")
     ax.get_by_id("download-version-options", name="Compatible versions").wait_until_visible()
     return ax.within("download-version-options")
 
@@ -76,6 +76,9 @@ def _option(choices, version):
 def _review(ax, title, project):
     action(ax, "download-review-install", "Review and Install").click()
     identified(ax.get_by_id("download-review-tree", name="Mods and dependencies"), "AXGroup", timeout=60)
+    ax.get_by_id("download-review-instructions", name="Choose which mods to install.").run(
+        "visible", role="AXStaticText"
+    )
     include = action(ax, "download-review-select/" + project, "Include " + _label(title), "AXCheckBox")
     include.expect_checked()
     submit = action(ax, "download-queue-install", "Install 1 Mod")
@@ -177,7 +180,7 @@ def _check_version(ui, ax, row, prefix, title):
     action(ax.within(menu_id), key, "Check Version…", "AXMenuItem").click()
     ax.get_by_id(menu_id).expect_absent()
     if prefix == "mod":
-        identified(ax.get_by_id("mod-check-version-popup", name="Check Version"), "AXGroup")
+        identified(ax.get_by_id("mod-check-version-popup", name="Check Version"), "AXWindow")
         ax.get_by_id("check-modrinth-versions").expect_absent()
     else:
         confirm_prompt(ui, ax, "Check Version")
@@ -294,7 +297,7 @@ def _replace(ui, app, base, section, folder, prefix, title, older, newer):
     ax.get_by_id("download-status").expect_absent()
     replace.wait_until_actionable().click()
     confirm_prompt(ui, ax, "Replace Version")
-    identified(ax.get_by_id("mods-status-notification", name="Download Complete"), "AXGroup", timeout=120)
+    identified(ax.get_by_id("mods-status-notification", name="Download Complete"), "AXWindow", timeout=120)
     identified(ax.get_by_id("download-status"), "AXGroup", timeout=120)
     if prefix == "mod":
         ax.get_by_id("mod-check-version-popup").expect_absent()
@@ -460,7 +463,7 @@ def tracked_data_packs(ui, app):
             _check_version(ui, ax, row, "data-pack", title)
             _replacement(ax, newer, older).click()
             confirm_prompt(ui, ax, "Replace Version")
-            identified(ax.get_by_id("mods-status-notification", name="Download Complete"), "AXGroup", timeout=120)
+            identified(ax.get_by_id("mods-status-notification", name="Download Complete"), "AXWindow", timeout=120)
             identified(ax.get_by_id("download-status"), "AXGroup", timeout=120)
             ui.stop(app, menu=False)
             _tracked_release(ui, base, older)

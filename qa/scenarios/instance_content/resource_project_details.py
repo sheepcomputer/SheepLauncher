@@ -110,6 +110,7 @@ def exercise(ui, app):
             search(ui, ax, query, before)
             before = query
             row = ax.get_by_id("download-project/" + target["project"])
+            ax.get_by_id("download-version/" + target["project"]).wait_until_actionable(45)
             row.wait_until_visible(45).focus()
             ui.key("shift-f10")
             menu = ax.get_by_id("download-project-menu")

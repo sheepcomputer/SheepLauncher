@@ -168,17 +168,46 @@ def installed(ui, app):
 
 
 def choose(ui, ax, query, version, before="", *, auto_select=False):
+    from ax import AXError
+    from ..modpacks.live_archives import present
+
     search(ui, ax, query, before)
     project = version["project"]
     picker = ax.get_by_id("download-version/" + project)
     print("Mods QA picker", flush=True)
     picker.click(45)
-    option = ax.get_by_id(f"download-version/{project}/{version['id']}")
+    popup = ax.get_by_id("download-version-popup", name="Choose Version")
+    popup.run("visible", role="AXWindow")
+    options = ax.get_by_id("download-version-options", name="Compatible versions")
+    options.wait_until_visible()
+    choices = ax.within("download-version-options")
+    option = choices.get_by_id(f"download-version/{project}/{version['id']}")
     print("Mods QA choose version", flush=True)
-    option.click(45)
+    try:
+        option.wait_until_actionable(45)
+    except AXError as error:
+        if error.reason != "missing":
+            raise
+        if not present(popup):
+            detail = "the picker closed while the search changed"
+        elif present(ax.get_by_id("download-versions-loading")):
+            detail = "the catalog is still loading"
+        elif present(ax.get_by_id("download-versions-retry")):
+            detail = "the catalog failed and offered Retry"
+        elif any(",AXRadioButton," in row for row in choices.tree()):
+            detail = "the catalog contains other versions only"
+        else:
+            detail = "there are no compatible options"
+        raise AssertionError("Missing the selected public version because " + detail) from None
+    if not {"AXRadioButton", "id", "AXPress"}.issubset(option.inspect()):
+        raise AssertionError("The version must be an identified, actionable radio button")
+    option.click()
+    popup.expect_absent()
     picker.click()
+    popup.wait_until_visible()
     option.expect_selected()
     ax.get_by_id("download-version-close").click()
+    popup.expect_absent()
     selection = ax.get_by_id("download-project-select/" + project)
     print("Mods QA select project", flush=True)
     if not auto_select:
@@ -187,8 +216,12 @@ def choose(ui, ax, query, version, before="", *, auto_select=False):
 
 
 def download(ui, app):
+    from ..launcher_settings.mod_behavior import preferences
+
     for kind in ("required", "optional"):
-        with content_fixture(ui, app, "download_mods", fabric=True) as base:
+        print(f"Mods QA checking {kind} dependencies", flush=True)
+        with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=False), \
+                content_fixture(ui, app, "download_mods", fabric=True) as base:
             query, version, candidates = dependency_project(ui, kind)
             ax = open_section(ui, app, "Mods")
             choose(ui, ax, query, version)
@@ -205,8 +238,13 @@ def download(ui, app):
             check.click()
             submit.wait_until_actionable()
             branch = ax.get_by_id("download-review-tree/" + kind)
+            child = "download-plan-required/" if kind == "required" else "download-optional/"
+            entry = ax.get_by_id(child + candidates[0]["project"])
+            entry.wait_until_visible()
             branch.click()
+            entry.expect_absent()
             branch.click()
+            entry.wait_until_visible()
             ax.get_by_id("download-review-close").click()
             tree.expect_absent()
             expect_absent(ui, base, "mods", version)
@@ -408,7 +446,12 @@ def subset(ui, app):
             raise AssertionError("Expected a dependency-free Sodium release.")
         excluded = latest(ui, "modmenu", loader="fabric")
         ax = open_section(ui, app, "Mods")
-        choose(ui, ax, "Sodium", selected)
+        # Reuse a project visible in both searches. Clicking the old result
+        # during the delayed search used to dismiss the picker underneath us.
+        search(ui, ax, "sodium")
+        trigger = ax.get_by_id("download-version/" + selected["project"])
+        trigger.wait_until_actionable(45)
+        choose(ui, ax, "Sodium", selected, before="sodium")
         search(ui, ax, "Mod Menu", "Sodium")
         checkbox = ax.get_by_id("download-project-select/" + excluded["project"])
         checkbox.click(40)

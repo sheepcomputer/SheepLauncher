@@ -53,28 +53,30 @@ def preferences(ui, app, **values):
 
 
 def mod_downloads(ui, app, *, metadata=True, automatic_dependencies=True):
+    from ..instance_content.mod_table import choose
+
     with preferences(ui, app, ModMetadataDisabled=not metadata, ModDependenciesDisabled=not automatic_dependencies):
         with online.content_fixture(ui, app, "mods_settings_download", fabric=True) as base:
-            query, selected, candidates = dependencies.dependency_project(ui, "required")
+            query, selected, _ = dependencies.dependency_project(ui, "required")
             ax = online.open_section(ui, app, "Mods")
-            online.select_project(ui, ax, query, selected)
-            ax.get_by_id(f"modrinth-queue/{selected['id']}").click()
-            ax.get_by_id("download-queue-review").click()
-            ax.get_by_id("download-queue-review-panel").wait_until_visible(60)
+            choose(ui, ax, query, selected)
+            submit = dependencies.review(ax)
+            ax.get_by_id("download-review-select/" + selected["project"]).expect_checked()
             if automatic_dependencies:
                 ax.get_by_id("download-plan-manual").expect_absent()
+                ax.get_by_id("download-review-tree/required").wait_until_visible()
                 plan = dependencies.required_plan(ui, ax, selected)
             else:
-                ax.get_by_id("download-plan-manual").wait_until_visible()
-                ax.get_by_id(f"download-plan-required/{candidates[0]['project']}").expect_absent()
+                dependencies.manual_only(ax, selected)
                 plan = []
-            ax.get_by_id("download-queue-install").click(50)
+            submit.wait_until_actionable(50).click()
             count = len(plan)
             noun = "dependency" if count == 1 else "dependencies"
-            status = "Installed 1 queued project."
+            status = "Installed 1 mod."
             if count:
                 status += f" Installed {count} required {noun}."
             ax.get_by_id("download-status", name=status).wait_until_visible(90)
+            ax.get_by_id("instance-content-browse-downloads").wait_until_actionable()
             ui.stop(app, menu=False)
             online.exact_file(ui, base, "mods", selected)
             for version in plan:

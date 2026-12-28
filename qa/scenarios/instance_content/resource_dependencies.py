@@ -3,7 +3,7 @@ import shlex
 from ax import AXError
 
 from .online_resource_common import (
-    catalog, content_fixture, exact_file, expect_absent, latest, open_section, public_json, select_project,
+    catalog, content_fixture, exact_file, expect_absent, latest, open_section, public_json,
 )
 from .world_refresh import guest_check
 
@@ -51,6 +51,8 @@ def verify_any_candidate(ui, base, options):
 
 
 def required_plan(ui, ax, selected):
+    instructions = "Choose which mods to install. Required dependencies are included automatically."
+    ax.get_by_id("download-review-instructions", name=instructions).run("visible", role="AXStaticText")
     pending = [selected]
     chosen = {}
     while pending:
@@ -73,7 +75,10 @@ def required_plan(ui, ax, selected):
                     continue
                 title = f"Required · {name} · {version['file']} · Required by {parent}"
                 try:
-                    ax.get_by_id(identifier, name=title.replace("&", "")).run("visible", 0)
+                    row = ax.get_by_id(identifier, name=title.replace("&", ""))
+                    row.run("visible", 0, role="AXGroup")
+                    if "AXPress" in row.inspect():
+                        raise AssertionError("The required file must be read-only")
                 except AXError as error:
                     if error.reason != "missing":
                         raise
@@ -88,6 +93,23 @@ def required_plan(ui, ax, selected):
     return list(chosen.values())
 
 
+def manual_only(ax, selected):
+    instructions = "Choose which mods to install. Install the listed dependencies separately."
+    ax.get_by_id("download-review-instructions", name=instructions).run("visible", role="AXStaticText")
+    references = [
+        dep.get("project_id") or dep["version_id"]
+        for dep in selected["dependencies"] if dep["dependency_type"] == "required"
+    ]
+    if not references:
+        raise AssertionError("The fixture must declare at least one required file")
+    label = "Dependencies to resolve manually: " + ", ".join(references)
+    warning = ax.get_by_id("download-plan-manual", name=label)
+    warning.run("visible", role="AXStaticText")
+    if "AXPress" in warning.inspect():
+        raise AssertionError("Manual dependency references must be read-only")
+    ax.get_by_id("download-review-tree/required").expect_absent()
+
+
 def review(ax):
     ax.get_by_id("download-review-install").click()
     ax.get_by_id("download-review-tree").wait_until_visible(60)
@@ -100,6 +122,7 @@ def close_review(ax):
 
 
 def unavailable(ui, app):
+    from .mod_table import choose
     from ..engine import instance_flag
     from ..launcher_settings.mod_behavior import preferences
     from ..modpacks.archives import single_pane
@@ -114,10 +137,9 @@ def unavailable(ui, app):
             with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=manual):
                 ax = open_section(ui, app, "Mods")
                 instance_flag(ui, base, "no-dependency", 1)
-                select_project(ui, ax, query, selected)
-                ax.get_by_id("modrinth-queue/" + selected["id"]).click()
-                ax.get_by_id("download-queue-review").click()
-                panel = ax.get_by_id("download-queue-review-panel")
+                choose(ui, ax, query, selected)
+                ax.get_by_id("download-review-install").click()
+                panel = ax.get_by_id("download-review-tree")
                 if not manual:
                     reason = "No compatible version of a required mod is available for this instance and its update channels."
                     ax.get_by_id("download-status", name=reason).wait_until_visible(60)
@@ -129,11 +151,12 @@ def unavailable(ui, app):
                     print("Unresolved automatic dependency rejected without installing files.", flush=True)
                     continue
                 panel.wait_until_visible(60)
-                ax.get_by_id("download-plan-manual").wait_until_visible()
-                ax.get_by_id("download-plan-required/" + candidates[0]["project"]).expect_absent()
+                ax.get_by_id("download-review-select/" + selected["project"]).expect_checked()
+                manual_only(ax, selected)
                 expect_absent(ui, base, "mods", selected)
                 ax.get_by_id("download-queue-install").click()
-                ax.get_by_id("download-status", name="Installed 1 queued project.").wait_until_visible(90)
+                ax.get_by_id("download-status", name="Installed 1 mod.").wait_until_visible(90)
+                ax.get_by_id("instance-content-browse-downloads").wait_until_actionable()
                 ui.stop(app, menu=False)
                 exact_file(ui, base, "mods", selected)
                 expect_absent(ui, base, "mods", candidates[0])

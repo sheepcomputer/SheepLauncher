@@ -202,10 +202,14 @@ impl Downloads {
                 return;
             }
             let input = input.read(cx);
-            if input.is_composing() {
+            let composing = input.is_composing();
+            let query = input.value().trim().to_owned();
+            editor.downloads.search_task = None;
+            cx.notify();
+            if composing || query == editor.downloads.query {
                 return;
             }
-            let query = input.value().trim().to_owned();
+            editor.downloads.project_menu = None;
             let timer = cx.background_executor().timer(Duration::from_millis(350));
             editor.downloads.search_task = Some(cx.spawn(async move |editor, cx| {
                 timer.await;
@@ -264,6 +268,17 @@ impl Downloads {
             generation: 0,
             notice: None,
         }
+    }
+
+    fn query_matches_input(&self, cx: &gpui::App) -> bool {
+        let input = self.search.read(cx);
+        !input.is_composing() && input.value().trim() == self.query
+    }
+
+    fn can_select_projects(&self, cx: &gpui::App) -> bool {
+        !self.projects.is_empty()
+            && (!self.busy || self.next_offset.is_some())
+            && self.query_matches_input(cx)
     }
 
     fn uses_version_picker(&self) -> bool {
@@ -463,6 +478,7 @@ impl Editor {
             return;
         }
         if query.len() > 256 {
+            self.downloads.query = query;
             self.downloads.generation = self.downloads.generation.wrapping_add(1);
             self.downloads.busy = false;
             self.reject_search("Invalid Modrinth search query or page.", cx);
@@ -1163,7 +1179,7 @@ impl Editor {
             });
         }
         if !state.busy
-            && state.search.read(cx).value().trim() == state.query
+            && state.query_matches_input(cx)
             && handle.max_offset().y + handle.offset().y <= px(120.)
             && let Some(offset) = state.next_offset
         {
@@ -1654,7 +1670,7 @@ impl Editor {
             )
         };
         let project_id = project.map(|project| project.id.clone());
-        let enabled = !state.projects.is_empty() && (!state.busy || state.next_offset.is_some());
+        let enabled = state.can_select_projects(cx);
         div().w(px(24.)).flex_none().child(download_control(
             super::content::resource_checkbox(&id, checked, enabled).aria_label(label),
             id,
@@ -2289,11 +2305,18 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(download_hint(if self.downloads.section().uses_pack_table() {
-                format!("Choose which {lower_plural} to install.")
-            } else {
-                "Choose which mods to install. Required dependencies are included automatically.".into()
-            }))
+            .child(queue_label(
+                "download-review-instructions",
+                if self.downloads.section().uses_pack_table() {
+                    format!("Choose which {lower_plural} to install.")
+                } else if review.plan.manual_count > 0 {
+                    "Choose which mods to install. Install the listed dependencies separately.".into()
+                } else if review.plan.dependencies.is_empty() {
+                    "Choose which mods to install.".into()
+                } else {
+                    "Choose which mods to install. Required dependencies are included automatically.".into()
+                },
+            ))
             .child(
                 div()
                     .id("download-review-tree")
@@ -2324,7 +2347,11 @@ impl Editor {
                                         .plan
                                         .dependencies
                                         .iter()
-                                        .map(|file| self.review_file_row(file, false, cx)),
+                                        .map(|file| {
+                                            planned_row("required", Some("Required"), file, |_| {
+                                                self.review_file_row(file, false, cx)
+                                            })
+                                        }),
                                 ),
                                 cx,
                             ),
@@ -2348,17 +2375,20 @@ impl Editor {
                                         .plan
                                         .satisfied_dependencies
                                         .iter()
-                                        .map(|file| planned_row("installed", None, file)),
+                                        .map(|file| planned_row("installed", None, file, download_hint)),
                                 ),
                                 cx,
                             ),
                         )
                     })
                     .when(review.plan.manual_count > 0, |tree| {
-                        tree.child(download_hint(format!(
-                            "Dependencies to resolve manually: {}",
-                            dependency_references(&review.plan.manual_dependencies)
-                        )))
+                        tree.child(queue_label(
+                            "download-plan-manual",
+                            format!(
+                                "Dependencies to resolve manually: {}",
+                                dependency_references(&review.plan.manual_dependencies, review.plan.manual_count)
+                            ),
+                        ))
                     }),
             )
             .child(
@@ -2509,7 +2539,11 @@ impl Editor {
         .role(Role::ListItem)
         .aria_label(project.name.clone())
         .aria_description(project.description.clone());
-        self.download_project_menu_handlers(row, project.id.clone(), cx)
+        if self.downloads.can_select_projects(cx) {
+            self.download_project_menu_handlers(row, project.id.clone(), cx)
+        } else {
+            disabled_control(row)
+        }
     }
 
     pub(super) fn download_panel(&self, cx: &Context<Self>) -> Div {
@@ -2578,7 +2612,8 @@ impl Editor {
             && let Some(review) = &state.queue_review
         {
             let heading = "Review Downloads";
-            let references = dependency_references(&review.plan.manual_dependencies);
+            let references =
+                dependency_references(&review.plan.manual_dependencies, review.plan.manual_count);
             let changed = review.selected_optional != review.reviewed_optional;
             let can_install = self.editable() && !changed;
             return body.child(
@@ -2601,17 +2636,17 @@ impl Editor {
                                     .plan
                                     .queued
                                     .iter()
-                                    .map(|file| planned_row("selected", None, file)),
+                                    .map(|file| planned_row("selected", None, file, download_hint)),
                             )
                             .children(
                                 review
                                     .plan
                                     .dependencies
                                     .iter()
-                                    .map(|file| planned_row("required", Some("Required"), file)),
+                                    .map(|file| planned_row("required", Some("Required"), file, download_hint)),
                             )
                             .children(review.plan.satisfied_dependencies.iter().map(|file| {
-                                planned_row("installed", Some("Already installed"), file)
+                                planned_row("installed", Some("Already installed"), file, download_hint)
                             }))
                             .when(review.plan.manual_count > 0, |list| {
                                 let warning = format!(
@@ -2730,7 +2765,10 @@ impl Editor {
         if state.curseforge || state.missing_loader {
             return body;
         }
-        let can_search = !state.busy && self.available && self.backend.is_some();
+        let can_search = !state.busy
+            && self.available
+            && self.backend.is_some()
+            && (!result_page || state.query_matches_input(cx));
         let toolbar = if let (Some(project), Some(identified)) = (selected, &state.identified) {
             let project = project.clone();
             let url = identified.homepage.clone();
@@ -2885,7 +2923,8 @@ impl Editor {
                     });
             }
             if let Some(identified) = &state.identified {
-                let references = dependency_references(&identified.dependencies);
+                let references =
+                    dependency_references(&identified.dependencies, identified.dependencies.len());
                 if !references.is_empty() {
                     entries = entries.child(download_hint(format!(
                         "Required Modrinth references: {references}"
@@ -3198,14 +3237,19 @@ fn queue_label(id: &str, label: String) -> Stateful<Div> {
         .aria_label(label)
 }
 
-fn planned_row(kind: &str, prefix: Option<&str>, file: &PlannedFile) -> Stateful<Div> {
+fn planned_row(
+    kind: &str,
+    prefix: Option<&str>,
+    file: &PlannedFile,
+    render: impl FnOnce(String) -> Div,
+) -> Stateful<Div> {
     let id = format!("download-plan-{kind}/{}", file.project_id);
     let label = if let Some(prefix) = prefix {
         format!("{prefix} · {}", planned_file_display(file))
     } else {
         planned_file_display(file)
     };
-    download_hint(label.clone())
+    render(label.clone())
         .id(id.clone())
         .accessibility_id(id)
         .role(Role::ListItem)
@@ -3277,7 +3321,7 @@ fn installation_prompt(
             "This version has {} required {noun}. Install or check them separately before launching.",
             plan.manual_count,
         ));
-        let references = dependency_references(&plan.manual_dependencies);
+        let references = dependency_references(&plan.manual_dependencies, plan.manual_count);
         if !references.is_empty() {
             details.push(format!("Modrinth references: {references}"));
         }
@@ -3314,8 +3358,8 @@ fn installation_prompt(
     (title, details.join("\n\n"), confirm)
 }
 
-fn dependency_references(dependencies: &[Dependency]) -> String {
-    dependencies
+fn dependency_references(dependencies: &[Dependency], count: usize) -> String {
+    let references = dependencies
         .iter()
         .filter_map(|dependency| {
             if !dependency.project_id.is_empty() {
@@ -3326,8 +3370,12 @@ fn dependency_references(dependencies: &[Dependency]) -> String {
                 None
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect::<Vec<_>>();
+    let mut label = references.join(", ");
+    if count > references.len() {
+        label.push_str(&format!(" and {} more", count - references.len()));
+    }
+    label
 }
 
 fn download_row(title: String, description: String) -> Div {
@@ -3373,4 +3421,29 @@ fn download_hint(text: impl Into<gpui::SharedString>) -> Div {
         .text_sm()
         .text_color(color("controls.subdued"))
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_dependency_lists_keep_the_total_and_version_only_references() {
+        let dependencies = [
+            Dependency {
+                project_id: "project".into(),
+                version_id: "release".into(),
+            },
+            Dependency {
+                project_id: String::new(),
+                version_id: "pin".into(),
+            },
+        ];
+        assert_eq!(dependency_references(&[], 0), "");
+        assert_eq!(dependency_references(&dependencies, 2), "project, pin");
+        assert_eq!(
+            dependency_references(&dependencies, 5),
+            "project, pin and 3 more"
+        );
+    }
 }

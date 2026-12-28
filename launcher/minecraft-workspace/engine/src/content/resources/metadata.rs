@@ -643,9 +643,11 @@ pub(super) fn inspect(
             && !index.minecraft.is_empty()
             && !index.minecraft.iter().any(|v| v == version)
         {
-            resource.issue = format!(
-                "Minecraft {version} · This resource supports {}",
-                resource.supported
+            resource.issue = display(
+                &format!(
+                    "Minecraft {version} · Not marked as compatible with the instance's game version."
+                ),
+                2048,
             );
         }
     }

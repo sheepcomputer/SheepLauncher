@@ -49,7 +49,7 @@ def catalog(ui, project, game=GAME, loader=None):
         if version.get("version_type") != "release":
             continue
         files = version.get("files", [])
-        file = next((item for item in files if item.get("primary")), files[0] if files else None)
+        file = next((item for item in files if item.get("primary")), files[-1] if files else None)
         if not file or not file.get("filename", "").lower().endswith((".zip", ".jar", ".litemod")):
             continue
         name = file["filename"]

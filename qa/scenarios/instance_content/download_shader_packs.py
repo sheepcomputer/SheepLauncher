@@ -91,7 +91,9 @@ def replace(ui, app, base, ax, version, replacement, *, tracked=False):
             exact_file(ui, base, "shaderpacks", version, filename=version["file"] + ".disabled")
     print("Shader version confirmation completed.", flush=True)
     ax.get_by_id("check-modrinth-versions").click(45)
-    ax.get_by_id(f"modrinth-install/{version['id']}", name="Installed").expect_disabled()
+    current = ax.get_by_id(f"modrinth-install/{version['id']}", name="Installed")
+    current.run("visible", 60, role="AXButton")
+    current.expect_disabled()
     ax.get_by_id(f"modrinth-install/{replacement['id']}", name="Replace").wait_until_actionable(60)
     for choice in ("Cancel", "Replace Version"):
         install(ax, replacement)

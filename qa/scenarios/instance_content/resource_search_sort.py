@@ -50,7 +50,7 @@ def exercise(ui, app, *, artwork=False):
             rows = projects(key, offset)
             for index, hit in enumerate(rows[:3]):
                 try:
-                    project(hit).wait_until_visible(4)
+                    project(hit).wait_until_visible(35 if index == 0 else 4)
                 except AXError:
                     matches = []
                     for candidate in rows[:10]:
@@ -158,6 +158,9 @@ def exercise(ui, app, *, artwork=False):
         ax.get_by_id("download-status", name="Invalid Modrinth search query or page.").wait_until_visible()
         project(rows[0]).expect_absent()
         field.fill("pack")
+        # Repeating the last valid query must recover without changing sort.
+        check_page("relevance")
+        ax.get_by_id("download-status").expect_absent()
         choose("downloads")
         check_page("downloads")
         ax.get_by_id("download-status").expect_absent()

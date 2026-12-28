@@ -1165,6 +1165,52 @@ mod-id = "tracked"
 }
 
 #[test]
+fn resource_compatibility_warnings_follow_saved_preferences_and_game_versions() {
+    for (folder, directory, file) in [
+        (Mods, "mods", "Tracked.jar"),
+        (ResourcePacks, "resourcepacks", "Tracked.zip"),
+    ] {
+        let (_temp, engine, game) = fixture();
+        let path = game.join(directory);
+        fs::create_dir_all(path.join(".index")).unwrap();
+        fs::write(path.join(file), b"unchanged").unwrap();
+        let index = path.join(".index/tracked.pw.toml");
+        let detail = || list(&engine, folder.clone()).items.remove(0).detail;
+        let metadata = |versions: &str| {
+            format!(
+                "x-prismlauncher-mc-versions = [{versions}]\n{}",
+                resource_index(file)
+            )
+        };
+        let old = metadata("\"1.19.4\"");
+        fs::write(&index, &old).unwrap();
+        assert_eq!(detail(), None);
+        let prefs = |disabled: bool| {
+            engine
+                .settings_update(crate::Config::from([
+                    ("ShowModIncompat".into(), "true".into()),
+                    ("ModMetadataDisabled".into(), disabled.to_string()),
+                ]))
+                .unwrap()
+        };
+        prefs(false);
+        assert_eq!(
+            detail().as_deref(),
+            Some("Minecraft 1.21.1 · Not marked as compatible with the instance's game version.")
+        );
+        prefs(true);
+        assert_eq!(detail(), None);
+        assert_eq!(fs::read_to_string(&index).unwrap(), old);
+        prefs(false);
+        for versions in ["\"1.19.4\", \"1.21.1\"", ""] {
+            fs::write(&index, metadata(versions)).unwrap();
+            assert_eq!(detail(), None);
+        }
+        assert_eq!(fs::read(path.join(file)).unwrap(), b"unchanged");
+    }
+}
+
+#[test]
 fn resource_actions_reject_changed_matching_indexes_before_any_mutation() {
     for change in ["added", "removed", "replaced", "edited"] {
         let (_temp, engine, game) = fixture();
@@ -1345,7 +1391,10 @@ version = "v1"
         .unwrap();
     let data = list(&engine, Mods);
     assert_eq!(data.items[0].name, "Aster Tracked");
-    assert!(data.items[0].detail.as_deref().unwrap().contains("1.21.1"));
+    assert_eq!(
+        data.items[0].detail.as_deref(),
+        Some("Minecraft 1.21.1 · Not marked as compatible with the instance's game version.")
+    );
     let target = engine
         .installed_resource("Seed", "mods", None, "Aster.jar")
         .unwrap();

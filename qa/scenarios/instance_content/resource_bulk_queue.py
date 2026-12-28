@@ -75,6 +75,9 @@ def exercise(ui, app, *, subset=False):
         def plan():
             review.click()
             tree.wait_until_visible(65)
+            ax.get_by_id("download-review-instructions", name="Choose which resource packs to install.").run(
+                "visible", role="AXStaticText"
+            )
             if not {"AXGroup", "id"}.issubset(tree.inspect()):
                 raise AssertionError("Missing download review group")
             for version in (first, second):
@@ -121,6 +124,8 @@ def exercise(ui, app, *, subset=False):
         expect_absent(ui, base, "resourcepacks", second)
         print("Resource pack review canceled with selections intact", flush=True)
 
+        # The editor queues the checked project IDs in sorted order.
+        first, second = sorted((first, second), key=lambda version: version["project"])
         plan()
         path = shlex.quote("resourcepacks/" + second["file"])
         guest_check(ui, base + f"test ! -e {path} && printf tagged > {path}", "Could not seed a second-file collision")
