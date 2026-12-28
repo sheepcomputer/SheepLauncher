@@ -408,6 +408,45 @@ fn editor_join_rejects_a_replaced_world_while_named_targets_remain_name_based() 
 }
 
 #[test]
+fn single_memory_edits_use_the_displayed_limits_of_existing_instances() {
+    for (edit, min, max) in [
+        (json!({"MaxMemAlloc":3072}), 512, 3072),
+        (json!({"MinMemAlloc":1024}), 1024, 4096),
+        (json!({"MaxMemAlloc":256}), 256, 512),
+    ] {
+        let (_temp, mut job, _events) = fixture();
+        drop(job.lock);
+        let engine = &job.engine;
+        let cfg = job.path.join("instance.cfg");
+        let mut seed = fs::read_to_string(&cfg).unwrap();
+        seed.push_str("OverrideMemory=true\nMinMemAlloc=4096\nMaxMemAlloc=512\n");
+        fs::write(&cfg, seed).unwrap();
+        let editor = engine.for_editor(&engine.load_library().unwrap().instances[0]);
+        let original = fs::read(&cfg).unwrap();
+        let shown = editor.instances_settings(()).unwrap().values;
+        assert_eq!(shown["MinMemAlloc"], 512);
+        assert_eq!(shown["MaxMemAlloc"], 4096);
+        let invalid = serde_json::from_value(json!({"MaxMemAlloc":7})).unwrap();
+        assert!(editor.instances_settings_update(invalid).is_err());
+        let changes = serde_json::from_value(edit).unwrap();
+        let preview = editor.instance_settings_preview(&changes).unwrap();
+        assert_eq!(fs::read(&cfg).unwrap(), original);
+        assert_eq!(preview.values["MinMemAlloc"], min);
+        assert_eq!(preview.values["MaxMemAlloc"], max);
+        let saved = editor.instances_settings_update(changes).unwrap();
+        assert_eq!(saved.values, preview.values);
+        job.lock = engine.lock_instance("Seed").unwrap();
+        let disk = crate::read_config(&cfg).unwrap();
+        assert_eq!(disk["MinMemAlloc"], min.to_string());
+        assert_eq!(disk["MaxMemAlloc"], max.to_string());
+        job.settings = engine.effective_settings(&job.path).unwrap();
+        let args = job.pre_load_java_args();
+        assert!(args.contains(&format!("-Xms{min}m")));
+        assert!(args.contains(&format!("-Xmx{max}m")));
+    }
+}
+
+#[test]
 fn native_script_and_console_preserve_options_without_exposing_session() {
     let (_temp, mut job, events) = fixture();
     let java = crate::runtime::Java {

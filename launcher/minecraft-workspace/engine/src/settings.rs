@@ -184,12 +184,58 @@ pub(crate) fn jvm_args(text: &str) -> Result<String, String> {
     Ok(args)
 }
 
+fn server_url(text: &str) -> Option<Url> {
+    let (scheme, rest) = text.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || authority.is_empty()
+        || authority.contains('\\')
+        || authority.chars().any(char::is_whitespace)
+        || authority.matches('@').count() > 1
+    {
+        return None;
+    }
+    let url = Url::parse(text).ok()?;
+    if let Some(domain) = url.domain() {
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        if domain.split('.').any(|part| {
+            part.is_empty() || part.len() > 63 || part.starts_with('-') || part.ends_with('-')
+        }) {
+            return None;
+        }
+    }
+    url.has_host().then_some(url)
+}
+
+fn reset_retired_paste(config: &mut Config) {
+    if config
+        .get("PastebinType")
+        .is_some_and(|value| value.trim().parse::<i32>() != Ok(3))
+    {
+        config.remove("PastebinType");
+        config.remove("PastebinCustomAPIBase");
+    }
+}
+
+pub(super) fn repair_services(config: &mut Config) {
+    reset_retired_paste(config);
+    for key in [
+        "MetaURLOverride",
+        "ResourceURLOverride",
+        "LegacyFMLLibsURLOverride",
+    ] {
+        if config
+            .get(key)
+            .is_some_and(|value| !value.is_empty() && server_url(value).is_none())
+        {
+            config.remove(key);
+        }
+    }
+}
+
 fn normalize_url(key: &str, text: &str) -> Result<String, String> {
     let error = || format!("Enter an HTTP or HTTPS URL for {key}.");
-    let mut url = Url::parse(text).map_err(|_| error())?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-        return Err(error());
-    }
+    let mut url = server_url(text).ok_or_else(error)?;
     if !url.path().ends_with('/') {
         url.set_path(&format!("{}/", url.path()));
     }
@@ -340,7 +386,9 @@ impl Engine {
         for (key, enabled) in automatic_java_defaults(raw) {
             defaults.insert(key.into(), enabled.to_string());
         }
-        defaults.extend(raw.clone());
+        let mut saved = raw.clone();
+        reset_retired_paste(&mut saved);
+        defaults.extend(saved);
         defaults.insert("Env".into(), environment_text(&defaults["Env"]));
         defaults
     }
@@ -405,6 +453,7 @@ impl Engine {
 
         let original = self.global()?;
         let mut raw = original.clone();
+        reset_retired_paste(&mut raw);
         let mut effective = self.global_values(&original);
         #[cfg(target_os = "macos")]
         let mut bookmarks = crate::storage::bookmarks::Changes::default();
@@ -696,6 +745,117 @@ mod tests {
         )
         .unwrap();
         (temp, engine, instance)
+    }
+
+    fn open_with_services(source: &str) -> (tempfile::TempDir, Engine) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let data = home.join("data");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("sheeplauncher.cfg"), source).unwrap();
+        let (engine, _) = Engine::open(data, home).unwrap();
+        (temp, engine)
+    }
+
+    #[test]
+    fn startup_discards_retired_paste_providers_and_their_custom_bases() {
+        for provider in ["0", "1", "2", "4", "-1", "", "invalid", "3.5"] {
+            let source = format!(
+                "[General]\nPastebinType={provider}\nPastebinCustomAPIBase=https://retired.invalid\nRequestTimeout=7\n"
+            );
+            let (_temp, engine) = open_with_services(&source);
+            let saved = engine.global().unwrap();
+            assert!(!saved.contains_key("PastebinType"));
+            assert!(!saved.contains_key("PastebinCustomAPIBase"));
+            assert_eq!(saved["RequestTimeout"], "7");
+            assert_eq!(
+                engine.effective_global().unwrap()["PastebinCustomAPIBase"],
+                ""
+            );
+        }
+    }
+
+    #[test]
+    fn startup_preserves_supported_services_and_alias_priority_without_rewriting() {
+        for provider in ["", "PastebinType=3\n"] {
+            for resources in [
+                "ResourceURL=https://assets.invalid",
+                "ResourceURLOverride=https://assets.invalid\nResourceURL=https://old.invalid",
+                "ResourceURLOverride=\nResourceURL=https://old.invalid",
+            ] {
+                let source = format!(
+                    "[General]\n{provider}PastebinCustomAPIBase=https://paste.invalid/api\n\
+                     MetaURLOverride=http://metadata.invalid/v1 with spaces\n{resources}\n\
+                     LegacyFMLLibsURLOverride=http://[::1]:8080/legacy\n"
+                );
+                let (_temp, engine) = open_with_services(&source);
+                let saved = engine.effective_global().unwrap();
+                assert_eq!(saved["PastebinCustomAPIBase"], "https://paste.invalid/api");
+                assert_eq!(
+                    saved["MetaURLOverride"],
+                    "http://metadata.invalid/v1 with spaces"
+                );
+                assert_eq!(
+                    saved["LegacyFMLLibsURLOverride"],
+                    "http://[::1]:8080/legacy"
+                );
+                let expected = if resources.starts_with("ResourceURLOverride=\n") {
+                    ""
+                } else {
+                    "https://assets.invalid"
+                };
+                assert_eq!(saved["ResourceURLOverride"], expected);
+                assert_eq!(
+                    fs::read_to_string(engine.data.join("sheeplauncher.cfg")).unwrap(),
+                    source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn startup_removes_invalid_server_overrides_and_all_resource_synonyms() {
+        for resources in [
+            "ResourceURL=file:///unusable",
+            "ResourceURL=http://in valid",
+            "ResourceURL=https://a..b.invalid/",
+            "ResourceURL=https://one@@two.invalid/",
+            "ResourceURLOverride=https:///missing-host\nResourceURL=https://old.invalid",
+        ] {
+            let source = format!(
+                "[General]\nMetaURLOverride=invalid\n{resources}\n\
+                 LegacyFMLLibsURLOverride=https://bad.invalid:65536\n\
+                 PastebinCustomAPIBase=https://paste.invalid\n[Other]\nResourceURL=keep\n"
+            );
+            let (_temp, engine) = open_with_services(&source);
+            let saved = engine.global().unwrap();
+            for key in [
+                "MetaURLOverride",
+                "ResourceURLOverride",
+                "LegacyFMLLibsURLOverride",
+            ] {
+                assert!(!saved.contains_key(key));
+            }
+            assert_eq!(saved["PastebinCustomAPIBase"], "https://paste.invalid");
+            assert_eq!(saved["Other/ResourceURL"], "keep");
+            let disk = fs::read_to_string(engine.data.join("sheeplauncher.cfg")).unwrap();
+            assert!(!disk.contains("https://old.invalid"));
+            assert!(!disk.contains("file:///unusable"));
+        }
+    }
+
+    #[test]
+    fn failed_service_repair_cannot_enable_a_retired_upload_endpoint() {
+        let (_temp, engine, _) = fixture();
+        let path = engine.data.join("sheeplauncher.cfg");
+        let source = "[General]\nPastebinType=1\nPastebinCustomAPIBase=https://retired.invalid\nOther[Key]=keep\n";
+        fs::write(&path, source).unwrap();
+        assert!(Engine::open(engine.data.clone(), engine.home.clone()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(
+            engine.effective_global().unwrap()["PastebinCustomAPIBase"],
+            ""
+        );
     }
 
     #[test]

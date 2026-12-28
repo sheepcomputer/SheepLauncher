@@ -21,6 +21,8 @@ CUSTOM_URL = "https://paste-fixture.invalid/api"
 @contextmanager
 def isolated_settings(ui, app, keys=PASTE_KEYS):
     token = "WoolServices" + uuid.uuid4().hex
+    if "ResourceURLOverride" in keys and "ResourceURL" not in keys:
+        keys = (*keys, "ResourceURL")
     key_pattern = "|".join(keys)
     commands = f"token={token}\nkeys='^({key_pattern})='\n" + r"""
         set -eu
@@ -120,7 +122,7 @@ def provider(ui, app):
     with isolated_settings(ui, app) as commands:
         old_settings = [
             f"PastebinType={provider}\nPastebinCustomAPIBase={CUSTOM_URL}\n"
-            for provider in (0, 1, 2)
+            for provider in (0, 1, 2, "bad", 4)
         ]
         for values in (*old_settings, f"PastebinURL={CUSTOM_URL}\n"):
             seed(ui, commands, values)
@@ -128,8 +130,46 @@ def provider(ui, app):
             field.run("value", value="")
             ax.get_by_name("Paste service type").expect_absent()
             expect_saved_value(ui, commands, "")
+            expect_saved_value(ui, commands, "", key="PastebinType")
+            ui.stop(app, menu=False)
+        for provider in ("PastebinType=3\n", ""):
+            seed(ui, commands, f"{provider}PastebinCustomAPIBase={CUSTOM_URL}\n")
+            _, field = open_pastebin(ui, app)
+            field.run("value", value=CUSTOM_URL)
+            expect_saved_value(ui, commands, CUSTOM_URL)
             ui.stop(app, menu=False)
 
+
+def saved_server_urls(ui, app):
+    servers = (
+        ("MetaURLOverride", "Metadata server URL"),
+        ("ResourceURLOverride", "Assets server URL"),
+        ("LegacyFMLLibsURLOverride", "Legacy FML libraries server URL"),
+    )
+    keys = ("ResourceURL", *(key for key, _ in servers))
+    with isolated_settings(ui, app, keys) as commands:
+        for assets in ("ResourceURL=file:///unusable\n",
+                       "ResourceURLOverride=https://bad.invalid:65536\nResourceURL=https://old.invalid/\n"):
+            seed(ui, commands, f"MetaURLOverride=invalid\n{assets}LegacyFMLLibsURLOverride=ftp://fixture.invalid/\n")
+            ax = open_services(ui, app)
+            for key, label in servers:
+                ax.get_by_id(key, name=label).run("value", value="")
+                ax.get_by_id(f"{key}/use-default").expect_disabled()
+            ui.stop(app, menu=False)
+            for key in keys:
+                expect_saved_value(ui, commands, "", key=key)
+
+        alias = "http://127.0.0.1:1/legacy-assets/"
+        seed(ui, commands, f"ResourceURL={alias}\n")
+        ax = open_services(ui, app)
+        ax.get_by_id("ResourceURLOverride", name="Assets server URL").run("value", value=alias)
+        ax.get_by_id("ResourceURLOverride/use-default", name="Use Default").click()
+        expect_saved_value(ui, commands, "", key="ResourceURL")
+        expect_saved_value(ui, commands, "", key="ResourceURLOverride")
+        ui.stop(app, menu=False)
+        ax = open_services(ui, app)
+        ax.get_by_id("ResourceURLOverride", name="Assets server URL").run("value", value="")
+        ax.get_by_id("ResourceURLOverride/use-default").expect_disabled()
 
 
 def server_default(ui, app, key, label, default):

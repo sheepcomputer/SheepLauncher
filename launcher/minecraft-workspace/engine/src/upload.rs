@@ -579,6 +579,31 @@ mod tests {
     }
 
     #[test]
+    fn log_review_uses_the_supported_service_even_after_external_provider_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, _) = Engine::open(temp.path().join("data"), temp.path().to_owned()).unwrap();
+        let log = b"synthetic log";
+        std::fs::write(engine.data.join("logs/fixture.log"), log).unwrap();
+        for (provider, expected) in [
+            ("PastebinType=3\n", "custom.invalid"),
+            ("PastebinType=1\n", "api.mclo.gs"),
+            ("PastebinType=bad\n", "api.mclo.gs"),
+            ("", "custom.invalid"),
+        ] {
+            let raw =
+                format!("[General]\n{provider}PastebinCustomAPIBase=https://custom.invalid/api\n");
+            std::fs::write(engine.data.join("sheeplauncher.cfg"), raw).unwrap();
+            let plan = engine
+                .prepare_upload(UploadRequest::LauncherLog {
+                    name: "fixture.log".into(),
+                    revision: hex::encode(Sha256::digest(log)),
+                })
+                .unwrap();
+            assert_eq!(plan.host(), expected);
+        }
+    }
+
+    #[test]
     fn launcher_review_rejects_a_changed_loopback_destination() {
         let temp = tempfile::tempdir().unwrap();
         let (engine, _) = Engine::open(temp.path().join("data"), temp.path().to_owned()).unwrap();

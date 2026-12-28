@@ -79,9 +79,19 @@ def exercise(ui, app):
         threshold = total * 9 // 10
 
         guest_check(ui, base + r'''
-            printf 'OverrideMemory=true\nMinMemAlloc=512\nMaxMemAlloc=2048\nLowMemWarning=false\n' >> "$cfg"
+            printf 'OverrideMemory=true\nMinMemAlloc=4096\nMaxMemAlloc=512\nLowMemWarning=false\n' >> "$cfg"
         ''')
         ax = open_java(ui, app)
+        ax.get_by_id("instance-memory-minimum").run("value", value="512")
+        maximum = ax.get_by_id("instance-memory-maximum")
+        maximum.run("value", value="4096")
+        saved(ui, base, 4096, 512, "false")
+        maximum.fill("2048")
+        saved(ui, base, 512, 2048, "false")
+        ui.stop(app, menu=False)
+
+        ax = open_java(ui, app)
+        saved(ui, base, 512, 2048, "false")
         override = ax.get_by_id("instance-memory-override")
         warning = ax.get_by_id("instance-memory-low-warning")
         minimum = ax.get_by_id("instance-memory-minimum")
@@ -95,6 +105,7 @@ def exercise(ui, app):
             field.run("value", value=preset)
             if field.inspect()[:2] != ["AXTextField", "id"]:
                 raise AssertionError("Expected an identified accessibility text field.")
+        print("Editing only the maximum preserved the displayed minimum after restart.", flush=True)
         ax.get_by_id("save-settings").expect_absent()
         ax.get_by_id("revert-settings").expect_absent()
         expect_advice(ax)

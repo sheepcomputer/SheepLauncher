@@ -238,6 +238,7 @@ impl Engine {
         };
         let original = engine.global()?;
         let mut settings = original.clone();
+        settings::repair_services(&mut settings);
         if !storage::ensure_instance_roots(
             &engine.data,
             &engine.home,

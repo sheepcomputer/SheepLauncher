@@ -100,9 +100,10 @@
 | launcher_settings.paste_null_pointer | Use 0x0.st for log uploads | `ui/pages/global/APIPage.cpp` | `gpui/workspace/preferences/services.rs` Sheep supports only mclo.gs. | Unavailable | Not run |
 | launcher_settings.paste_hastebin | Use Hastebin for log uploads | `ui/pages/global/APIPage.cpp` | `gpui/workspace/preferences/services.rs` Sheep supports only mclo.gs. | Unavailable | Not run |
 | launcher_settings.paste_gg | Use paste.gg for log uploads | `ui/pages/global/APIPage.cpp` | `gpui/workspace/preferences/services.rs` Sheep supports only mclo.gs. | Unavailable | Not run |
-| launcher_settings.paste_mclogs | Use mclo.gs for log uploads | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
+| launcher_settings.paste_mclogs | Use mclo.gs for log uploads | `Application.cpp`, `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs`, `engine/upload.rs` · Discard custom URLs belonging to retired providers and preserve mclo.gs overrides. | Present | Not run |
 | launcher_settings.paste_base_url | Set the paste service base URL | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
 | launcher_settings.paste_base_default | Restore the default paste service base URL | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
+| launcher_settings.saved_server_urls | Recover invalid stored server URLs and honor the legacy assets setting | `Application.cpp`, `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `engine/storage.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
 | launcher_settings.metadata_url | Override the launcher metadata server URL | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
 | launcher_settings.metadata_default | Restore the default metadata server | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |
 | launcher_settings.assets_url | Override the Minecraft assets server URL | `ui/pages/global/APIPage.cpp` | `engine/settings.rs`, `gpui/workspace/preferences/services.rs` | Present | Not run |

@@ -200,6 +200,12 @@ fn is_flag(key: &str) -> bool {
             .any(|&(name, default)| name == key && matches!(default, "true" | "false"))
 }
 
+fn ordered_memory(values: &Config) -> (u64, u64) {
+    let min = number(values, "MinMemAlloc");
+    let max = number(values, "MaxMemAlloc");
+    (min.min(max), min.max(max))
+}
+
 fn editor_values(fields: &Config, values: &Config) -> SettingsValues {
     let mut result = SettingsValues::new();
     for key in fields.keys() {
@@ -227,10 +233,9 @@ fn editor_values(fields: &Config, values: &Config) -> SettingsValues {
             },
         );
     }
-    let min = number(values, "MinMemAlloc");
-    let max = number(values, "MaxMemAlloc");
-    result.insert("MinMemAlloc".into(), json!(min.min(max)));
-    result.insert("MaxMemAlloc".into(), json!(min.max(max)));
+    let (min, max) = ordered_memory(values);
+    result.insert("MinMemAlloc".into(), json!(min));
+    result.insert("MaxMemAlloc".into(), json!(max));
     result
 }
 
@@ -432,6 +437,19 @@ impl Engine {
                 raw.insert("OverrideMiscellaneous".into(), "false".into());
             }
         }
+        if updates.contains_key("MinMemAlloc") || updates.contains_key("MaxMemAlloc") {
+            let (min, max) = ordered_memory(&effective(raw, defaults));
+            let min = changes
+                .get("MinMemAlloc")
+                .and_then(Value::as_u64)
+                .unwrap_or(min);
+            let max = changes
+                .get("MaxMemAlloc")
+                .and_then(Value::as_u64)
+                .unwrap_or(max);
+            updates.insert("MinMemAlloc".into(), min.min(max).to_string());
+            updates.insert("MaxMemAlloc".into(), min.max(max).to_string());
+        }
         let mut draft = raw.clone();
         draft.extend(updates.clone());
         let values = effective(&draft, defaults);
@@ -448,14 +466,6 @@ impl Engine {
         raw.extend(updates.clone());
         if flag(&values, "OverrideJavaLocation") && updates.contains_key("JavaPath") {
             raw.insert("AutomaticJava".into(), "false".into());
-        }
-        if flag(&values, "OverrideMemory")
-            && (updates.contains_key("MinMemAlloc") || updates.contains_key("MaxMemAlloc"))
-        {
-            let min = number(&values, "MinMemAlloc");
-            let max = number(&values, "MaxMemAlloc");
-            raw.insert("MinMemAlloc".into(), min.min(max).to_string());
-            raw.insert("MaxMemAlloc".into(), min.max(max).to_string());
         }
         if flag(&values, "UseAccountForInstance")
             && (updates.contains_key("UseAccountForInstance")
