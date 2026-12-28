@@ -287,6 +287,7 @@ def local_imports(ui, ax, base, tag):
     success(ui, ax, tag + "zip", warning=COMMANDS_WARNING)
     print("Create Instance verified source validation, failed archive retry, idle cancellation, native browse and the warning for stripped commands. The native picker used keyboard navigation.", flush=True)
 
+    print("Checking typed Modrinth name and group before starting extraction.", flush=True)
     form = open_import(ax)
     set_source(form, f"/tmp/{tag}/{tag}pack.mrpack")
     name_field(form).run("value", value=tag + "pack")
@@ -298,6 +299,7 @@ def local_imports(ui, ax, base, tag):
     review = prompt(ax, TRUST_TITLE)
     review_rows(review, "mods/fixture.jar")
     action(review, "pack-prompt-cancel", "Cancel").click()
+    print("Declined the first bundled file prompt. Checking the preserved draft.", flush=True)
     submit(form).wait_until_actionable(30)
     name_field(form).run("value", value=tag + "local")
     unchanged(ui, base, imported=("zip",))
@@ -573,7 +575,7 @@ def exercise(ui, app):
             ui.stop(app, menu=False)
             persisted(ui, base)
             print("The three imported instances, archive contents and selected group survived restart.", flush=True)
-    except (AXError, AssertionError) as error:
+    except (RuntimeError, AssertionError, TimeoutError) as error:
         lines = [line for frame, line in traceback.walk_tb(error.__traceback__)
                  if frame.f_code.co_filename == __file__]
         print(f"Create Instance archive accessibility check failed at scenario lines {lines}.", flush=True)

@@ -28,7 +28,7 @@ while (my $socket = $listener->accept()) {
     while (my $header = <$socket>) {
         last if $header eq "\r\n";
     }
-    my ($file) = $request =~ m{^GET /([a-z]+\.jar)(?:\?| )};
+    my ($file) = $request =~ m{^GET /([a-z]+\.jar|assets\.json)(?:\?| )};
     $file //= "unknown";
     open my $counts, ">>", "download-counts" or die;
     print {$counts} "$file\n";
@@ -45,7 +45,12 @@ while (my $socket = $listener->accept()) {
         next;
     }
     my ($code, $body) = ("404 Not Found", "");
-    if ($file eq "accepted.jar") {
+    if ($file eq "assets.json") {
+        $code = "200 OK";
+        $body = -f "accept-index"
+            ? '{"map_to_resources":true,"objects":{}}' . "\n"
+            : '{"virtual":true,"objects":{"../escape":{"hash":"1111111111111111111111111111111111111111"}}}';
+    } elsif ($file eq "accepted.jar") {
         ($code, $body) = ("200 OK", "fixture");
     } elsif ($file eq "blocked.jar") {
         $code = "403 Forbidden";
@@ -79,7 +84,7 @@ def synthetic_version(group, base_url):
 
 
 @contextmanager
-def local_downloads(ui, root):
+def local_downloads(ui, root, *, asset_only=False):
     fixture = root + r'''
         test -f "WoolSource/$tag"
         cache="../libraries/qa/downloads/$tag"
@@ -96,11 +101,14 @@ def local_downloads(ui, root):
                 kill "$pid"
             fi
         fi
-        cache="../libraries/qa/downloads/$tag"
-        test ! -L "$cache"
-        rm -rf -- "$cache"
-        printf '' | /usr/bin/pbcopy
     '''
+    if not asset_only:
+        cleanup += r'''
+            cache="../libraries/qa/downloads/$tag"
+            test ! -L "$cache"
+            rm -rf -- "$cache"
+            printf '' | /usr/bin/pbcopy
+        '''
     try:
         guest_check(ui, fixture + f'''
             cat > download-fixture.pl <<'MOCK'

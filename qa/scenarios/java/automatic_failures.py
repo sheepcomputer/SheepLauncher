@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from . import automatic
 from .instance_detect import guest_check
 from .instance_memory_notice import open_java
+from ..instance_management import shortcut_game
 from ..launcher_settings.console_settings import search_console
 from ..launching import expect_console_diagnostic
 from ..modpacks.archives import action
@@ -163,7 +164,7 @@ def launch(ui, app, base, message, *, installed):
 
 
 def rejected_manifest(ui, app, base, warning, *, broken):
-    automatic.wait_before_launch(ui)
+    shortcut_game.wait_before_launch(ui)
     # Both manifests are verified. Only the second includes a checksum
     # for the complete, executable but deliberately unusable runtime.
     stage = base + f"broken={int(broken)}\n" + r"""

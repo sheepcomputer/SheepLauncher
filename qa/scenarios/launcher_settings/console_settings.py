@@ -339,6 +339,7 @@ SCRIPT
             checked(ax.get_by_id(f"preferences-toggle/{STOP[0]}", name=STOP[1]), enabled)
             ax.get_by_id(LINE_LIMIT[0], name=LINE_LIMIT[1]).run("value", value=str(limit))
             ui.stop(app, menu=False)
+            game.wait_before_launch(ui)
             ax = select_instance(ui, app)
             guest(ui, source + r"""
                 test -f .minecraft/qa-console-lines.sh && test ! -L .minecraft/qa-console-lines.sh || exit 1

@@ -13,7 +13,7 @@ from . import accounts, instance_settings, java, launcher_settings, launching, m
 from .fixture_files import preserve_workspace
 from .workspace import custom_title, launcher_logs, lifetime, session_restore
 from .instance_content import console_empty, log_controls
-from .instance_management import copy_options, groups, library, creation_flow
+from .instance_management import copy_options, groups, library, creation_flow, shortcut_game
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
 from . import settings_scroll
@@ -291,6 +291,8 @@ CASES = (
              prelaunch_profile.nonregular, manages_app=True, game=True),
     Scenario("launching.shutdown_signals", "Interrupt pending commands and quit a wrapped client on a termination signal",
              signals.exercise, manages_app=True, game=True),
+    Scenario("launching.asset_index_recovery", "Reject an unsafe index, then retry the transfer and repair only the tagged cache entry",
+             partial(runtime_arguments.asset_paths, recovery=True), manages_app=True, game=True),
     Scenario("launching.asset_paths", "Resolve virtual and mapped assets in the pre-launch command, wrapper and post-exit hook",
              runtime_arguments.asset_paths, manages_app=True, game=True),
     Scenario("launching.jar_mod_paths", "Verify the temporary modded JAR and native paths through post-exit and cleanup",
@@ -1090,6 +1092,8 @@ def select(names, *, accounts_only=False, offline=False):
 
 
 def exercise_app(ui, case):
+    if case.game:
+        shortcut_game.wait_before_launch(ui)
     app = "sheep"
     if case.manages_app:
         isolated = case.id in {

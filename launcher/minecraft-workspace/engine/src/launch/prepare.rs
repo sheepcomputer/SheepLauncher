@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     LaunchProgress, LaunchSubtask, ProgressStatus,
-    metadata::{Profile, document, files},
+    metadata::{Profile, files},
     runtime::Java,
 };
 use std::{
@@ -23,31 +23,6 @@ fn asset_index_path(assets: &Path, id: &str) -> Result<PathBuf, String> {
         return Err("Invalid asset index.".into());
     }
     files::child(assets, &format!("indexes/{id}.json"))
-}
-
-fn read_asset_index(path: &Path, allow_missing: bool) -> Result<Option<Value>, String> {
-    if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
-        return Err("Invalid asset index path.".into());
-    }
-    let objects = document(path)
-        .map_err(|_| "Failed to read the assets index!")
-        .and_then(|objects| {
-            let entries = objects["objects"]
-                .as_object()
-                .ok_or("Failed to read the assets index!")?;
-            if entries.values().any(|item| {
-                let hash = text(&item["hash"]);
-                hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            }) {
-                return Err("Invalid asset hash.");
-            }
-            Ok(objects)
-        });
-    match objects {
-        Ok(index) => Ok(Some(index)),
-        Err(_) if allow_missing => Ok(None),
-        Err(error) => Err(error.into()),
-    }
 }
 
 fn map_to_resources(index: &Value) -> bool {
@@ -825,6 +800,8 @@ impl Progress<'_> {
         }
         let assets = engine.data.join("assets");
         let index_path = asset_index_path(&assets, id)?;
+        let hash = text(&index["sha1"]);
+        let size = index["size"].as_u64();
         if !offline {
             if let Self::Download(download, _, _) = self {
                 *download.message.lock().unwrap() = "Downloading Minecraft files (4 of 4)…".into();
@@ -842,11 +819,15 @@ impl Progress<'_> {
                             format!("https://s3.amazonaws.com/Minecraft.Download/indexes/{id}.json")
                         }
                     }),
-                    check: files::FileCheck::remote(text(&index["sha1"]), index["size"].as_u64()),
+                    check: files::FileCheck::AssetIndex {
+                        hash: hash.to_owned(),
+                        size,
+                    },
                 }],
             )?;
         }
-        let Some(objects) = read_asset_index(&index_path, offline)? else {
+        let Some(objects) = files::asset_index(&index_path, (!offline).then_some((hash, size)))?
+        else {
             artifacts.assets = asset_directory(engine, &game, id, None)?;
             if let Self::Launch(job) = self {
                 job.log("ERROR", "Failed to reconstruct Minecraft assets.");
@@ -928,7 +909,7 @@ impl Job {
                 .any(|arg| arg.contains("${game_assets}"))
         {
             let path = asset_index_path(&self.engine.data.join("assets"), id)?;
-            let cached = read_asset_index(&path, true)?;
+            let cached = files::asset_index(&path, None)?;
             artifacts.assets = asset_directory(&self.engine, &self.game, id, cached.as_ref())?;
         }
         Ok(self.java_args(profile, java, &artifacts))
@@ -1420,6 +1401,43 @@ mod tests {
             path.display()
         )));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn bounded_asset_indexes_allow_regular_links_and_reject_special_files() {
+        use crate::metadata::MAX_METADATA;
+        use std::io::Write;
+
+        let temp = tempfile::tempdir().unwrap();
+        let index = temp.path().join("index.json");
+        let alias = temp.path().join("shared.json");
+        let data = json!({"objects":{}, "map_to_resources":true});
+        fs::write(&index, data.to_string()).unwrap();
+        fs::hard_link(&index, &alias).unwrap();
+        assert_eq!(
+            files::asset_index(&alias, Some(("", None))).unwrap(),
+            Some(data)
+        );
+        let mut file = fs::OpenOptions::new().append(true).open(&index).unwrap();
+        let padding = vec![b' '; 1024 * 1024];
+        for _ in 0..MAX_METADATA / padding.len() as u64 {
+            file.write_all(&padding).unwrap();
+        }
+        drop(file);
+        assert_eq!(files::asset_index(&alias, None).unwrap(), None);
+        assert!(files::asset_index(&alias, Some(("", None))).is_err());
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&index, &alias).unwrap();
+        assert!(files::asset_index(&alias, None).is_err());
+        fs::remove_file(&alias).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&alias)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(files::asset_index(&alias, None).is_err());
     }
 
     #[test]

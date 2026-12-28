@@ -243,6 +243,10 @@ def busy(ax, message):
     ax.get_by_id("creation-import-cancel").expect_disabled()
 
 
+def observation_dir(base):
+    return base + '\ndir="$dir/observation"\n'
+
+
 @contextmanager
 def held_connection(ui, base, *, observe=False):
     if observe:
@@ -250,7 +254,7 @@ def held_connection(ui, base, *, observe=False):
             test -d "$dir" && test ! -L "$dir" || exit 70
             mkdir "$dir/observation"
         """, "Could not isolate the observation listener")
-        base += '\ndir="$dir/observation"\n'
+        base = observation_dir(base)
     server = subprocess.Popen([*ui.remote, base + r"""
         test -d "$dir" && test ! -L "$dir" || exit 70
         cd "$dir"
@@ -317,14 +321,15 @@ def mark_cancellation(ui, base):
     mark_active_connection(ui, base, "cancel-request")
 
 
-def mark_active_connection(ui, base, marker):
-    if marker not in ("cancel-request", "release"):
+def mark_active_connection(ui, base, marker=""):
+    if marker not in ("", "cancel-request", "release"):
         raise ValueError("Unknown listener marker")
     check(ui, base + f"marker={marker}\n" + r"""
         test -d "$dir" && test ! -L "$dir" || exit 70
         for attempt in {1..30}; do
             if test -f "$dir/connected"; then
                 test ! -e "$dir/disconnected" && test ! -L "$dir/disconnected" || exit 84
+                test -n "$marker" || exit 0
                 set -C
                 : > "$dir/$marker"
                 exit 0
@@ -350,15 +355,21 @@ def cancel_download(ui, ax, form, base, name, unchanged):
     # pending UI on one live connection and cancel a fresh retry before TLS expires.
     with held_connection(ui, base, observe=True) as url:
         started = start(url)
+        observation = observation_dir(base)
+        mark_active_connection(ui, observation)
         pending = ax.get_by_id(tile, name=f"{name} · {message}")
         status = scope.get_by_id("creation-import-status", name=message)
-        with ThreadPoolExecutor(max_workers=3) as reads:
-            label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
-            line = reads.submit(status.run, "visible", 4, role="AXGroup")
-            dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
-            info = label.result().removeprefix("info:").split(",")
-            line.result()
-            dialog.result()
+        try:
+            status.run("visible", 5, role="AXGroup")
+            with ThreadPoolExecutor(max_workers=2) as reads:
+                label = reads.submit(pending.run, "inspect", 4, role="AXGroup")
+                dialog = reads.submit(ax.get_by_id("creation-dialog").expect_absent, 2)
+                info = label.result().removeprefix("info:").split(",")
+                dialog.result()
+        except AXError as error:
+            print(f"Pending archive check stopped after {time.monotonic() - started:.1f}s ({error.reason})", flush=True)
+            mark_active_connection(ui, observation)
+            raise
         if "id" not in info or "AXPress" in info:
             raise AssertionError("Pending download is unidentified or actionable")
         print(f"Verified active HTTPS download after {time.monotonic() - started:.1f}s", flush=True)

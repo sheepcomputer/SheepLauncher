@@ -59,6 +59,14 @@ def launch_command(base):
     '''
 
 
+def wait_before_launch(ui):
+    # Each cold launcher validates the saved session with the account service.
+    pause = getattr(ui, "next_game_launch", 0) - time.monotonic()
+    if pause > 0:
+        print(f"Spacing signed-in launch checks by another {pause:.0f} seconds.", flush=True)
+        time.sleep(pause)
+
+
 def mark_launch(ui, base):
     # Retain only offsets in the tagged guest instance. Logs never leave Tart.
     ui.shell(base + r'''
@@ -70,6 +78,7 @@ def mark_launch(ui, base):
             stat -f '%i %z' "$report" >> "$offsets"
         done
     ''')
+    ui.next_game_launch = time.monotonic() + 90
 
 
 def rate_limit(ui, base):

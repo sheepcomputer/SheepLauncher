@@ -21,13 +21,16 @@ pub(crate) fn verified(bytes: &[u8], hash: &str) -> bool {
     }
 }
 
-pub(crate) fn child(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    if relative.is_empty()
-        || relative.contains(['\\', '\0'])
-        || relative
+fn valid_relative_path(relative: &str) -> bool {
+    !relative.is_empty()
+        && !relative.contains(['\\', '\0'])
+        && relative
             .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-    {
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+pub(crate) fn child(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if !valid_relative_path(relative) {
         return Err("Invalid download path.".into());
     }
     if root.is_symlink() {
@@ -178,11 +181,86 @@ fn digest_file<D: Digest>(file: &mut File, hash: &str) -> bool {
     hex::encode(digest.finalize()).eq_ignore_ascii_case(hash)
 }
 
+fn check_asset_destination(path: &Path) -> Result<(), &'static str> {
+    match path.symlink_metadata() {
+        Ok(info) if info.is_file() => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("Invalid asset index path."),
+    }
+}
+
+pub(crate) fn asset_index(
+    path: &Path,
+    expected: Option<(&str, Option<u64>)>,
+) -> Result<Option<serde_json::Value>, String> {
+    check_asset_destination(path)?;
+    let (hash, size) = expected.unwrap_or_default();
+    let index = crate::library::read_file(path, super::MAX_METADATA)
+        .map_err(|_| "Failed to read the assets index!")
+        .and_then(|file| decode_asset_index(file, hash, size));
+    match index {
+        Ok(index) => Ok(Some(check_asset_names(index)?)),
+        Err(_) if expected.is_none() => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn check_asset_names(index: serde_json::Value) -> Result<serde_json::Value, &'static str> {
+    if (index["virtual"] == true || index["map_to_resources"] == true)
+        && index["objects"]
+            .as_object()
+            .is_some_and(|entries| entries.keys().any(|path| !valid_relative_path(path)))
+    {
+        return Err("Invalid download path.");
+    }
+    Ok(index)
+}
+
+fn decode_asset_index(
+    file: File,
+    hash: &str,
+    size: Option<u64>,
+) -> Result<serde_json::Value, &'static str> {
+    const INVALID: &str = "Failed to read the assets index!";
+    let mut bytes = Vec::new();
+    file.take(super::MAX_METADATA + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| INVALID)?;
+    if bytes.len() as u64 > super::MAX_METADATA {
+        return Err(INVALID);
+    }
+    parse_asset_index(&bytes, hash, size)
+}
+
+fn parse_asset_index(
+    bytes: &[u8],
+    hash: &str,
+    size: Option<u64>,
+) -> Result<serde_json::Value, &'static str> {
+    const INVALID: &str = "Failed to read the assets index!";
+    if !verified(bytes, hash) {
+        return Err("Download checksum mismatch.");
+    }
+    if hash.is_empty() && size.is_some_and(|n| n > 0 && n != bytes.len() as u64) {
+        return Err("Downloaded file has an unexpected size.");
+    }
+    let index: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let entries = index["objects"].as_object().ok_or(INVALID)?;
+    if entries.values().any(|item| {
+        let hash = item["hash"].as_str().unwrap_or_default();
+        hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err("Invalid asset hash.");
+    }
+    Ok(index)
+}
+
 pub(crate) enum FileCheck {
     Exists,
     NonEmpty,
     Size(u64),
     Digest(String),
+    AssetIndex { hash: String, size: Option<u64> },
 }
 
 impl FileCheck {
@@ -211,6 +289,12 @@ impl FileCheck {
         };
         meta.is_file()
             && match self {
+                Self::AssetIndex { hash, size } => {
+                    meta.len() <= super::MAX_METADATA
+                        && decode_asset_index(file, hash, *size)
+                            .and_then(check_asset_names)
+                            .is_ok()
+                }
                 Self::Exists => true,
                 Self::NonEmpty => meta.len() > 0,
                 Self::Size(size) => meta.len() == *size,
@@ -249,6 +333,43 @@ pub(crate) fn download_progress(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<(), String> {
+    if let FileCheck::AssetIndex { hash, size } = check {
+        let dir = path.parent().ok_or("Missing download directory.")?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid asset index path.")?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let directory = crate::storage::documents::Directory::asset_indexes(dir)?;
+        let original = directory.before_replace(name)?;
+        let valid =
+            |bytes: &[u8]| parse_asset_index(bytes, hash, *size).and_then(check_asset_names);
+        if !always_stale
+            && original
+                .as_ref()
+                .is_some_and(|entry| valid(&entry.bytes).is_ok())
+        {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        transfer(
+            agent,
+            url,
+            super::MAX_METADATA,
+            cancelled,
+            &mut bytes,
+            progress,
+        )?;
+        valid(&bytes)?;
+        if cancelled() {
+            return Err("Aborted".into());
+        }
+        let staged = directory.stage(bytes)?;
+        if cancelled() {
+            return Err("Aborted".into());
+        }
+        return staged.publish(name, original.as_ref()).map(drop);
+    }
     if !always_stale && check.matches(path) {
         return Ok(());
     }

@@ -212,6 +212,224 @@ fn unhashed_library_replaces_a_short_cache_entry_only_after_a_complete_download(
     assert!(!check.matches(&link));
 }
 
+fn asset_responses<const N: usize>(
+    bodies: [&'static str; N],
+) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/index.json", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for body in bodies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, server)
+}
+
+#[test]
+fn asset_index_download_repairs_corrupt_cache_after_validating_the_replacement() {
+    use crate::metadata::files::{FileCheck, download_progress};
+    use sha1::Digest;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _) = Engine::open(tmp.path().join("data"), tmp.path().to_owned()).unwrap();
+    let agent = engine.http().unwrap();
+    let path = tmp.path().join("assets/indexes/legacy.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let previous = tmp.path().join("previous.json");
+    fs::write(&previous, b"{").unwrap();
+    fs::hard_link(&previous, &path).unwrap();
+    let check = FileCheck::AssetIndex {
+        hash: String::new(),
+        size: None,
+    };
+    assert!(!check.matches(&path));
+    let valid = r#"{"map_to_resources":true,"objects":{}}"#;
+    let (url, server) = asset_responses([
+        "{}",
+        r#"{"objects":{"sound":{"hash":"short"}}}"#,
+        r#"{"virtual":true,"objects":{"../escape":{"hash":"1111111111111111111111111111111111111111"}}}"#,
+        valid,
+        valid,
+        valid,
+    ]);
+    let fetch = |check| download_progress(&agent, &url, &path, check, false, &|| false, &|_, _| {});
+    for message in [
+        "Failed to read the assets index!",
+        "Invalid asset hash.",
+        "Invalid download path.",
+    ] {
+        assert_eq!(fetch(&check).unwrap_err(), message);
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+    }
+    let mismatched = FileCheck::AssetIndex {
+        hash: hex::encode(sha1::Sha1::digest(b"other")),
+        size: None,
+    };
+    assert_eq!(
+        fetch(&mismatched).unwrap_err(),
+        "Download checksum mismatch."
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    fetch(&check).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), valid);
+    assert_eq!(fs::read(&previous).unwrap(), b"{");
+    assert!(check.matches(&path));
+    assert!(
+        !FileCheck::AssetIndex {
+            hash: String::new(),
+            size: Some(2)
+        }
+        .matches(&path)
+    );
+    let verified = FileCheck::AssetIndex {
+        hash: hex::encode(sha1::Sha1::digest(valid.as_bytes())),
+        size: None,
+    };
+    fetch(&verified).unwrap();
+    let hash = hex::encode(sha1::Sha1::digest(valid.as_bytes()));
+    fs::write(&path, br#"{"objects":{}}"#).unwrap();
+    assert!(crate::metadata::files::asset_index(&path, Some((&hash, None))).is_err());
+    assert!(
+        crate::metadata::files::asset_index(&path, Some(("", Some(valid.len() as u64)))).is_err()
+    );
+    assert!(
+        crate::metadata::files::asset_index(&path, None)
+            .unwrap()
+            .is_some()
+    );
+    let make_pipe = || {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let replaced = std::sync::atomic::AtomicBool::new(false);
+    let error = download_progress(&agent, &url, &path, &verified, false, &|| false, &|n, _| {
+        if n > 0 && !replaced.swap(true, Ordering::SeqCst) {
+            fs::remove_file(&path).unwrap();
+            make_pipe();
+        }
+    })
+    .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error, "Invalid asset index path.");
+    assert_eq!(fetch(&check).unwrap_err(), "Invalid asset index path.");
+    use std::os::unix::fs::FileTypeExt;
+    assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn asset_index_publication_preserves_competing_changes_and_unowned_staging_files() {
+    use crate::metadata::files::{FileCheck, download_progress};
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _) = Engine::open(tmp.path().join("data"), tmp.path().to_owned()).unwrap();
+    let agent = engine.http().unwrap();
+    let valid = r#"{"objects":{}}"#;
+    const CASES: [&str; 8] = [
+        "new",
+        "edited",
+        "replaced",
+        "link",
+        "staged",
+        "aborted",
+        "same",
+        "oversized",
+    ];
+    let (url, server) = asset_responses([valid; CASES.len()]);
+    for case in CASES {
+        let root = tmp.path().join(case);
+        fs::create_dir(&root).unwrap();
+        let path = root.join("legacy.json");
+        if case == "oversized" {
+            fs::File::create(&path)
+                .unwrap()
+                .set_len(crate::metadata::MAX_METADATA + 1)
+                .unwrap();
+        } else if case != "new" {
+            fs::write(&path, b"original").unwrap();
+        }
+        let changed = std::cell::Cell::new(false);
+        let stage = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .find(|item| {
+                    item.file_name()
+                        .to_string_lossy()
+                        .starts_with(".sheep-document-")
+                })
+                .map(|e| e.path())
+        };
+        let cancelled = || {
+            let Some(candidate) = stage() else {
+                return false;
+            };
+            assert!(!changed.replace(true));
+            match case {
+                "new" | "edited" => fs::write(&path, b"newer").unwrap(),
+                "replaced" => {
+                    fs::remove_file(&path).unwrap();
+                    fs::write(&path, b"original").unwrap();
+                }
+                "link" => {
+                    fs::remove_file(&path).unwrap();
+                    symlink("unrelated", &path).unwrap();
+                }
+                "staged" => fs::write(candidate, b"newer").unwrap(),
+                "aborted" => {
+                    fs::remove_file(&candidate).unwrap();
+                    fs::write(candidate, valid).unwrap();
+                    return true;
+                }
+                "same" => fs::write(&path, valid).unwrap(),
+                "oversized" => {}
+                _ => unreachable!(),
+            }
+            false
+        };
+        let check = FileCheck::AssetIndex {
+            hash: String::new(),
+            size: None,
+        };
+        let result = download_progress(&agent, &url, &path, &check, false, &cancelled, &|_, _| {});
+        assert!(changed.get(), "{case}");
+        assert_eq!(
+            result.is_ok(),
+            matches!(case, "same" | "oversized"),
+            "{case}"
+        );
+        match case {
+            "new" | "edited" => assert_eq!(fs::read(&path).unwrap(), b"newer"),
+            "link" => assert_eq!(fs::read_link(&path).unwrap(), Path::new("unrelated")),
+            "same" | "oversized" => assert_eq!(fs::read_to_string(&path).unwrap(), valid),
+            _ => assert_eq!(fs::read(&path).unwrap(), b"original"),
+        }
+        match case {
+            "staged" => assert_eq!(fs::read(stage().unwrap()).unwrap(), b"newer"),
+            "aborted" => assert_eq!(fs::read_to_string(stage().unwrap()).unwrap(), valid),
+            _ => assert!(stage().is_none()),
+        }
+    }
+    server.join().unwrap();
+}
+
 #[test]
 fn stalled_metadata_and_java_downloads_cancel_with_zero_timeout() {
     use std::time::Instant;

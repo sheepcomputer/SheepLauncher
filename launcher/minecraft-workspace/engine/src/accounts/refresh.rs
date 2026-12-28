@@ -115,7 +115,7 @@ impl Engine {
         }
         let id = account_id(&params.account_id)?;
         let request = request_id(&params.refresh_id, "refresh")?;
-        self.refresh_account_until(id, Some(request), &|| self.stopping(), reservation, None)?;
+        self.refresh_reserved(id, Some(request), reservation)?;
         self.account_snapshot()
     }
 
@@ -146,23 +146,37 @@ impl Engine {
     }
 
     pub(super) fn refresh_account(&self, id: &str, request: Option<&str>) -> Result<(), String> {
-        self.refresh_account_until(id, request, &|| self.stopping(), None, None)
+        self.refresh_reserved(id, request, None)
     }
 
-    fn refresh_account_until(
+    fn refresh_reserved(
         &self,
         id: &str,
         request: Option<&str>,
-        cancelled: &dyn Fn() -> bool,
         reservation: Option<&super::Reservation>,
-        on_launch_refresh: Option<&dyn Fn()>,
     ) -> Result<(), String> {
-        if cancelled() {
+        if self.stopping() {
             return Err(Failure::Cancelled.refresh_error().into());
         }
         let client = self.client_id()?;
         let mut state = self.account_state()?;
         self.claim_account_request(reservation)?;
+        let pending = self.begin_refresh(&mut state, client, id, request, false)?;
+        drop(state);
+        if let Some(refresh) = pending {
+            refresh.wait_until(request, &|| self.stopping())?;
+        }
+        Ok(())
+    }
+
+    fn begin_refresh(
+        &self,
+        state: &mut super::State,
+        client: String,
+        id: &str,
+        request: Option<&str>,
+        launch: bool,
+    ) -> Result<Option<Arc<Refresh>>, String> {
         let row = state.store.find(id).ok_or(UNKNOWN)?;
         if client.trim().is_empty() {
             return Err(UNAVAILABLE.into());
@@ -172,11 +186,7 @@ impl Engine {
         }
         if let Some(refresh) = state.refreshes.get(id).cloned() {
             refresh.join(request)?;
-            drop(state);
-            if let Some(notify) = on_launch_refresh {
-                notify();
-            }
-            return refresh.wait_until(request, cancelled);
+            return Ok(Some(refresh));
         }
         let in_use = if request.is_some() {
             self.account_in_use(id)
@@ -184,8 +194,8 @@ impl Engine {
             self.account_game_in_use(id)
         };
         if in_use {
-            if on_launch_refresh.is_some() && row.failure.is_none() && row.current_token() {
-                return Ok(());
+            if launch && row.failure.is_none() && row.current_token() {
+                return Ok(None);
             }
             return Err(
                 "Close the games using this Microsoft account before refreshing it.".into(),
@@ -210,11 +220,7 @@ impl Engine {
             state.refreshes.remove(id);
             return Err(Failure::Invalid.refresh_error().into());
         }
-        drop(state);
-        if let Some(notify) = on_launch_refresh {
-            notify();
-        }
-        refresh.wait_until(request, cancelled)
+        Ok(Some(refresh))
     }
 
     fn do_refresh(&self, id: &str, client: &str, previous: &str, refresh: &Arc<Refresh>) {
@@ -380,7 +386,10 @@ impl Engine {
         on_refresh: &dyn Fn(),
     ) -> Result<LaunchAccount, LaunchAuthError> {
         let client = self.client_id()?;
-        let state = self.account_state()?;
+        if cancelled() {
+            return Err("Aborted".to_owned().into());
+        }
+        let mut state = self.account_state()?;
         let (selected, inherited) = match selection {
             AccountSelection::Inherited(id, revision) => (id.to_ascii_lowercase(), Some(revision)),
             AccountSelection::Pinned(id) => (id.to_ascii_lowercase(), None),
@@ -414,41 +423,41 @@ impl Engine {
         let offline_player = offline || row.is_some_and(Account::is_offline);
         let cached_offline =
             offline && matches!(target.failure, Some(Failure::Offline | Failure::Timeout));
-        let needs_refresh = state.refreshes.contains_key(&owner)
+        let mut needs_refresh = state.refreshes.contains_key(&owner)
             || (!cached_offline
                 && (target.failure.is_some()
                     || !target.verified
                     || (!offline && target.should_refresh())));
-        drop(state);
         let stale = || {
             cancelled()
                 || (inherited.is_some() && self.account_state().is_ok_and(|state| changed(&state)))
         };
-        let mut result = if needs_refresh {
-            self.refresh_account_until(&owner, None, &stale, None, Some(on_refresh))
-        } else {
-            Ok(())
-        };
-        let state = loop {
+        let result = loop {
+            if !needs_refresh {
+                break Ok(());
+            }
+            let request = self
+                .claim_account_request(None)
+                .and_then(|()| self.begin_refresh(&mut state, client.clone(), &owner, None, true));
+            let refresh = match request {
+                Ok(Some(refresh)) => refresh,
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            };
+            drop(state);
+            on_refresh();
+            let status = refresh.wait_until(None, &stale);
             if cancelled() {
                 return Err("Aborted".to_owned().into());
             }
-            let state = self.account_state()?;
+            state = self.account_state()?;
             if changed(&state) {
                 return Err(CHANGED.to_owned().into());
             }
-            let Some(refresh) = state
-                .refreshes
-                .get(&owner)
-                .cloned()
-                .filter(|_| result.is_ok())
-            else {
-                break state;
-            };
-            refresh.join(None)?;
-            drop(state);
-            on_refresh();
-            result = refresh.wait_until(None, &stale);
+            if status.is_err() {
+                break status;
+            }
+            needs_refresh = state.refreshes.contains_key(&owner);
         };
         let current_client = self.client_id()?;
         if current_client != client {

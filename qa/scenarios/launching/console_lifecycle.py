@@ -107,6 +107,7 @@ IFS= read -r release < qa-gate
 exit 72
 """
     for capture in (False, True):
+        game.wait_before_launch(ui)
         setup = console_setup(True, False, False).replace(
             "LogPrePostOutput=true", f"LogPrePostOutput={str(capture).lower()}"
         ) + r"""

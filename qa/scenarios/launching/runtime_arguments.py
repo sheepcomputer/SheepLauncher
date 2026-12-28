@@ -77,12 +77,14 @@ WRAPPER
     ''', "Could not configure the synthetic wrapper")
 
 
-def asset_paths(ui, app):
+def asset_paths(ui, app, *, recovery=False):
+    from contextlib import ExitStack
+    from .download_failures import local_downloads
     from ..accounts.instance_profile import select_instance
     from ..fixture_files import cleanup_guard
     from ..instance_management import shortcut_game as game
 
-    with preserve_workspace(ui, app) as root:
+    with preserve_workspace(ui, app) as root, ExitStack() as servers:
         base = root + r"""
             test -f "WoolSource/$tag" && test ! -L WoolSource || exit 61
             id="wool-$tag"
@@ -120,10 +122,20 @@ run=$(cat ../pass)
 if test "$step" = pre && test "$run" = first; then
     test ! -e "$index" && test ! -L "$index" || exit 63
     expected="$assets/virtual/$id"
-    cat ../index.json > "$index"
+    cat ../index.json > ../shared-index.json
+    ln ../shared-index.json "$index"
     stat -f '%d:%i' "$index" > ../created
 fi
-cmp -s ../index.json "$index"
+if test "$run" = recover && test "$step" = pre; then
+    expected="$assets/virtual/$id"
+    test ../shared-index.json -ef "$index"
+    cmp -s ../invalid-index.json "$index"
+else
+    cmp -s ../index.json "$index"
+    if test "$run" = recover && test "$step" = wrapper; then
+        stat -f '%d:%i' "$index" > ../received
+    fi
+fi
 case " $INST_JAVA_ARGS " in *" -Dqa.assets=$expected "*) ;; *) exit 64 ;; esac
 if test "$step" = wrapper; then
     test "$1" -ef "$HOME/SheepQA/runtime/java17/bin/java"
@@ -146,18 +158,59 @@ printf 'checked\n' > "../$step-$run"
 SCRIPT
         """, "Could not prepare the tagged asset index and inert component")
         try:
-            for phase in ("first", "cached"):
+            if recovery:
+                _, _, url = servers.enter_context(local_downloads(ui, root, asset_only=True))
+                guest_check(ui, base + f"\nurl={url}/assets.json\n" + r"""
+                    cd WoolSource
+                    plutil -remove assetIndex.sha1 patches/net.minecraft.json
+                    plutil -replace assetIndex.url -string "$url" patches/net.minecraft.json
+                    set -C
+                    printf '{' > invalid-index.json
+                    cat invalid-index.json > shared-index.json
+                    ln shared-index.json "$index"
+                    stat -f '%d:%i' "$index" > created
+                """, "Could not seed the tagged asset index with a damaged cache entry")
+            for phase in (("recover",) if recovery else ("first", "cached")):
                 guest_check(ui, base + f"echo {phase} > WoolSource/pass", "Could not mark the asset pass")
+                game.wait_before_launch(ui)
                 ax = select_instance(ui, app)
                 launch = ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(45)
                 game.mark_launch(ui, root)
                 launch.click()
+                if recovery:
+                    game.wait_for(ui, root + "\nlog=WoolSource/download-counts\n", 'grep -Fxq assets.json "$log"',
+                                  "The launcher did not request a replacement for the corrupt index.", 180, starting=True)
+                    modal = "launch-download-failure-dialog"
+                    ax.get_by_id(modal, name="Network Error").wait_until_visible(60)
+                    dialog = ax.within(modal)
+                    dialog.get_by_id("launch-download-row-0").expect_selected()
+                    dialog.get_by_id("launch-download-url-0", name=url + "/assets.json").wait_until_visible()
+                    dialog.get_by_id("launch-download-reason-0", name="UnknownNetworkError").wait_until_visible()
+                    retry = dialog.get_by_id("launch-download-retry", name="Retry").wait_until_actionable()
+                    guest_check(ui, base + r"""
+                        test WoolSource/shared-index.json -ef "$index"
+                        cmp -s WoolSource/invalid-index.json "$index"
+                        test ! -e WoolSource/wrapper-recover && test ! -e WoolSource/post-recover
+                        test ! -e "$assets/virtual/$id"
+                        set -C
+                        grep -Fxc assets.json WoolSource/download-counts > WoolSource/rejected
+                        : > WoolSource/accept-index
+                    """, "The rejected response changed the cache or reached the wrapper")
+                    retry.click()
+                    ax.get_by_id(modal).expect_absent(30)
                 game.wait_for(ui, root + f"\nlog=WoolSource/post-{phase}\n", 'grep -Fxq checked "$log"',
                               f"The {phase} asset paths did not reach post-exit.", 180, starting=True)
                 launch.wait_until_actionable(45)
                 ui.stop(app, menu=False)
                 guest_check(ui, base + r"""
                     cmp -s WoolSource/id WoolSource/.minecraft/resources/sentinel
+                    if test -f WoolSource/invalid-index.json; then
+                        cmp -s WoolSource/invalid-index.json WoolSource/shared-index.json
+                        stat -f '%d:%i' "$index" | cmp -s - WoolSource/received
+                        test "$(grep -Fxc assets.json WoolSource/download-counts)" -eq "$(( $(cat WoolSource/rejected) + 1 ))"
+                    else
+                        test WoolSource/shared-index.json -ef "$index"
+                    fi
                     cmp -s WoolSource/index.json "$index"
                     test ! -e WoolSource/.minecraft/logs/latest.log
                     test ! -e "$assets/virtual/$id"
@@ -169,13 +222,24 @@ SCRIPT
                 guest_check(ui, base + r"""
                     if test -e "$index" || test -L "$index"; then
                         test -f "$index" && test ! -L "$index" && test -f WoolSource/created || exit 65
-                        stat -f '%d:%i' "$index" | cmp -s - WoolSource/created
-                        cmp -s WoolSource/index.json "$index"
+                        if test -f WoolSource/received; then
+                            stat -f '%d:%i' "$index" | cmp -s - WoolSource/received
+                            cmp -s WoolSource/index.json "$index"
+                        elif test -f WoolSource/invalid-index.json; then
+                            stat -f '%d:%i' "$index" | cmp -s - WoolSource/created
+                            cmp -s WoolSource/invalid-index.json "$index"
+                        else
+                            stat -f '%d:%i' "$index" | cmp -s - WoolSource/created
+                            cmp -s WoolSource/index.json "$index"
+                        fi
                         unlink "$index"
                     fi
                     test ! -e "$index" && test ! -L "$index" || exit 66
                 """, "Could not confirm asset index ownership and cleanup")
-        print("Pre-launch, wrapper and post-exit used the expected paths before and after caching.", flush=True)
+        if recovery:
+            print("Retry repaired the damaged index and preserved the original shared file.", flush=True)
+        else:
+            print("Pre-launch, wrapper and post-exit used the expected paths before and after caching.", flush=True)
 
 
 def native_and_environment(ui, app):

@@ -292,6 +292,104 @@ fn a_refresh_started_during_login_is_joined_before_claiming_the_session() {
 }
 
 #[test]
+fn a_completed_manual_refresh_is_consumed_by_the_next_launch() {
+    let (_root, engine) = enabled();
+    let mut owner = fixture(OWNER, true);
+    owner["msa"] = json!({"refresh_token":"synthetic-refresh"});
+    owner["ygg"] =
+        json!({"token":"old", "exp":time::OffsetDateTime::now_utc().unix_timestamp() + 86400});
+    populate(&engine, json!([owner]));
+    let refresh = Arc::new(refresh::Refresh::default());
+    refresh.join(Some("manual")).unwrap();
+    let mut next = {
+        let mut state = engine.account_state().unwrap();
+        state.refreshes.insert(OWNER.into(), refresh.clone());
+        state.store.accounts[0].clone()
+    };
+    next.verified = true;
+    next.ygg.token = "renewed".into();
+    let completed = std::cell::Cell::new(false);
+    let session = engine
+        .launch_account(
+            AccountSelection::Pinned(OWNER),
+            false,
+            &|| {
+                if !completed.replace(true) {
+                    engine.finish_refresh(OWNER, &refresh, Ok(next.clone()));
+                    engine.account_state().unwrap().changes.insert(OWNER.into());
+                }
+                false
+            },
+            &|| panic!("A completed session must not start a second refresh"),
+        )
+        .ok()
+        .unwrap();
+    assert_eq!(session.access_token, "renewed");
+    assert!(refresh.wait(Some("manual")).is_ok());
+    let state = engine.account_state().unwrap();
+    assert!(state.refreshes.is_empty());
+    assert!(state.store.accounts[0].current_token());
+}
+
+#[test]
+fn a_launch_waits_for_each_replacement_before_claiming_the_session() {
+    let (_root, engine) = enabled();
+    let mut owner = fixture(OWNER, true);
+    owner["msa"] = json!({"refresh_token":"synthetic-refresh"});
+    owner["ygg"] =
+        json!({"token":"old", "exp":time::OffsetDateTime::now_utc().unix_timestamp() + 86400});
+    populate(&engine, json!([owner]));
+    let first = Arc::new(refresh::Refresh::default());
+    let second = Arc::new(refresh::Refresh::default());
+    first.join(Some("first")).unwrap();
+    second.join(Some("second")).unwrap();
+    let mut next = {
+        let mut state = engine.account_state().unwrap();
+        state.refreshes.insert(OWNER.into(), first.clone());
+        state.store.accounts[0].clone()
+    };
+    next.verified = true;
+    let count = std::cell::Cell::new(0);
+    engine.with_test_launch(OWNER, |authenticated| {
+        let session = engine
+            .authenticate_launch(
+                AccountSelection::Pinned(OWNER),
+                false,
+                authenticated,
+                &|| false,
+                &|| {
+                    assert!(!engine.account_game_in_use(OWNER));
+                    let mut refreshed = next.clone();
+                    match count.get() {
+                        0 => {
+                            refreshed.ygg.token = "intermediate".into();
+                            engine.finish_refresh(OWNER, &first, Ok(refreshed));
+                            engine
+                                .account_state()
+                                .unwrap()
+                                .refreshes
+                                .insert(OWNER.into(), second.clone());
+                        }
+                        1 => {
+                            refreshed.ygg.token = "latest".into();
+                            engine.finish_refresh(OWNER, &second, Ok(refreshed));
+                        }
+                        _ => panic!("A completed refresh was joined twice"),
+                    }
+                    count.set(count.get() + 1);
+                },
+            )
+            .ok()
+            .unwrap();
+        assert_eq!(count.get(), 2);
+        assert!(engine.account_game_in_use(OWNER));
+        assert_eq!(session.access_token, "latest");
+    });
+    assert!(first.wait(Some("first")).is_ok());
+    assert!(second.wait(Some("second")).is_ok());
+}
+
+#[test]
 fn offline_profiles_and_tokens_are_isolated() {
     let (_root, engine) = enabled();
     let mut owner = fixture(OWNER, true);

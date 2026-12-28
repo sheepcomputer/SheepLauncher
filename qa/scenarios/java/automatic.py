@@ -107,16 +107,8 @@ REFUSE
                 ''')
 
 
-def wait_before_launch(ui):
-    # Each cold launcher validates the saved session with the account service.
-    pause = getattr(ui, "next_java_launch", 0) - time.monotonic()
-    if pause > 0:
-        print(f"Spacing Java launch checks by another {pause:.0f} seconds.", flush=True)
-        time.sleep(pause)
-
-
 def open_for_launch(ui, app):
-    wait_before_launch(ui)
+    shortcut_game.wait_before_launch(ui)
     return select_instance(ui, app)
 
 
@@ -125,7 +117,6 @@ def start_launch(ui, ax, base):
     if min(button.frame()[2:]) <= 0:
         raise AssertionError("The synthetic instance had no visible launch action")
     shortcut_game.mark_launch(ui, base + "cd instances\n")
-    ui.next_java_launch = time.monotonic() + 90
     button.click()
     return button
 

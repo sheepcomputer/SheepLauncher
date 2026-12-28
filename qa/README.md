@@ -76,6 +76,11 @@ with `sheep-qa-` and differ from the base and primary. The lock follows
 the slot name across worktrees. Run `qa/run.py --help` with Python to see
 the configured choices.
 
+The guest driver spaces independent signed-in launch cases by 90 seconds
+from the last recorded launch attempt. It also waits between cold starts in
+the console overflow, command output, JAR, asset and automatic Java checks.
+Keep concurrent launches in the same app together.
+
 When a launch reports a saved-account verification failure or a terminal rate
 limit, the runner stops after cleanup and the default-account check. The guest
 reports only the launch phase and a fixed category such as network or timeout.
@@ -245,6 +250,15 @@ hook. The wrapper checks a fixed set of synthetic arguments and stops
 before the client runs. Preserve the resource sentinel and remove only the
 index with the expected identity and contents.
 
+Run `launching.asset_index_recovery` with `launching.asset_paths` and
+`launching.download_failures`. The local server first offers an index with
+an unsafe virtual path. Inspect the Network Error dialog, confirm the damaged
+cache entry still shares its original file and serve a valid index. Use Retry,
+verify exactly one more request, then check the wrapper, post-exit and resource
+sentinel. Confirm that the original file still has its original bytes and
+remove only the identified test index. The engine tests also check oversized
+indexes, special files and a change between validation and use.
+
 Run `launching.jar_mod_paths` for both `minecraft` and `.minecraft` layouts. The
 synthetic wrapper inspects the classpath and native directory without running
 the modified client. Check that the merged JAR remains available to the
@@ -291,7 +305,10 @@ Compare each tagged game’s player with the active account inside the guest.
 Confirm distinct Java processes, an uninterrupted first game and the same
 account file revision through both exits. Use synthetic engine tests for the
 12-hour refresh boundary, expired sessions and attached refresh requests.
-Keep the real account and its clock untouched.
+Include a manual refresh that completes before the launch claims the session
+and a second refresh that starts as the first one finishes. The game must
+receive the latest completed session. Keep the real account and its clock
+untouched.
 
 ### Upgrading an existing library
 
@@ -519,8 +536,9 @@ in the command palette and the Create Instance window. The QA engine pauses
 after writing the first file. Verify the staged file, progress and Cancel
 action. Check that Cancel becomes disabled while cancellation is pending.
 Release the worker, check the restored draft and compare the original inputs,
-library and staging directories. For a loopback download, inspect the pending
-card and status while the listener is connected. Close that connection on
+library and staging directories. For a loopback download, wait for the listener
+to receive data before checking the scoped status, pending card and absence
+of the creation dialog. Close that connection on
 the server, check the error and confirm the name and library are unchanged.
 Retry on a fresh connection and press Cancel. The client must disconnect
 before the TLS timeout. Verify the cancellation message and retry with local

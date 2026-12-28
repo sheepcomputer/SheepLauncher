@@ -11,6 +11,7 @@ from .stop import preserve_workspace
 def exercise(ui, app):
     for folder, shared_bin in ((".minecraft", "private"), ("minecraft", "private"),
                                ("minecraft", "directory"), ("minecraft", "missing")):
+        shortcut_game.wait_before_launch(ui)
         print(f"Checking {folder} with {shared_bin} JAR output", flush=True)
         with preserve_workspace(ui, app) as root:
             base = root + f"\nfolder={folder}\npeer={destination(root)}\nshared={shared_bin}\n" + r'''

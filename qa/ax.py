@@ -47,9 +47,11 @@ def invoke(ui, request, timeout=10):
     # Retry only observation requests. A dispatched action is never repeated.
     operation = request if request in ("trust", "authorize") else json.loads(request)["operation"]
     read_only = operation in {"inspect", "tree", "checked", "selected", "visible", "value", "actionable", "frame"}
+    # A zero-wait inspection still traverses the full window once to reject duplicates.
+    transport_timeout = 25 if operation == "inspect" and timeout == 0 else timeout + 10
     for attempt in range(4):
         try:
-            return ui.shell(command, timeout=timeout+10)
+            return ui.shell(command, timeout=transport_timeout)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             kind = "timeout" if isinstance(error, subprocess.TimeoutExpired) else f"exit {error.returncode}"
             print(f"Guest AX helper {operation}: {kind}", flush=True)
