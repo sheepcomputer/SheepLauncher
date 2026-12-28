@@ -175,12 +175,21 @@ def information(ui, app, *, help_text):
         shell = base + ENV + r'''
             export SHEEP_DATA_DIR="relative-$tag"
             test ! -e "$SHEEP_DATA_DIR" && test ! -L "$SHEEP_DATA_DIR" || exit 1
+            expect_invalid_options() {
+                if diagnostic=$("$exe" "$@" 2>&1); then exit 74; else status=$?; fi
+                test "$status" -eq 1 || exit 75
+                test "$diagnostic" = "Invalid Sheep launch or import arguments." || exit 76
+            }
         '''
         if help_text:
             shell += r'''
                 output=$("$exe" --help)
                 test "$output" = "$("$exe" -h)"
                 test "$output" = "$("$exe" --help-all)"
+                test "$output" = "$("$exe" --help --alive -- --unknown)"
+                expect_invalid_options --help --dir
+                expect_invalid_options --unknown -h
+                expect_invalid_options --help-all --unknown
                 for option in dir launch server world profile offline import show show-window alive help version; do
                     printf '%s\n' "$output" | grep -Eq -- "--$option([[:space:]]|$)"
                 done
@@ -189,6 +198,11 @@ def information(ui, app, *, help_text):
             shell += r'''
                 output=$("$exe" --version)
                 test "$output" = "$("$exe" -v)"
+                test "$output" = "$("$exe" -h --version)"
+                test "$output" = "$("$exe" -v --help-all)"
+                expect_invalid_options --version --unknown
+                expect_invalid_options --unknown --version
+                expect_invalid_options -v --launch
                 for key in CFBundleShortVersionString CFBundleVersion; do
                     version=$(plutil -extract "$key" raw "$rt/SheepLauncher.app/Contents/Info.plist")
                     test "$output" = "SheepLauncher $version"
@@ -196,7 +210,7 @@ def information(ui, app, *, help_text):
                 [[ "$output" =~ ^SheepLauncher[[:space:]][0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 73
             '''
         archives.check(ui, shell + r'''
-            test ! -e "$SHEEP_DATA_DIR"
+            test ! -e "$SHEEP_DATA_DIR" && test ! -L "$SHEEP_DATA_DIR" || exit 77
             ! /usr/sbin/lsof -t ../.sheep-frontend.lock >/dev/null 2>&1
         ''', "CLI information did not exit cleanly before opening a launcher")
 

@@ -173,6 +173,7 @@ impl Invocation {
             (None, None, None, None, None, None);
         let mut imports = Vec::new();
         let mut shortcut = false;
+        let mut information = None;
         let (mut show, mut show_window, mut live_check) = (None, false, false);
         let mut args = args.into_iter().peekable();
         if args.peek().is_some_and(|s| s.starts_with("-psn_")) {
@@ -191,9 +192,13 @@ impl Invocation {
             };
             let field = match key {
                 "--help" | "--help-all" | "-h" if inline.is_none() => {
-                    return Ok(Command::Print(HELP));
+                    information.get_or_insert(HELP);
+                    continue;
                 }
-                "--version" | "-v" if inline.is_none() => return Ok(Command::Print(VERSION)),
+                "--version" | "-v" if inline.is_none() => {
+                    information = Some(VERSION);
+                    continue;
+                }
                 "--alive" if inline.is_none() => {
                     live_check = true;
                     continue;
@@ -207,16 +212,8 @@ impl Invocation {
                     if data.is_some() {
                         return Err(INVALID);
                     }
-                    let path = PathBuf::from(value()?);
+                    data = Some(PathBuf::from(value()?));
                     shortcut = key == "--data";
-                    if shortcut && (!path.is_absolute() || !path.is_dir()) {
-                        return Err(INVALID);
-                    }
-                    data = Some(
-                        path.canonicalize()
-                            .or_else(|_| std::path::absolute(path))
-                            .map_err(|_| INVALID)?,
-                    );
                     continue;
                 }
                 "--launch" | "-l" => &mut id,
@@ -241,6 +238,18 @@ impl Invocation {
             if field.replace(value()?).is_some() {
                 return Err(INVALID);
             }
+        }
+        if let Some(output) = information {
+            return Ok(Command::Print(output));
+        }
+        if let Some(path) = &mut data {
+            if shortcut && (!path.is_absolute() || !path.is_dir()) {
+                return Err(INVALID);
+            }
+            *path = path
+                .canonicalize()
+                .or_else(|_| std::path::absolute(&*path))
+                .map_err(|_| INVALID)?;
         }
         let request = if let Some(id) = id {
             if !imports.is_empty() || show.is_some() {
@@ -629,6 +638,33 @@ fn claim(data: &Path) -> std::io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn information_flags_require_valid_option_syntax_and_prefer_version() {
+        let parse = |args: &[&str]| Invocation::parse(args.iter().map(|s| s.to_string()).collect());
+        for flag in ["--help", "--help-all", "-h", "-v", "--version"] {
+            for invalid in ["--not-an-option", "--show-window=yes", "--version=1"] {
+                assert!(parse(&[flag, invalid]).is_err());
+                assert!(parse(&[invalid, flag]).is_err());
+            }
+            for incomplete in ["--dir", "--show", "--import", "--launch", "-s", "-a"] {
+                assert!(parse(&[flag, incomplete]).is_err());
+            }
+            assert!(matches!(
+                parse(&[flag, "--version"]),
+                Ok(Command::Print(VERSION))
+            ));
+            assert!(matches!(parse(&["-v", flag]), Ok(Command::Print(VERSION))));
+        }
+        assert!(matches!(
+            parse(&["-h", "--alive", "--", "--not-an-option"]),
+            Ok(Command::Print(HELP))
+        ));
+        assert!(matches!(
+            parse(&["--show", "--version", "--help"]),
+            Ok(Command::Print(HELP))
+        ));
+    }
 
     #[test]
     fn terminal_information_never_opens_the_launcher() {
