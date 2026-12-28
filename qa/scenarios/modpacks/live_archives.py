@@ -12,7 +12,7 @@ from ax import AXError
 from ..fixture_files import cleanup_guard
 from ..workspace import open_creation
 from .archives import action, checked, import_file, preserve_import_settings
-from .pack_prompts import default_optional
+from .pack_prompts import default_optional, prompt
 
 
 CANDIDATES = {
@@ -127,15 +127,32 @@ def check_pack_limit(ui, ax, stage, *keys):
     return words
 
 
-def wait_done(ui, ax, key, error, stage, timeout, *, optional_provider=None, reject_prompt=False, name=None):
+def wait_done(ui, ax, key, error, stage, timeout, *, optional_provider=None, reject_prompt=False,
+              name=None, separate_catalog_copy=False):
     deadline = time.monotonic() + timeout
     update = time.monotonic() + 45
+    separate_requested = False
     while time.monotonic() < deadline:
         if present(ax.get_by_id(key, name=name)):
             return
         if (optional_provider or reject_prompt) and present(ax.get_by_id("pack-prompt")):
             if reject_prompt:
                 raise RuntimeError(stage + " opened an unexpected pack prompt")
+            if separate_catalog_copy:
+                title = "Similar Modpack Found"
+                duplicate = ax.get_by_id("pack-prompt", name=title)
+                if present(duplicate):
+                    if separate_requested:
+                        raise AssertionError("The catalog repeated the duplicate decision.")
+                    try:
+                        chooser = prompt(ax, title)
+                        action(chooser, "pack-prompt-create-separate", "Create Separate Instance").click()
+                        duplicate.expect_absent(30)
+                    except AXError as failure:
+                        raise AssertionError("Could not create a separate catalog instance.") from failure
+                    print("Selected a separate instance for an existing Modrinth project.", flush=True)
+                    separate_requested = True
+                    continue
             default_optional(ax, optional_provider)
             optional_provider = None
         if present(ax.get_by_id(error)):
@@ -257,7 +274,7 @@ def install(ui, ax, key, provider, query, title):
     ax.get_by_id("creation-dialog").expect_absent(30)
     optional_provider = provider if provider in ("modrinth", "atlauncher") else None
     wait_done(ui, ax, "instance/"+key, "creation-error", "pack installation", 650,
-              optional_provider=optional_provider)
+              optional_provider=optional_provider, separate_catalog_copy=provider == "modrinth")
     ax.get_by_id("instance/"+key).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: "+key).wait_until_visible()
 

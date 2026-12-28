@@ -430,10 +430,13 @@ in the command palette and the Create Instance window. The QA engine pauses
 after writing the first file. Verify the staged file, progress and Cancel
 action. Check that Cancel becomes disabled while cancellation is pending.
 Release the worker, check the restored draft and compare the original inputs,
-library and staging directories. The loopback download must reach the listener
-and close before the TLS timeout. Verify the cancellation message and retry
-with local packs and a public Modrinth download, then check files after
-restart. Use keyboard navigation for the native file chooser. The source
+library and staging directories. For a loopback download, inspect the pending
+card and status while the listener is connected. Close that connection on
+the server, check the error and confirm the name and library are unchanged.
+Retry on a fresh connection and press Cancel. The client must disconnect
+before the TLS timeout. Verify the cancellation message and retry with local
+packs and a public Modrinth download, then check files after restart.
+Use keyboard navigation for the native file chooser. The source
 field accepts accessibility input and hides its value from readback.
 
 For `modpacks.duplicate_import_quit`, leave the choice between updating
@@ -492,8 +495,10 @@ Use `modpacks.modrinth_archive_roundtrip`, `modpacks.atlauncher_archive_roundtri
 `modpacks.ftb_archive_roundtrip` and `modpacks.technic_archive_roundtrip`.
 
 The provider round trips install public packs in tagged disposable instances.
-They select any options file and saves in the disposable pack, then compare
-every game file after export, reimport and restart without launching Minecraft.
+If Sheep finds an existing Modrinth project, choose Create Separate Instance.
+Review optional mods separately. Select the disposable pack’s options, debug
+display settings and saves when present. Compare every game file after
+export, reimport and restart without launching Minecraft.
 Use FTB Unstable 1.20 Fabric for the current FTB catalog case. Include
 `modpacks.ftb_install` and `modpacks.ftb_empty_file` with the round trip.
 The release must supply datapacks, resources, FancyMenu data and an empty
