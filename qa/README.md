@@ -253,7 +253,9 @@ the guest.
 For configuration changes, repeat the Notes cases and
 `instance_settings.environment_prism_import`. Check the old command, linked
 instances and variables before and after saving. Keep unknown binary fields,
-lists and escaped section names distinct on disk.
+lists and escaped section names distinct on disk. The long Notes fixture
+mixes UTF-16 surrogate escapes, octal and hexadecimal values. Compare the
+full text in the editor and on the guest clipboard before saving an edit.
 
 ### Installing and updating resources
 
@@ -266,6 +268,13 @@ successful retry. Check both the filename and the file identity. A replacement
 can have the same bytes as the file Sheep copied. Verify the chooser’s
 Instance and Version headings by their accessible names, positions and
 visible text. Keep the final copy and restart checks.
+
+Run `instance_content.resource_dependencies` with the queue and mod
+verification cases. Disable the installed dependency and add a second copy
+in separate attempts. Both must block installation. A second catalog version
+that points to the same installed file must still allow it. The QA catalog
+labels this case **Shared archive**. After restart, check both enabled rows
+and compare the reused file’s identity and SHA-512 with the original.
 
 Run `instance_content.resource_bulk_queue` and
 `instance_content.resource_batch_interrupted` together. After Sheep installs
@@ -285,6 +294,12 @@ index in separate attempts while a download is pending. Confirm the new
 files survive a restart without creating a backup of an unapproved archive,
 then check the backup on a successful retry.
 
+For `instance_content.change_version_indexed_data_packs`, update a
+tracked pack, then choose an older version. Verify cancellation and force
+an index write failure in the tagged fixture. Check the original archive
+and index, restore permissions and retry. Compare both backup hashes and
+the current version in the saved index after restarting.
+
 ### Saving mod lists
 
 Run `instance_content.mod_metadata_export` with the mod list checks. Verify
@@ -303,6 +318,12 @@ Only the top-level session lock should be omitted. Reopen Sheep and verify
 that a second export cannot replace the ZIP. World edits and server creation
 also use readable fixtures at the NBT tag limit. Check the error in the
 editor and compare the originals after reopening.
+
+Copy a save whose root file is named `Level.dat` on a case-insensitive
+volume. Check both names after reopening and compare unknown tags, nested
+files and the original save. For server refresh, keep a wrapped PNG in the
+unreachable row. Verify its accessible image after reordering, the live
+icon on the reachable row, and unchanged `servers.dat` bytes.
 
 Run the screenshot, console and archived log upload scenarios with their
 related selection and log checks. The QA build sends synthetic content only
@@ -447,6 +468,10 @@ and repeat from the application menu. The native menu uses a visual check.
 After each exit and restart, verify lock release, the shutdown log marker,
 the original instance and its contents, both source archives and the absence
 of a second instance or pending extraction.
+
+Use `modpacks.export_debug_profile` to check a separate choice for
+`debug-profile.json`. Compare the default ZIP, the explicitly selected
+file and the reimported settings. Leave unrelated backup files out.
 
 Run `modpacks.export_quit` with the instance export cases. Wait for the
 temporary ZIP to contain a tagged source file. Replace it and check that

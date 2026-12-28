@@ -28,10 +28,26 @@ test -x "$contents/MacOS/SheepLauncher"
 test ! -e "$contents/MacOS/sheep-backend"
 test "$(find "$contents/MacOS" -maxdepth 1 -type f -print)" = "$contents/MacOS/SheepLauncher"
 cmp build/sheep/SheepLauncher "$contents/MacOS/SheepLauncher"
-if LC_ALL=C grep -aqF -e '.hold-engine-' -e 'shortcut-cleanup' -e 'launch-settings' -e 'resource-published' -e 'stage-instance-export' -e 'stage-skin-rename' -e 'stage-mod-metadata-export' -e 'resource-added' -e 'resource-replacement' -e 'Launch phase: account-network' -e 'qa-quilt-version' -e '.guest-only' -e 'SHEEP_ATL_PACK_MOCK_PORT' -e 'SHEEP_ATL_SHARE_MOCK_PORT' -e 'SHEEP_UPLOAD_MOCK_BASE' "$contents/MacOS/SheepLauncher"; then
-  echo "The production app contains a QA fixture" >&2
-  exit 1
-fi
+python3 -B - "$contents/MacOS/SheepLauncher" <<'PY'
+import mmap
+import sys
+
+markers = (
+    b".hold-", b"archive-extraction", b"shortcut-cleanup", b"launch-settings",
+    b"no-dependency", b"version-dependency", b"shared-artifact",
+    b"resource-published", b"resource-added", b"resource-replacement",
+    b"stage-instance-export", b"stage-skin-rename", b"stage-mod-metadata-export",
+    b"Launch phase: account-network", b"qa-quilt-version", b"qa-shared-archive",
+    b".guest-only", b"SHEEP_ATL_PACK_MOCK_PORT", b"SHEEP_ATL_SHARE_MOCK_PORT",
+    b"SHEEP_UPLOAD_MOCK_BASE",
+)
+try:
+    with open(sys.argv[1], "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as app:
+        if any(app.find(marker) >= 0 for marker in markers):
+            raise SystemExit("The production app contains a QA fixture")
+except (OSError, ValueError):
+    raise SystemExit("Could not inspect the production app for QA fixtures") from None
+PY
 libraries=$(otool -L "$contents/MacOS/SheepLauncher")
 if grep -q 'Qt.*framework' <<< "$libraries"; then
   echo "Unexpected Qt dependency in SheepLauncher" >&2
