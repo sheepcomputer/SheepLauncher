@@ -1,7 +1,7 @@
 use super::*;
 use std::{thread, time::Instant};
 
-fn paused(operation: &str) -> (tempfile::TempDir, Engine) {
+pub(crate) fn paused(operation: &str) -> (tempfile::TempDir, Engine) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().canonicalize().unwrap();
     let guest = home.join("SheepQA");

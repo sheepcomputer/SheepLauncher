@@ -188,6 +188,7 @@ impl Fixture<'_> {
                 return Err(INVALID.into());
             }
             stage_download(
+                PackRequest::File,
                 response.into_body().into_reader(),
                 hash,
                 limit,

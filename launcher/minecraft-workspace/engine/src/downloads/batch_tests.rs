@@ -12,13 +12,18 @@ fn resource(name: &str) -> Resource {
     }
 }
 
-fn staged<'a>(directory: &'a Directory, item: &'a Resource) -> Staged<'a> {
-    let name = item.filename();
-    Staged {
-        item,
-        name,
-        verified: Prepared::fixture(directory, name, b"verified"),
-    }
+fn staged<'a, const N: usize>(
+    directory: &'a Directory,
+    items: &'a [Resource; N],
+) -> [Staged<'a>; N] {
+    std::array::from_fn(|index| {
+        let item = &items[index];
+        Staged {
+            item,
+            name: item.filename(),
+            verified: Prepared::fixture(directory, &index.to_string(), b"verified"),
+        }
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +74,7 @@ version = "old"
     let items = ["first.jar", "second.jar"].map(resource);
     let stage = Stage::create(&target.root).unwrap();
     let directory = stage.0.root.clone();
-    let mut batch = items.each_ref().map(|item| staged(&stage.0, item));
+    let mut batch = staged(&stage.0, &items);
     let changed = Cell::new(false);
     let identity = Cell::new(0);
     let result = target.publish_files(&mut batch, source.as_ref(), &[], || {
@@ -105,7 +110,27 @@ version = "old"
         }
         true
     });
-    assert!(changed.get());
+    if !changed.get() {
+        let outcome = match result.as_ref().map_err(String::as_str) {
+            Ok(_) => "committed",
+            Err(STAGE_CHANGED) => "staged file changed",
+            Err(STAGE_FAILED) => "staging failed",
+            Err(INSTANCE_CHANGED) => "instance changed",
+            Err(error) if error.starts_with("The installed file first.jar") => "first file changed",
+            Err(error) if error.starts_with("The installed file second.jar") => {
+                "second file changed"
+            }
+            Err(error) if error.starts_with("The selected file changed") => "selected file changed",
+            Err(error) if error.starts_with("The update metadata changed") => {
+                "update metadata changed"
+            }
+            Err(error) if error.starts_with("Could not replace") => "replacement failed",
+            Err(_) => "other error",
+        };
+        panic!(
+            "Batch stopped before {change:?}, replacing={replacing}, final={during_commit}: {outcome}"
+        );
+    }
     let error = result.err().unwrap_or_else(|| {
         panic!("Batch committed after {change:?}, replacing={replacing}, final={during_commit}")
     });
@@ -236,7 +261,7 @@ fn changed_installed_dependencies_abort_without_deleting_existing_files() {
         let second = target.folder.join("second.jar");
         let items = ["first.jar", "second.jar"].map(resource);
         let stage = Stage::create(&target.root).unwrap();
-        let mut batch = items.each_ref().map(|item| staged(&stage.0, item));
+        let mut batch = staged(&stage.0, &items);
         let changed = Cell::new(false);
         let error = target
             .publish_files(&mut batch, None, &[required], || {
@@ -296,7 +321,7 @@ version = "old"
         let items = ["added.jar", name].map(resource);
         let stage = Stage::create(&target.root).unwrap();
         let folder = stage.0.root.clone();
-        let mut batch = items.each_ref().map(|item| staged(&stage.0, item));
+        let mut batch = staged(&stage.0, &items);
         let backup = target
             .publish_files(&mut batch, Some(&source), &[required], || true)
             .unwrap()
@@ -327,7 +352,7 @@ fn intact_batch_drops_staging_links_and_keeps_the_reviewed_files() {
     let items = ["first.jar", "second.jar"].map(resource);
     let stage = Stage::create(&target.root).unwrap();
     let directory = stage.0.root.clone();
-    let mut batch = items.each_ref().map(|item| staged(&stage.0, item));
+    let mut batch = staged(&stage.0, &items);
     assert_eq!(
         target
             .publish_files(&mut batch, None, &[], || true)

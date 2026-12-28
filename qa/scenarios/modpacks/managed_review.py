@@ -8,9 +8,10 @@ from ..instance_content.online_resource_common import public_json
 from ..instance_content.resource_project_details import browser
 
 from . import live_archives, managed_label, platform_archives
-from .archives import action, check, checked, import_file, native, persisted, prepare_archive, sample, single_pane
+from .archives import (action, check, checked, held_connection, import_file, native, persisted,
+                       prepare_archive, sample, single_pane)
 from .fixture_downloads import downloads
-from .import_page import HTTPS_ERROR, held_connection
+from .import_page import HTTPS_ERROR
 from .pack_prompts import MR_TITLE, TRUST_TITLE, approve, prompt, review_rows, row
 
 

@@ -1,4 +1,4 @@
-use super::super::{MAX_FILE, https, install_jar_mod, save_managed, valid_version};
+use super::super::{MAX_FILE, PackRequest, https, install_jar_mod, save_managed, valid_version};
 use super::*;
 use crate::{
     metadata::files,
@@ -10,6 +10,7 @@ use std::{fs, path::PathBuf};
 
 struct Download<'a> {
     url: &'a str,
+    kind: PackRequest,
     hash: &'a str,
     path: PathBuf,
 }
@@ -76,6 +77,11 @@ fn downloads<'a>(manifest: &'a Value, root: &Path) -> Result<Vec<Download<'a>>, 
             .ok_or_else(|| format!("Invalid SHA-1 checksum for {name}."))?;
         files.push(Download {
             url,
+            kind: if entry["size"].as_u64() == Some(0) && hash.len() == 40 {
+                PackRequest::EmptyFtbFile
+            } else {
+                PackRequest::File
+            },
             hash,
             path: target,
         });
@@ -161,7 +167,8 @@ impl Engine {
                 let folder = download.path.parent().unwrap();
                 fs::create_dir_all(folder).map_err(|e| Failure::Terminal(e.to_string()))?;
                 let file = self
-                    .pack_file_in(
+                    .download_pack_file(
+                        download.kind,
                         download.url,
                         download.hash,
                         remaining.load(Ordering::Relaxed),
@@ -228,6 +235,58 @@ mod tests {
             data["files"][0]["sha1"] = json!(checksum);
             assert_eq!(downloads(&data, root.path()).unwrap()[0].hash, checksum);
         }
+    }
+
+    #[test]
+    fn empty_ftb_file_needs_a_declared_size_and_verified_sha1() {
+        use crate::packs::{PackRequest, stage_download};
+        use sha1::{Digest, Sha1};
+
+        let root = tempfile::tempdir().unwrap();
+        let hash = hex::encode(Sha1::digest([]));
+        let mut data = json!({"files":[{"name":".gitkeep","path":"./mods","size":0,
+            "url":"https://example.invalid/file","sha1":hash.to_ascii_uppercase()}]});
+        let stage = |data: &Value, body: &[u8], cancelled: bool| {
+            let file = downloads(data, root.path())?.pop().unwrap();
+            stage_download(file.kind, body, file.hash, 32, Some(root.path()), &|| {
+                cancelled
+            })
+        };
+        let output = stage(&data, b"", false).unwrap();
+        let destination = downloads(&data, root.path()).unwrap().pop().unwrap().path;
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        output.persist_noclobber(&destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"");
+        assert!(stage(&data, b"unexpected", false).is_err());
+        assert!(stage(&data, b"", true).is_err());
+        for kind in [
+            PackRequest::File,
+            PackRequest::Logo,
+            PackRequest::Api,
+            PackRequest::TechnicManifest,
+            PackRequest::TechnicArchive,
+        ] {
+            assert!(stage_download(kind, &b""[..], &hash, 32, None, &|| false).is_err());
+        }
+        for size in [json!(1), json!(-1), json!("0"), Value::Null] {
+            data["files"][0]["size"] = size;
+            assert!(stage(&data, b"", false).is_err());
+        }
+        data["files"][0].as_object_mut().unwrap().remove("size");
+        assert!(stage(&data, b"", false).is_err());
+        data["files"][0]["size"] = json!(0);
+        for checksum in [
+            json!(""),
+            json!("a".repeat(40)),
+            json!("invalid"),
+            Value::Null,
+        ] {
+            data["files"][0]["sha1"] = checksum;
+            assert!(stage(&data, b"", false).is_err());
+        }
+        data["files"][0].as_object_mut().unwrap().remove("sha1");
+        assert!(stage(&data, b"", false).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

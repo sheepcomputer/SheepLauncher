@@ -17,7 +17,8 @@ from .pack_prompts import default_optional
 CANDIDATES = {
     "modrinth": [("#fabulously-optimized", "Fabulously Optimized"), ("#sop", "Simply Optimized")],
     "atlauncher": [("Lithium", "Lithium"), ("FilmPack", "FilmPack"), ("3RD LIFE", "3RD LIFE")],
-    "ftb": [("FTB Unstable 1.20: Fabric", "FTB Unstable 1.20: Fabric"), ("FTB Chocolate", "FTB Chocolate"), ("YogCraft Modpack", "YogCraft Modpack")],
+    # This pack supplies a verified empty file, datapacks, resources and FancyMenu data.
+    "ftb": [("FTB Unstable 1.20: Fabric", "FTB Unstable 1.20: Fabric")],
     "technic": [("#tekkit-2", "Tekkit 2"), ("#tekkitmain", "Tekkit")],
 }
 LABEL = {"modrinth":"Modrinth", "atlauncher":"ATLauncher", "ftb":"FTB", "technic":"Technic"}
@@ -382,7 +383,7 @@ use Digest::SHA;
 use JSON::PP;
 my ($src,$zip,$copy,$provider)=@ARGV;
 sub text {
-    open my $fh, '<', $_[0] or die;
+    open my $fh, '<', $_[0] or exit 90;
     local $/;
     return <$fh>;
 }
@@ -392,7 +393,7 @@ sub components {
     for my $c (@{$profile->{components}}) {
         my $id=$c->{uid};
         my $v=$c->{version} // "";
-        die unless $id =~ /\A[a-z0-9_.-]+\z/i && $v =~ /\A[a-z0-9_.+-]*\z/i;
+        exit 91 unless $id =~ /\A[a-z0-9_.-]+\z/i && $v =~ /\A[a-z0-9_.+-]*\z/i;
         push @parts,"$id=$v";
     }
     return join(" ",sort @parts);
@@ -405,28 +406,28 @@ sub cfg {
 my $a=cfg($src);
 my $b=cfg($copy);
 my $c=cfg($zip);
-die unless $a->{name} eq $src && $b->{name} eq $copy && $c->{name} eq $src;
-die unless $a->{uuid} && $b->{uuid} && $a->{uuid} ne $b->{uuid} && !$c->{uuid};
+exit 92 unless $a->{name} eq $src && $b->{name} eq $copy && $c->{name} eq $src;
+exit 93 unless $a->{uuid} && $b->{uuid} && $a->{uuid} ne $b->{uuid} && !$c->{uuid};
 for my $field (qw(ManagedPackID ManagedPackType ManagedPackVersionID ManagedPackURL)) {
-    die if $c->{$field} || $b->{$field};
+    exit 94 if $c->{$field} || $b->{$field};
 }
 if ($provider ne 'technic') {
-    die unless $a->{ManagedPackType} eq $provider && $a->{ManagedPackID} && $a->{ManagedPackVersionID};
+    exit 95 unless $a->{ManagedPackType} eq $provider && $a->{ManagedPackID} && $a->{ManagedPackVersionID};
 }
 for my $field (qw(ManagedPackName ManagedPackID ManagedPackVersionName ManagedPackVersionID)){
     my $v=$a->{$field} // "";
     print "$field=$v " if $v =~ /\A[A-Za-z0-9 ._+()\[\]-]{1,90}\z/;
 }
 my $profile=components($src);
-die unless $profile =~ /net.minecraft=\S+/ && $profile eq components($zip) && $profile eq components($copy);
+exit 96 unless $profile =~ /net.minecraft=\S+/ && $profile eq components($zip) && $profile eq components($copy);
 print "components: $profile\n";
 sub inventory {
     my ($root,$source)=@_;
     my $game=(-d "$root/minecraft") ? "$root/minecraft" : "$root/.minecraft";
-    die unless -d $game;
+    exit 97 unless -d $game;
     my (%files,%counts);
     find({no_chdir=>1,wanted=>sub {
-        die if -l $_;
+        exit 98 if -l $_;
         return unless -f $_;
         my $path=substr($_,length($game)+1);
         my ($folder)=split m{/},$path;
@@ -434,7 +435,7 @@ sub inventory {
         # Never forward file or folder names except fixed public-pack category labels.
         $folder = "other" unless $folder =~ /\A(?:mods|coremods|nilmods|config|defaultconfigs|kubejs|
             scripts|resourcepacks|texturepacks|shaderpacks|datapacks|resources|fancymenu_data|asm|bin|options\.txt)\z/x;
-        open my $fh,'<',$_ or die;
+        open my $fh,'<',$_ or exit 99;
         binmode $fh;
         $files{$path}=Digest::SHA->new(256)->addfile($fh)->hexdigest;
         $counts{$folder}++;
@@ -445,28 +446,63 @@ sub inventory {
     return \%files;
 }
 my $files=inventory($src,1);
-die unless grep {m{^(?:mods|coremods|nilmods)/.*\.jar$}i} keys %$files;
+exit 100 unless grep {m{^(?:mods|coremods|nilmods)/.*\.jar$}i} keys %$files;
 if ($provider eq "technic") {
-    die unless exists $files->{"asm/hammercore.xml"} && exists $files->{"bin/modpack.jar"};
+    exit 101 unless exists $files->{"asm/hammercore.xml"} && exists $files->{"bin/modpack.jar"};
 }
 if ($provider eq "ftb") {
+    exit 112 unless $a->{ManagedPackID} eq "109";
+    exit 113 unless ($files->{"mods/.gitkeep"} // "") eq Digest::SHA::sha256_hex("");
     for my $dir (qw(datapacks resources fancymenu_data)) {
-        die unless grep {index($_,"$dir/") == 0} keys %$files;
+        exit 102 unless grep {index($_,"$dir/") == 0} keys %$files;
     }
 }
 if ($provider eq "atlauncher" && $a->{ManagedPackID} eq "Lithium") {
-    die unless exists $files->{"options.txt"};
+    exit 103 unless exists $files->{"options.txt"};
 }
 for my $root ($zip,$copy) {
     my $dest=inventory($root,0);
-    die unless scalar(keys %$dest) == scalar(keys %$files);
+    my $reason = $root eq $zip ? 104 : 108;
     for my $path (keys %$files) {
-        die unless defined $dest->{$path} && $dest->{$path} eq $files->{$path};
+        if (!exists $dest->{$path}) {
+            exit($reason + 1) if $path eq "options.txt" || $path =~ m{^saves/};
+            exit($reason);
+        }
+        exit($reason + 2) unless $dest->{$path} eq $files->{$path};
     }
+    exit($reason + 3) unless scalar(keys %$dest) == scalar(keys %$files);
 }
 print "SHA-256 matched ",scalar(keys %$files)," game files across source, ZIP, and restarted import (none omitted)";
 PERL
 """
+
+
+COMPARISON_FAILURES = {
+    90: "read instance metadata",
+    91: "component identifier or version",
+    92: "instance names",
+    93: "copy identity or exported UUID",
+    94: "managed fields retained by ZIP or copy",
+    95: "source managed provider, project or version",
+    96: "Minecraft or loader component mismatch",
+    97: "missing game directory",
+    98: "linked file in game directory",
+    99: "read game file",
+    100: "missing installed mods",
+    101: "missing Technic pack data",
+    102: "missing FTB pack data",
+    103: "missing ATLauncher options",
+    104: "ZIP missing source file",
+    105: "ZIP missing optional file",
+    106: "ZIP changed file digest",
+    107: "ZIP unexpected extra file",
+    108: "restarted import missing source file",
+    109: "restarted import missing optional file",
+    110: "restarted import changed file digest",
+    111: "restarted import unexpected extra file",
+    112: "wrong FTB project",
+    113: "missing or changed verified empty FTB file",
+}
 
 
 def roundtrip(ui, app, ax, base, key, provider):
@@ -475,15 +511,40 @@ def roundtrip(ui, app, ax, base, key, provider):
     ax.get_by_id("export-instance-dialog", name="Export Instance: "+key).wait_until_visible()
     dialog = ax.within("export-instance-dialog")
     dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
-    if provider == "atlauncher":
-        options = dialog.get_by_role("AXCheckBox", name="options.txt")
-        checked(options, False)
-        options.click()
-        options.expect_checked()
-        print("Opted into options.txt for ATLauncher", flush=True)
+    optional = guest(ui, base, r"""
+        game="$key/minecraft"
+        if [[ ! -d "$game" ]]; then game="$key/.minecraft"; fi
+        [[ -d "$game" && ! -L "$game" ]] || exit 70
+        if [[ -f "$game/options.txt" && ! -L "$game/options.txt" ]]; then echo options.txt; fi
+        if [[ -d "$game/saves" && ! -L "$game/saves" ]] && [[ -n "$(find "$game/saves" -type f -print)" ]]; then
+            echo saves
+        fi
+    """, "Check optional files in the synthetic pack").splitlines()
+    if not set(optional) <= {"options.txt", "saves"}:
+        raise AssertionError("Unexpected export category")
+    if provider == "atlauncher" and "options.txt" not in optional:
+        raise AssertionError("Missing the ATLauncher options fixture")
+    for category in optional:
+        item = dialog.get_by_role("AXCheckBox", name=category)
+        checked(item, False)
+        item.click()
+        item.expect_checked()
+        print("Opted into", category, "for", provider, flush=True)
     action(dialog,"export-instance-confirm","Save ZIP…").click()
     ax.get_by_role("AXButton",name="Save").click()
-    ax.get_by_id("export-instance-dialog").expect_absent(240)
+    try:
+        ax.get_by_id("export-instance-dialog").expect_absent(240)
+    except AssertionError:
+        for message in (
+                "Instances with custom launcher components cannot be exported.",
+                "Instance archives support standard Minecraft and loader components.",
+                "The instance has an invalid Minecraft component profile.",
+                "A selected instance file is linked or is not a regular file."):
+            if present(dialog.get_by_id("export-instance-error", name=message)):
+                raise AssertionError(message) from None
+        if present(dialog.get_by_id("export-instance-error")):
+            raise AssertionError("Pack export returned an unrecognized alert") from None
+        raise
     guest(ui,base,r'''
         [[ -s "$archive" && ! -L "$archive" && -d "$key" && ! -L "$key" ]] || exit 70
         unzip -p "$archive" instance.cfg | grep -Fxq "name=$key"
@@ -500,7 +561,14 @@ def roundtrip(ui, app, ax, base, key, provider):
         ax.get_by_id("instance/"+item).click(55)
         ax.get_by_id("instance-sidebar",name="Selected instance: "+item).wait_until_visible()
     ui.stop(app,menu=False)
-    print(guest(ui,base,COMPARE,"Compare identities, managed metadata, components and selected SHA-256 hashes"), flush=True)
+    try:
+        comparison = ui.shell(base + COMPARE, timeout=180)
+    except subprocess.CalledProcessError as error:
+        failure = COMPARISON_FAILURES.get(error.returncode, f"guest status {error.returncode}")
+        raise AssertionError(f"Archive comparison failed at {failure}") from None
+    except subprocess.TimeoutExpired:
+        raise TimeoutError("Archive comparison timed out") from None
+    print(comparison, flush=True)
 
 
 def exercise(ui, app, *, provider, after_import=None):

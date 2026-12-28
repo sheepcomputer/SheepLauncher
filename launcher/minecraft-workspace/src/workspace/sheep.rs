@@ -517,7 +517,7 @@ impl Workspace {
                             && pending.position != position
                         {
                             pending.position = position;
-                            pending.preview.reveal.set(true);
+                            pending.preview.reveal.request();
                             cx.notify();
                         }
                     });

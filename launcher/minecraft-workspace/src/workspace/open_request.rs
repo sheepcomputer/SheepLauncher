@@ -61,18 +61,22 @@ impl Workspace {
                 self.open_instance_editor(&id, window, cx);
                 return;
             }
-            OpenRequest::Shortcut(request) => {
-                let mut matches = self.instances.iter().filter(|i| i.uuid == request.uuid);
+            OpenRequest::Shortcut(mut request) => {
+                let mut matches = self
+                    .instances
+                    .iter()
+                    .filter(|i| i.uuid.eq_ignore_ascii_case(&request.uuid));
                 let Some(instance) = matches.next() else {
                     return self.report_error(
                         "Shortcut instance not found. It may have been removed.".into(),
                         cx,
                     );
                 };
-                if matches.next().is_some() {
+                if instance.ambiguous_uuid || matches.next().is_some() {
                     return self
                         .report_error("More than one instance has this shortcut ID.".into(), cx);
                 }
+                request.uuid.clone_from(&instance.uuid);
                 (instance.id.clone(), request, None)
             }
             OpenRequest::Launch {

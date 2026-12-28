@@ -402,9 +402,26 @@ impl Workspace {
             .self_start()
             .flex_none()
             .gap(pane_units(CARD_GAP))
-            .when(cx.is_some() && ready, |grid| {
-                let ids: Vec<_> = cards.iter().map(LibraryCard::id).collect();
+            .when(cx.is_some(), |grid| {
+                let ids: Vec<_> = if ready {
+                    cards.iter().map(LibraryCard::id).collect()
+                } else {
+                    Vec::new()
+                };
                 let rows = layout.keyboard_rows.clone();
+                let previews: Vec<_> = cards
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, card)| {
+                        let preview = match card {
+                            LibraryCard::Creating(pending) => &pending.preview,
+                            LibraryCard::CreatingEnvironment(pending) => &pending.preview,
+                            _ => return None,
+                        };
+                        let scroll = self.library_scrolls.borrow().get(&pane)?.clone();
+                        Some((index, preview.reveal.clone(), scroll))
+                    })
+                    .collect();
                 let reveal = self.library_keyboard.borrow().get(&pane).and_then(|state| {
                     let id = state.selected_environment.as_ref()?;
                     let reveal = state
@@ -415,6 +432,21 @@ impl Workspace {
                     Some((id.clone(), reveal.clone(), scroll))
                 });
                 grid.on_children_prepainted(move |bounds, window, _| {
+                    for (index, reveal, scroll) in &previews {
+                        let Some(card) = bounds.get(*index) else {
+                            continue;
+                        };
+                        let mut offset = scroll.offset();
+                        let y = reveal.offset(scroll.bounds(), *card, offset.y);
+                        if y != offset.y {
+                            offset.y = y;
+                            scroll.set_offset(offset);
+                            window.request_animation_frame();
+                        }
+                    }
+                    if !ready {
+                        return;
+                    }
                     let mut rows = rows.borrow_mut();
                     let cards: Vec<_> = ids
                         .iter()
@@ -444,7 +476,6 @@ impl Workspace {
                     format!("pane/{pane}/creating-environment"),
                     translate("Creating environment…"),
                     cx.is_some_and(|cx| !cx.reduce_motion()),
-                    cx,
                 ),
                 LibraryCard::Instance(instance) => {
                     self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)

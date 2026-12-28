@@ -1,6 +1,7 @@
-use crate::{Config, Engine, Reply, game_root, read_config, write_config};
+use crate::{Config, Engine, Reply, game_root, write_config};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, File, Metadata},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -21,9 +22,32 @@ mod listing;
 mod model;
 pub use model::{CustomIcon, Instance, Library, QuickPlay};
 
+#[derive(Default)]
+struct InstanceFolders {
+    entries: Vec<(String, PathBuf)>,
+    duplicate_uuids: HashSet<String>,
+}
+
 enum RootScan {
     Available,
     Complete,
+    Dependencies,
+}
+
+fn existing_instance_config(path: &Path) -> Reply<Config> {
+    let bytes = config_snapshot(&path.join("instance.cfg"))?;
+    crate::storage::parse_config(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+}
+
+pub(super) fn instance_config(path: &Path) -> Reply<Config> {
+    let config = existing_instance_config(path)?;
+    if config
+        .get("InstanceType")
+        .is_some_and(|v| !v.is_empty() && v != "OneSix")
+    {
+        return Err("Unknown instance".into());
+    }
+    Ok(config)
 }
 
 pub struct MemoryLimits {
@@ -296,7 +320,7 @@ impl Engine {
         let lock = self.lock_instance(id)?;
         let path = self.instance(id)?;
         safe_game(&path)?;
-        let config = read_config(&path.join("instance.cfg"))?;
+        let config = instance_config(&path)?;
         self.check_editor(id, &path, &config)?;
         let instance = LockedInstance { path, config, lock };
         if !instance.current() {
@@ -306,15 +330,24 @@ impl Engine {
     }
 
     pub(crate) fn instance_folders(&self) -> Result<Vec<(String, PathBuf)>, String> {
-        Self::instance_folders_in(&self.roots()?, RootScan::Complete)
+        Ok(Self::instance_folders_in(&self.roots()?, RootScan::Complete)?.entries)
     }
 
-    fn instance_folders_in(
-        roots: &[PathBuf],
-        scan: RootScan,
-    ) -> Result<Vec<(String, PathBuf)>, String> {
-        let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+    pub(super) fn check_shortcut_uuid(&self, source: &Path, uuid: &str) -> Reply<()> {
+        let folders = Self::instance_folders_in(&self.roots()?, RootScan::Complete)?;
+        if !folders.entries.iter().any(|(_, path)| path == source) {
+            return Err("The instance associated with this shortcut has changed".into());
+        }
+        if folders.duplicate_uuids.contains(&uuid.to_ascii_lowercase()) {
+            return Err("More than one instance has this shortcut ID.".into());
+        }
+        Ok(())
+    }
+
+    fn instance_folders_in(roots: &[PathBuf], scan: RootScan) -> Reply<InstanceFolders> {
+        let mut folders = InstanceFolders::default();
+        let mut seen = HashSet::new();
+        let mut uuids = HashSet::new();
         for (index, root) in roots.iter().enumerate() {
             let reader = match fs::read_dir(root) {
                 Ok(reader) => reader,
@@ -327,45 +360,60 @@ impl Engine {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            let mut folders = reader.filter_map(Result::ok).collect::<Vec<_>>();
-            folders.sort_by_key(|entry| entry.file_name());
-            for entry in folders {
+            let mut children = reader
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?;
+            children.sort_by_key(|entry| entry.file_name());
+            for entry in children {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
                 let path = entry.path();
                 if name.eq_ignore_ascii_case(".tmp")
                     || !crate::safe_name(&name)
-                    || path.is_symlink()
-                    || !path.is_dir()
+                    || !entry.file_type().map_err(|e| e.to_string())?.is_dir()
                 {
                     continue;
                 }
                 let file = path.join("instance.cfg");
-                if file.is_symlink() || !file.is_file() {
-                    continue;
-                }
-                let Ok(config) = read_config(&file) else {
-                    continue;
+                let info = match file.symlink_metadata() {
+                    Ok(info) => info,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) if matches!(scan, RootScan::Dependencies) => {
+                        return Err("Could not verify linked instances.".into());
+                    }
+                    Err(_) => continue,
                 };
-                if config
-                    .get("InstanceType")
-                    .is_none_or(|v| v.is_empty() || v == "OneSix")
-                    && seen.insert(name.clone())
-                {
-                    entries.push((name, path));
+                if matches!(scan, RootScan::Dependencies) {
+                    if !info.is_file() {
+                        return Err("Could not verify linked instances.".into());
+                    }
+                    folders.entries.push((name, path));
+                } else if info.is_file() {
+                    let visible = seen.insert(name.clone());
+                    let Ok(config) = instance_config(&path) else {
+                        continue;
+                    };
+                    if let Some(uuid) = config.get("uuid").filter(|v| !v.is_empty()) {
+                        let uuid = uuid.to_ascii_lowercase();
+                        if !uuids.insert(uuid.clone()) {
+                            folders.duplicate_uuids.insert(uuid);
+                        }
+                    }
+                    if visible {
+                        folders.entries.push((name, path));
+                    }
                 }
             }
         }
-        Ok(entries)
+        Ok(folders)
     }
 
     fn check_dependents(&self, id: &str) -> Result<(), String> {
-        for (other, path) in self.instance_folders()? {
-            if other == id {
-                continue;
-            }
-            let config = read_config(&path.join("instance.cfg"))?;
+        for (_, path) in Self::instance_folders_in(&self.roots()?, RootScan::Dependencies)?.entries
+        {
+            let config = existing_instance_config(&path)
+                .map_err(|_| "Could not verify linked instances.")?;
             let Some(raw) = config.get("linkedInstances").filter(|v| !v.is_empty()) else {
                 continue;
             };
@@ -380,9 +428,21 @@ impl Engine {
         Ok(())
     }
 
-    fn ensure_uuid(&self, id: &str, config: &mut Config) -> Result<(), String> {
+    fn ensure_uuid(
+        &self,
+        id: &str,
+        path: &Path,
+        directory: (u64, u64),
+        config: &mut Config,
+    ) -> Result<(), String> {
         if config.get("uuid").is_none_or(String::is_empty) {
             let mut instance = self.locked_instance(id)?;
+            if instance.path != path
+                || identity(&instance.lock.metadata().map_err(|e| e.to_string())?) != directory
+                || &instance.config != config
+            {
+                return Err("The instance changed. Refresh the library.".into());
+            }
             if instance.config.get("uuid").is_none_or(String::is_empty) {
                 let metadata = instance
                     .path

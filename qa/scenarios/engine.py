@@ -26,7 +26,7 @@ def instance_flag(ui, setup, flag, value):
 
 @contextmanager
 def held_engine(ui, *, operation="engine"):
-    if operation not in ("engine", "shortcut-cleanup", "launch-settings", "resource-published", "resource-added",
+    if operation not in ("engine", "archive-extraction", "shortcut-cleanup", "launch-settings", "resource-published", "resource-added",
                           "resource-replacement",
                           "stage-skin-rename", "stage-instance-export", "stage-mod-metadata-export"):
         raise ValueError("Unknown guest worker boundary")
@@ -37,7 +37,7 @@ def held_engine(ui, *, operation="engine"):
         test -f .guest-only && test ! -L .guest-only || exit 70
         exe="$PWD/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher"
         pid=$(pgrep -x SheepLauncher)
-        [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 72
         /usr/sbin/lsof -a -p "$pid" -d txt -t "$exe" | grep -qx "$pid"
     """
     pid = ui.shell(guard + f'''

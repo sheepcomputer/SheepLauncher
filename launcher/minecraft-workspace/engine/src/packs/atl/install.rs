@@ -602,7 +602,14 @@ mod tests {
                             "/selected" => selected,
                             _ => unreachable!(),
                         };
-                        stage_download(bytes, checksum, MAX_FILE, folder, &|| false)
+                        stage_download(
+                            PackRequest::File,
+                            bytes,
+                            checksum,
+                            MAX_FILE,
+                            folder,
+                            &|| false,
+                        )
                     },
                 )
                 .unwrap();
@@ -712,7 +719,14 @@ mod tests {
                                 }
                             }
                             let data = archive(&[("addon.jar", b"archive")]);
-                            stage_download(data.as_slice(), hash, MAX_FILE, folder, &|| false)
+                            stage_download(
+                                PackRequest::File,
+                                data.as_slice(),
+                                hash,
+                                MAX_FILE,
+                                folder,
+                                &|| false,
+                            )
                         },
                     )?;
                     Ok(None)

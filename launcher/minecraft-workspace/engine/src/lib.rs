@@ -159,6 +159,27 @@ pub struct State {
     qa_recovery: Option<qa_recovery::Recovery>,
 }
 
+#[cfg(feature = "qa-fixtures")]
+impl State {
+    fn hold_qa_operation(&self, name: &str) -> Result<(), String> {
+        let guest = self.home.join("SheepQA");
+        let marker = guest.join(".guest-only");
+        let gate = guest
+            .join("runtime")
+            .join(format!(".hold-{name}-{}", std::process::id()));
+        if self.data == guest.join("sheep") && marker.is_file() && !marker.is_symlink() {
+            let start = std::time::Instant::now();
+            while gate.is_dir() && !gate.is_symlink() && !self.stopping.load(Ordering::Acquire) {
+                if start.elapsed() > Duration::from_secs(120) {
+                    return Err("Timed out waiting for the QA fixture.".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Deref for Engine {
     type Target = State;
 
@@ -355,25 +376,6 @@ impl Engine {
         self.hold_qa_operation("engine")
     }
 
-    #[cfg(feature = "qa-fixtures")]
-    fn hold_qa_operation(&self, name: &str) -> Result<(), String> {
-        let guest = self.home.join("SheepQA");
-        let marker = guest.join(".guest-only");
-        let gate = guest
-            .join("runtime")
-            .join(format!(".hold-{name}-{}", std::process::id()));
-        if self.data == guest.join("sheep") && marker.is_file() && !marker.is_symlink() {
-            let start = std::time::Instant::now();
-            while gate.is_dir() && !gate.is_symlink() && !self.stopping() {
-                if start.elapsed() > Duration::from_secs(120) {
-                    return Err("Timed out waiting for the QA fixture.".into());
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        Ok(())
-    }
-
     pub async fn run<T: Send + 'static, I: Send + 'static>(
         &self,
         action: Operation<T, I>,
@@ -419,9 +421,8 @@ impl Engine {
                     && path.join("instance.cfg").is_file()
                     && path.canonicalize().ok().as_ref() == Some(&path)
                 {
-                    if self.editor.as_ref().is_some_and(|editor| editor.id == id) {
-                        self.check_editor(id, &path, &read_config(&path.join("instance.cfg"))?)?;
-                    }
+                    let config = library::instance_config(&path)?;
+                    self.check_editor(id, &path, &config)?;
                     return Ok(path);
                 }
             }

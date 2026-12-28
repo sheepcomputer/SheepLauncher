@@ -154,6 +154,7 @@ enum PackRequest {
     Api,
     Logo,
     File,
+    EmptyFtbFile,
     TechnicManifest,
     TechnicArchive,
 }
@@ -339,6 +340,7 @@ fn check_hash(file: &mut fs::File, hash: &str) -> Result<(), String> {
 }
 
 fn stage_download(
+    kind: PackRequest,
     mut reader: impl Read,
     hash: &str,
     limit: u64,
@@ -362,13 +364,16 @@ fn stage_download(
         if size == 0 {
             break;
         }
+        if kind == PackRequest::EmptyFtbFile {
+            return Err("Expected an empty file in the FTB pack.".into());
+        }
         bytes += size as u64;
         if bytes > limit {
             return Err("The download exceeds the file size limit.".into());
         }
         file.write_all(&buffer[..size]).map_err(|e| e.to_string())?;
     }
-    if bytes == 0 {
+    if bytes == 0 && (kind != PackRequest::EmptyFtbFile || hash.len() != 40) {
         return Err("The downloaded file is empty.".into());
     }
     check_hash(file.as_file_mut(), hash)?;
@@ -517,7 +522,9 @@ impl Engine {
             } else {
                 send()?
             };
-            if response.status().is_success() {
+            if response.status().is_success()
+                && (kind != PackRequest::EmptyFtbFile || response.status() == 200)
+            {
                 return Ok(response.into_body());
             }
             if response.status().is_redirection()
@@ -606,7 +613,7 @@ impl Engine {
         let agent = self.http()?;
         files::interruptible(&agent, cancelled, |stop| {
             let reader = self.pack_response(&agent, url, kind, stop)?.into_reader();
-            stage_download(reader, hash, limit, folder, stop)
+            stage_download(kind, reader, hash, limit, folder, stop)
         })
     }
 
@@ -895,25 +902,65 @@ fn downloaded_file_is_verified_in_the_destination_directory_and_never_clobbers()
     fs::create_dir(&folder).unwrap();
     let data = b"fixture";
     let hash = hex::encode(Sha256::digest(data));
-    let staged = stage_download(data.as_slice(), &hash, 7, Some(&folder), &|| false).unwrap();
+    let staged = stage_download(
+        PackRequest::File,
+        data.as_slice(),
+        &hash,
+        7,
+        Some(&folder),
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(staged.path().parent(), Some(folder.as_path()));
     let target = folder.join("fixture.jar");
     fs::write(&target, b"existing").unwrap();
     assert!(staged.persist_noclobber(&target).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"existing");
     assert!(
-        stage_download(data.as_slice(), &"0".repeat(64), 7, Some(&folder), &|| {
-            false
-        })
+        stage_download(
+            PackRequest::File,
+            data.as_slice(),
+            &"0".repeat(64),
+            7,
+            Some(&folder),
+            &|| { false }
+        )
         .is_err()
     );
-    assert!(stage_download(data.as_slice(), &hash, 6, Some(&folder), &|| false).is_err());
-    assert!(stage_download(data.as_slice(), &hash, 7, Some(&folder), &|| true).is_err());
+    assert!(
+        stage_download(
+            PackRequest::File,
+            data.as_slice(),
+            &hash,
+            6,
+            Some(&folder),
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        stage_download(
+            PackRequest::File,
+            data.as_slice(),
+            &hash,
+            7,
+            Some(&folder),
+            &|| true
+        )
+        .is_err()
+    );
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     let next = folder.join("new.jar");
-    stage_download(data.as_slice(), &hash, 7, Some(&folder), &|| false)
-        .unwrap()
-        .persist_noclobber(&next)
-        .unwrap();
+    stage_download(
+        PackRequest::File,
+        data.as_slice(),
+        &hash,
+        7,
+        Some(&folder),
+        &|| false,
+    )
+    .unwrap()
+    .persist_noclobber(&next)
+    .unwrap();
     assert_eq!(fs::read(next).unwrap(), data);
 }

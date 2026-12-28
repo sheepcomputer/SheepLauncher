@@ -1,6 +1,6 @@
 use crate::{
     Config, Engine, Reply,
-    library::{filename, identity, matches_path, read_file, rename_exclusive},
+    library::{LockedInstance, filename, identity, matches_path, read_file, rename_exclusive},
     settings::canonical_account,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -403,21 +403,13 @@ impl Engine {
         }
         let id = request.instance_id.as_str();
         let _guard = self.library_mutation()?;
-        let mut instance = self.locked_instance(id)?;
+        let instance = self.locked_instance(id)?;
         let uuid = instance
             .config
             .get("uuid")
             .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or("The instance has an invalid shortcut ID.")?;
-        for (other, path) in self.instance_folders()? {
-            if other != id
-                && crate::read_config(&path.join("instance.cfg"))?
-                    .get("uuid")
-                    .is_some_and(|v| v.eq_ignore_ascii_case(uuid))
-            {
-                return Err("More than one instance has this shortcut ID.".into());
-            }
-        }
+        self.check_shortcut_uuid(&instance.path, uuid)?;
         let name = request.name.trim();
         if !valid_text(&request.name, 128) || matches!(name, "." | "..") {
             return Err("Enter a shortcut name of up to 128 characters.".into());
@@ -507,14 +499,33 @@ impl Engine {
         if folder(&directory, false).is_none() {
             return Err(LOCATION.into());
         }
-        let mut shortcuts = registered(&instance.config)?;
+        let shortcuts = registered(&instance.config)?;
         let owned = bundle(&directory, name, &executable, &args, &artwork)?;
-        let path = owned.verified_path()?;
-        shortcuts.push(json!({"name":name,"filePath":path,"target":target}));
-        instance
-            .config
-            .insert("shortcuts".into(), json!(shortcuts).to_string());
-        if let Err(error) = instance.save() {
+        self.register_shortcut(instance, owned, name, target, shortcuts)
+    }
+
+    fn register_shortcut(
+        &self,
+        mut instance: LockedInstance,
+        owned: OwnedShortcut,
+        name: &str,
+        target: u8,
+        mut shortcuts: Vec<Value>,
+    ) -> Reply<PathBuf> {
+        let mut save = || -> Reply<()> {
+            let uuid = instance.config.get("uuid").ok_or(INVALID)?;
+            self.check_shortcut_uuid(&instance.path, uuid)?;
+            let path = owned.verified_path()?;
+            if crate::library::instance_config(&instance.path)? != instance.config {
+                return Err("The instance changed. Reopen the shortcut dialog.".into());
+            }
+            shortcuts.push(json!({"name":name,"filePath":path,"target":target}));
+            instance
+                .config
+                .insert("shortcuts".into(), json!(shortcuts).to_string());
+            instance.save()
+        };
+        if let Err(error) = save() {
             owned
                 .remove()
                 .map_err(|cleanup| format!("{error} {cleanup}"))?;
@@ -528,6 +539,50 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shortcut_registration_preserves_late_config_edits_and_uuid_collisions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(root.join("data"), root.clone()).unwrap();
+        let seed = engine.data.join("instances/Seed");
+        fs::create_dir_all(&seed).unwrap();
+        let uuid = Uuid::new_v4().simple().to_string();
+        let cfg = seed.join("instance.cfg");
+        let initial = format!("name=Seed\nuuid={uuid}\n");
+        let artwork = engine.icon_image("grass").unwrap();
+        let executable = root.join("Sheep");
+        for duplicate in [false, true] {
+            fs::write(&cfg, &initial).unwrap();
+            let instance = engine.locked_instance("Seed").unwrap();
+            let args = vec!["--launch".into(), uuid.clone()];
+            let owned = bundle(&root, "Shared", &executable, &args, &artwork).unwrap();
+            let path = owned.path.clone();
+            let saved = if duplicate {
+                let other = engine.data.join("instances/Other");
+                fs::create_dir_all(&other).unwrap();
+                fs::write(other.join("instance.cfg"), &initial).unwrap();
+                initial.clone()
+            } else {
+                format!("{initial}notes=changed\n")
+            };
+            fs::write(&cfg, &saved).unwrap();
+            let error = engine
+                .register_shortcut(instance, owned, "Shared", 2, Vec::new())
+                .unwrap_err();
+            assert_eq!(
+                error,
+                if duplicate {
+                    "More than one instance has this shortcut ID."
+                } else {
+                    "The instance changed. Reopen the shortcut dialog."
+                }
+            );
+            assert_eq!(fs::read_to_string(&cfg).unwrap(), saved);
+            assert!(!path.exists());
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

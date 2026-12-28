@@ -175,6 +175,7 @@ fn instance_roots(
     if extra.len() > 128 {
         return Err(RootIssue::Invalid);
     }
+    let canonical_data = data.canonicalize().map_err(|_| RootIssue::Unavailable)?;
     let mut roots = Vec::<PathBuf>::new();
     let mut root_ids = HashSet::new();
     let mut ancestor_ids = HashSet::new();
@@ -251,6 +252,11 @@ fn instance_roots(
                     return Err(RootIssue::Overlap);
                 }
                 root_ids.insert(identity);
+                let resolved = full.canonicalize().map_err(|_| RootIssue::Unavailable)?;
+                let relative = resolved
+                    .strip_prefix(&canonical_data)
+                    .map_err(|_| RootIssue::Invalid)?;
+                full = data.join(relative);
             }
         }
         roots.push(full);

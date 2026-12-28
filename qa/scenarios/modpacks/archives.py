@@ -230,17 +230,95 @@ def expect_error(form, message, *, input_error=False):
     identified(popup.get_by_id(key, name=message), "AXGroup", timeout=45)
 
 
-def busy(ax, message, *, can_cancel=False):
+def busy(ax, message):
     ax.get_by_id("creation-dialog").expect_absent(30)
     pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup", timeout=60)
     if "AXPress" in pending.inspect():
         raise AssertionError("Pending instance can be activated")
     identified(ax.get_by_id("creation-import-status", name=message), "AXGroup", timeout=60)
-    close = ax.get_by_id("creation-import-cancel")
-    if can_cancel:
-        close.wait_until_actionable()
-    else:
-        close.expect_disabled()
+    ax.get_by_id("creation-import-cancel").expect_disabled()
+
+
+@contextmanager
+def held_connection(ui, base):
+    server = subprocess.Popen([*ui.remote, base + r"""
+        cd "$dir"
+        [[ ! -e port && ! -L port && ! -e connected && ! -L connected ]] || exit 70
+        exec /usr/bin/perl -MIO::Socket::INET -MTime::HiRes=time -e '
+            $|=1; alarm 60;
+            my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
+            open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
+            my $client=$server->accept or die;
+            my $start=time;
+            open my $marker,">","connected" or die; close $marker;
+            my $buffer; while(sysread($client,$buffer,4096)) {}
+            print time-$start < 13 ? "closed\n" : "timeout\n";
+        '
+    """], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        port = ui.shell(base + r"""
+            for attempt in {1..40}; do
+                if [[ -s "$dir/port" ]]; then cat "$dir/port"; exit 0; fi
+                sleep .1
+            done
+            exit 83
+        """)
+        if not port.isdecimal() or not 0 < int(port) < 65536:
+            raise RuntimeError("Synthetic archive listener did not return a port.")
+        yield f"https://127.0.0.1:{port}/held.zip"
+        try:
+            output, _ = server.communicate(timeout=6)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("Cancel left the archive connection open.") from None
+        if server.returncode or output.strip() != "closed":
+            raise AssertionError("Could not confirm cancellation before the TLS timeout.")
+    finally:
+        if server.poll() is None:
+            server.terminate()
+            server.wait(timeout=5)
+        server.stdout.close()
+
+
+def cancel_download(ui, ax, form, base, name):
+    tile = "pane/0/creating-instance"
+    message = "Downloading archive…"
+    scope = ax.within(tile)
+    with held_connection(ui, base) as url:
+        set_source(form, url)
+        name_field(form).run("value", value=name)
+        submit(form).click()
+        try:
+            scope.get_by_id("creation-import-status", name=message).run("visible", 4, role="AXGroup")
+            pending = ax.get_by_id(tile, name=f"{name} · {message}")
+            info = pending.run("inspect", 2, role="AXGroup").removeprefix("info:").split(",")
+            if "id" not in info or "AXPress" in info:
+                raise AssertionError("Pending download is unidentified or actionable")
+            ax.get_by_id("creation-dialog").expect_absent(2)
+            check(ui, base + r"""
+                for attempt in {1..30}; do
+                    if test -f "$dir/connected"; then exit 0; fi
+                    sleep .05
+                done
+                exit 83
+            """, "Sheep did not start the archive connection")
+            scope.get_by_id("creation-import-cancel", name="Cancel").run("press", 3, role="AXButton")
+        except AXError:
+            for marker, item, method in (
+                    ("parent label", ax.get_by_id(tile, name=f"{name} · {message}"), "visible"),
+                    ("status ID", scope.get_by_id("creation-import-status"), "visible"),
+                    ("Cancel enabled", scope.get_by_id("creation-import-cancel"), "actionable")):
+                try:
+                    item.run(method, 0)
+                except AXError:
+                    print("Pending download check absent:", marker, flush=True)
+                else:
+                    print("Pending download check present:", marker, flush=True)
+            check(ui, base + 'test -f "$dir/connected"', "Download never reached the guest listener")
+            raise
+    identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup")
+    form.get_by_id("creation-import-submit").wait_until_actionable()
+    name_field(form).run("value", value=name)
+    cancel(ax, form)
 
 
 def open_palette_creation(ui, ax):

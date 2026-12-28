@@ -50,6 +50,8 @@ Use **Launcher Settings → General → Folders** to check the library paths. On
 
 Two names for the same instance folder appear once in the library. If Sheep reports an overlap between saved roots, correct the folder entries in `sheeplauncher.cfg` and choose **Retry**.
 
+If two folders contain an instance with the same directory name, Sheep uses the first folder in the list. A broken or unsupported instance there can hide a valid copy in another folder. Quit Sheep before moving either copy. To make an independent copy with its own shortcut, use **Copy Instance** in Sheep. Duplicating its files in Finder can give two instances the same ID, which blocks creating or opening a shortcut and removing an instance that owns one.
+
 Shortcuts keep the original launcher path. If you move the app, recreate the shortcuts from the instance menu.
 
 ## Opening Sheep from the command line

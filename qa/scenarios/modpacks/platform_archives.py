@@ -4,7 +4,7 @@ import json
 import shlex
 
 from ..engine import held_engine
-from .archives import (action, busy, cancel, check, checked, dismiss_launcher_error, expect_error,
+from .archives import (action, busy, cancel, cancel_download, check, checked, dismiss_launcher_error, expect_error,
                        expect_submit_disabled,
                        import_file, name_field, open_import, persisted, sample, set_source,
                        single_pane, submit, unchanged)
@@ -478,7 +478,6 @@ def enter_url(ax, key):
 
 
 def direct(ui, app, *, after_import=None):
-    import subprocess
     with single_pane(ui, app), catalog_sample(ui, app, "modrinth") as (ax, base, key):
         base += 'find . -mindepth 1 -maxdepth 1 -type d ! -name .tmp | sort > "$dir/current"\n'
         check(ui,base+'cp "$dir/current" "$dir/before"', "Failed to record synthetic library state")
@@ -504,37 +503,9 @@ def direct(ui, app, *, after_import=None):
         submit(dialog).wait_until_actionable()
         cancel(ax, dialog)
         unchanged_after()
-        # Hold only a new guest loopback socket open. No TLS handshake or data.
-        print("QA checking active URL cancellation",flush=True)
-        server = subprocess.Popen([*ui.remote,base+r"""
-            cd "$dir"
-            exec /usr/bin/perl -MIO::Socket::INET -e '
-                $|=1; alarm 45;
-                my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
-                open my $p,">","port" or die; print $p $s->sockport,"\n"; close $p;
-                my $c=$s->accept or die;
-                my $buf; while(sysread($c,$buf,4096)) {}
-                print "closed\n";
-            '
-        """],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-        try:
-            port=ui.shell('set -eu; cd /tmp/'+key+'; for i in {1..30}; do if test -s port; then cat port; exit 0; fi; sleep .1; done')
-            if not port.isdecimal():
-                raise RuntimeError("Synthetic loopback listener unavailable")
-            dialog = enter_url(ax, key)
-            set_source(dialog, f"https://127.0.0.1:{port}/held.zip")
-            submit(dialog).click()
-            busy(ax, "Downloading archive…", can_cancel=True)
-            ax.get_by_id("creation-import-cancel").click()
-            dialog.get_by_id("creation-import-submit").wait_until_actionable()
-            cancel(ax, dialog)
-            if server.wait(timeout=12) or server.stdout.readline().strip() != "closed":
-                raise AssertionError("Canceled request did not close the pending socket")
-            unchanged_after()
-        finally:
-            if server.poll() is None:
-                server.terminate()
-                server.wait(timeout=5)
+        print("QA checking active URL cancellation", flush=True)
+        cancel_download(ui, ax, enter_url(ax, key), base, key)
+        unchanged_after()
         dialog = enter_url(ax, key)
         print("QA checking public pack download",flush=True)
         set_source(dialog, URL)

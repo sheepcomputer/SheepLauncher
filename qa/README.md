@@ -120,7 +120,7 @@ pane preserve the session separately in `WoolPane`. Reinstalling the app
 preserves these backups. A leftover directory blocks the next protected test.
 
 Select explicit IDs with repeated `--scenario` or a matching feature group.
-The shortcuts group selects eight cases. accounts.instance_profile selects
+The shortcuts group selects nine cases. accounts.instance_profile selects
 four. Run all existing and new cases for the changed behavior on the current
 Sheep build, plus directly affected workflows only. No full suite. For example,
 
@@ -233,6 +233,13 @@ Repeat with identical paths. Nested folders in either order must leave the
 folder list and bookmark intact and offer **Retry**. Test an inaccessible
 root separately. Restore access and compare the saved folder list, instance
 files and selection after restarting Sheep.
+
+Include `instance_management.duplicate_root_ids` and
+`instance_management.shortcut_duplicate_roots` on the same build. Check that
+the first configured folder owns the visible row, that editing leaves the
+hidden copy unchanged, and that removing an invalid first copy reveals its
+successor. Check linked and unreadable instances before deletion. Verify
+creation in the remembered folder and compare saved paths after restart.
 
 Run `launcher_settings.relocated_template` with the template folder picker
 and `instance_management.create_template`. Choose the tagged external
@@ -418,11 +425,15 @@ build/qa/venv/bin/python -B qa/run.py --record \
     --scenario modpacks.duplicate_import_quit
 ```
 
-The page check cancels extraction after browsing for an archive and after
-entering its path in both the command palette and the Create Instance window. It verifies that staging is clean, inputs are
-unchanged and abandoned imports leave no instance behind. A guest loopback
-connection exercises download cancellation. The retry checks use disposable
-local packs and a public Modrinth download, then verify files after restart. The native file chooser uses keyboard navigation. The source
+Cancel extraction after browsing for an archive and after entering its path
+in the command palette and the Create Instance window. The QA engine pauses
+after writing the first file. Verify the staged file, progress and Cancel
+action. Check that Cancel becomes disabled while cancellation is pending.
+Release the worker, check the restored draft and compare the original inputs,
+library and staging directories. The loopback download must reach the listener
+and close before the TLS timeout. Verify the cancellation message and retry
+with local packs and a public Modrinth download, then check files after
+restart. Use keyboard navigation for the native file chooser. The source
 field accepts accessibility input and hides its value from readback.
 
 For `modpacks.duplicate_import_quit`, leave the choice between updating
@@ -481,8 +492,15 @@ Use `modpacks.modrinth_archive_roundtrip`, `modpacks.atlauncher_archive_roundtri
 `modpacks.ftb_archive_roundtrip` and `modpacks.technic_archive_roundtrip`.
 
 The provider round trips install public packs in tagged disposable instances.
-They compare game files after export, reimport and restart without launching
-Minecraft. If Sheep fails to quit, the runner can leave the tagged files in
+They select any options file and saves in the disposable pack, then compare
+every game file after export, reimport and restart without launching Minecraft.
+Use FTB Unstable 1.20 Fabric for the current FTB catalog case. Include
+`modpacks.ftb_install` and `modpacks.ftb_empty_file` with the round trip.
+The release must supply datapacks, resources, FancyMenu data and an empty
+`mods/.gitkeep`. Verify its empty digest across all three copies. A pack
+that lacks these inputs cannot verify this case.
+
+If Sheep fails to quit, the runner can leave the tagged files in
 the guest. Report the failed shutdown and incomplete cleanup. Confirm Sheep
 has stopped and verify ownership of the fixtures before removing anything.
 
@@ -555,6 +573,7 @@ identifiers leave the guest.
 | Case under `instance_management` | Required observations |
 | --- | --- |
 | `shortcut` | Desktop app, icon, executable and registration. Sheep must reject stale IDs on cold and warm startup and reach JVM validation after a rename. |
+| `shortcut_duplicate_roots` | Create a shortcut with distinct IDs, then duplicate the registration in a second folder. Check refusal to open, create or remove a shared shortcut and compare both instances and the original bundle after restart. |
 | `shortcut_destinations` | Cancel the folder chooser, protect an occupied filename and verify both a custom folder and Applications shortcut after restart. |
 | `shortcut_target` | The generated shortcut contains the synthetic server address. The runner never connects to it. |
 | `shortcut_options` | The explicitly selected primary profile matches the generated shortcut. |

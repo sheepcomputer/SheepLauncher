@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{Context, ImageSource, SharedString};
 use sheep_engine::CreationSettings;
@@ -6,7 +6,10 @@ use sheep_engine::CreationSettings;
 use super::{Dialog, PackLogo, Workspace};
 use crate::{
     icons::library_icon_source,
-    workspace::{Tab, view::creation_feedback::IconShine},
+    workspace::{
+        Tab,
+        view::creation_feedback::{IconShine, PreviewReveal},
+    },
 };
 
 pub(in crate::workspace) struct CreationPreview {
@@ -14,7 +17,7 @@ pub(in crate::workspace) struct CreationPreview {
     pub artwork: ImageSource,
     pub shine: Rc<IconShine>,
     pub pane: u64,
-    pub reveal: Rc<Cell<bool>>,
+    pub reveal: Rc<PreviewReveal>,
 }
 
 impl CreationPreview {
@@ -24,7 +27,7 @@ impl CreationPreview {
             artwork,
             pane,
             shine: Rc::new(IconShine::default()),
-            reveal: Rc::new(Cell::new(true)),
+            reveal: Rc::new(PreviewReveal::default()),
         }
     }
 }

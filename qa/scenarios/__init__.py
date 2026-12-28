@@ -920,7 +920,10 @@ CASES = (
     *(case for provider, extra in (
         ("modrinth", ()),
         ("atlauncher", ()),
-        ("ftb", (("modpacks.ftb_install", "Install a current FTB pack and verify managed metadata and game files"),)),
+        ("ftb", (
+            ("modpacks.ftb_install", "Install a current FTB pack and verify managed metadata and game files"),
+            ("modpacks.ftb_empty_file", "Keep the declared empty FTB file through installation, ZIP export and restarted import"),
+        )),
         ("technic", (("modpacks.technic_install_solder", "Verify the recommended Solder build, its modpack file and installed contents"),)),
     ) for case in grouped_checks(partial(live_archives.exercise, provider=provider), (
         (f"modpacks.{provider}_archive_roundtrip", f"Install a real {provider} pack, export ZIP and compare every game file by SHA-256 after restart"),
@@ -1002,6 +1005,7 @@ CASES = (
     Scenario("instance_management.group_remove_icon", "Hide group icon removal and retain saved built-in artwork across restart", group_icon.remove, manages_app=True),
     Scenario("instance_management.group_change_icon", "Hide group icon customization and retain saved custom artwork across restart", group_icon.exercise, manages_app=True),
     Scenario("instance_management.refresh_secondary_root", "Rediscover a restored secondary folder without switching tabs", creation_root.refresh_secondary, manages_app=True),
+    Scenario("instance_management.duplicate_root_ids", "Protect instance identity and linked copies across repeated root IDs", creation_root.duplicate_ids, manages_app=True),
     Scenario("instance_management.creation_root", "Choose a configured instance folder and verify fallback and persistence", creation_root.exercise, manages_app=True),
     Scenario("instance_management.create_template", "Check creation with and without an instance template", create_template.exercise, manages_app=True),
     Scenario("instance_management.creation_icon", "Choose and cancel creation icons, reject stale custom artwork and verify persisted choices", creation_icon.exercise, manages_app=True),
@@ -1023,6 +1027,8 @@ CASES = (
     Scenario("instance_management.copy_symbolic_link", "Symlinked mods with private saves", partial(copy.exercise, mode="symbolic"), manages_app=True),
     Scenario("instance_management.copy_reflink", "Clone an instance on the APFS guest", partial(copy.exercise, mode="clone"), manages_app=True),
     Scenario("instance_management.shortcut", "Create a desktop app, verify ownership and stale Sheep activation", partial(shortcut.exercise, mode="desktop"), manages_app=True),
+    Scenario("instance_management.shortcut_duplicate_roots", "Protect a registered shortcut when a second folder hides an identical instance",
+             creation_root.shortcut_roots, manages_app=True),
     Scenario("instance_management.shortcut_destinations", "Cancel the folder picker, protect a conflicting file and verify custom and Applications shortcuts",
              shortcut.destinations, manages_app=True),
     Scenario("instance_management.shortcut_target", "Write a server Quick Play shortcut without connecting", partial(shortcut.exercise, mode="target"), manages_app=True),

@@ -130,7 +130,6 @@ impl Engine {
             }
         }
         let instance = self.locked_instance(id)?;
-        self.check_dependents(id)?;
         let shortcuts = self.owned_shortcuts(&instance.config)?;
         let mut update = self.group_update()?;
         let group = update.groups.group_of(id).to_owned();
@@ -162,6 +161,16 @@ impl Engine {
                 .collect::<Reply<Vec<_>>>()
                 .map_err(|_| STALE)
         };
+        self.check_dependents(id)?;
+        if !shortcuts.is_empty() {
+            self.check_shortcut_uuid(path, instance.config.get("uuid").ok_or(STALE)?)?;
+        }
+        let verify_source = || -> Reply<()> {
+            if !instance.current() || super::config_snapshot(&config).map_err(|_| STALE)? != bytes {
+                return Err(STALE.into());
+            }
+            Ok(())
+        };
         let mut warning = None;
         if let Some(token) = confirmation {
             let pending = approval
@@ -179,9 +188,7 @@ impl Engine {
                 history.approval = Some(pending);
                 return Err(READ_ONLY.into());
             }
-            if !instance.current() || super::config_snapshot(&config).map_err(|_| STALE)? != bytes {
-                return Err(STALE.into());
-            }
+            verify_source()?;
             fs::remove_dir_all(path).map_err(|_| "The instance could not be fully deleted. Check the instance folder before trying again.")?;
             for shortcut in shortcuts {
                 if shortcut.remove().is_err() {
@@ -189,6 +196,7 @@ impl Engine {
                 }
             }
         } else {
+            verify_source()?;
             let moved = writable.then(|| Moved::trash(path)).transpose();
             let Ok(Some(moved)) = moved else {
                 if !instance.current() {

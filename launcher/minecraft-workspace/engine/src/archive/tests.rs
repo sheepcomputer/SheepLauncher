@@ -418,6 +418,60 @@ fn cancellation_is_bound_to_operation() {
     assert!(!staging.exists() || fs::read_dir(staging).unwrap().next().is_none());
 }
 
+#[cfg(feature = "qa-fixtures")]
+#[test]
+fn cancellation_after_a_staged_file_removes_only_the_import() {
+    let (root, engine) = crate::shutdown_tests::paused("archive-extraction");
+    let path = root.path().join("pack.zip");
+    let raw = zip(&[
+        ("instance.cfg", b"InstanceType=OneSix"),
+        ("mmc-pack.json", PROFILE),
+        ("minecraft/config/entry-1", b"first"),
+        ("minecraft/config/entry-2", b"second"),
+    ]);
+    fs::write(&path, &raw).unwrap();
+    let staging = engine.data.join("instances/.tmp");
+    let untouched = staging.join("unrelated");
+    fs::create_dir_all(&untouched).unwrap();
+    let request = ImportRequest {
+        operation_id: Some("active".into()),
+        ..archive_request(&path, "Cancelled")
+    };
+    let worker = engine.clone();
+    let pending = std::thread::spawn(move || worker.instances_import(request));
+    let start = Instant::now();
+    let first = loop {
+        if let Some(file) = fs::read_dir(&staging)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().join("minecraft/config/entry-1"))
+            .find(|file| fs::read(file).is_ok_and(|data| data == b"first"))
+        {
+            break file;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5) && !pending.is_finished());
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let progress = engine.import_progress("active").unwrap();
+    assert!((40..100).contains(&progress.percent) && progress.can_cancel);
+    assert!(!first.with_file_name("entry-2").exists());
+    assert!(engine.cancel_import("active"));
+    assert!(!engine.import_progress("active").unwrap().can_cancel);
+    let gate = engine
+        .home
+        .join("SheepQA/runtime")
+        .join(format!(".hold-archive-extraction-{}", std::process::id()));
+    fs::remove_dir(gate).unwrap();
+    assert!(matches!(
+        pending.join().unwrap().unwrap(),
+        CreationOutcome::Cancelled
+    ));
+    assert_eq!(fs::read(path).unwrap(), raw);
+    assert!(!engine.data.join("instances/Cancelled").exists());
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
+    assert!(untouched.is_dir());
+}
+
 #[test]
 fn import_export_roundtrips() {
     let (root, engine) = engine();

@@ -333,6 +333,8 @@ impl Archive {
         mut choose: impl FnMut(&str, bool) -> Result<Option<(String, u64)>, String>,
     ) -> Result<(), String> {
         let mut buffer = vec![0; 64 * 1024];
+        #[cfg(feature = "qa-fixtures")]
+        let mut fixture = operation.fixture.upgrade();
         for (n, entry) in self.entries.iter().enumerate() {
             if cancel() {
                 return Err("Aborted".into());
@@ -379,6 +381,11 @@ impl Archive {
             }
             if copied != size {
                 return Err(LIMIT.into());
+            }
+            #[cfg(feature = "qa-fixtures")]
+            if let Some(state) = fixture.take() {
+                state.hold_qa_operation("archive-extraction")?;
+                operation.check()?;
             }
         }
         Ok(())

@@ -1,7 +1,10 @@
 use super::*;
+use crate::read_config;
 use serde_json::json;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
+
+mod roots;
 
 fn fixture() -> (TempDir, Engine) {
     let temp = tempfile::tempdir().unwrap();

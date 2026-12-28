@@ -293,11 +293,12 @@ impl Engine {
         let mut total = 0_u64;
         let mut rows = Vec::new();
         let mut shared_traits = HashMap::new();
-        for (id, path) in Self::instance_folders_in(&roots, super::RootScan::Available)? {
+        let folders = Self::instance_folders_in(&roots, super::RootScan::Available)?;
+        for (id, path) in folders.entries {
             let directory_identity =
                 super::identity(&path.symlink_metadata().map_err(|e| e.to_string())?);
-            let mut config = read_config(&path.join("instance.cfg"))?;
-            let _ = self.ensure_uuid(&id, &mut config);
+            let mut config = super::instance_config(&path)?;
+            let _ = self.ensure_uuid(&id, &path, directory_identity, &mut config);
             let profile = self.profile_for_listing(&path, &mut shared_traits);
             let values = Self::effective_for_profile(&config, global.clone(), &profile);
             let game = safe_game(&path).ok();
@@ -342,6 +343,9 @@ impl Engine {
             rows.push(Instance {
                 id,
                 directory_identity,
+                ambiguous_uuid: config.get("uuid").is_some_and(|uuid| {
+                    folders.duplicate_uuids.contains(&uuid.to_ascii_lowercase())
+                }),
                 uuid: config.get("uuid").cloned().unwrap_or_default(),
                 name: config
                     .get("name")

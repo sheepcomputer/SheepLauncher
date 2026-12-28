@@ -111,7 +111,14 @@ fn solder_checksum_must_be_a_string_and_is_verified_only_when_present() {
         manifest["mods"][0]["md5"] = json!(value);
         let (_, hash) = entries(&manifest).unwrap()[0];
         assert_eq!(hash, value);
-        let staged = super::super::stage_download(&b"abc"[..], hash, 3, None, &|| false);
+        let staged = super::super::stage_download(
+            PackRequest::TechnicArchive,
+            &b"abc"[..],
+            hash,
+            3,
+            None,
+            &|| false,
+        );
         assert_eq!(staged.is_ok(), ok);
     }
 }

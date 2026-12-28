@@ -10,7 +10,7 @@ from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
 from ..engine import held_engine
-from .archives import (action, busy, cancel, choose_import_file, dismiss_launcher_error, expect_error,
+from .archives import (action, busy, cancel, cancel_download, choose_import_file, dismiss_launcher_error, expect_error,
                         name_field, native, open_import, open_palette_import, preserve_import_settings,
                        set_source, single_pane, submit)
 from .live_archives import wait_done
@@ -220,45 +220,6 @@ def success(ui, ax, name, *, warning=None, optional_provider=None):
         ax.get_by_id(instance).wait_until_visible(30)
 
 
-@contextmanager
-def held_connection(ui, base):
-    # Use a guest-only listener that accepts the connection and withholds TLS.
-    server = subprocess.Popen([*ui.remote, base + r'''
-        cd "$dir"
-        exec /usr/bin/perl -MIO::Socket::INET -e '
-            $|=1; alarm 40;
-            my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
-            open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
-            my $client=$server->accept or die;
-            open my $marker,">","connected" or die; close $marker;
-            my $buffer; while(sysread($client,$buffer,4096)) {}
-            print "closed\n";
-        '
-    '''], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    try:
-        port = guest(ui, base, r'''
-            for attempt in {1..30}; do
-                if [[ -s "$dir/port" ]]; then cat "$dir/port"; exit 0; fi
-                sleep .1
-            done
-            exit 83
-        ''', "Synthetic archive listener did not start")
-        if not port.isdecimal():
-            raise RuntimeError("Synthetic archive listener did not return a port.")
-        yield f"https://127.0.0.1:{port}/held.zip"
-        try:
-            output, _ = server.communicate(timeout=6)
-        except subprocess.TimeoutExpired:
-            raise AssertionError("Cancel left the archive connection open.") from None
-        if server.returncode or output.strip() != "closed":
-            raise AssertionError("Could not confirm closure of the canceled archive connection.")
-    finally:
-        if server.poll() is None:
-            server.terminate()
-            server.wait(timeout=5)
-        server.stdout.close()
-
-
 def palette_import(ui, ax, base, tag):
     open_palette_import(ui, ax)
     set_source(ax, f"file:///tmp/{tag}/{tag}zip.zip")
@@ -351,15 +312,7 @@ def local_imports(ui, ax, base, tag):
 
 def remote_imports(ui, ax, base, tag):
     form = open_import(ax)
-    with held_connection(ui, base) as url:
-        set_source(form, url)
-        name_field(form).run("value", value="held")
-        submit(form).click()
-        busy(ax, "Downloading archive…", can_cancel=True)
-        guest(ui, base, 'test -f "$dir/connected"', "Sheep did not start the archive connection")
-        ax.get_by_id("creation-import-cancel").click()
-        form.get_by_id("creation-import-submit").wait_until_actionable()
-        cancel(ax, form)
+    cancel_download(ui, ax, form, base, "held")
     unchanged(ui, base, imported=("zip", "local"))
 
     form = open_import(ax)
@@ -519,17 +472,32 @@ def cancel_creation_extraction(ui, ax, form, base, tag, path=None):
         set_source(form, path)
     name_field(form).run("value", value=tag + "large")
     pending = ax if form is ax else ax.within("pane/0/creating-instance")
-    with held_engine(ui):
-        submit(form).click()
-        if form is ax:
-            form.get_by_id("creation-import-submit").expect_disabled()
-        else:
-            busy(ax, "Importing instance…")
     try:
-        pending.get_by_id("creation-import-progress", name="Archive extraction").run(
-            "visible", timeout=45, role="AXProgressIndicator"
-        )
-        pending.get_by_id("creation-import-cancel", name="Cancel").run("press", role="AXButton")
+        with held_engine(ui, operation="archive-extraction"):
+            with held_engine(ui):
+                submit(form).click()
+                if form is ax:
+                    form.get_by_id("creation-import-submit").expect_disabled()
+                else:
+                    busy(ax, "Importing instance…")
+            pending.get_by_id("creation-import-progress", name="Archive extraction").run(
+                "visible", timeout=45, role="AXProgressIndicator"
+            )
+            guest(ui, base, r"""
+                for attempt in {1..150}; do
+                    if [[ -d instances/.tmp && ! -L instances/.tmp ]] &&
+                        find instances/.tmp -type f -path '*/config/entry-*' -size 67108864c -print |
+                            grep -Fxv -f "$dir/stages-before" >/dev/null; then
+                        exit 0
+                    fi
+                    sleep .05
+                done
+                exit 82
+            """, "No new complete file was staged for cancellation")
+            close = pending.get_by_id("creation-import-cancel", name="Cancel")
+            close.run("press", role="AXButton")
+            pending.get_by_id("creation-import-status", name="Cancelling import…").run("visible", role="AXGroup")
+            close.expect_disabled()
     except AXError:
         outcome = guest(ui, base, r"""
             if [[ -e "instances/${tag}large" ]]; then

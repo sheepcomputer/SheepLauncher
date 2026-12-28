@@ -168,11 +168,22 @@ impl Engine {
                     primary: i == 0,
                 })
             })
-            .collect::<Result<_, String>>()?;
-        let last_used = self
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut last_used = self
             .global()?
             .remove("LastUsedInstDirForNewInstance")
             .unwrap_or_default();
+        if !last_used.is_empty()
+            && !roots.iter().any(|r| r.path == last_used)
+            && let Ok(paths) = crate::storage::configured_roots(
+                &self.data,
+                &self.home,
+                &crate::Config::from([("InstanceDir".into(), last_used.clone())]),
+            )
+            && let Some(root) = roots.iter().find(|r| paths[0] == Path::new(&r.path))
+        {
+            last_used.clone_from(&root.path);
+        }
         Ok(CreationRoots { roots, last_used })
     }
 

@@ -1,10 +1,15 @@
-use std::{cell::OnceCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use image::{Frame, GrayImage, Rgba, RgbaImage};
 
 use gpui::{
-    Animation, AnimationExt, Context, Corners, Div, ImageSource, RenderImage, Role, SharedString,
-    Stateful, canvas, div, prelude::*, px, relative,
+    Animation, AnimationExt, Bounds, Context, Corners, Div, ImageSource, Pixels, RenderImage, Role,
+    SharedString, Stateful, canvas, div, prelude::*, relative,
 };
 
 use super::{INSTANCE_CORNER_RADIUS, Workspace, color, control, pane_units};
@@ -12,6 +17,41 @@ use crate::workspace::{
     creation::feedback::{CreationPreview, PendingCreation},
     preferences::translate,
 };
+
+#[derive(Default)]
+pub(in crate::workspace) struct PreviewReveal {
+    height: Cell<Option<Pixels>>,
+    offset: Cell<Option<Pixels>>,
+}
+
+impl PreviewReveal {
+    pub(in crate::workspace) fn request(&self) {
+        self.height.set(None);
+    }
+
+    pub(super) fn offset(
+        &self,
+        viewport: Bounds<Pixels>,
+        card: Bounds<Pixels>,
+        offset: Pixels,
+    ) -> Pixels {
+        let height = card.size.height;
+        if self.height.get() == Some(height) || self.offset.get().is_some_and(|last| last != offset)
+        {
+            return offset;
+        }
+        let offset = if height > viewport.size.height || card.bottom() > viewport.bottom() {
+            offset + viewport.bottom() - card.bottom()
+        } else if card.top() < viewport.top() {
+            offset + viewport.top() - card.top()
+        } else {
+            offset
+        };
+        self.height.set(Some(height));
+        self.offset.set(Some(offset));
+        offset
+    }
+}
 
 impl Workspace {
     pub(super) fn creating_tile(
@@ -30,7 +70,7 @@ impl Workspace {
             translate("Creating instance…")
         };
         let id = format!("pane/{}/creating-instance", pending.preview.pane);
-        let tile = self.creation_preview_tile(&pending.preview, id, status.clone(), animated, cx);
+        let tile = self.creation_preview_tile(&pending.preview, id, status.clone(), animated);
         let tile = tile.when_some(cx.filter(|_| pending.refresh_failed), |tile, cx| {
             tile.child(div().text_xs().child(status.clone()))
                 .child(
@@ -95,7 +135,6 @@ impl Workspace {
         id: String,
         status: SharedString,
         animated: bool,
-        cx: Option<&Context<Self>>,
     ) -> Stateful<Div> {
         let icon = div()
             .relative()
@@ -120,29 +159,6 @@ impl Workspace {
             .when(animated, |title| {
                 title.child(title_shine(preview.name.clone()))
             });
-        let scroll = self.library_scrolls.borrow().get(&preview.pane).cloned();
-        let reveal = preview.reveal.clone();
-        let icon = icon.when_some(scroll.filter(|_| cx.is_some()), |icon, scroll| {
-            icon.on_children_prepainted(move |children, window, _| {
-                if !reveal.replace(false) {
-                    return;
-                }
-                let Some(icon) = children.first() else {
-                    return;
-                };
-                let viewport = scroll.bounds();
-                let mut offset = scroll.offset();
-                if icon.top() < viewport.top() {
-                    offset.y += viewport.top() - icon.top() + px(8.);
-                } else if icon.bottom() + px(48.) > viewport.bottom() {
-                    offset.y -= icon.bottom() + px(48.) - viewport.bottom();
-                } else {
-                    return;
-                }
-                scroll.set_offset(offset);
-                window.request_animation_frame();
-            })
-        });
         self.instance_card(
             div()
                 .id(id.clone())
@@ -332,6 +348,59 @@ pub(super) fn icon_alpha(image: &RenderImage, sheep: bool) -> Option<GrayImage> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, px, size};
+
+    fn bounds(top: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(top)), size(px(136.), px(height)))
+    }
+
+    #[test]
+    fn pending_card_reveals_its_full_height_and_adjusts_for_progress() {
+        let reveal = PreviewReveal::default();
+        let viewport = bounds(40., 360.);
+        let offset = reveal.offset(viewport, bounds(225., 220.), px(-80.));
+        assert_eq!(offset, px(-125.));
+        assert_eq!(
+            reveal.offset(viewport, bounds(180., 229.), offset),
+            px(-134.)
+        );
+        assert_eq!(
+            reveal.offset(viewport, bounds(171., 229.), px(-134.)),
+            px(-134.)
+        );
+    }
+
+    #[test]
+    fn pending_card_respects_manual_scroll_and_can_be_repositioned() {
+        let reveal = PreviewReveal::default();
+        let viewport = bounds(40., 360.);
+        assert_eq!(
+            reveal.offset(viewport, bounds(80., 220.), px(-80.)),
+            px(-80.)
+        );
+        assert_eq!(
+            reveal.offset(viewport, bounds(230., 229.), px(-30.)),
+            px(-30.)
+        );
+        reveal.request();
+        assert_eq!(
+            reveal.offset(viewport, bounds(230., 229.), px(-30.)),
+            px(-30.)
+        );
+        assert_eq!(
+            reveal.offset(viewport, bounds(180., 229.), px(-80.)),
+            px(-89.)
+        );
+    }
+
+    #[test]
+    fn short_viewport_prioritizes_the_pending_controls() {
+        let reveal = PreviewReveal::default();
+        assert_eq!(
+            reveal.offset(bounds(40., 140.), bounds(12., 229.), px(-70.)),
+            px(-131.)
+        );
+    }
 
     fn sample_shine(pixels: RgbaImage) -> IconShine {
         let image = RenderImage::new([Frame::new(pixels)]);

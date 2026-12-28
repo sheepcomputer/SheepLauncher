@@ -41,6 +41,7 @@ pub enum QuickPlay {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Instance {
     pub uuid: String,
+    pub ambiguous_uuid: bool,
     pub id: String,
     pub(super) directory_identity: (u64, u64),
     pub name: String,

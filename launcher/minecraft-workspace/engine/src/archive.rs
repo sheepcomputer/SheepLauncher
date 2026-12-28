@@ -97,6 +97,8 @@ pub(crate) struct ArchiveState {
 
 #[derive(Default)]
 pub(crate) struct Operation {
+    #[cfg(feature = "qa-fixtures")]
+    fixture: std::sync::Weak<crate::State>,
     id: String,
     cancelled: AtomicBool,
     publishing: AtomicBool,
@@ -284,6 +286,8 @@ impl Engine {
         let operation = Arc::new(Operation {
             id: id.into(),
             events: (!id.is_empty()).then(|| self.events.clone()),
+            #[cfg(feature = "qa-fixtures")]
+            fixture: Arc::downgrade(&self.state),
             ..Operation::default()
         });
         let _staging = self.begin_staging()?;
