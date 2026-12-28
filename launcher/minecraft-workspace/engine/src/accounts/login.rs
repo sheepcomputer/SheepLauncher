@@ -69,6 +69,10 @@ impl Login {
     }
 
     pub fn snapshot(&self) -> SignInProgress {
+        self.snapshot_at(Instant::now())
+    }
+
+    fn snapshot_at(&self, now: Instant) -> SignInProgress {
         let field = |key: &str| self.challenge[key].as_str().map(str::to_owned);
         let user_code = field("userCode");
         SignInProgress {
@@ -78,9 +82,8 @@ impl Login {
             url: field("url"),
             browser_url: field("browserUrl"),
             expires_in: user_code.as_ref().map(|_| {
-                self.deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_secs() as i64
+                let remaining = self.deadline.saturating_duration_since(now);
+                remaining.as_secs() as i64 + i64::from(remaining.subsec_nanos() != 0)
             }),
             user_code,
         }
@@ -757,6 +760,38 @@ pub(super) fn callback_code(request: &str, state: &str) -> Option<Result<String,
 mod tests {
     use super::super::tests::{blocked_request, enabled};
     use super::*;
+
+    #[test]
+    fn device_controls_stay_available_until_the_challenge_expires() {
+        let (_root, engine) = enabled();
+        setup(&engine, "pending");
+        let mut state = engine.account_state().unwrap();
+        let login = state.login.as_mut().unwrap();
+        let now = Instant::now();
+        login.deadline = now + Duration::from_secs(2);
+        assert_eq!(login.snapshot_at(now).expires_in, None);
+        login.challenge = json!({"userCode": "fixture"});
+        for (elapsed_ms, seconds) in [
+            (0, 2),
+            (1, 2),
+            (1000, 1),
+            (1001, 1),
+            (1999, 1),
+            (2000, 0),
+            (2001, 0),
+        ] {
+            let snapshot = login.snapshot_at(now + Duration::from_millis(elapsed_ms));
+            assert_eq!(
+                snapshot.expires_in,
+                Some(seconds),
+                "elapsed {elapsed_ms} ms"
+            );
+        }
+        login.finish(false, CANCELLED);
+        let snapshot = login.snapshot_at(now);
+        assert_eq!(snapshot.expires_in, None);
+        assert!(snapshot.user_code.is_none());
+    }
 
     #[test]
     fn device_polling_validates_intervals_and_retries_transient_failures() {
