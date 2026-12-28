@@ -88,11 +88,51 @@ def exercise(ui, app):
 
 
 
+def legacy_dimensions(ui, app):
+    from ..launching.runtime_arguments import fixture, run_probe
+
+    with preserve_workspace(ui, app) as base:
+        set_dimensions(ui, fixture_paths(base), 700, 440)
+        fixture(ui, base)
+        # Read only the synthetic prefix of the bootstrap, stopping before any
+        # game arguments or session fields. Never start the placeholder JAR.
+        guest_check(ui, base + r'''
+            cd WoolSource
+            sed -i '' 's/^LaunchMaximized=false$/LaunchMaximized=true/' instance.cfg
+            grep -qx LaunchMaximized=true instance.cfg
+            mkdir patches libraries
+            printf 'fixture' > libraries/client-1.jar
+            cat > patches/net.minecraft.json <<'JSON'
+{"formatVersion":1,"uid":"net.minecraft","name":"Synthetic legacy client","version":"1.20.1","compatibleJavaMajors":[17],"mainClass":"fixture.Client","mainJar":{"name":"qa:client:1","MMC-hint":"local"},"+traits":["legacyLaunch"]}
+JSON
+            cat > qa-wrapper.sh <<'PROBE'
+set -eu
+cd "$1"
+test "$2" = --
+test -f "$3"
+touch runtime-invoked
+case "$*" in *NewLaunchLegacy.jar*client-1.jar*) ;; *) exit 74 ;; esac
+IFS= read -r entry && test "$entry" = "mainClass fixture.Client" || exit 75
+IFS= read -r title && test "$title" = "windowTitle Sheep Launcher: WoolSource" || exit 76
+IFS= read -r size || exit 77
+if printf '%s\n' "$size" | grep -Eq '^windowParams [1-9][0-9]*x[1-9][0-9]*$'; then
+    printf 'dimensions\n' > runtime-markers
+else
+    printf 'unexpected\n' > runtime-markers
+fi
+exit 71
+PROBE
+        ''', "Could not prepare the legacy window-size probe")
+        run_probe(ui, app, base, {"dimensions"})
+        print("The synthetic legacy launcher received explicit pane dimensions with maximization enabled.", flush=True)
+
+
 def combined(ui, app):
-    # Both checks run in a single modern client and a synthetic legacy editor.
+    # Share the modern launch, synthetic compatibility warning and legacy probe.
     if not hasattr(ui, "maximized_result"):
         try:
             exercise(ui, app)
+            legacy_dimensions(ui, app)
         except (RuntimeError, AssertionError, TimeoutError) as error:
             ui.maximized_result = error
             raise

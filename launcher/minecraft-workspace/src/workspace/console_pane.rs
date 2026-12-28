@@ -4,9 +4,10 @@ use super::{
     input::TextInput,
     theme,
 };
+use crate::backend::Backend;
 use crate::launch::console;
 use gpui::{ClipboardItem, Context, Div, Pixels, Render, Role, Task, Window, div, prelude::*, px};
-use serde_json::json;
+use sheep_engine::LogSource;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -26,7 +27,7 @@ enum Source {
     Live(PathBuf),
     File {
         backend: std::sync::Arc<crate::backend::Backend>,
-        instance: Option<String>,
+        source: LogSource,
         id: String,
         state: FileState,
         notice: Option<String>,
@@ -145,7 +146,7 @@ impl ConsolePane {
             Source::Live(path) => path,
             Source::File {
                 backend,
-                instance,
+                source,
                 id,
                 state,
                 ..
@@ -161,15 +162,9 @@ impl ConsolePane {
                     FileState::Refreshing
                 };
                 let backend = backend.clone();
-                let mut params = json!({"section":"logs","id":id});
-                let method = if let Some(instance) = instance {
-                    params["instanceId"] = json!(instance);
-                    "instances.content"
-                } else {
-                    "launcher.logs"
-                };
+                let query = (*source, id.clone());
                 cx.spawn(async move |view, cx| {
-                    let result = backend.request(method, params).await;
+                    let result = backend.run(Backend::read_log, query).await;
                     let _ = view.update(cx, |pane, cx| {
                         let Source::File { state, notice, .. } = &mut pane.source else {
                             return;
@@ -178,9 +173,8 @@ impl ConsolePane {
                         *state = FileState::Ready;
                         match result {
                             Ok(data) => {
-                                let truncated = data["truncated"] == true;
-                                let next = truncated.then(|| "Log truncated".to_owned());
-                                let text = data["text"].as_str().unwrap_or_default();
+                                let next = data.truncated.then(|| "Log truncated".to_owned());
+                                let text = data.text;
                                 if !initial && *notice == next && text == pane.log.text {
                                     return;
                                 }
@@ -188,7 +182,7 @@ impl ConsolePane {
                                     pane.dismissed_notice = None;
                                 }
                                 *notice = next;
-                                pane.log.set_text(text.to_owned(), false, Vec::new(), cx);
+                                pane.log.set_text(text, false, Vec::new(), cx);
                             }
                             Err(error) => {
                                 if notice.as_ref() != Some(&error) {
@@ -366,7 +360,7 @@ impl Workspace {
     pub(super) fn open_file_console(
         &mut self,
         path: PathBuf,
-        instance: Option<String>,
+        instance: Option<&crate::client::Instance>,
         id: String,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -378,17 +372,21 @@ impl Workspace {
         let Some(backend) = self.sheep_backend().cloned() else {
             return false;
         };
-        let target = instance
-            .as_ref()
-            .and_then(|id| self.instances.iter().find(|i| &i.id == id))
-            .map(|i| Tab::Game(i.path.clone()))
-            .unwrap_or_else(|| self.tabs.selected().clone());
+        let (backend, source, target) = if let Some(instance) = instance {
+            (
+                std::sync::Arc::new(backend.for_editor(instance)),
+                LogSource::Instance,
+                Tab::Game(instance.path.clone()),
+            )
+        } else {
+            (backend, LogSource::Launcher, self.tabs.selected().clone())
+        };
         let owner = cx.weak_entity();
         let view = cx.new(|cx| {
             ConsolePane::new(
                 Source::File {
                     backend,
-                    instance,
+                    source,
                     id,
                     state: FileState::Initial,
                     notice: None,
@@ -404,14 +402,10 @@ impl Workspace {
     }
 
     pub(super) fn open_console_pane(&mut self, id: &str, focus: bool, cx: &mut Context<Self>) {
-        let Some(path) = self
-            .instances
-            .iter()
-            .find(|instance| instance.id == id)
-            .map(|instance| instance.path.clone())
-        else {
+        let Some(instance) = self.instances.iter().find(|instance| instance.id == id) else {
             return;
         };
+        let path = instance.path.clone();
         let pane = Tab::Console(path.clone());
         if self.tabs.tab_id(&pane).is_some() {
             if focus {
@@ -422,23 +416,17 @@ impl Workspace {
 
         let owner = cx.weak_entity();
         let view = cx.new(|cx| ConsolePane::new(Source::Live(path.clone()), owner, cx));
-        if let Some(backend) = self.sheep_backend().cloned() {
+        if let Some(backend) = self.sheep_backend() {
+            let reader = backend.for_editor(instance);
             let view = view.downgrade();
-            let id = id.to_owned();
             cx.spawn(async move |_, cx| {
-                let Ok(details) = backend
-                    .request("instances.details", json!({ "instanceId": id }))
-                    .await
-                else {
+                let Ok(text) = reader.run(Backend::latest_instance_log, ()).await else {
                     return;
                 };
                 let _ = view.update(cx, |pane, cx| {
                     pane.refresh(cx);
-                    if !pane.has_live_log
-                        && let Some(text) = details["latestLog"].as_str()
-                        && !text.is_empty()
-                    {
-                        pane.log.set_text(text.to_owned(), false, Vec::new(), cx);
+                    if !pane.has_live_log && !text.is_empty() {
+                        pane.log.set_text(text, false, Vec::new(), cx);
                         cx.notify();
                     }
                 });

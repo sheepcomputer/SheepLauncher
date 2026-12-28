@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 import fcntl
 import shutil
-import re
+import hashlib
 import subprocess
 import sys
 
@@ -16,6 +16,23 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def verify_registered_build(build, launcher, checks):
+    try:
+        expected = (build / "registered-pair.sha256").read_text().splitlines()
+        registered = (build / "registered.sha256").read_text().strip()
+        actual = []
+        for file in (launcher, checks):
+            if not file.is_file() or file.is_symlink() or not os.access(file, os.X_OK):
+                raise ValueError("Invalid executable")
+            with file.open("rb") as binary:
+                actual.append(hashlib.file_digest(binary, "sha256").hexdigest())
+        if actual == expected and registered == actual[0]:
+            return
+    except (OSError, ValueError):
+        pass
+    raise RuntimeError("Rebuild the registered launcher and tests with qa/build-sheep.sh --accounts")
+
+
 def package(destination, *, accounts=False, game=False, sdl_probe=False):
     destination.mkdir(parents=True, exist_ok=False)
     if accounts:
@@ -25,8 +42,6 @@ def package(destination, *, accounts=False, game=False, sdl_probe=False):
             fcntl.flock(lock, fcntl.LOCK_EX)
             build_ax(BUILD, destination)
     brew = Path(output("brew", "--prefix"))
-    qt = brew / "opt/qtbase"
-    plugins = Path(output(qt / "bin/qtpaths", "--query", "QT_INSTALL_PLUGINS"))
     libs = destination / "lib"
     libs.mkdir()
     pending = []
@@ -55,21 +70,15 @@ def package(destination, *, accounts=False, game=False, sdl_probe=False):
     sheep_build = BUILD / ("account-sheep" if accounts else "sheep")
     bundle = destination / "SheepLauncher.app"
     shutil.copytree(sheep_build / bundle.name, bundle, symlinks=True)
-    pending.extend(file for file in (bundle / "Contents/MacOS").iterdir() if file.is_file())
+    macos = bundle / "Contents/MacOS"
+    executable = macos / "SheepLauncher"
+    if {entry.name for entry in macos.iterdir()} != {"SheepLauncher", "jars"} or not executable.is_file():
+        raise RuntimeError("Expected one Sheep executable and the Java helpers")
+    pending.append(executable)
     if accounts:
-        cache = (sheep_build / "CMakeCache.txt").read_text()
-        if not re.search(r"^Launcher_MSA_CLIENT_ID:STRING=[a-fA-F0-9-]{36}$", cache, re.M):
-            raise RuntimeError("Build the registered app with qa/build-sheep.sh --accounts")
-    for pattern in ["platforms/libqcocoa.dylib", "platforms/libqoffscreen.dylib",
-                    "styles/*.dylib", "imageformats/*.dylib", "tls/libqsecuretransportbackend.dylib"]:
-        for src in plugins.glob(pattern):
-            dest = destination / "plugins" / src.relative_to(plugins)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
-            pending.append(src)
-    for platform in ("cocoa", "offscreen"):
-        if not (destination / f"plugins/platforms/libq{platform}.dylib").is_file():
-            raise RuntimeError(f"Qt {platform} platform plugin missing")
+        checks = destination / "engine-checks"
+        shutil.copy2(sheep_build / "engine-checks", checks, follow_symlinks=False)
+        verify_registered_build(sheep_build, executable, checks)
     # Preserve signed binaries. The guest sets DYLD_* only for Sheep and its children.
     seen = set()
     while pending:
@@ -86,7 +95,7 @@ def package(destination, *, accounts=False, game=False, sdl_probe=False):
                 path = str(binary.parent / path.removeprefix("@loader_path/"))
             if path.startswith("@rpath/"):
                 suffix = path.removeprefix("@rpath/")
-                path = str(next((d / suffix for d in [binary.parent, qt / "lib", brew / "lib"]
+                path = str(next((d / suffix for d in [binary.parent, brew / "lib"]
                                  if (d / suffix).is_file()), path))
             src = Path(path)
             if not src.is_file() or not src.resolve().is_relative_to(brew):

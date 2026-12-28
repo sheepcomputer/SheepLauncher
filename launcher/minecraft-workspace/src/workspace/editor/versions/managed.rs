@@ -1,44 +1,29 @@
 use super::*;
+use crate::backend::Backend;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PackRelease {
-    id: String,
-    name: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    version: String,
-    #[serde(default)]
-    release_time: String,
-    #[serde(default, rename = "type")]
-    kind: String,
-    current: bool,
-    hash: String,
-}
+use sheep_engine::{ManagedPackCatalog, ManagedPackRelease, PackApplyRequest, PackVersionsRequest};
 
-impl PackRelease {
-    fn columns(&self) -> [String; 4] {
-        let title = if self.title.is_empty() {
-            &self.name
+fn release_columns(release: &ManagedPackRelease) -> [String; 4] {
+    let title = if release.title.is_empty() {
+        &release.name
+    } else {
+        &release.title
+    };
+    [
+        if release.current {
+            format!("{title} (Current)")
         } else {
-            &self.title
-        };
-        [
-            if self.current {
-                format!("{title} (Current)")
-            } else {
-                title.clone()
-            },
-            self.version.clone(),
-            self.release_time
-                .split('T')
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
-            self.kind.clone(),
-        ]
-    }
+            title.clone()
+        },
+        release.version.clone(),
+        release
+            .release_time
+            .split('T')
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        release.kind.clone(),
+    ]
 }
 
 fn pack_columns(values: [SharedString; 4]) -> [Div; 4] {
@@ -51,15 +36,8 @@ fn pack_columns(values: [SharedString; 4]) -> [Div; 4] {
     ]
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PackCatalog {
-    versions: Vec<PackRelease>,
-    installed: Value,
-}
-
 pub(super) struct PackPicker {
-    catalog: Option<PackCatalog>,
+    catalog: Option<ManagedPackCatalog>,
     selected: usize,
     source: Option<String>,
     link: Entity<TextInput>,
@@ -71,16 +49,16 @@ pub(super) struct PackPicker {
 }
 
 impl PackPicker {
-    fn selected(&self) -> Option<&PackRelease> {
+    fn selected(&self) -> Option<&ManagedPackRelease> {
         self.catalog.as_ref()?.versions.get(self.selected)
     }
 
-    fn request(&self, instance_id: &str) -> Value {
-        let mut params = json!({ "instanceId": instance_id });
-        if let Some(url) = &self.source {
-            params["url"] = json!(url);
+    fn request(&self, instance_id: &str) -> PackVersionsRequest {
+        PackVersionsRequest {
+            instance_id: instance_id.to_owned(),
+            url: self.source.clone(),
+            expected_uuid: None,
         }
-        params
     }
 }
 
@@ -155,11 +133,8 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.modpack.versions", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<PackCatalog>(value).map_err(|e| e.to_string())
-                });
+                .run(Backend::instances_modpack_versions, params)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 let Some(picker) = editor
                     .versions
@@ -209,11 +184,14 @@ impl Editor {
             cx.notify();
             return;
         }
-        let id = self.instance.id.clone();
-        let mut params = picker.request(&id);
-        params["installed"] = catalog.installed.clone();
-        params["versionId"] = json!(release.id);
-        params["hash"] = json!(release.hash);
+        let params = PackApplyRequest {
+            source: picker.request(&self.instance.id),
+            installed: catalog.installed.clone(),
+            version_id: release.id.clone(),
+            hash: release.hash.clone(),
+            interactive: true,
+            operation_id: None,
+        };
         picker.confirming = false;
         self.versions.busy = true;
         self.versions.pack_notice = Some("Verifying and installing the selected modpack…".into());
@@ -222,7 +200,7 @@ impl Editor {
         cx.spawn(async move |editor, cx| {
             let result = crate::workspace::pack_prompt::run(
                 &backend,
-                "instances.modpack.apply",
+                Backend::instances_modpack_apply,
                 params,
                 editor.clone(),
                 parent,
@@ -230,14 +208,7 @@ impl Editor {
             )
             .await;
             let profile = if result.is_ok() {
-                Some(
-                    backend
-                        .request("instances.versions", json!({ "instanceId": id }))
-                        .await
-                        .and_then(|value| {
-                            serde_json::from_value::<Profile>(value).map_err(|e| e.to_string())
-                        }),
-                )
+                Some(backend.run(Backend::instances_versions, ()).await)
             } else {
                 None
             };
@@ -249,9 +220,11 @@ impl Editor {
                     Ok(result) => {
                         editor.versions.pack_picker = None;
                         editor.rediscover(cx);
-                        let message = if let Some(Ok(profile)) = profile {
+                        let message = if let Some(Ok(profile)) = profile
+                            && editor.current_version_editor(&backend)
+                        {
                             editor.versions.set_profile(profile);
-                            result["warning"].as_str().unwrap_or("Updated the modpack.")
+                            result.warning.as_deref().unwrap_or("Updated the modpack.")
                         } else {
                             editor.versions.profile = None;
                             editor.versions.overview_pack = None;
@@ -299,25 +272,33 @@ impl Editor {
             .and_then(|picker| picker.catalog.as_ref())
             .map(|catalog| &catalog.installed);
         let project = installed
-            .and_then(|info| info["project"].as_str())
+            .map(|info| info.project.as_str())
             .filter(|id| !id.is_empty())
-            .or_else(|| pack.homepage.as_deref()?.rsplit('/').next());
+            .or(pack.project.as_deref());
+        let version_id = installed
+            .map(|info| info.id.as_str())
+            .filter(|id| !id.is_empty())
+            .or(pack.version_id.as_deref());
         let ready =
             self.editable() && !self.versions.busy && !picker.is_some_and(|picker| picker.loading);
         let info = [
             (
+                "managed-pack-name",
                 "Pack name",
                 Some(pack.name.as_str())
                     .filter(|name| !name.is_empty())
                     .unwrap_or(&self.instance.name),
             ),
-            ("Current version", pack.version.as_str()),
-            ("Pack ID", project.unwrap_or_default()),
             (
+                "managed-pack-current-version",
+                "Current version",
+                pack.version.as_str(),
+            ),
+            ("managed-pack-id", "Pack ID", project.unwrap_or_default()),
+            (
+                "managed-pack-version-id",
                 "Version ID",
-                installed
-                    .and_then(|info| info["id"].as_str())
-                    .unwrap_or_default(),
+                version_id.unwrap_or_default(),
             ),
         ];
         let provider = match pack.platform.as_str() {
@@ -331,7 +312,7 @@ impl Editor {
                 let version = picker
                     .and_then(PackPicker::selected)
                     .map(|release| release.id.as_str())
-                    .or_else(|| installed.and_then(|info| info["id"].as_str()));
+                    .or(version_id);
                 let valid_id = |id: &str| {
                     !id.is_empty()
                         && id
@@ -356,14 +337,21 @@ impl Editor {
         let metadata = shell::card()
             .children(
                 info.into_iter()
-                    .filter(|(_, value)| !value.is_empty())
+                    .filter(|(_, _, value)| !value.is_empty())
                     .enumerate()
-                    .map(|(index, (label, value))| {
+                    .map(|(index, (id, label, value))| {
                         shell::card_row(index > 0).child(
                             shell::setting_row()
                                 .child(super::super::translate(label))
                                 .child(
                                     div()
+                                        .id(id)
+                                        .accessibility_id(id)
+                                        .role(Role::Label)
+                                        .aria_label(format!(
+                                            "{}: {value}",
+                                            super::super::translate(label)
+                                        ))
                                         .min_w_0()
                                         .text_color(color("window.mutedText"))
                                         .child(value.to_owned()),
@@ -377,18 +365,14 @@ impl Editor {
                         .child("Provider")
                         .when_some(pack.homepage.clone(), |row, homepage| {
                             row.child(
-                                self.version_action_button(
+                                external_link_icon(self.version_action_button(
                                     "managed-pack-project",
-                                    if pack.platform == "modrinth" {
-                                        "Open Modrinth"
-                                    } else {
-                                        provider
-                                    },
+                                    "Open Modrinth",
                                     true,
                                     cx,
                                     move |_, cx| cx.open_url(&homepage),
-                                )
-                                .when(pack.platform == "modrinth", external_link_icon),
+                                ))
+                                .role(Role::Link),
                             )
                         })
                         .when(pack.homepage.is_none(), |row| {
@@ -547,8 +531,7 @@ impl Editor {
             .enumerate()
             .filter_map(|(index, release)| {
                 (query.is_empty()
-                    || release
-                        .columns()
+                    || release_columns(release)
                         .iter()
                         .any(|value| value.to_lowercase().contains(&query)))
                 .then_some(index)
@@ -577,7 +560,7 @@ impl Editor {
                         let id: SharedString =
                             format!("managed-pack-version/{}", release.id).into();
                         let selected = picker.selected == index;
-                        let columns = release.columns();
+                        let columns = release_columns(release);
                         let label = columns
                             .iter()
                             .filter(|field| !field.is_empty())

@@ -1,9 +1,9 @@
+use crate::backend::Backend;
 use gpui::{
     AccessibleAction, ClipboardItem, Context, Div, Entity, PromptLevel, Role, Stateful, Window,
     div, prelude::*,
 };
-use serde::Deserialize;
-use serde_json::json;
+use sheep_engine::{InstanceDetails, InstanceNotes};
 
 use super::{Editor, Page, button, color, primary};
 use crate::workspace::input::TextInput;
@@ -39,22 +39,11 @@ fn notes_button(
         })
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct InstanceDetails {
-    notes: String,
-    #[serde(default)]
-    notes_complete: bool,
-    #[serde(default)]
-    notes_revision: String,
-    pub(super) latest_log: String,
-}
-
 pub(super) struct DetailsView {
     pub(super) data: Option<InstanceDetails>,
     pub(super) notes: Entity<TextInput>,
     pub(super) loading: bool,
-    pub(super) saving: bool,
+    pub(super) saving: Option<async_channel::Receiver<sheep_engine::Reply<InstanceNotes>>>,
     notice: Option<Result<(), String>>,
 }
 
@@ -64,7 +53,7 @@ impl DetailsView {
             data: None,
             notes,
             loading: false,
-            saving: false,
+            saving: None,
             notice: None,
         }
     }
@@ -72,13 +61,14 @@ impl DetailsView {
     pub(super) fn dirty(&self, cx: &Context<Editor>) -> bool {
         self.data
             .as_ref()
-            .is_some_and(|data| data.notes_complete && self.notes.read(cx).value() != data.notes)
+            .and_then(|data| data.notes.as_ref())
+            .is_some_and(|notes| self.notes.read(cx).value() != notes.text)
     }
 }
 
 impl Editor {
     pub(super) fn refresh_details(&mut self, cx: &mut Context<Self>) {
-        if self.details.loading || self.details.saving {
+        if self.details.loading || self.details.saving.is_some() {
             return;
         }
         if !self.available {
@@ -87,22 +77,15 @@ impl Editor {
             return;
         }
         let Some(backend) = self.backend.clone() else {
-            self.details.notice = Some(Err("The Sheep backend is unavailable.".into()));
+            self.details.notice = Some(Err("The launcher is still starting.".into()));
             cx.notify();
             return;
         };
-        let id = self.instance.id.clone();
         self.details.loading = true;
         self.details.notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request("instances.details", json!({ "instanceId": id }))
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<InstanceDetails>(value)
-                        .map_err(|error| format!("Couldn’t read the instance details: {error}"))
-                });
+            let result = backend.run(Backend::instance_details, ()).await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.details.loading = false;
                 match result {
@@ -112,10 +95,15 @@ impl Editor {
                                 current.latest_log = data.latest_log;
                             }
                         } else {
-                            editor
-                                .details
-                                .notes
-                                .update(cx, |draft, cx| draft.set_value(data.notes.clone(), cx));
+                            editor.details.notes.update(cx, |draft, cx| {
+                                draft.set_value(
+                                    data.notes
+                                        .as_ref()
+                                        .map(|notes| notes.text.clone())
+                                        .unwrap_or_default(),
+                                    cx,
+                                )
+                            });
                             editor.details.data = Some(data);
                         }
                         if editor.page == Page::Logs {
@@ -137,13 +125,13 @@ impl Editor {
                 .details
                 .data
                 .as_ref()
-                .is_some_and(|data| data.notes_complete)
+                .is_some_and(|data| data.notes.is_some())
     }
 
     fn save_notes(&mut self, cx: &mut Context<Self>) {
         if !self.notes_editable()
             || self.details.loading
-            || self.details.saving
+            || self.details.saving.is_some()
             || !self.details.dirty(cx)
         {
             return;
@@ -155,35 +143,40 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let Some(data) = self.details.data.as_ref() else {
+        let Some(saved) = self
+            .details
+            .data
+            .as_ref()
+            .and_then(|data| data.notes.as_ref())
+        else {
             return;
         };
-        let revision = data.notes_revision.clone();
-        let notes = input.value().to_owned();
-        let id = self.instance.id.clone();
-        self.details.saving = true;
+        let update = InstanceNotes {
+            text: input.value().to_owned(),
+            revision: saved.revision.clone(),
+        };
+        let response = match backend.queue(Backend::save_notes, update) {
+            Ok(response) => response,
+            Err(error) => {
+                self.details.notice = Some(Err(error));
+                cx.notify();
+                return;
+            }
+        };
+        self.details.saving = Some(response.clone());
         self.details.notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request(
-                    "instances.notes",
-                    json!({ "instanceId": id, "notes": notes, "revision": revision }),
-                )
+            let result = response
+                .recv()
                 .await
-                .and_then(|value| {
-                    value["revision"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "Couldn’t confirm the saved notes revision.".to_owned())
-                });
+                .unwrap_or_else(|_| Err("The launcher stopped before saving notes.".into()));
             let _ = editor.update(cx, |editor, cx| {
-                editor.details.saving = false;
+                editor.details.saving = None;
                 match result {
-                    Ok(revision) => {
+                    Ok(notes) => {
                         if let Some(data) = &mut editor.details.data {
-                            data.notes = notes;
-                            data.notes_revision = revision;
+                            data.notes = Some(notes);
                         }
                         editor.details.notice = Some(Ok(()));
                     }
@@ -219,18 +212,18 @@ impl Editor {
             self.rename.close_after_save = self.rename.saving;
             return false;
         }
-        if self.settings.saving || self.autosave_instance_settings(true, cx) {
+        if self.settings.saving.is_some() || self.autosave_instance_settings(true, cx) {
             self.settings.close_after_save = window.window_handle().downcast::<Self>();
             return false;
         }
         if !self.has_drafts(cx)
-            && !self.details.saving
-            && !self.settings.saving
+            && self.details.saving.is_none()
+            && self.settings.saving.is_none()
             && !self.content.saving
         {
             return true;
         }
-        if self.details.saving || self.settings.saving || self.content.saving {
+        if self.details.saving.is_some() || self.settings.saving.is_some() || self.content.saving {
             return false;
         }
         let reply = window.prompt(
@@ -254,16 +247,16 @@ impl Editor {
         let populated = !input.value().is_empty();
         let fits = notes_fit(input.value());
         let can_edit = self.notes_editable();
-        let can_refresh = !self.details.loading && !self.details.saving;
+        let can_refresh = !self.details.loading && self.details.saving.is_none();
         let can_save = can_edit
             && self.details.dirty(cx)
             && !self.details.loading
-            && !self.details.saving
+            && self.details.saving.is_none()
             && !input.is_composing()
             && fits;
         let status = if self.details.loading {
             None
-        } else if self.details.saving {
+        } else if self.details.saving.is_some() {
             Some("Saving notes…")
         } else if !self.available {
             Some("The instance is unavailable. You can copy your notes.")
@@ -271,7 +264,7 @@ impl Editor {
             .details
             .data
             .as_ref()
-            .is_some_and(|data| !data.notes_complete)
+            .is_some_and(|data| data.notes.is_none())
         {
             Some("The saved notes exceed the size this editor can open.")
         } else if !can_edit && self.details.data.is_some() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::backend::queued_accounts;
 use crate::workspace::preferences::translate;
 use gpui::img;
 
@@ -77,25 +78,34 @@ impl Workspace {
         if !self.can_select_toolbar_account(&id) {
             return;
         }
+        self.sheep.toolbar_selection += 1;
+        let selection = self.sheep.toolbar_selection;
+        let queued = backend.queue_account_edit(sheep_engine::AccountEdit::Select(id));
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .accounts("accounts.select", serde_json::json!({"accountId": id}))
-                .await;
+            let result = queued_accounts(queued).await;
+            let (snapshot, failure) = match result {
+                Ok(accounts) => (Some(accounts), None),
+                Err(message) => (
+                    crate::backend::Accounts::load(&backend).await.ok(),
+                    Some(message),
+                ),
+            };
             let _ = workspace.update(cx, |this, cx| {
-                if !this
-                    .sheep_backend()
-                    .is_some_and(|current| std::sync::Arc::ptr_eq(current, &backend))
+                if selection != this.sheep.toolbar_selection
+                    || !this
+                        .sheep_backend()
+                        .is_some_and(|current| std::sync::Arc::ptr_eq(current, &backend))
                 {
                     return;
                 }
-                match result {
-                    Ok(accounts) => {
-                        this.set_accounts(accounts, cx);
-                        if let Some(handle) = this.accounts_window {
-                            let _ = handle.update(cx, |view, _, cx| view.reload_accounts(cx));
-                        }
+                if let Some(accounts) = snapshot {
+                    this.set_accounts(accounts, cx);
+                    if let Some(handle) = this.accounts_window {
+                        let _ = handle.update(cx, |view, _, cx| view.reload_accounts(cx));
                     }
-                    Err(message) => this.report_error(message, cx),
+                }
+                if let Some(message) = failure {
+                    this.report_error(message, cx);
                 }
             });
         })

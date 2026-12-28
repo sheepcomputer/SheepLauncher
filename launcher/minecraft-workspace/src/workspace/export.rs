@@ -1,23 +1,12 @@
+use crate::backend::Backend;
 use gpui::{AppContext, Context, FocusHandle};
-use serde::Deserialize;
-use serde_json::json;
+use sheep_engine::{ArchivePreview, ExportFormat, ExportRequest, ExportSelection};
 
 use super::{Dialog, TextInput, Workspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
-
-fn default_file(path: &str) -> bool {
-    path != "options.txt" && !path.starts_with("saves/")
-}
-
-#[derive(Deserialize)]
-struct ArchivePreview {
-    files: Vec<String>,
-    #[serde(default)]
-    sizes: Vec<u64>,
-}
 
 pub(super) struct Selection {
     pub(super) files: Vec<String>,
@@ -48,7 +37,7 @@ impl Selection {
         Self {
             selected: files
                 .iter()
-                .filter(|path| default_file(path))
+                .filter(|path| ArchivePreview::default_file(path))
                 .cloned()
                 .collect(),
             files,
@@ -61,14 +50,14 @@ impl Selection {
     pub(super) fn changed(&self) -> bool {
         self.files
             .iter()
-            .any(|path| self.selected.contains(path) != default_file(path))
+            .any(|path| self.selected.contains(path) != ArchivePreview::default_file(path))
     }
 
     fn reset(&mut self) {
         self.selected = self
             .files
             .iter()
-            .filter(|path| default_file(path))
+            .filter(|path| ArchivePreview::default_file(path))
             .cloned()
             .collect();
     }
@@ -208,7 +197,7 @@ impl Workspace {
             return;
         }
         let Some(backend) = self.sheep_backend().cloned() else {
-            self.report_error("The Sheep backend is unavailable.".into(), cx);
+            self.report_error("The launcher is still starting.".into(), cx);
             return;
         };
         let Some(Dialog::Export(export)) = &mut self.dialog else {
@@ -223,19 +212,13 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let params = json!({"instanceId":export.id,"options":{"saves":true,"gameOptions":true},"preview":true});
+        let id = export.id.clone();
         self.busy = true;
         self.dialog_error = None;
         export.loading = true;
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("instances.export", params)
-                .await
-                .and_then(|response| {
-                    serde_json::from_value::<ArchivePreview>(response)
-                        .map_err(|_| "Could not read the export file list.".to_string())
-                });
+            let result = backend.run(Backend::instances_export_preview, id).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.busy = false;
                 if let Some(Dialog::Export(export)) = &mut workspace.dialog {
@@ -256,7 +239,7 @@ impl Workspace {
             return;
         };
         let Some(backend) = self.sheep_backend().cloned() else {
-            self.report_error("The Sheep backend is unavailable.".into(), cx);
+            self.report_error("The launcher is still starting.".into(), cx);
             return;
         };
         #[allow(deprecated)]
@@ -296,39 +279,24 @@ impl Workspace {
         );
         let prompt = cx.prompt_for_new_path(&directory, Some(&filename));
         let id = export.id.clone();
-        let mut options = serde_json::Map::new();
-        options.insert("format".into(), json!(export.format));
-        if export.format != "instance" {
-            if !pack_name.is_empty() {
-                options.insert("name".into(), json!(pack_name));
-            }
-            options.insert("version".into(), json!(export.version.read(cx).value()));
-        }
-        if export.format == "modrinth" {
-            options.insert("summary".into(), json!(summary));
-        }
-        if export.format == "curseforge" {
-            options.insert("author".into(), json!(export.author.read(cx).value()));
-            options.insert("references".into(), json!(export.references));
-        }
-        if let Some(selection) = &export.selection
-            && selection.changed()
-        {
-            options.insert(
-                "saves".into(),
-                json!(
-                    selection
-                        .selected
-                        .iter()
-                        .any(|path| path.starts_with("saves/"))
-                ),
-            );
-            options.insert(
-                "gameOptions".into(),
-                json!(selection.selected.contains("options.txt")),
-            );
-            options.insert("selected".into(), json!(selection.selected));
-        }
+        let format = match export.format {
+            "modrinth" => ExportFormat::Modrinth {
+                name: pack_name.to_owned(),
+                version: export.version.read(cx).value().to_owned(),
+                summary: summary.to_owned(),
+            },
+            "curseforge" => ExportFormat::CurseForge {
+                name: pack_name.to_owned(),
+                version: export.version.read(cx).value().to_owned(),
+                author: export.author.read(cx).value().to_owned(),
+                references: export.references,
+            },
+            _ => ExportFormat::Instance,
+        };
+        let selection = export.selection.as_ref().map(|selection| ExportSelection {
+            files: selection.selected.clone(),
+            include_directories: !selection.changed(),
+        });
         self.busy = true;
         self.dialog_error = None;
         cx.notify();
@@ -347,7 +315,7 @@ impl Workspace {
                     {
                         path.as_mut_os_string().push(format!(".{extension}"));
                     }
-                    if let Some(path) = path.to_str() {
+                    if path.to_str().is_some() {
                         if workspace
                             .update(cx, |workspace, cx| {
                                 if let Some(Dialog::Export(export)) = &mut workspace.dialog {
@@ -360,13 +328,14 @@ impl Workspace {
                             return;
                         }
                         backend
-                            .request(
-                                "instances.export",
-                                json!({
-                                    "instanceId": id,
-                                    "path": path,
-                                    "options": options,
-                                }),
+                            .run(
+                                Backend::instances_export,
+                                ExportRequest {
+                                    instance_id: id,
+                                    path,
+                                    format,
+                                    selection,
+                                },
                             )
                             .await
                             .map(|_| true)

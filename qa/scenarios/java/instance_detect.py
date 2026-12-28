@@ -6,7 +6,8 @@ from contextlib import nullcontext
 import subprocess
 import uuid
 
-from .instance_memory_notice import open_java, save
+from .instance_memory_notice import open_java
+from ..instance_settings.window_size import wait_for_saved_settings
 from ..instance_management.copy import fixture
 
 
@@ -27,7 +28,7 @@ def exercise(ui, app, mode="select"):
             tag=java-detect-{uuid.uuid4().hex}
         """)
     else:
-        root = fixture(ui, app, "java_detect")
+        root = fixture(ui, app, "java_detect", unique=True)
     with root as commands:
         base = commands + r'''
             sdk="$HOME/.sdkman/candidates/java"
@@ -123,7 +124,11 @@ EOF
             panel.get_by_id("instance-java-detect-cancel").click()
             ax.get_by_id("instance-java-detection").expect_absent()
             path.run("value", value="")
-            ax.get_by_id("save-settings").expect_disabled()
+            ax.get_by_id("save-settings").expect_absent()
+            guest_check(ui, base + r'''
+                ! grep -q '^JavaPath=.' "$cfg" || exit 64
+                grep -iqx 'AutomaticJava=true' "$cfg" || exit 65
+            ''')
 
             detect.click()
             real_choice.wait_until_actionable(30)
@@ -138,9 +143,9 @@ EOF
             fake_choice.click()
             path.run("value", value=fake_path)
             warning.wait_until_visible()
-            guest_check(ui, base + r'''
-                ! grep -q '^JavaPath=.' "$cfg" || exit 64
-                grep -iqx 'AutomaticJava=true' "$cfg" || exit 65
+            wait_for_saved_settings(ui, base, r'''
+                grep -Fxq "JavaPath=$fake/bin/java" "$cfg" || exit 64
+                grep -iqx 'AutomaticJava=false' "$cfg" || exit 65
             ''')
             detect.click()
             real_choice.wait_until_actionable(30)
@@ -153,12 +158,11 @@ EOF
             path.run("value", value=real_path)
             warning.expect_absent()
             print("Java QA warning cleared.", flush=True)
-            save(ax)
-            ui.stop(app, menu=False)
-            guest_check(ui, base + r'''
+            wait_for_saved_settings(ui, base, r'''
                 grep -Fxq "JavaPath=$real/bin/java" "$cfg" || exit 66
                 grep -iqx 'AutomaticJava=false' "$cfg" || exit 67
             ''')
+            ui.stop(app, menu=False)
             ax = open_java(ui, app)
             ax.get_by_id("instance-java-executable").run("value", value=real_path)
             ax.get_by_id("instance-java-override").expect_checked()

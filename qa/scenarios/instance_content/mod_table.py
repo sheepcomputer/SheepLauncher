@@ -7,11 +7,92 @@ from .resource_optional_dependencies import unchecked
 from .world_refresh import guest_check, set_filter
 
 
+def replacement(ui, app):
+    from .reset_metadata_resource_types import mod_menu
+
+    with content_fixture(ui, app, "mod_replacement", fabric=True) as base:
+        guest_check(ui, base + r"""
+            mkdir -p fixture mods/.index
+            printf '%s' '{"schemaVersion":1,"id":"qa_aster","name":"Aster","version":"1.0"}' > fixture/fabric.mod.json
+            (cd fixture && zip -q original.jar fabric.mod.json)
+            cp fixture/original.jar mods/Aster.jar
+            cat > fixture/original.pw.toml <<EOF
+name = "Aster"
+filename = "Aster.jar"
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "qa-aster"
+version = "synthetic"
+EOF
+            cp fixture/original.pw.toml mods/.index/Aster.pw.toml
+            stat -f '%d:%i' mods/Aster.jar > fixture/archive-owner
+            stat -f '%d:%i' mods/.index/Aster.pw.toml > fixture/index-owner
+        """, "Could not create the synthetic mod and metadata")
+
+        def open_mod():
+            ax = open_section(ui, app, "Mods", browse=False)
+            ax.get_by_id("mod-row/0", name="Aster").wait_until_visible(25)
+            return ax
+
+        def swap(path, owner):
+            guest_check(ui, base + f"""
+                test -f {path} && test ! -L {path} || exit 72
+                cp {path} fixture/next
+                test ! fixture/next -ef {path}
+                mv -f fixture/next {path}
+                stat -f '%d:%i' {path} > fixture/{owner}-owner
+            """, f"Could not replace the selected {owner} with a byte-identical copy")
+
+        def verify(phase):
+            ui.stop(app, menu=False)
+            open_mod()
+            ui.stop(app, menu=False)
+            guest_check(ui, base + r"""
+                cmp -s fixture/original.jar mods/Aster.jar
+                cmp -s fixture/original.pw.toml mods/.index/Aster.pw.toml
+                stat -f '%d:%i' mods/Aster.jar | cmp -s - fixture/archive-owner
+                stat -f '%d:%i' mods/.index/Aster.pw.toml | cmp -s - fixture/index-owner
+                test ! -e mods/Aster.jar.disabled
+                test "$(cat mods/check)" = original
+            """, f"Archive, metadata or neighboring file changed after {phase}")
+            print(f"Verified archive and sidecar identities and bytes after {phase} and restart.", flush=True)
+
+        for path, owner in (("mods/Aster.jar", "archive"), ("mods/.index/Aster.pw.toml", "index")):
+            ax = open_mod()
+            ax.get_by_id("mod-trash/0").click()
+            confirm = ax.get_by_id("mod-edit-confirm").wait_until_actionable()
+            swap(path, owner)
+            confirm.click()
+            ax.get_by_id("mod-error", name="The selected content changed. Select it again.").wait_until_visible(20)
+            confirm.expect_absent()
+            verify(f"rejecting removal after a byte-identical {owner} replacement")
+
+        ax = open_mod()
+        row = ax.get_by_id("mod-row/0", name="Aster")
+        row.click()
+        row.expect_selected()
+        mod_menu(ui, ax, "mod")
+        reset = ax.get_by_id("mod-reset-metadata", name="Reset Update Metadata").wait_until_actionable()
+        swap("mods/Aster.jar", "archive")
+        reset.click()
+        ax.get_by_id(
+            "mod-error", name="The selected content or update metadata changed. Select the items again."
+        ).wait_until_visible(20)
+        verify("rejecting a single metadata reset after the archive was replaced")
+
+
 def installed(ui, app):
     with content_fixture(ui, app, "list_mods", fabric=True) as base:
         guest_check(ui, base + """
-            printf willow > mods/Willow.jar
-            printf yarrow > mods/Yarrow.jar
+            printf '\nUI/mods_Page/ColumnsOverride=true\nUI/mods_Page/ColumnsVisibility={"Version":true}\n' >> ../instance.cfg
+            mkdir versions
+            for entry in Willow:1.10 Yarrow:1.9; do
+                name=${entry%:*}
+                printf '{"schemaVersion":1,"id":"qa_%s","name":"%s.jar","version":"%s"}' "$name" "$name" "${entry#*:}" > versions/fabric.mod.json
+                (cd versions && zip -q "$name.jar" fabric.mod.json)
+                cp "versions/$name.jar" mods/
+            done
         """, "Could not prepare tagged mod rows")
         ax = open_section(ui, app, "Mods", browse=False)
         first = ax.get_by_id("mod-select/0")
@@ -51,12 +132,14 @@ def installed(ui, app):
         field = ax.get_by_id("instance-content-filter")
         set_filter(ui, field, "", "AbsentMod")
         ax.get_by_id("installed-mods-status", name="No matching mods.").wait_until_visible()
-        set_filter(ui, field, "AbsentMod", "Willow")
+        set_filter(ui, field, "AbsentMod", "Will.*")
+        ax.get_by_id("installed-mods-status", name="No matching mods.").wait_until_visible()
+        set_filter(ui, field, "Will.*", "wIlLoW")
         first.wait_until_visible()
         second.expect_absent()
         all_rows.click()
         first.expect_checked()
-        set_filter(ui, field, "Willow", "")
+        set_filter(ui, field, "wIlLoW", "")
         second.wait_until_visible()
         unchecked(second)
         print("Mods QA sort", flush=True)
@@ -67,8 +150,21 @@ def installed(ui, app):
         ax.get_by_id("installed-resource-column-picker").wait_until_visible()
         ui.key("esc")
         ax.get_by_id("installed-resource-column-picker").expect_absent()
-        guest_check(ui, base + 'test "$(cat mods/Willow.jar)" = willow && test "$(cat mods/Yarrow.jar)" = yarrow',
-                    "Selection changed installed mod files")
+        header = "installed-resource-sort-version"
+        ax.get_by_id(header, name="Version").click()
+        ax.get_by_id(header, name="Version, ascending").wait_until_actionable()
+        ui.stop(app, menu=False)
+        ax = open_section(ui, app, "Mods", browse=False)
+        ax.get_by_id(header, name="Version, ascending").wait_until_actionable()
+        yarrow = ax.get_by_id("mod-row/1", name="Yarrow.jar").wait_until_visible().frame()
+        willow = ax.get_by_id("mod-row/0", name="Willow.jar").wait_until_visible().frame()
+        if yarrow[1] + yarrow[3] > willow[1] + 1:
+            raise AssertionError("Version 1.9 must sort before 1.10 after restart.")
+        guest_check(ui, base + """
+            cmp -s versions/Willow.jar mods/Willow.jar
+            cmp -s versions/Yarrow.jar mods/Yarrow.jar
+            grep -Fq 'SortColumn=Version ^' ../instance.cfg
+        """, "Sorting changed a mod or lost the version preference")
 
 
 def choose(ui, ax, query, version, before="", *, auto_select=False):
@@ -134,16 +230,41 @@ def download(ui, app):
 
 
 def edit(ui, app, *, operation):
-    """Use a two-mod Fabric graph so changing the root needs confirmation."""
-    with content_fixture(ui, app, "mod_dependency_" + operation, fabric=True) as base:
-        guest_check(ui, base + r"""
-            mkdir graph
-            printf '%s' '{"schemaVersion":1,"id":"qa_base","name":"Aster","version":"1.0"}' > graph/fabric.mod.json
-            (cd graph && zip -q Aster.jar fabric.mod.json)
-            printf '%s' '{"schemaVersion":1,"id":"qa_child","name":"Birch","version":"1.0","depends":{"qa_base":"*"}}' > graph/fabric.mod.json
-            (cd graph && zip -q Birch.jar fabric.mod.json)
-        """, "Could not create Fabric dependency fixtures")
+    """Confirm required dependencies and leave incompatible or discouraged mods alone."""
+    for neoforge in (False, True):
+        check_edit(ui, app, operation, neoforge)
+
+
+def check_edit(ui, app, operation, neoforge):
+    with content_fixture(ui, app, "mod_dependency_" + operation, fabric=not neoforge) as base:
+        if neoforge:
+            guest_check(ui, base + r"""
+                printf '%s' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1","important":true},{"uid":"net.neoforged","version":"21.1.1"}]}' > ../mmc-pack.json
+                mkdir -p graph/META-INF
+                cd graph
+                descriptor=META-INF/neoforge.mods.toml
+                printf '%s\n' '[[mods]]' 'modId="qa_base"' 'displayName="Aster"' 'version="1.0"' > "$descriptor"
+                zip -q Aster.jar "$descriptor"
+                printf '%s\n' '[[mods]]' 'modId="qa_child"' 'displayName="Birch"' 'version="1.0"' \
+                    '[[dependencies.qa_child]]' 'modId="qa_base"' 'type="required"' \
+                    '[[dependencies.qa_child]]' 'modId="qa_peer"' 'type="incompatible"' > "$descriptor"
+                zip -q Birch.jar "$descriptor"
+                printf '%s\n' '[[mods]]' 'modId="qa_peer"' 'displayName="Cedar"' 'version="1.0"' \
+                    '[[dependencies.qa_peer]]' 'modId="qa_base"' 'type="discouraged"' > "$descriptor"
+                zip -q Cedar.jar "$descriptor"
+            """, "Could not create NeoForge dependency fixtures")
+        else:
+            guest_check(ui, base + r"""
+                mkdir graph
+                printf '%s' '{"schemaVersion":1,"id":"qa_base","name":"Aster","version":"1.0"}' > graph/fabric.mod.json
+                (cd graph && zip -q Aster.jar fabric.mod.json)
+                printf '%s' '{"schemaVersion":1,"id":"qa_child","name":"Birch","version":"1.0","depends":{"qa_base":"*"}}' > graph/fabric.mod.json
+                (cd graph && zip -q Birch.jar fabric.mod.json)
+            """, "Could not create Fabric dependency fixtures")
         suffix = ".disabled" if operation == "enable" else ""
+        if neoforge:
+            guest_check(ui, base + f"cp graph/Cedar.jar mods/Cedar.jar{suffix}",
+                        "Could not seed the unrelated mod")
         guest_check(ui, base + f"""
             cp graph/Aster.jar mods/Aster.jar{suffix}
             cp graph/Birch.jar mods/Birch.jar{suffix}
@@ -151,6 +272,8 @@ def edit(ui, app, *, operation):
         ax = open_section(ui, app, "Mods", browse=False)
         ax.get_by_id("mod-row/0", name="Aster").wait_until_visible(25)
         ax.get_by_id("mod-row/1", name="Birch").wait_until_visible()
+        if neoforge:
+            ax.get_by_id("mod-row/2", name="Cedar").wait_until_visible()
         action = {"enable": "mod-status/1", "disable": "mod-status/0", "remove": "mod-trash/0"}[operation]
         confirm = ax.get_by_id("mod-edit-confirm")
         cancel = ax.get_by_id("mod-edit-cancel")
@@ -160,6 +283,7 @@ def edit(ui, app, *, operation):
             if operation == "remove":
                 confirm.click()
             related.wait_until_visible()
+            ax.get_by_id("mod-edit-related-item/1").expect_absent()
             ax.get_by_id("mod-edit-only-selected", name="Only Selected").wait_until_actionable()
             if not apply:
                 cancel.click()
@@ -168,14 +292,30 @@ def edit(ui, app, *, operation):
                     cmp -s graph/Aster.jar mods/Aster.jar{suffix}
                     cmp -s graph/Birch.jar mods/Birch.jar{suffix}
                 """, "Cancellation altered installed archives")
+                if neoforge:
+                    guest_check(ui, base + f"cmp -s graph/Cedar.jar mods/Cedar.jar{suffix}",
+                                "Cancellation altered an unrelated mod")
             else:
                 confirm.click()
                 related.expect_absent()
         ui.stop(app, menu=False)
         ax = open_section(ui, app, "Mods", browse=False)
+        if neoforge:
+            peer = 1 if operation == "remove" else 2
+            ax.get_by_id(f"mod-row/{peer}", name="Cedar").wait_until_visible()
+            status = ax.get_by_id(f"mod-status/{peer}")
+            if suffix:
+                unchecked(status)
+            else:
+                status.expect_checked()
+            other = "" if suffix else ".disabled"
+            guest_check(ui, base + f"""
+                cmp -s graph/Cedar.jar mods/Cedar.jar{suffix}
+                test ! -e mods/Cedar.jar{other}
+            """, "A non-required dependency changed on disk")
         if operation == "remove":
             ax.get_by_id("mod-row/0", name="Birch").wait_until_visible()
-            ax.get_by_id("mod-row/1").expect_absent()
+            ax.get_by_id("mod-row/2" if neoforge else "mod-row/1").expect_absent()
             guest_check(ui, base + """
                 test ! -e mods/Aster.jar && test ! -e mods/Aster.jar.disabled
                 cmp -s graph/Birch.jar mods/Birch.jar.disabled
@@ -261,17 +401,18 @@ def subset(ui, app):
 
     with content_fixture(ui, app, "mod_install_subset", fabric=True) as base:
         candidates = catalog(ui, "sodium", loader="fabric")
-        selected = candidates[0]
+        selected = next((item for item in candidates[:80] if not any(
+            dep["dependency_type"] in {"required", "optional"} for dep in item["dependencies"]
+        )), None)
+        if selected is None:
+            raise AssertionError("Expected a dependency-free Sodium release.")
         excluded = latest(ui, "modmenu", loader="fabric")
         ax = open_section(ui, app, "Mods")
-        before = ""
-        for query, root in (("Sodium", selected), ("Mod Menu", excluded)):
-            search(ui, ax, query, before)
-            before = query
-            checkbox = ax.get_by_id("download-project-select/" + root["project"])
-            checkbox.click(40)
-            checkbox.expect_checked()
-            print("Mods QA checked root", query, flush=True)
+        choose(ui, ax, "Sodium", selected)
+        search(ui, ax, "Mod Menu", "Sodium")
+        checkbox = ax.get_by_id("download-project-select/" + excluded["project"])
+        checkbox.click(40)
+        checkbox.expect_checked()
         ax.get_by_id("download-review-install").click()
         ax.get_by_id("download-review-tree").wait_until_visible(60)
         ax.get_by_id("download-review-select/" + selected["project"]).expect_checked()
@@ -279,15 +420,23 @@ def subset(ui, app):
         other.expect_checked()
         other.click()
         unchecked(other)
+        guest_check(ui, base + """
+            dd if=/dev/zero of=mods/Existing.jar.disabled bs=1 count=1 seek=1073741824 2>/dev/null
+            test "$(stat -f %z mods/Existing.jar.disabled)" -eq 1073741825
+            test "$(stat -f %b mods/Existing.jar.disabled)" -lt 2048
+            stat -f '%i:%z:%m' mods/Existing.jar.disabled > ../existing-mod
+        """, "Could not prepare the sparse disabled mod above the dependency scan limit")
         ax.get_by_id("download-queue-install", name="Install 1 Mod").click()
         ax.get_by_id("instance-content-browse-downloads").wait_until_visible(120)
         ax.get_by_id("download-status").wait_until_visible()
         ax.get_by_id("mod-select/0").wait_until_visible()
         ui.stop(app, menu=False)
-        verify_any_candidate(ui, base, candidates)
+        exact_file(ui, base, "mods", selected)
         expect_absent(ui, base, "mods", excluded)
         guest_check(ui, base + """
             test "$(find mods -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 1
+            stat -f '%i:%z:%m' mods/Existing.jar.disabled | cmp -s - ../existing-mod
+            test "$(cat mods/check)" = original
             cmp -s ../original-profile.json ../mmc-pack.json
         """, "Unexpected additional archive or profile edit")
 

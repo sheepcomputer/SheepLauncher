@@ -1215,6 +1215,15 @@ impl Tabs {
         }
     }
 
+    pub(super) fn keeps_library_state<'a>(
+        &self,
+        pane: u64,
+        mut replaced: impl Iterator<Item = &'a Tab>,
+    ) -> bool {
+        let library = Tab::Library(pane);
+        self.tab_id(&library).is_some() || replaced.any(|tab| tab == &library)
+    }
+
     pub(super) fn open_game(&mut self, game: Tab, source_pane: Option<u64>) -> Option<Tab> {
         let current = self.selected().clone();
         let replace_split_library = self.has_split() && matches!(current, Tab::Library(_));
@@ -1534,6 +1543,31 @@ mod floating_tests {
         assert_layout_matches_tree(&tabs, id, SIZE);
         assert_eq!(tabs.floating_rect(&first), Some(FLOAT));
         assert_eq!(tabs.floating_rect(&second), Some(moved));
+    }
+
+    #[test]
+    fn forwarded_launch_preserves_the_second_library_until_preparation_finishes() {
+        let mut tabs = Tabs::new();
+        let original = tabs.selected().clone();
+        let library = tabs.add_library();
+        assert!(tabs.select(library.clone()));
+        let Tab::Library(pane) = library else {
+            unreachable!()
+        };
+        let game = Tab::Game("synthetic".into());
+        let replaced = tabs.open_game(game.clone(), None);
+        assert_eq!(replaced.as_ref(), Some(&library));
+        assert_eq!(tabs.selected(), &game);
+        assert!(tabs.tab_id(&original).is_some());
+        assert!(tabs.keeps_library_state(pane, replaced.iter()));
+        assert!(!tabs.keeps_library_state(pane, std::iter::empty()));
+
+        tabs.launch_failed(&game, replaced);
+        assert_eq!(tabs.selected(), &library);
+        assert!(tabs.keeps_library_state(pane, std::iter::empty()));
+        assert!(tabs.remove(&library));
+        assert!(!tabs.keeps_library_state(pane, std::iter::empty()));
+        assert_eq!(tabs.selected(), &original);
     }
 
     #[test]

@@ -6,11 +6,11 @@ from .copy import destination, fixture, open_copy
 
 CONTENT = {
     "playtime": ("keepPlaytime", ()),
-    "mods": ("copyMods", ("mods/check", "config/check")),
-    "resource_packs": ("copyResourcePacks", ("resourcepacks/check",)),
+    "mods": ("copyMods", ("mods/check", "config/check", "coremods/check")),
+    "resource_packs": ("copyResourcePacks", ("resourcepacks/check", "texturepacks/check")),
     "shader_packs": ("copyShaderPacks", ("shaderpacks/check",)),
     "options_file": ("copyGameOptions", ("options.txt",)),
-    "servers": ("copyServers", ("servers.dat",)),
+    "servers": ("copyServers", ("servers.dat", "servers.dat_old", "server-resource-packs/check")),
     "worlds": ("copySaves", ("saves/Example/check",)),
     "screenshots": ("copyScreenshots", ("screenshots/check",)),
 }
@@ -73,6 +73,14 @@ def verify(ui, root, option):
         checks.append("if grep -Eq '^totalTimePlayed=[1-9]' wooltwin/instance.cfg; then exit 51; fi")
     else:
         checks.append("grep -qx totalTimePlayed=123 wooltwin/instance.cfg")
+    if option in LINKS:
+        checks.append(r'''
+            allowed="$dst/allowed_symlinks.txt"
+            [[ -f "$allowed" && ! -L "$allowed" ]] || exit 58
+            printf '%s\n' "$PWD/$src" | cmp -s - "$allowed" || exit 58
+            [[ $(sed -n '/^linkedInstances=/p' wooltwin/instance.cfg) == 'linkedInstances=[\"WoolSource\"]' ]] || exit 59
+            if grep -q '^linkedInstances=' WoolSource/instance.cfg; then exit 59; fi
+        ''')
     for kind, (_, paths) in CONTENT.items():
         for path in paths:
             checks.append(f'a="$src/{path}"; b="$dst/{path}"; test "$(cat "$a")" = original')
@@ -94,5 +102,6 @@ def verify(ui, root, option):
         ui.shell(root + "\n".join(checks).replace("wooltwin", destination(root)))
     except subprocess.CalledProcessError as error:
         reason = {51: "playtime", 52: "excluded file", 53: "included file", 54: "independence",
-                  55: "sharing", 56: "recursive symlink", 57: "directory link"}
+                  55: "sharing", 56: "recursive symlink", 57: "directory link",
+                  58: "symbolic link allowlist", 59: "linked instance IDs"}
         raise AssertionError(f"Copy {option} mismatch in {reason.get(error.returncode, 'metadata or source')}") from None

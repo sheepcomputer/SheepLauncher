@@ -4,37 +4,23 @@ set -euo pipefail
 src=$1
 cache=$2
 build="$cache/objects"
-prefix=$(brew --prefix)
-export JAVA_HOME="${SHEEP_BUILD_JDK:-$prefix/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 unset SHEEP_CURSEFORGE_API_KEY SHEEP_IMGUR_CLIENT_ID
 cd "$src"
-cmake -S . -B "$build" -G Ninja -U Launcher_MSA_CLIENT_ID -DSHEEP_BACKEND=ON -DBUILD_TESTING=OFF \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix/opt/libarchive" \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-if ! grep -q '^Launcher_MSA_CLIENT_ID:STRING=.' "$build/CMakeCache.txt"; then
+if [[ -n "${LAUNCHER_MSA_CLIENT_ID+x}" && ! "$LAUNCHER_MSA_CLIENT_ID" =~ ^[a-fA-F0-9-]{36}$ ]]; then
     echo 'Configure the local public Microsoft application ID first.' >&2
     exit 1
 fi
-cmake --build "$build" --target sheep-backend --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
-cargo build --locked --offline --manifest-path launcher/minecraft-workspace/Cargo.toml \
-    --target-dir "$build/cargo" --bin minecraft-workspace
 stage=$(mktemp -d "$cache/package.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-install -m755 "$build/cargo/debug/minecraft-workspace" "$stage/SheepLauncher"
-install -m755 "$build/sheep-backend" "$stage/sheep-backend"
-ln -s "$build/jars" "$stage/jars"
-make -s -C branding/macos BUILD="$stage" app
+CARGO_TARGET_DIR="$build/cargo" tools/build-sheep.sh "$stage" --offline
 app=SheepLauncher.app
 contents="$stage/$app/Contents"
-mv "$contents/MacOS/jars" "$contents/Resources/jars"
-ln -s ../Resources/jars "$contents/MacOS/jars"
 for jar in JavaCheck NewLaunch NewLaunchLegacy; do
-    test -s "$contents/MacOS/jars/$jar.jar"
+    test -s "$contents/Resources/jars/$jar.jar"
 done
-for exe in SheepLauncher sheep-backend; do
-    test -x "$contents/MacOS/$exe"
-    cmp "$stage/$exe" "$contents/MacOS/$exe"
-done
+test -x "$contents/MacOS/SheepLauncher"
+test ! -e "$contents/MacOS/sheep-backend"
+cmp "$stage/SheepLauncher" "$contents/MacOS/SheepLauncher"
 plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$stage/$app"
 codesign --verify --strict "$stage/$app"

@@ -41,21 +41,6 @@ def confirm_choice(ax, index, name):
     option.click()
 
 
-def leave_world(ui, base):
-    for attempt in range(5):
-        try:
-            ui.click("Save and Quit", timeout=4)
-            break
-        except TimeoutError:
-            if attempt == 4:
-                raise
-            ui.key("esc")
-    ui.wait("Singleplayer", timeout=90)
-    game.wait_for(ui, base, r'''test -s "$world/level.dat" &&
-        ! /usr/sbin/lsof -t "$world/session.lock" >/dev/null 2>&1''',
-        "The selected save remained locked after leaving it.", 30)
-
-
 def check_settings(ui, base, target):
     if target == "world":
         condition = r'''
@@ -97,7 +82,7 @@ def exercise(ui, app):
             /usr/sbin/lsof -a -c java -t "$world/session.lock" 2>/dev/null | grep -q .''',
             "The disposable save did not start.", 240)
         print("Quick QA leave world", flush=True)
-        leave_world(ui, base)
+        game.leave_world(ui, base)
         quit_game(ui, base)
         ui.stop(app, menu=False)
 
@@ -181,7 +166,7 @@ def exercise(ui, app):
             "An ordinary launch did not enter the persisted world.", 600, starting=True)
         game.check_player(ui, base, False)
         print("Quick QA leave world", flush=True)
-        leave_world(ui, base)
+        game.leave_world(ui, base)
         quit_game(ui, base)
         ui.stop(app, menu=False)
 

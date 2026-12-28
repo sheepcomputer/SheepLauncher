@@ -64,7 +64,7 @@ def verify_browser(ui, page):
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "settings_help") as root:
+    with fixture(ui, app, "settings_help", unique=True) as root:
         base = root + '''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cfg=WoolSource/instance.cfg
@@ -81,14 +81,15 @@ def exercise(ui, app):
         draft = ax.get_by_id("instance-memory-maximum")
         draft.run("value", value="2048")
         ui.shell(base + 'cp "$cfg" "$baseline"')
-        draft.fill("1792")
-        ax.get_by_id("save-settings").wait_until_actionable()
+        draft.fill("7")
+        ax.get_by_id("settings-feedback", name="MaxMemAlloc: Enter a whole number between 8 and 1048576 MiB.").wait_until_visible()
+        ax.get_by_id("save-settings").expect_absent()
         help_button(ax, "Java").click()
         verify_browser(ui, "Java")
-        draft.run("value", value="1792")
+        draft.run("value", value="7")
         ui.shell(base + 'cmp -s "$cfg" "$baseline"')
         draft.fill("2048")
-        ax.get_by_id("save-settings").expect_disabled()
+        draft.run("value", value="2048")
         print("Help draft retained and config unchanged.", flush=True)
         ui.stop(app, menu=False)
         ui.shell(base + 'cmp -s "$cfg" "$baseline"')

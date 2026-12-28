@@ -44,7 +44,36 @@ def modrinth(ui, app):
     ui.stop(app, menu=False)
 
 
+def managed_label(ax, key, name):
+    label = ax.get_by_id("managed-pack-" + key, name=name).wait_until_visible(60)
+    traits = label.inspect()
+    if not {"AXStaticText", "id"}.issubset(traits) or "AXPress" in traits:
+        raise AssertionError(f"Expected read-only managed pack metadata for {key}.")
+
+
 def curseforge_notice(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..instance_management.copy import fixture
+
+    with fixture(ui, app, "legacy-local-pack", unique=True) as root:
+        source = root + """
+            cd WoolSource
+            test -f "$tag"
+        """
+        ui.shell(source + r"""
+            printf '%s\n' 'ManagedPack=true' 'ManagedPackType=flame' 'ManagedPackID=123456' \
+                'ManagedPackName=Wool fixture' 'ManagedPackVersionName=1.2' 'ManagedPackVersionID=234567' >> instance.cfg
+            grep '^ManagedPack' instance.cfg > before
+        """)
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-overview").click()
+        for key, name in (("name", "Pack name: Wool fixture"), ("id", "Pack ID: 123456"),
+                          ("current-version", "Current version: 1.2"), ("version-id", "Version ID: 234567")):
+            managed_label(ax, key, name)
+        for key in ("project", "changelog", "open-versions", "update-url", "update-file"):
+            ax.get_by_id("managed-pack-" + key).expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(source + "grep '^ManagedPack' instance.cfg | cmp - before")
     with single_pane(ui, app):
         ui.launch(app)
         ax = ui.ax(app)

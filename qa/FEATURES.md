@@ -5,9 +5,8 @@ These tables track user-facing behavior against Prism Launcher
 Prism is a source reference only. The desktop runner verifies Sheep.
 Prism toolbar layouts, cat packs, legacy FTB and private codes are excluded.
 Modrinth project links and direct HTTPS archive imports are covered separately.
-The Sheep GUI supports local CurseForge ZIP import and export. Online
-catalog and download operations are backend-only. The desktop checklist
-marks these workflows unavailable until the GUI exposes them.
+Sheep supports only local CurseForge ZIP import and export. Online
+CurseForge workflows are unavailable.
 FTB App imports and the current FTB catalog are separate workflows.
 The FTB Legacy catalog, installs and private codes are excluded.
 
@@ -34,7 +33,8 @@ generated ones, still requires manual review when the pin changes.
 ## Reading a row
 
 Prism paths start at `launcher/` in the pinned checkout. Sheep paths start at
-`launcher/` here. The shorthand `gpui/` expands to `launcher/minecraft-workspace/src/`.
+`launcher/` here. The shorthand `gpui/` expands to `launcher/minecraft-workspace/src/`
+and `engine/` expands to `launcher/minecraft-workspace/engine/src/`.
 A dash means there is no corresponding source on that side. Multiple rows may exercise the
 same underlying capability from different screens, so the totals count checklist entries.
 

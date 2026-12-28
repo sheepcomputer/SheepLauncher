@@ -94,10 +94,31 @@ def enroll_account(ui, app):
 
 def account_check(ui, signed_in):
     if signed_in:
+        from ax import AXError
         from .launch_account import account_window, stop
         ax = account_window(ui)
         try:
-            ax.get_by_role("AXButton", "Signed In, Default Account").wait_until_visible(15)
+            active = ax.get_by_role("AXButton", "Signed In, Default Account")
+            try:
+                active.wait_until_visible(15)
+            except AXError as error:
+                if error.reason != "missing":
+                    raise
+                for status in ("Refreshing", "Expired", "Sign In Required", "Sign In Unavailable",
+                               "Offline", "Timed Out", "Refresh Failed", "No Java Edition license"):
+                    try:
+                        ax.get_by_role("AXButton", status + ", Default Account").wait_until_visible(0)
+                    except AXError as state:
+                        if state.reason != "missing":
+                            raise
+                        continue
+                    if status != "Refreshing":
+                        raise RuntimeError(f"Sheep saved-session preflight blocked. Account status is {status}.") from None
+                    print("Waiting for the saved session to finish refreshing.", flush=True)
+                    active.wait_until_visible(45)
+                    break
+                else:
+                    raise
         finally:
             stop(ui)
         print("PASS Sheep account manager with saved sign-in", flush=True)

@@ -67,11 +67,15 @@ def exercise(ui,app):
             raise AssertionError("Missing icon binding in built bundle")
     entries = json.loads(subprocess.check_output(["assetutil","--info",catalog]))
     for kind in ("IconGroup","IconImageStack"):
-        appearances = {entry.get("Appearance"):entry.get("SHA1Digest") for entry in entries
-                       if entry.get("AssetType") == kind}
-        if not all(appearances.get(n) for n in ("NSAppearanceNameDarkAqua","NSAppearanceNameAqua")):
+        def layers(appearance):
+            return {entry["Name"]: entry.get("SHA1Digest") for entry in entries
+                    if entry.get("AssetType") == kind and entry.get("Appearance") == appearance}
+
+        dark = layers("NSAppearanceNameDarkAqua")
+        light = layers("NSAppearanceNameAqua")
+        if not dark or dark.keys() != light.keys() or not all((*dark.values(), *light.values())):
             raise AssertionError("Both icon appearances must be compiled")
-        if appearances["NSAppearanceNameDarkAqua"] == appearances["NSAppearanceNameAqua"]:
+        if dark == light:
             raise AssertionError("Identical appearance variants")
     vectors = {entry.get("Name") for entry in entries if entry.get("AssetType")=="Vector"}
     if not {"SheepLauncher_Assets/"+s for s in ("Sky","Midnight","Eyes")} <= vectors:
@@ -93,7 +97,7 @@ def exercise(ui,app):
         raise AssertionError("Light and dark artwork should be visually distinct")
     if (contents / "Resources/SheepLauncher.icns").read_bytes() != (mac / "SheepLauncher.icns").read_bytes():
         raise AssertionError("Packaged fallback differs from approved source")
-    for relative in ("Resources/Assets.car","Resources/SheepLauncher.icns","MacOS/SheepLauncher","MacOS/sheep-backend"):
+    for relative in ("Resources/Assets.car","Resources/SheepLauncher.icns","MacOS/SheepLauncher","Resources/jars/JavaCheck.jar","Resources/jars/NewLaunch.jar","Resources/jars/NewLaunchLegacy.jar"):
         expected = sha256((contents/relative).read_bytes()).hexdigest()
         actual = ui.shell('cd "$HOME/SheepQA/runtime/SheepLauncher.app/Contents" && shasum -a 256 '+relative+" | cut -d' ' -f1")
         if actual != expected:

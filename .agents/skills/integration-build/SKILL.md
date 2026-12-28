@@ -19,9 +19,9 @@ developer's worktree. See [AGENTS.md](../../../AGENTS.md).
    then change to the integration root. The tooling can come from a newer
    checkout. Review the agent-supplied local tips and their diffs against
    the base. Build only trusted code. Read [macOS setup](../../../README.md#build-and-run-on-macos).
-   Initialize the pinned libnbtplusplus submodule and populate Cargo's locked
-   cache once. Use the public application registration from the integration
-   build cache or environment. Never copy account files.
+   Populate Cargo's locked cache once. Use Sheep's built-in public application
+   registration or set `LAUNCHER_MSA_CLIENT_ID` in the build environment.
+   Never copy account files.
 3. Choose a locally available base (default `origin/main`) and explicit
    topic refs or SHAs. Use immutable SHAs for repeatability. No GitHub access
    is required. Example from the integration root, using shell variables
@@ -48,7 +48,7 @@ developer's worktree. See [AGENTS.md](../../../AGENTS.md).
 ## Deliver the build
 
 The [tool](../../../tools/integration_build.py) uses a private Git index,
-generated source and incremental Cargo/Ninja outputs in `build/integration`.
+generated source and incremental Cargo outputs in `build/integration`.
 Do not edit generated files. Compare the recorded base, input SHAs and tree
 in `inputs.json` with the request. Report the absolute path to
 `build/integration/SheepLauncher.app`, conflicts, exclusions and test status.

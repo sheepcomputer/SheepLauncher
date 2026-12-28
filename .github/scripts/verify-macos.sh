@@ -12,44 +12,34 @@ check_revision() {
 }
 check_revision
 xcrun -sdk macosx metal -v
-git submodule update --init libraries/libnbtplusplus
-JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
-export JAVA_HOME
-cmake -S . -B build/sheep -G Ninja -DSHEEP_BACKEND=ON -DBUILD_TESTING=ON \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix libarchive)"
-cmake --build build/sheep --target sheep-backend LauncherTests --parallel 4
-ctest --test-dir build/sheep -L '^backend$' --no-tests=error --output-on-failure
-
-# Use a separate compilation database without Apple Clang precompiled headers.
-cmake -S . -B build/sheep-tidy -G Ninja -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DSHEEP_BACKEND=ON -DBUILD_TESTING=ON \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix libarchive)"
-cmake --build build/sheep-tidy --target Launcher_logic_autogen sheep-backend_autogen LauncherTests_autogen --parallel 4
-llvm_bin="$(brew --prefix llvm)/bin"
-git ls-files -z -- 'launcher/sheep/*.cpp' 'launcher/sheep/*.cc' 'launcher/sheep/*.cxx' \
-  'launcher/sheep/*.mm' 'launcher/sheep/*.h' 'launcher/sheep/*.hpp' 'launcher/sheep/*.hh' 'launcher/sheep/*.hxx' |
-  xargs -0 -P 3 -n 1 "$llvm_bin/clang-tidy" -p build/sheep-tidy --quiet --warnings-as-errors='*' \
-    --header-filter='.*/launcher/sheep/.*'
-
-export SHEEP_TEST_BACKEND="$PWD/build/sheep/sheep-backend"
 unset SHEEP_QR_CHECK_ONLY SHEEP_QR_LIB_DIR
+export CARGO_TARGET_DIR="$PWD/build/sheep/cargo"
 (
   cd launcher/minecraft-workspace
-  export CARGO_TARGET_DIR="$PWD/target"
-  cargo clippy --locked --all-targets --no-deps -- -D warnings
-  cargo test --locked
-  cargo build --locked --bin minecraft-workspace
-  install -m 755 target/debug/minecraft-workspace ../../build/sheep/SheepLauncher
+  cargo clippy --workspace --locked --all-targets --no-deps -- -D warnings
+  cargo test --workspace --locked
+  cargo clippy --workspace --locked --all-targets --features qa-fixtures --no-deps -- -D warnings
+  cargo test --workspace --locked --features qa-fixtures
 )
-make -C branding/macos BUILD="$PWD/build/sheep" app
+tools/build-sheep.sh
 contents=build/sheep/SheepLauncher.app/Contents
 plutil -lint "$contents/Info.plist"
-for binary in SheepLauncher sheep-backend; do
-  test -x "$contents/MacOS/$binary"
-done
+test -x "$contents/MacOS/SheepLauncher"
+test ! -e "$contents/MacOS/sheep-backend"
+test "$(find "$contents/MacOS" -maxdepth 1 -type f -print)" = "$contents/MacOS/SheepLauncher"
+cmp build/sheep/SheepLauncher "$contents/MacOS/SheepLauncher"
+if LC_ALL=C grep -aqF -e '.hold-engine-' -e 'shortcut-cleanup' -e 'launch-settings' -e 'resource-published' -e 'stage-instance-export' -e 'stage-skin-rename' -e 'stage-mod-metadata-export' -e 'resource-added' -e 'resource-replacement' -e 'Launch phase: account-network' -e 'qa-quilt-version' -e '.guest-only' -e 'SHEEP_ATL_PACK_MOCK_PORT' -e 'SHEEP_ATL_SHARE_MOCK_PORT' -e 'SHEEP_UPLOAD_MOCK_BASE' "$contents/MacOS/SheepLauncher"; then
+  echo "The production app contains a QA fixture" >&2
+  exit 1
+fi
+libraries=$(otool -L "$contents/MacOS/SheepLauncher")
+if grep -q 'Qt.*framework' <<< "$libraries"; then
+  echo "Unexpected Qt dependency in SheepLauncher" >&2
+  exit 1
+fi
 for jar in JavaCheck NewLaunch NewLaunchLegacy; do
-  test -s "$contents/MacOS/jars/$jar.jar"
+  test -s "$contents/Resources/jars/$jar.jar"
+  cmp "build/sheep/jars/$jar.jar" "$contents/MacOS/jars/$jar.jar"
 done
 cc -std=c11 -Wall -Wextra -Werror qa/resource-policy.c -o build/sheep/resource-policy-test
 build/sheep/resource-policy-test

@@ -1,4 +1,3 @@
-# The backend needs Ubuntu 26.04 for Qt 6.8+. Older actionlint releases
-# predate this GitHub-hosted runner label.
+# Older actionlint releases predate this GitHub-hosted runner label.
 self-hosted-runner:
   labels: [ubuntu-26.04]

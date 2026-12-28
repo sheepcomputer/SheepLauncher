@@ -1,9 +1,21 @@
 [package]
 name = "minecraft-workspace"
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+members = ["engine"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.dependencies]
+zip = { version = "9.10", default-features = false, features = ["deflate", "bzip2", "lzma", "xz", "zstd", "ppmd"] }
+
 [features]
+qa-fixtures = ["sheep-engine/qa-fixtures"]
 linux-lint = [
     "dep:accesskit",
     "dep:async-channel",
@@ -15,6 +27,7 @@ linux-lint = [
     "dep:raw-window-handle",
     "dep:serde",
     "dep:serde_json",
+    "dep:sheep-engine",
     "dep:tempfile",
     "dep:url",
     "dep:zip",
@@ -27,6 +40,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sheep-engine = { path = "engine" }
 accesskit = "0.24"
 async-channel = "2"
 base64 = "0.23"
@@ -39,9 +53,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"
-zip = { version = "4.6", default-features = false, features = ["deflate"] }
+zip.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+sheep-engine = { path = "engine", optional = true }
 accesskit = { version = "0.24", optional = true }
 async-channel = { version = "2", optional = true }
 base64 = { version = "0.23", optional = true }
@@ -54,7 +69,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 tempfile = { version = "3", optional = true }
 url = { version = "2", optional = true }
-zip = { version = "4.6", default-features = false, features = ["deflate"], optional = true }
+zip = { workspace = true, optional = true }
 
 [build-dependencies]
 cc = "1"

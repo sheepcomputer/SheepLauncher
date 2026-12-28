@@ -15,6 +15,14 @@ def destination(root):
     return "woollink" + re.search(r"tag=copy-check-([0-9a-f]{32})", root)[1][-6:]
 
 
+def game_directory(root):
+    return root + r"""
+        [[ -d WoolSource && ! -L WoolSource && -f "WoolSource/$tag" && ! -L "WoolSource/$tag" ]] || exit 71
+        [[ -d WoolSource/.minecraft && ! -L WoolSource/.minecraft ]] || exit 72
+        cd WoolSource/.minecraft
+    """
+
+
 @contextmanager
 def fixture(ui, app, mode, *, unique=False):
     if app != "sheep":
@@ -24,22 +32,16 @@ def fixture(ui, app, mode, *, unique=False):
     tag = "copy-check-" + uuid.uuid4().hex
     root = f'''set -eu
         cd "$HOME/SheepQA/sheep/instances"
-        test -f ../../.guest-only
+        [[ -f ../../.guest-only && ! -L ../../.guest-only && ! -L "$HOME/SheepQA" &&
+           ! -L "$HOME/SheepQA/sheep" && ! -L "$HOME/SheepQA/sheep/instances" ]] || exit 40
         tag={tag}
         mode={mode}
         team=woolteam{tag[-6:]}
     '''
     setup = root + r'''
-        # Only recover tagged test instances if an earlier runner was interrupted.
-        for path in ./wooltwin ./WoolSource; do
-            if [[ -d "$path" && ! -L "$path" ]]; then
-                for prev in "$path"/copy-check-*; do
-                    [[ -f "$prev" && "${prev##*/}" =~ ^copy-check-[a-f0-9]{32}$ ]] || continue
-                    if /usr/sbin/lsof -t +D "$path" >/dev/null 2>&1; then exit 45; fi
-                    rm -rf -- "$path"
-                    break
-                done
-            fi
+        # A previous fixture can hold the only backup of the guest's settings.
+        for saved in ../.shortcut-copy-check-* ../.copy-group-copy-check-* ../.workspace-copy-check-*; do
+            [[ ! -e "$saved" && ! -L "$saved" ]] || exit 46
         done
         [[ ! -e wooltwin && ! -L wooltwin ]] || exit 41
         [[ ! -e WoolSource && ! -L WoolSource ]] || exit 42
@@ -70,12 +72,23 @@ def fixture(ui, app, mode, *, unique=False):
         for path in mods/check config/check saves/Example/check screenshots/check shaderpacks/check resourcepacks/check options.txt servers.dat; do
             printf 'original' > ".minecraft/$path"
         done
+        if [[ "$mode" == options ]]; then
+            mkdir -p .minecraft/{coremods,texturepacks,server-resource-packs}
+            for path in coremods/check texturepacks/check servers.dat_old server-resource-packs/check; do
+                printf 'original' > ".minecraft/$path"
+            done
+        fi
     '''
     if unique or mode in ("hard", "symbolic", "shortcut", "shortcut_game", "appearance"):
         setup = setup.replace("wooltwin", destination(root))
     try:
         ui.shell(setup)
     except subprocess.CalledProcessError as error:
+        conflicts = {41: "copy destination", 42: "source instance", 46: "settings backup"}
+        if error.returncode in conflicts:
+            ui.qa_fixture_blocked = True
+            kind = conflicts[error.returncode]
+            raise RuntimeError(f"A previous {kind} needs recovery. Its files were left in place.") from None
         raise RuntimeError(f"Copy fixture preparation failed (guest status {error.returncode})") from None
     try:
         yield root
@@ -83,14 +96,17 @@ def fixture(ui, app, mode, *, unique=False):
         if ui.process and ui.process.poll() is None:
             ui.key("esc")
             ui.stop(app, menu=False)
+        if getattr(ui, "qa_fixture_blocked", False):
+            raise RuntimeError("Retained the fixture for guest settings recovery.")
         # Remove linked destinations first, and never follow directory links.
         ui.shell(root + r'''
             for path in ./*; do
-                [[ "$path" != ./WoolSource && -d "$path" && ! -L "$path" && -f "$path/$tag" ]] || continue
+                [[ "$path" != ./WoolSource && -d "$path" && ! -L "$path" &&
+                   -f "$path/$tag" && ! -L "$path/$tag" ]] || continue
                 rm -rf -- "$path"
             done
-            if [[ -e WoolSource ]]; then
-                test ! -L WoolSource && test -f "WoolSource/$tag" || exit 44
+            if [[ -e WoolSource || -L WoolSource ]]; then
+                [[ -d WoolSource && ! -L WoolSource && -f "WoolSource/$tag" && ! -L "WoolSource/$tag" ]] || exit 44
                 if [[ "$mode" == shortcut_game ]] && /usr/sbin/lsof -t +D WoolSource >/dev/null 2>&1; then exit 45; fi
                 rm -rf -- WoolSource
             fi
@@ -104,36 +120,125 @@ def copy_fixture(ui, app, mode):
         if mode != "group":
             yield root
             return
-        setup = root + r'''
-            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
-            backup="WoolSource/settings-$tag"
-            test -f "WoolSource/$tag" && test ! -L "$settings" || exit 71
-        '''
-        ui.shell(setup + """
-            test ! -L ../instgroups.json
-            if test -f "$settings"; then cp -p "$settings" "$backup"; fi
-            if test -f ../instgroups.json; then cp -p ../instgroups.json "$backup.groups"; fi
-        """)
-        try:
+        with preserve_settings(ui, app, root, groups=True):
             yield root
-        finally:
-            if ui.process and ui.process.poll() is None:
-                ui.key("esc")
-                ui.stop(app, menu=False)
-            ui.shell(setup + """
-                test ! -L ../instgroups.json
-                if test -f "$backup"; then cp -p "$backup" "$settings"; cmp -s "$settings" "$backup"; else rm -f -- "$settings"; fi
-                if test -f "$backup.groups"; then
-                    cp -p "$backup.groups" ../instgroups.json
-                    cmp -s "$backup.groups" ../instgroups.json
-                elif test -f ../instgroups.json; then
-                    test "$(plutil -extract groups.$team.instances.0 raw ../instgroups.json)" = "woollink${tag: -6}"
-                    rm -- ../instgroups.json
+
+
+@contextmanager
+def preserve_settings(ui, app, root, *, groups=False):
+    """Keep backups outside instances, including those moved or deleted by a test."""
+    from ..modpacks.archives import WAIT_FOR_EXIT
+
+    settings = root + r"""
+        settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
+        saved="../.workspace-$tag"
+        test ! -L "$settings" && test ! -L "$saved" || exit 70
+    """
+    setup = settings + r"""
+        set -o pipefail
+        paths=("$settings")
+        backups=("$saved/settings")
+        source_guard() {
+            [[ -d WoolSource && ! -L WoolSource && -f "WoolSource/$tag" && ! -L "WoolSource/$tag" ]] || exit 71
+        }
+        fingerprint() {
+            stat -f '%d:%i' "$1"
+            /usr/bin/shasum -a 256 < "$1"
+        }
+        destination_state() {
+            [[ ! -L "$1" ]] || return 72
+            if [[ -e "$1" ]]; then
+                [[ -f "$1" && "$(stat -f %l "$1")" == 1 ]] || return 72
+                stat -f '%d:%i:%m:%c:%z' "$1"
+            else
+                echo absent
+            fi
+        }
+    """
+    if groups:
+        setup += r"""
+            source_guard
+            paths+=(../instgroups.json)
+            backups+=("$saved/groups")
+        """
+    try:
+        ui.shell(setup + r"""
+            source_guard
+            mkdir -m 700 "$saved"
+            for i in "${!paths[@]}"; do
+                path="${paths[i]}"
+                backup="${backups[i]}"
+                destination_state "$path" >/dev/null
+                if [[ -f "$path" ]]; then
+                    cp -p "$path" "$backup"
+                    cmp -s "$path" "$backup"
+                    fingerprint "$backup" > "$backup.revision"
+                else
+                    touch "$backup.absent"
                 fi
+            done
+            touch "$saved/$tag"
+        """)
+    except (subprocess.SubprocessError, OSError):
+        ui.qa_fixture_blocked = True
+        raise RuntimeError("Could not verify the guest settings backup.") from None
+    check = '[[ -d "$saved" && ! -L "$saved" && -f "$saved/$tag" && ! -L "$saved/$tag" ]] || exit 73\n'
+    try:
+        yield settings + check
+    finally:
+        ui.qa_fixture_blocked = True
+        try:
+            if ui.process and ui.process.poll() is None:
+                if groups:
+                    ui.key("esc")
+                ui.stop(app, menu=False, timeout=35)
+        finally:
+            ui.shell(setup + check + "(cd ..\n" + WAIT_FOR_EXIT + ")\n" + r"""
+                for i in "${!paths[@]}"; do
+                    current[i]=$(destination_state "${paths[i]}")
+                    backup="${backups[i]}"
+                    [[ ! -L "$backup" && ! -L "$backup.absent" && ! -L "$backup.revision" ]] || exit 74
+                    if [[ -f "$backup.absent" ]]; then
+                        [[ ! -e "$backup" && ! -e "$backup.revision" ]] || exit 75
+                    else
+                        [[ -f "$backup" && -f "$backup.revision" ]] || exit 76
+                        fingerprint "$backup" | cmp -s - "$backup.revision"
+                    fi
+                done
+                if [[ ${#paths[@]} == 2 && -f "$saved/groups.absent" && -f ../instgroups.json ]]; then
+                    test "$(plutil -extract groups.$team.instances.0 raw ../instgroups.json)" = "woollink${tag: -6}"
+                fi
+                for i in "${!paths[@]}"; do
+                    path="${paths[i]}"
+                    backup="${backups[i]}"
+                    if [[ -f "$backup.absent" ]]; then
+                        test "$(destination_state "$path")" = "${current[i]}"
+                        if [[ -f "$path" ]]; then unlink "$path"; fi
+                        test ! -e "$path"
+                    else
+                        staged=$(mktemp "$path.restore-XXXXXXXX")
+                        cp -p "$backup" "$staged"
+                        cmp -s "$backup" "$staged"
+                        test "$(destination_state "$path")" = "${current[i]}"
+                        mv -fh "$staged" "$path"
+                        cmp -s "$backup" "$path"
+                    fi
+                done
+                for backup in "${backups[@]}"; do
+                    if [[ -f "$backup.absent" ]]; then
+                        unlink "$backup.absent"
+                    else
+                        unlink "$backup"
+                        unlink "$backup.revision"
+                    fi
+                done
+                unlink "$saved/$tag"
+                rmdir "$saved"
             """)
+            ui.qa_fixture_blocked = False
 
 
-def open_copy(ui, app, name, *, palette=False):
+def open_copy(ui, app, name, *, palette=False, keyboard=False):
     ui.launch(app)
     ax = ui.ax(app)
     ax.get_by_id("instance/WoolSource", name=SOURCE).click(45)
@@ -141,19 +246,28 @@ def open_copy(ui, app, name, *, palette=False):
     if palette:
         ax.get_by_id("open-command-palette").click()
         ax.get_by_id("command-palette").wait_until_visible()
-        ui.type("copy")
+        ax.get_by_id("palette-command-search", name="Search commands").fill("copy")
         ax.get_by_id("palette-copy-instance").click()
-        ui.type("woolsource")
+        picker = ax.get_by_id("palette-copy-instance-search", name="Search instances")
+        picker.fill("woolsource")
         ax.get_by_id("palette-instance/WoolSource").click()
     else:
         ax.get_by_id("sidebar-copy").click()
-    field = ax.get_by_name("Instance name")
+    ax.get_by_id("copy-instance-dialog", name="Copy Instance: " + SOURCE).wait_until_visible()
+    if palette:
+        if not {"AXWindow", "id"}.issubset(ax.get_by_id("copy-instance-dialog").inspect()):
+            raise AssertionError("Expected the palette copy dialog to be accessible.")
+    field = ax.within("copy-instance-dialog").get_by_id("copy-instance-name", name="Instance name")
     field.run("value", value=SOURCE + " - Copy")
-    ui.key("end")
-    for _ in SOURCE + " - Copy":
-        ui.screen.keyPress("bsp")
-    ui.type(name)
-    field.run("value", value=name)
+    if not {"AXTextField", "id"}.issubset(field.inspect()):
+        raise AssertionError("Expected an accessible copy name field.")
+    field.focus()
+    if keyboard:
+        ui.command_key("a")
+        ui.type(name)
+        field.run("value", value=name)
+    else:
+        field.fill(name)
     return ax
 
 
@@ -163,7 +277,7 @@ def exercise(ui, app, mode):
         if icon is not None:
             ui.shell(root + f"""test -f "WoolSource/$tag" && sed -i '' 's/^iconKey=grass$/iconKey={icon}/' WoolSource/instance.cfg""")
         name = destination(root)
-        ax = open_copy(ui, app, name, palette=mode == "group")
+        ax = open_copy(ui, app, name, palette=mode == "group", keyboard=mode == "files")
         if mode == "selective":
             for key in ("copySaves", "copyMods", "keepPlaytime"):
                 toggle = ax.get_by_id("copy-content/" + key)
@@ -189,11 +303,13 @@ def exercise(ui, app, mode):
             team = ui.shell(root + 'printf %s "$team"')
             if not (team.startswith("woolteam") and len(team) == 14 and team.isalnum()):
                 raise AssertionError("Invalid synthetic group fixture")
-            ui.type(team)
-            ui.wait("woolteam")
-            ui.click("woollink")
-        ax.get_by_name("Instance name").run("value", value=name)
-        ui.key("enter")
+            ax.get_by_id("copy-instance-submit").expect_disabled()
+            ax.get_by_id("copy-group-name", name="Group name").fill(team)
+        ax.get_by_id("copy-instance-name", name="Instance name").run("value", value=name)
+        if mode in ("files", "group"):
+            ax.get_by_id("copy-instance-submit", name="Copy Instance").click()
+        else:
+            ui.key("enter")
         deadline = time.monotonic() + 18
         while ui.shell(root + f'test -f {name}/instance.cfg && echo yes || echo no') != "yes":
             if time.monotonic() > deadline:
@@ -209,6 +325,65 @@ def exercise(ui, app, mode):
                 grep -Fxq iconKey={icon} WoolSource/instance.cfg
             """)
         verify(ui, root, mode, name)
+
+
+def guard_copy(ui, app):
+    with copy_fixture(ui, app, "guard") as root:
+        name = destination(root)
+        original, changed = str(uuid.uuid4()), str(uuid.uuid4())
+        root += f"""
+            dest={name}
+            cfg=WoolSource/instance.cfg
+            test -f "WoolSource/$tag" && test ! -L "$cfg"
+        """
+        untouched = root + """
+            test ! -e "$dest" && test ! -L "$dest"
+            grep -qx totalTimePlayed=123 "$cfg"
+            test "$(cat WoolSource/.minecraft/saves/Example/check)" = original
+            test "$(cat WoolSource/.minecraft/mods/check)" = original
+        """
+        ui.shell(untouched + f'echo "uuid={original}" >> "$cfg"')
+        ax = open_copy(ui, app, name)
+        modal = ax.get_by_id("copy-instance-dialog")
+        dialog = ax.within("copy-instance-dialog")
+        submit = dialog.get_by_id("copy-instance-submit", name="Copy Instance")
+        cancel = dialog.get_by_id("copy-instance-cancel", name="Cancel")
+        for action in (submit, cancel):
+            if not {"AXButton", "id", "AXPress"}.issubset(action.wait_until_actionable().inspect()):
+                raise AssertionError("Copy dialog button is missing its AX action")
+        field = dialog.get_by_id("copy-instance-name", name="Instance name")
+        field.fill("")
+        submit.expect_disabled()
+        field.fill(".")
+        submit.click()
+        dialog.get_by_id("copy-instance-error", name="Choose a valid instance name and group.").wait_until_visible()
+        field.fill(name)
+        dialog.get_by_id("copy-instance-error").expect_absent()
+        dialog.get_by_id("copy-select-all").click()
+        cancel.click()
+        modal.expect_absent()
+        ui.shell(untouched + f'grep -Fxq "uuid={original}" "$cfg"')
+        ax.get_by_id("sidebar-copy").click()
+        modal.wait_until_visible()
+        dialog.get_by_id("copy-select-all").expect_checked()
+        field.run("value", value=SOURCE + " - Copy")
+        field.fill(name)
+        ui.shell(untouched + f"""
+            sed -i '' 's/^uuid={original}$/uuid={changed}/' "$cfg"
+            grep -Fxq "uuid={changed}" "$cfg"
+        """)
+        submit.click()
+        dialog.get_by_id("copy-instance-error", name="The requested instance has changed. Reopen the editor.").wait_until_visible()
+        cancel.click()
+        modal.expect_absent()
+        ui.stop(app, menu=False)
+        for restarted in (False, True):
+            if restarted:
+                ui.launch(app)
+                ax.get_by_id("instance/WoolSource", name=SOURCE).wait_until_visible(45)
+                ax.get_by_id("instance/" + name).expect_absent()
+                ui.stop(app, menu=False)
+            ui.shell(untouched + f'grep -Fxq "uuid={changed}" "$cfg"')
 
 
 def verify(ui, root, mode, name="wooltwin"):

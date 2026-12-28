@@ -1,10 +1,65 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise Download All without launching Minecraft."""
+import json
+import shlex
+
 from ..accounts.instance_profile import select_instance
+from ..instance_content.world_refresh import guest_check
 from ..instance_management.copy import fixture
+from ..launching.download_failures import local_downloads, synthetic_version
+from ..launching.restart import wait_for_marker
+
+
+def replaced_game(ui, app):
+    with fixture(ui, app, "download-all", unique=True) as root:
+        with local_downloads(ui, root) as (source, tag, base_url):
+            metadata = json.loads(synthetic_version(f"qa.downloads.{tag}", base_url))
+            metadata["libraries"] = []
+            del metadata["mainJar"]["downloads"]["artifact"]["sha1"]
+            guest_check(ui, source + r'''
+                mkdir patches
+                mkdir -p "../../libraries/qa/downloads/$tag/accepted/1"
+                printf 'short' > "../../libraries/qa/downloads/$tag/accepted/1/accepted-1.jar"
+                printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1","important":true}]}' > mmc-pack.json
+                touch download-wait
+            ''' + f'''
+                printf '%s' {shlex.quote(json.dumps(metadata))} > patches/net.minecraft.json
+                cp patches/net.minecraft.json patch-before
+            ''', "Could not prepare the isolated client transfer")
+            ax = select_instance(ui, app)
+            ax.get_by_id("sidebar-overview").click()
+            ax.get_by_id("editor-nav-Version", name="Version").click()
+            download = ax.get_by_id("instance-version-download", name="Download")
+            download.click(45)
+            wait_for_marker(ui, source, "grep -Fqx accepted.jar download-counts 2>/dev/null",
+                            "Download All did not reach the held client transfer", timeout=60)
+            download.expect_disabled()
+            ax.get_by_id("instance-version-download-cancel").wait_until_actionable()
+            guest_check(ui, source + r'''
+                test -d .minecraft && test ! -L .minecraft
+                mv .minecraft original-game
+                cp -R original-game original-before
+                mkdir .minecraft
+                printf 'replacement' > .minecraft/check
+                cp -R .minecraft replacement-before
+                touch download-release
+            ''', "Could not substitute the tagged game directory during transfer")
+            ax.get_by_id("instance-version-download-status",
+                         name="The instance was removed while downloading.").wait_until_visible(45)
+            ax.get_by_id("instance-version-download-cancel").expect_absent()
+            download.wait_until_actionable()
+            ui.stop(app, menu=False)
+            guest_check(ui, source + r'''
+                test "$(cat "../../libraries/qa/downloads/$tag/accepted/1/accepted-1.jar")" = fixture
+                cmp -s patches/net.minecraft.json patch-before
+                diff -qr .minecraft replacement-before >/dev/null
+                diff -qr original-game original-before >/dev/null
+            ''', "The completed client transfer changed a replaced or detached game directory")
+            print("Download All rejected a replaced game directory and preserved both trees.", flush=True)
 
 
 def download_all(ui, app):
+    replaced_game(ui, app)
     with fixture(ui, app, "download-all", unique=True) as root:
         source = root + '''
             cd WoolSource

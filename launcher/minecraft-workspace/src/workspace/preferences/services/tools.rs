@@ -1,3 +1,5 @@
+use crate::backend::Backend;
+use sheep_engine::{Profiler, ProfilerPath};
 use std::{
     collections::BTreeMap,
     os::unix::fs::PermissionsExt,
@@ -67,10 +69,10 @@ impl ToolPath {
         }
     }
 
-    fn profiler(self) -> Option<&'static str> {
+    fn profiler(self) -> Option<(&'static str, Profiler)> {
         match self {
-            Self::JProfiler => Some("jprofiler"),
-            Self::VisualVM => Some("visualvm"),
+            Self::JProfiler => Some(("jprofiler", Profiler::JProfiler)),
+            Self::VisualVM => Some(("visualvm", Profiler::VisualVm)),
             _ => None,
         }
     }
@@ -237,7 +239,7 @@ impl Preferences {
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(self.inputs[key].clone()))
-                        .when_some(tool.profiler(), |row, id| {
+                        .when_some(tool.profiler(), |row, (id, profiler)| {
                             let enabled = self.sheep.is_some()
                                 && !matches!(
                                     self.profiler_checks.get(key),
@@ -254,18 +256,23 @@ impl Preferences {
                                 format!("{id}-check"),
                                 "Check",
                                 enabled,
-                                move |this, cx| this.check_profiler(tool, id, None, cx),
+                                move |this, cx| this.check_profiler(tool, profiler, None, cx),
                                 cx,
                             ))
                         })
                         .when(tool.profiler().is_none(), |row| {
-                            row.child(editor::button((key, 0u32), "Browse", true).on_click(
-                                cx.listener(move |this, _, _, cx| this.browse_tool(tool, cx)),
+                            row.child(shell::action(
+                                editor::button("json-editor-browse", "Browse", true)
+                                    .aria_label(translate("Browse for Text Editor")),
+                                "json-editor-browse",
+                                true,
+                                cx,
+                                move |this, _, cx| this.browse_tool(tool, cx),
                             ))
                         }),
                 ),
             )
-            .when_some(tool.profiler(), |row, id| {
+            .when_some(tool.profiler(), |row, (id, _)| {
                 row.when_some(self.profiler_checks.get(key), |row, check| {
                     let (suffix, message, role) = match check {
                         ProfilerCheck::Checking { .. } => {
@@ -303,7 +310,7 @@ impl Preferences {
     fn check_profiler(
         &mut self,
         tool: ToolPath,
-        id: &'static str,
+        profiler: Profiler,
         selected: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -312,27 +319,20 @@ impl Preferences {
         };
         let key = tool.setting().unwrap();
         let original = self.get(key, cx);
-        let params = serde_json::json!({
-            "profiler": if id == "visualvm" { "jvisualvm" } else { id },
-            "path": selected.as_ref().unwrap_or(&original),
-            "browse": selected.is_some(),
-        });
+        let browse = selected.is_some();
+        let request = ProfilerPath {
+            profiler,
+            path: selected.unwrap_or_else(|| original.clone()),
+            browse,
+        };
         let task = cx.spawn(async move |view, cx| {
-            let result = backend
-                .request("settings.profiler.check", params)
-                .await
-                .and_then(|value| {
-                    value["path"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or("Invalid profiler check reply.".into())
-                });
+            let result = backend.run(Backend::settings_profiler_check, request).await;
             let _ = view.update(cx, |this, cx| {
                 this.profiler_checks.remove(key);
                 if this.get(key, cx) == original {
                     let check = match result {
                         Ok(path) => {
-                            if selected.is_some() {
+                            if browse {
                                 this.set(key, &path, cx);
                             }
                             ProfilerCheck::Valid
@@ -403,7 +403,14 @@ impl Preferences {
         )
         .py_2()
         .when_some(self.world_tools.error(), |panel, problem| {
-            panel.child(detail(problem).text_color(color("controls.link")))
+            panel.child(
+                detail(problem)
+                    .id("world-tool-error")
+                    .accessibility_id("world-tool-error")
+                    .role(Role::Alert)
+                    .aria_label(problem)
+                    .text_color(color("controls.link")),
+            )
         })
     }
 
@@ -448,8 +455,8 @@ impl Preferences {
             cx.notify();
             return;
         };
-        if let Some(id) = tool.profiler() {
-            self.check_profiler(tool, id, Some(value.to_owned()), cx);
+        if let Some((_, profiler)) = tool.profiler() {
+            self.check_profiler(tool, profiler, Some(value.to_owned()), cx);
             return;
         }
         if !executable(&path) {

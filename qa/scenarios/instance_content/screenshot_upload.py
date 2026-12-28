@@ -6,6 +6,8 @@ import time
 import subprocess
 from contextlib import contextmanager
 
+from ax import AXError
+
 from .server_refresh import icon_data
 from .world_refresh import guest_check
 from ..instance_management.copy import fixture
@@ -51,6 +53,7 @@ while (my $socket = $listener->accept()) {
         $answer = encode_json({success => JSON::PP::true, data => {id => "MockAlbum", deletehash => "MockAlbumHash"}});
         $code = "200 OK";
     } elsif (($path // "") eq "/1/log" && $body =~ /^content=/) {
+        $body =~ tr/+/ /;
         $body =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
         if ($body =~ /Synthetic sky marker/ && $body !~ /SyntheticPrivateName/) {
             $kind = "paste";
@@ -126,12 +129,18 @@ MOCK
             ''', "Could not stop the tagged loopback upload mock")
 
 
-def open_page(ui, app, host, page):
+def launch_mock(ui, app, host):
+    if not host.startswith("127.0.0.1:") or not host[10:].isascii() or not host[10:].isdigit():
+        raise AssertionError("Expected a guest loopback upload service")
     ui.app = app
     command = (f"SHEEP_UPLOAD_MOCK_BASE=http://{host} "
                '/bin/bash "$HOME/SheepQA/runtime/guest.sh" sheep')
     ui.process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ax = ui.ax(app)
+    return ui.ax(app)
+
+
+def open_page(ui, app, host, page):
+    ax = launch_mock(ui, app, host)
     ax.get_by_id("instance/WoolSource").click(45)
     ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
     ax.get_by_id("sidebar-overview").click()
@@ -144,13 +153,55 @@ def confirm(ax, title):
     return ax.get_by_id("instance-upload-confirm", name=title).wait_until_visible()
 
 
+def replacement_before_confirmation(ui, ax, base, first, upload):
+    guest_check(ui, base + """
+        cp -p screenshots/first.png replacement.png
+        test ! replacement.png -ef screenshots/first.png
+        mv -f replacement.png screenshots/first.png
+        stat -f '%d:%i' screenshots/first.png > replacement-id
+    """, "Could not replace the selected image with an identical copy")
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            first.expect_selected(timeout=0)
+        except AXError as error:
+            if error.reason == "unselected":
+                break
+            if error.reason != "missing":
+                raise
+        if time.monotonic() >= deadline:
+            raise AssertionError("A replacement screenshot inherited the old selection")
+        time.sleep(.2)
+    upload.expect_disabled()
+    ax.get_by_id("instance-upload-confirm").expect_absent()
+    guest_check(ui, base + """
+        test ! -e upload-count
+        stat -f '%d:%i' screenshots/first.png | cmp -s - replacement-id
+        diff -qr screenshot-baseline screenshots >/dev/null
+    """, "A replacement triggered an upload or changed screenshot contents")
+    first.click()
+    first.expect_selected()
+    upload.wait_until_actionable()
+    print("Identical replacement cleared stale selection and required another click.", flush=True)
+
+
 def exercise(ui, app):
+    from .online_resource_common import open_section
+
     with mock_upload(ui, app, "screenshot_upload") as (base, host):
         guest_check(ui, base + f'''
             printf '%s' {shlex.quote(icon_data())} | /usr/bin/base64 -D > screenshots/first.png
             cp screenshots/first.png screenshots/second.png
             cp -R screenshots screenshot-baseline
         ''', "Could not create the synthetic screenshots")
+        # The QA build has no Imgur client ID. Preparation must show why
+        # uploads are unavailable and never offer an external submission.
+        ax = open_section(ui, app, "Screenshots", browse=False)
+        ax.get_by_name("first.png").click()
+        ax.get_by_id("instance-screenshots-upload").click()
+        ax.get_by_id("instance-upload-result", name="Screenshot uploads are unavailable.").wait_until_visible()
+        ax.get_by_id("instance-upload-submit").expect_absent()
+        ui.stop(app, menu=False)
         ax = open_page(ui, app, host, "Screenshots")
         upload = ax.get_by_id("instance-screenshots-upload", name="Upload Screenshots")
         upload.expect_disabled()
@@ -160,6 +211,7 @@ def exercise(ui, app):
         first.click()
         first.expect_selected()
         print("Upload screenshot AX selection verified.", flush=True)
+        replacement_before_confirmation(ui, ax, base, first, upload)
         print("Upload requesting confirmation.", flush=True)
         upload.click()
         title = f"Upload the selected screenshot to {host}?"
@@ -198,6 +250,11 @@ def exercise(ui, app):
         ).wait_until_visible()
         guest_check(ui, base + "test ! -e upload-count && cp screenshot-baseline/first.png screenshots/first.png",
                     "The changed screenshot reached the upload mock or the fixture could not be restored")
+        ax.get_by_id("editor-nav-Worlds").click()
+        ax.get_by_id("editor-nav-Worlds", name="Worlds, selected").wait_until_visible()
+        ax.get_by_id("editor-nav-Screenshots").click()
+        first.click()
+        first.expect_selected()
         print("Upload requesting confirmation.", flush=True)
         upload.click()
         confirm(ax, title)

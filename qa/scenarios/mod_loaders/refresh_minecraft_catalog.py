@@ -41,15 +41,17 @@ def refresh_minecraft_catalog(ui, app):
             raise AssertionError("The creation dialog refresh action is inaccessible.")
         refresh.click()
         sample_refresh(dialog, "refresh-minecraft-versions", "Refreshing…")
-        popup = dialog.get_by_id("creation-notification", name="Instance creation notification")
-        status = popup.get_by_id(
+        popup = ax.get_by_id("creation-notification", name="Instance creation notification")
+        popup.wait_until_visible(60)
+        notice = ax.within("creation-notification")
+        status = notice.get_by_id(
             "creation-version-catalog-feedback", name="Minecraft versions refreshed."
         )
         status.wait_until_visible(60)
         if "AXGroup" not in status.inspect():
             raise AssertionError("The catalog feedback has an unexpected accessibility role.")
         refresh.wait_until_actionable()
-        popup.get_by_id("creation-notification-close", name="Close").click()
+        notice.get_by_id("creation-notification-close", name="Close").click()
         popup.expect_absent()
         dialog.get_by_id("creation-version-catalog-feedback").expect_absent()
         back_to_summary(dialog)

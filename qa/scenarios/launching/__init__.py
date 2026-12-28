@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import re
 import time
+from ax import AXError
 
 
 def expect_quiet_abort(ax):
@@ -18,8 +19,23 @@ def expect_console_diagnostic(ax, message, *, wool_source_ui=None):
         from .account import open_menu
         open_menu(wool_source_ui, ax)
         ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", name="View Logs").click()
-    ax.get_by_id("console-search").fill("[Launcher] " + message)
-    ax.get_by_id("console-next").click()
+    copy = ax.get_by_id("console-copy").wait_until_actionable(20)
+    query = "[Launcher] " + message
+    search = ax.get_by_id("console-search")
+    search.fill(query)
+    try:
+        ax.get_by_id("console-next").click()
+    except AXError as error:
+        if error.reason != "disabled":
+            raise
+        # Check only fixed control states. Never include log or field contents.
+        copy.wait_until_actionable(1)
+        search.run("value", timeout=1, value=query)
+        for direction in ("previous", "next"):
+            button = ax.get_by_id("console-" + direction)
+            if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
+                raise AssertionError("Console Find " + direction + " lacks button semantics.") from None
+        raise AssertionError("Find Next stayed disabled with a populated console and search field.") from None
     ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
 
 

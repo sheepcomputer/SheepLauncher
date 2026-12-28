@@ -1,44 +1,30 @@
+use crate::backend::Backend;
 use gpui::{AppContext, Context, Entity, Subscription};
-use serde_json::{Value, json};
+pub(super) use sheep_engine::CopyMode;
+use sheep_engine::{CopyPart, CopyRequest};
 
 use super::{Dialog, GroupChoice, Workspace, input::TextInput};
 use crate::client::Instance;
 
-pub(super) const CONTENT: [(&str, &str); 8] = [
-    ("keepPlaytime", "Keep play time"),
-    ("copySaves", "Copy saves"),
-    ("copyGameOptions", "Copy game options"),
-    ("copyResourcePacks", "Copy resource packs"),
-    ("copyShaderPacks", "Copy shader packs"),
-    ("copyServers", "Copy servers"),
-    ("copyMods", "Copy mods"),
-    ("copyScreenshots", "Copy screenshots"),
+pub(super) const CONTENT: [(&str, &str, CopyPart); 8] = [
+    ("keepPlaytime", "Keep play time", CopyPart::Playtime),
+    ("copySaves", "Copy saves", CopyPart::Saves),
+    ("copyGameOptions", "Copy game options", CopyPart::Options),
+    (
+        "copyResourcePacks",
+        "Copy resource packs",
+        CopyPart::ResourcePacks,
+    ),
+    (
+        "copyShaderPacks",
+        "Copy shader packs",
+        CopyPart::ShaderPacks,
+    ),
+    ("copyServers", "Copy servers", CopyPart::Servers),
+    ("copyMods", "Copy mods", CopyPart::Mods),
+    ("copyScreenshots", "Copy screenshots", CopyPart::Screenshots),
 ];
 const SAVES: usize = 1;
-
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(super) enum CopyMode {
-    #[default]
-    Files,
-    Clone,
-    SymbolicLinks,
-    HardLinks,
-}
-
-impl CopyMode {
-    pub(super) fn uses_links(self) -> bool {
-        matches!(self, Self::SymbolicLinks | Self::HardLinks)
-    }
-
-    pub(super) fn supported(self, source: &Instance) -> bool {
-        match self {
-            Self::Files => true,
-            Self::Clone => source.can_clone,
-            Self::SymbolicLinks => source.can_link,
-            Self::HardLinks => source.can_hard_link,
-        }
-    }
-}
 
 pub(super) struct CopyDialog {
     pub(super) source: Instance,
@@ -80,32 +66,25 @@ impl CopyDialog {
                 || !self.new_group.read(cx).value().trim().is_empty())
     }
 
-    fn parameters(&self, cx: &Context<Workspace>) -> Value {
+    fn parameters(&self, cx: &Context<Workspace>) -> CopyRequest {
         let group = match &self.group {
             GroupChoice::Ungrouped => "",
             GroupChoice::Existing(name) => name,
             GroupChoice::New => self.new_group.read(cx).value().trim(),
         };
-        let mut options = json!({
-            "useClone": self.mode == CopyMode::Clone,
-            "useSymLinks": self.mode == CopyMode::SymbolicLinks,
-            "useHardLinks": self.mode == CopyMode::HardLinks,
-            "linkRecursively": self.mode.uses_links() && (self.recursive || self.requires_recursion()),
-            "dontLinkSaves": self.protected_saves(),
-        });
-        for ((key, _), selected) in CONTENT.into_iter().zip(self.content) {
-            options[key] = json!(selected);
+        CopyRequest {
+            name: self.name.read(cx).value().trim().to_owned(),
+            group: Some(group.to_owned()),
+            icon: self.icon.clone(),
+            mode: self.mode,
+            recursive: self.mode.uses_links() && (self.recursive || self.requires_recursion()),
+            private_saves: self.protected_saves(),
+            excluded: CONTENT
+                .into_iter()
+                .zip(self.content)
+                .filter_map(|((_, _, part), selected)| (!selected).then_some(part))
+                .collect(),
         }
-        let mut params = json!({
-            "instanceId": self.source.id,
-            "name": self.name.read(cx).value().trim(),
-            "group": group,
-            "options": options,
-        });
-        if let Some(icon) = &self.icon {
-            params["icon"] = json!(icon);
-        }
-        params
     }
 }
 
@@ -118,9 +97,13 @@ impl Workspace {
         let name = cx.new(|cx| {
             TextInput::new(format!("{} - Copy", source.name), "Instance name", cx)
                 .accessible_label("Instance name")
+                .accessible_id("copy-instance-name")
         });
-        let new_group =
-            cx.new(|cx| TextInput::new("", "Group name", cx).accessible_label("Group name"));
+        let new_group = cx.new(|cx| {
+            TextInput::new("", "Group name", cx)
+                .accessible_label("Group name")
+                .accessible_id("copy-group-name")
+        });
         let inputs = [&name, &new_group].map(|input| {
             cx.observe(input, |workspace, _, cx| {
                 workspace.dialog_error = None;
@@ -154,13 +137,22 @@ impl Workspace {
         let Some(Dialog::Copy(copy)) = &self.dialog else {
             return;
         };
-        if !copy.ready(cx) {
+        if !copy.ready(cx) || self.sheep.creating.is_some() {
             return;
         }
         if self.session_for(&copy.source.id).is_some() {
             self.report_error("Stop the instance before copying it.".into(), cx);
             return;
         }
-        self.mutate_sheep("instances.copy", copy.parameters(cx), true, cx);
+        self.edit_library(
+            Some(copy.source.clone()),
+            Backend::instances_copy,
+            copy.parameters(cx),
+            |workspace, id, cx| {
+                workspace.close_dialog(cx);
+                workspace.sheep.select_instance = Some(id);
+            },
+            cx,
+        );
     }
 }

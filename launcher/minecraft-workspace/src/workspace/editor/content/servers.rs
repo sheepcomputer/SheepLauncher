@@ -1,41 +1,57 @@
 use std::{os::unix::fs::MetadataExt, sync::Arc};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Image, ImageFormat};
 
 use super::*;
+use sheep_engine::{ServerList, ServerStatus};
 
 #[derive(Default)]
 pub(super) struct ServerView {
     notice: Option<String>,
-    statuses: BTreeMap<String, ServerStatus>,
+    statuses: BTreeMap<String, StatusRow>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusUpdate {
-    server_id: String,
-    status: ServerStatus,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerStatus {
-    online: bool,
-    players: Option<u32>,
-    maximum: Option<u32>,
-    #[serde(default, deserialize_with = "server_icon")]
+struct StatusRow {
+    players: Option<(u32, u32)>,
     server_icon: Option<Arc<Image>>,
 }
 
-pub(super) fn server_icon<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Arc<Image>>, D::Error> {
-    let encoded = Option::<String>::deserialize(deserializer)?;
-    Ok(encoded
-        .filter(|encoded| encoded.len() <= 32 * 1024)
-        .and_then(|encoded| STANDARD.decode(encoded).ok())
-        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))))
+fn image(bytes: Vec<u8>) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+}
+
+impl From<ServerStatus> for StatusRow {
+    fn from(status: ServerStatus) -> Self {
+        Self {
+            players: status.players.zip(status.maximum).filter(|_| status.online),
+            server_icon: status.icon.map(image),
+        }
+    }
+}
+
+impl From<ServerList> for Listing {
+    fn from(list: ServerList) -> Self {
+        let items = list
+            .items
+            .into_iter()
+            .map(|server| Item {
+                id: server.id,
+                name: server.name,
+                detail: Some(server.address.clone()),
+                address: Some(server.address),
+                resource_policy: server.policy,
+                server_icon: server.icon.map(image),
+                enabled: true,
+                kind: "server".into(),
+                ..Default::default()
+            })
+            .collect();
+        Self {
+            directory: list.directory,
+            items,
+            ..Default::default()
+        }
+    }
 }
 
 impl ServerView {
@@ -50,8 +66,7 @@ impl ServerView {
         let count = self
             .statuses
             .get(&item.id)
-            .filter(|status| status.online)
-            .and_then(|status| status.players.zip(status.maximum))
+            .and_then(|status| status.players)
             .map_or_else(
                 || "...".to_owned(),
                 |(players, max)| format!("{players}/{max}"),
@@ -118,9 +133,8 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let instance_id = self.instance.id.clone();
         cx.spawn(async move |view, cx| {
-            let stream = match backend.queue_server_status(json!({ "instanceId": instance_id })) {
+            let stream = match backend.run(Backend::server_status, ()).await {
                 Ok(stream) => stream,
                 Err(error) => {
                     let _ = view.update(cx, |editor, cx| {
@@ -129,48 +143,72 @@ impl Editor {
                     return;
                 }
             };
-
-            while let Ok(message) = stream.recv().await {
-                let update = message.and_then(|value| {
-                    if value["complete"].as_bool() == Some(true) {
-                        Ok(None)
-                    } else {
-                        serde_json::from_value::<StatusUpdate>(value)
-                            .map(Some)
-                            .map_err(|error| error.to_string())
+            while let Ok(update) = stream.recv().await {
+                let active = view.update(cx, |editor, cx| {
+                    if editor.page != Page::Files(Servers)
+                        || editor.content.generation != generation
+                    {
+                        return false;
                     }
+                    editor
+                        .content
+                        .servers
+                        .statuses
+                        .insert(update.server_id, update.status.into());
+                    cx.notify();
+                    true
                 });
-                match update {
-                    Ok(Some(update)) => {
-                        let active = view.update(cx, |editor, cx| {
-                            if editor.page != Page::Files(Servers)
-                                || editor.content.generation != generation
-                            {
-                                return false;
-                            }
-                            editor
-                                .content
-                                .servers
-                                .statuses
-                                .insert(update.server_id, update.status);
-                            cx.notify();
-                            true
-                        });
-                        if !active.unwrap_or(false) {
-                            return;
-                        }
-                    }
-                    Ok(None) => return,
-                    Err(error) => {
-                        let _ = view.update(cx, |editor, cx| {
-                            editor.server_status_error(generation, error, cx)
-                        });
-                        return;
-                    }
+                if !active.unwrap_or(false) {
+                    return;
                 }
             }
         })
         .detach();
+    }
+
+    pub(super) fn change_servers(&mut self, edit: ServerEdit, cx: &mut Context<Self>) {
+        if self.page != Page::Files(Servers)
+            || !self.editable()
+            || self.content.saving
+            || self.content.loading
+        {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let generation = self.content.generation;
+        let saving_form = matches!(edit, ServerEdit::Save { .. });
+        self.content.saving = true;
+        self.content.notice = None;
+        cx.spawn(async move |view, cx| {
+            let result = backend.run(Backend::update_servers, edit).await;
+            let _ = view.update(cx, |editor, cx| {
+                let content = &mut editor.content;
+                content.saving = false;
+                cx.notify();
+                if content.generation != generation || editor.page != Page::Files(Servers) {
+                    return;
+                }
+                match result {
+                    Ok(list) => {
+                        if saving_form {
+                            content.draft = None;
+                        }
+                        content.generation += 1;
+                        content.listing = list.into();
+                        content.selected.clear();
+                        content.anchor = None;
+                        content.servers = ServerView::default();
+                        let generation = content.generation;
+                        editor.load_server_status(generation, cx);
+                    }
+                    Err(error) => content.notice = Some(error),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn server_status_error(&mut self, generation: u64, error: String, cx: &mut Context<Self>) {

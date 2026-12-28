@@ -3,9 +3,9 @@
 Use Prism only as a source reference. Never build, package, enroll, launch or
 test it for QA. Keep existing account data outside the runtime untouched.
 
-These signed-in desktop checks run locally. The local native verification script runs the
-[shared C++ backend tests](../README.md#github-actions) separately. A backend
-pass does not update the desktop checklist.
+These signed-in desktop checks run locally. The [native checks](../README.md#github-actions)
+exercise the Rust engine and GUI in a separate test run. Only the signed-in VM
+runner records results in the desktop checklist.
 
 ## Outline the selected feature first
 
@@ -32,7 +32,9 @@ Sheep does not establish parity for that difference.
 Run from the repository root on macOS with Tart, uv and the Sheep build
 dependencies installed. Signed-in QA builds use Sheep's public Microsoft
 application ID by default. Set `LAUNCHER_MSA_CLIENT_ID` to override it for a
-specific registered app. Preparation builds Sheep immediately using Cargo
+specific registered app. The guest packager verifies both the launcher and
+its Rust test executable against the hashes recorded together at build time.
+Preparation builds Sheep immediately using Cargo
 offline. Populate its cache once and skip the clone if the stopped base exists.
 
 ```sh
@@ -74,6 +76,11 @@ with `sheep-qa-` and differ from the base and primary. The lock follows
 the slot name across worktrees. Run `qa/run.py --help` with Python to see
 the configured choices.
 
+When a launch reports a saved-account verification failure or a terminal rate
+limit, the runner stops after cleanup and the default-account check. The guest
+reports only the launch phase and a fixed category such as network or timeout.
+Leave the remaining cases unverified. Check the saved session before resuming.
+
 Enrollment, Accessibility authorization, account scenarios other than the
 saved-session check, and `instance_management.shortcut_secondary` default to
 the primary slot. Account reordering and default changes require the original
@@ -96,8 +103,13 @@ markers under lock. Accessibility authorization alone cannot enroll a VM.
 
 ## Run only the changed feature
 
+An interrupted run can leave the guest's settings backup in a tagged instance
+or next to it. If fixture preparation reports a conflict, stop and verify
+the original settings and workspace inside the guest before clearing the
+fixture. Keep the backup in place until restoration is confirmed.
+
 Select explicit IDs with repeated `--scenario` or a matching feature group.
-The shortcuts group selects seven cases. accounts.instance_profile selects
+The shortcuts group selects eight cases. accounts.instance_profile selects
 four. Run all existing and new cases for the changed behavior on the current
 Sheep build, plus directly affected workflows only. No full suite. For example,
 
@@ -114,6 +126,146 @@ frames. Only on explicit request use a disposable signed-out diagnostic with
 `qa/build-sheep.sh --offline` and `--offline` (rename) or `--account-ui`.
 Only a reviewer-requested offline reproduction may use `--review-screenshots`.
 Remove its files after review.
+
+### Forwarding and shutdown
+
+Run `workspace.forward_disconnect` with `workspace.cli_show_instance`. The
+guest opens a real editor on startup and through a second invocation, then
+closes a local client before the GUI accepts its next request. Check that the
+original window stays active and no extra editor appears. The Rust tests also
+close the primary with a pending request and check that the sender sees an error.
+
+Include `workspace.package_relocation` when changing startup or packaging.
+It copies the trusted bundle and standalone executable with their Java helpers
+to a tagged folder with spaces in its name. Both copies must report the same
+version and help. Run JavaCheck directly, then run the matching Rust test
+executable beside each launcher. It calls the same Java test method as the
+settings dialog using a disposable data directory. After removing the test
+executable, verify that each launcher brings the original window forward
+without starting a game. Keep the guest data directory and existing
+shortcuts in place.
+
+Run `java.downloader_quit` with `java.downloader_abort` and
+`java.instance_download_abort` when changing managed Java cancellation.
+Both the Java and archive quit checks wait for on-disk staging before requesting
+a normal quit. Verify cleanup on exit and after reopening Sheep. The archive
+check also compares the original inputs and the Java check compares both
+launcher and instance settings.
+
+Run `java.test_quit` with `java.global_test` and the Java discovery checks.
+The test uses a temporary executable that waits when called with JavaCheck.
+Verify the checker belongs to Sheep before quitting, then confirm that the
+process has exited and the selected settings remain intact after restart.
+
+Run `java.auto_download_failure` alongside `java.auto_download` and
+`java.auto_update`. The failure case temporarily sets aside the guest's Mojang
+Java catalog and checks its identity after restoration. A tagged replacement
+omits the package type. Check the accessible build choice, first-install
+errors and update warnings for missing checksums, an unknown download type,
+an unwritable destination and malformed metadata. Two loopback manifests
+exercise a missing file checksum and a runtime that fails its startup check.
+Verify the installed files and saved hash stay unchanged on each failure.
+The pre-launch command checks the selected executable before stopping.
+The automatic Java scenarios space cold launches at least 90 seconds apart
+within a run. Each new process verifies the saved session. Leave time for
+this pause before the next launch and stop if the service limits requests.
+
+Run `java.downloader_failure` with the Java provider cases. A provider
+switch can load a cached list. Force a refresh against the held loopback
+service for both providers and check the error and disabled download action.
+The test compares the earlier cache, runtime list and Java selection.
+
+Run `java.managed_remove` with the managed installation checks. Verify that
+cancelling or replacing a selected folder leaves the installation and update
+record intact. Force a cleanup failure on a tagged folder and check that
+the warning names the remaining files. Restart before removing the fixture
+to verify the retired runtime stays out of the list.
+
+Run `launching.environment_snapshot_quit` with the environment launch cases.
+Confirm an active copy inside the tagged player folder before quitting. Check
+for staging files, partial players or changes to the source immediately and
+after restart. In `launching.environment_players`, check that each player's
+instance has a distinct ID. Restarting the clients should preserve the IDs
+and the separate save markers. Open Add Player from the palette and verify
+that Sheep keeps focus while editing the name. Close the draft without
+launching, reopen it, and launch the third player. Compare the original
+environment file after both actions.
+
+Run `instance_settings.window_concurrent` with the concurrent game checks.
+Compare each tagged game’s player with the active account inside the guest.
+Confirm distinct Java processes, an uninterrupted first game and the same
+account file revision through both exits. Use synthetic engine tests for the
+12-hour refresh boundary, expired sessions and attached refresh requests.
+Keep the real account and its clock untouched.
+
+### Upgrading an existing library
+
+Run the four instance folder settings cases together. Use a case-insensitive
+guest volume to check that two names for a root load its instances once.
+Repeat with identical paths. Nested folders in either order must leave the
+folder list and bookmark intact and offer **Retry**. Test an inaccessible
+root separately. Restore access and compare the saved folder list, instance
+files and selection after restarting Sheep.
+
+Run `launcher_settings.relocated_template` with the template folder picker
+and `instance_management.create_template`. Choose the tagged external
+template, quit, rename the directory and create an instance after restarting.
+Check its independent game file, the updated bookmark and the original
+unknown Qt settings in the guest. A second restart should keep the new path,
+bookmark and instance identifier. Remove just the synthetic bookmark, restart
+and verify that Sheep can follow another rename. Keep all bookmark data inside
+the guest.
+
+For configuration changes, repeat the Notes cases and
+`instance_settings.environment_prism_import`. Check the old command, linked
+instances and variables before and after saving. Keep unknown binary fields,
+lists and escaped section names distinct on disk.
+
+### Installing and updating resources
+
+For local additions, include `instance_content.resource_drag_drop`, the Add
+Local pickers and the three entry points for the instance chooser. Compare
+the files after a canceled drag, a mixed selection, a late conflict and a
+successful retry. Check both the filename and the file identity. A replacement
+can have the same bytes as the file Sheep copied. Verify the chooser’s
+Instance and Version headings by their accessible names, positions and
+visible text. Keep the final copy and restart checks.
+
+Run `instance_content.mod_replacement` with the resource toggles, removal
+and metadata reset cases. Check the archive and its index separately.
+Include an index that names a disabled texture pack, then enable the pack
+and check the same index. For version changes, include
+`instance_content.change_version_mods` and
+`instance_content.resource_version_picker`. Replace the archive and the
+index in separate attempts while a download is pending. Confirm the new
+files survive a restart without creating a backup of an unapproved archive,
+then check the backup on a successful retry.
+
+### Saving mod lists
+
+Run `instance_content.mod_metadata_export` with the mod list checks. Verify
+all six formats, picker cancellation and a new file. While saving, create or
+replace the destination with a tagged file and compare its identity and bytes
+after the error. Approve an overwrite of an unchanged file, then quit during
+another save and check that both the mod list and installed archives survive
+restart. The native picker supplies a path. Sheep checks for changes from the
+moment it opens that path after approval.
+
+### World, server and upload checks
+
+Include `instance_content.world_export` with the world actions. Cancel the menu,
+export a synthetic world and compare each ZIP entry with the original file.
+Only the top-level session lock should be omitted. Reopen Sheep and verify
+that a second export cannot replace the ZIP. World edits and server creation
+also use readable fixtures at the NBT tag limit. Check the error in the
+editor and compare the originals after reopening.
+
+Run the screenshot, console and archived log upload scenarios with their
+related selection and log checks. The QA build sends synthetic content only
+to guest loopback services. Check cancellation, changed selections, rejected
+responses, hosted links and the clipboard after navigating away during a
+delayed response. Without a screenshot client ID, check the preparation
+error without submitting a request.
 
 ### Pane layout regressions
 
@@ -151,8 +303,18 @@ The online FTB catalog and FTB Legacy are outside this scenario.
 ### Offline profiles and skins
 
 The `accounts` group checks offline name validation, local skin files, invalid
-download inputs and confirmation cancellation. Select the following cases
-explicitly to exercise additional workflows.
+download inputs and confirmation cancellation.
+
+Run `accounts.skin_rename_quit` with the local skin checks. It pauses a
+confirmed rename while Sheep holds the original PNG and the new name.
+Replace the new file with an identical copy and check that Sheep preserves
+the copy, restores the original and leaves the model index unchanged through
+restart. Repeat the rename and quit before Sheep writes the model index.
+Verify the new PNG and Slim model
+on disk and in the reopened wardrobe. Compare the unedited entries and
+remove the synthetic files. This check leaves the saved appearance alone.
+
+The following scenarios require explicit selection.
 
 - `accounts.offline_profile` creates a temporary profile, restarts Sheep,
   checks duplicate rejection and removes the fixture. Get permission before
@@ -206,9 +368,10 @@ changing shared archive handling.
 ```sh
 build/qa/venv/bin/python -B qa/run.py --record \
     --scenario modpacks.import_page --scenario modpacks.local_instance_zip_import \
+    --scenario modpacks.mixed_zip_import \
     --scenario modpacks.local_mrpack_import --scenario modpacks.local_curseforge_import \
     --scenario modpacks.modrinth_trust_prompt --scenario modpacks.remote_import \
-    --scenario modpacks.local_technic_import
+    --scenario modpacks.local_technic_import --scenario modpacks.import_quit
 ```
 
 The page check cancels extraction after browsing for an archive and after
@@ -217,6 +380,17 @@ unchanged and abandoned imports leave no instance behind. A guest loopback
 connection exercises download cancellation. The retry checks use disposable
 local packs and a public Modrinth download, then verify files after restart. The native file chooser uses keyboard navigation. The source
 field accepts accessibility input and hides its value from readback.
+
+Run `modpacks.export_quit` with the instance export cases. Wait for the
+temporary ZIP to contain a tagged source file. Replace it and check that
+Sheep reports the conflict, preserves the replacement and publishes nothing.
+Retry with a fresh temporary ZIP, then request Quit before publication.
+Verify that neither the pending nor the destination ZIP remains after exit
+and restart, and compare the source configuration, profile and game files.
+
+`modpacks.managed_quit` exits Sheep with a replacement staged at the local
+changes prompt. It compares the original instance, saves and staged directories
+before and after restarting, alongside `modpacks.managed_override_conflicts`.
 
 ### Public archive compatibility
 
@@ -325,9 +499,10 @@ identifiers leave the guest.
 | Case under `instance_management` | Required observations |
 | --- | --- |
 | `shortcut` | Desktop app, icon, executable and registration. Sheep must reject stale IDs on cold and warm startup and reach JVM validation after a rename. |
+| `shortcut_destinations` | Cancel the folder chooser, protect an occupied filename and verify both a custom folder and Applications shortcut after restart. |
 | `shortcut_target` | The generated shortcut contains the synthetic server address. The runner never connects to it. |
 | `shortcut_options` | The explicitly selected primary profile matches the generated shortcut. |
-| `shortcut_delete` | Cancel preserves the instance and shortcut. Confirm removes both after restart while the Seed and an unrelated Desktop file survive. |
+| `shortcut_delete` | Cancel preserves the instance and its shortcuts. Confirm removes the instance and registered app while Seed, a moved shortcut and an unrelated file survive restart. Repeat with a replacement at a registered path during cleanup. Verify the warning, its dismissal and both surviving copies after restart. |
 | `shortcut_launch` | The saved command starts the real client, shows the title screen with the expected player, and exits through Quit Game. |
 | `shortcut_world` | Create and save New World through Minecraft. A separate world shortcut must enter the save directly, hold its session lock and release it after Save and Quit. |
 | `shortcut_secondary` | Sheep must pin and run the other enrolled profile while keeping the original default. |
@@ -398,6 +573,11 @@ screen.
   cancellation case uses a stand-in.
 
 ## Theme color checks
+
+Run `launcher_settings.theme_zip_import` with `theme_controls`,
+`application_theme` and `icon_theme` in the same area after a change to theme
+archives. Use synthetic color and icon packs. Check selection and extracted
+bytes before and after restart. Cancel the native import panel in both galleries.
 
 Run `python3 -B qa/theme_audit.py` to check for unreferenced registered colors and literal colors in workspace controls. The check excludes the theme definitions, native window artwork, picker swatches and fixed illustrations. It checks source references and cannot establish runtime visibility.
 

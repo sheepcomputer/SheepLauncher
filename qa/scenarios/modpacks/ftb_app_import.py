@@ -13,7 +13,8 @@ from ax import AXError
 
 from ..instance_management.creation_flow import identified
 from ..workspace import open_creation
-from .archives import dismiss_launcher_error, held_fixture_backend, native
+from ..engine import held_engine
+from .archives import dismiss_launcher_error,  native
 
 
 NAME_FIRST = "Amber Pack 2"
@@ -341,7 +342,7 @@ def import_error(ui, base, form, *, before, after, message):
 
 def success(ui, form, ax, name, *, see_working=False, warning=None):
     if see_working:
-        with held_fixture_backend(ui):
+        with held_engine(ui):
             submit(form).click()
             ax.get_by_id("creation-dialog").expect_absent()
             pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup")
@@ -370,7 +371,7 @@ def run_import(ui, app):
         ui.launch(app)
         ax = ui.ax(app)
         form = start_form(ax)
-        with held_fixture_backend(ui):
+        with held_engine(ui):
             enter_ftb(form)
             identified(form.get_by_id("ftb-app-status", name="Looking for FTB App instances…"), "AXProgressIndicator")
             disabled_button(form, "ftb-app-browse")

@@ -3,7 +3,7 @@ import shlex
 from ax import AXError
 
 from .online_resource_common import (
-    catalog, content_fixture, exact_file, expect_absent, latest, open_section, public_json,
+    catalog, content_fixture, exact_file, expect_absent, latest, open_section, public_json, select_project,
 )
 from .world_refresh import guest_check
 
@@ -99,10 +99,155 @@ def close_review(ax):
     ax.get_by_id("download-review-tree").expect_absent()
 
 
+def unavailable(ui, app):
+    from ..engine import instance_flag
+    from ..launcher_settings.mod_behavior import preferences
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), content_fixture(ui, app, "missing_dependency", fabric=True) as base:
+        query, selected, candidates = dependency_project(ui, "required", single_required=True)
+        guest_check(ui, base + r'''
+            cp -Rp mods ../original-mods
+            test ! -e mods/.index
+        ''', "Could not snapshot the original mods directory")
+        for manual in (False, True):
+            with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=manual):
+                ax = open_section(ui, app, "Mods")
+                instance_flag(ui, base, "no-dependency", 1)
+                select_project(ui, ax, query, selected)
+                ax.get_by_id("modrinth-queue/" + selected["id"]).click()
+                ax.get_by_id("download-queue-review").click()
+                panel = ax.get_by_id("download-queue-review-panel")
+                if not manual:
+                    reason = "No compatible version of a required mod is available for this instance and its update channels."
+                    ax.get_by_id("download-status", name=reason).wait_until_visible(60)
+                    panel.expect_absent()
+                    ax.get_by_id("download-queue-install").expect_absent()
+                    ui.stop(app, menu=False)
+                    guest_check(ui, base + "diff -qr ../original-mods mods >/dev/null",
+                                "Failed dependency resolution changed the mods directory")
+                    print("Unresolved automatic dependency rejected without installing files.", flush=True)
+                    continue
+                panel.wait_until_visible(60)
+                ax.get_by_id("download-plan-manual").wait_until_visible()
+                ax.get_by_id("download-plan-required/" + candidates[0]["project"]).expect_absent()
+                expect_absent(ui, base, "mods", selected)
+                ax.get_by_id("download-queue-install").click()
+                ax.get_by_id("download-status", name="Installed 1 queued project.").wait_until_visible(90)
+                ui.stop(app, menu=False)
+                exact_file(ui, base, "mods", selected)
+                expect_absent(ui, base, "mods", candidates[0])
+                digest = shlex.quote(selected["sha512"])
+                guest_check(ui, base + f'''
+                    test "$(find mods -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 1
+                    grep -Frqi -- {digest} mods/.index
+                    cmp -s ../original-profile.json ../mmc-pack.json
+                ''', "Manual selection must install only the reviewed file and its metadata")
+                print("Explicit manual dependency mode installed just the reviewed project.", flush=True)
+
+
+def verify_saved_graph(ui, app, base, name):
+    from .resource_optional_dependencies import unchecked
+
+    # Leave only the downloaded Packwiz sidecars as a source of dependency edges.
+    guest_check(ui, base + r"""
+        set -- mods/.index/*.pw.toml
+        test "$#" -eq 2 && test -f "$1" && test -f "$2" || exit 66
+        mkdir -p graph/original
+        printf 'fixture' > graph/marker
+        (cd graph && zip -q empty.jar marker)
+        for file in mods/*.jar; do
+            test -f "$file" && test ! -L "$file" || exit 67
+            mv "$file" graph/original/
+            cp graph/empty.jar "$file"
+        done
+        cp -R mods/.index graph/index
+    """, "Could not isolate the saved dependency metadata")
+    ax = open_section(ui, app, "Mods", browse=False)
+    ax.get_by_id("mod-row/1").wait_until_visible(30)
+    try:
+        ax.get_by_id("mod-row/0", name=name).run("visible", 0)
+        dep = 0
+    except AXError as error:
+        if error.reason != "missing":
+            raise
+        ax.get_by_id("mod-row/1", name=name).wait_until_visible()
+        dep = 1
+    for apply in (False, True):
+        ax.get_by_id(f"mod-status/{dep}").click()
+        related = ax.get_by_id("mod-edit-related-item/0").wait_until_visible()
+        ax.get_by_id("mod-edit-related-item/1").expect_absent()
+        ax.get_by_id("mod-edit-confirm" if apply else "mod-edit-cancel").click()
+        related.expect_absent()
+        if not apply:
+            for i in range(2):
+                ax.get_by_id(f"mod-status/{i}").expect_checked()
+            guest_check(ui, base + r"""
+                for file in graph/original/*.jar; do
+                    cmp -s graph/empty.jar "mods/$(basename "$file")" || exit 68
+                done
+            """, "Canceling a dependency action changed the synthetic mods")
+    ui.stop(app, menu=False)
+    ax = open_section(ui, app, "Mods", browse=False)
+    for i in range(2):
+        unchecked(ax.get_by_id(f"mod-status/{i}").wait_until_visible(30))
+    ui.stop(app, menu=False)
+    guest_check(ui, base + r"""
+        diff -qr graph/index mods/.index > /dev/null
+        for file in graph/original/*.jar; do
+            target="mods/$(basename "$file")"
+            test ! -e "$target" && test ! -L "$target" || exit 69
+            cmp -s graph/empty.jar "$target.disabled" || exit 70
+            mv "$target.disabled" "graph/$(basename "$file").disabled"
+            mv "$file" "$target"
+        done
+    """, "The saved dependency relationship or the original indexes did not survive restart")
+    print("Reopened downloaded metadata, canceled and applied dependent disable without embedded descriptors.", flush=True)
+
+
+def resolved_version(ui, app):
+    from .mod_table import choose
+    from ..engine import instance_flag
+    from ..launcher_settings.mod_behavior import preferences
+
+    with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=False), \
+            content_fixture(ui, app, "version_dependency", fabric=True) as base:
+        selected = latest(ui, "sodium", loader="fabric")
+        dependencies = catalog(ui, "P7dR8mSH", loader="fabric")
+        name = public_json(ui, "project/P7dR8mSH")["title"]
+        if selected["project"] != "AANobbMI" or not dependencies:
+            raise AssertionError("The selected public fixtures are unavailable")
+        ax = open_section(ui, app, "Mods")
+        # Only the required edge and its version lookup are synthetic. The
+        # Fabric replacement, files, metadata and checksums use the live catalog.
+        instance_flag(ui, base, "version-dependency", 1)
+        choose(ui, ax, "Sodium", selected)
+        review(ax)
+        ax.get_by_id("download-review-tree/required").wait_until_visible()
+        close_review(ax)
+        guest_check(ui, base + 'test -z "$(find mods -name "*.jar" -o -name "*.pw.toml")"',
+                    "Canceling the dependency plan wrote files")
+        review(ax).click()
+        ax.get_by_id("instance-content-browse-downloads").wait_until_visible(120)
+        ui.stop(app, menu=False)
+        exact_file(ui, base, "mods", selected)
+        verify_any_candidate(ui, base, dependencies)
+        guest_check(ui, base + r"""
+            root=$(grep -Fl 'mod-id = "AANobbMI"' mods/.index/*.pw.toml)
+            test -f "$root" && test ! -L "$root" || exit 74
+            grep -Fqx 'x-prismlauncher-dependencies = [{ addonId = "P7dR8mSH", type = "required", version = "" }]' "$root"
+        """, "The saved dependency kept the wrong loader or a stale pin")
+        verify_saved_graph(ui, app, base, name)
+        exact_file(ui, base, "mods", selected)
+        verify_any_candidate(ui, base, dependencies)
+
+
 def exercise(ui, app):
     from .mod_table import choose
+    from ..launcher_settings.mod_behavior import preferences
 
-    with content_fixture(ui, app, "resource_dependencies", fabric=True) as base:
+    with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=False), \
+            content_fixture(ui, app, "resource_dependencies", fabric=True) as base:
         query, selected, dependencies = dependency_project(ui, "required", single_required=True)
         project = dependencies[0]["project"]
         name = public_json(ui, "project/" + project)["title"]
@@ -138,8 +283,12 @@ def exercise(ui, app):
         guest_check(ui, base + 'test "$(find mods -maxdepth 1 -type f -name "*.jar" | wc -l)" -eq 2',
                     "Unexpected number of installed archives")
 
-        # Preserve the installed dependency's bytes and inode through stale-plan rejection and retry.
         ui.stop(app, menu=False)
+        verify_saved_graph(ui, app, base, name)
+        exact_file(ui, base, "mods", selected)
+        verify_any_candidate(ui, base, dependencies)
+
+        # Preserve the installed dependency's bytes and inode through stale-plan rejection and retry.
         original = shlex.quote("mods/" + selected["file"])
         files = " ".join(shlex.quote("mods/" + dep["file"]) for dep in dependencies)
         guest_check(ui, base + f"""

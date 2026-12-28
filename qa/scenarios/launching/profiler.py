@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Test profiler launch orchestration with trusted guest-local stand-ins."""
 from contextlib import contextmanager
+from ..engine import held_engine
 import time
 
 from ax import AXError
@@ -69,29 +70,6 @@ JProfilerPort=43172
             ''')
 
 
-@contextmanager
-def paused_backend(ui):
-    # Pause only the installed backend for this dedicated QA guest.
-    selector = r'''
-        set -eu
-        cd "$HOME/SheepQA"
-        test -f .guest-only
-        exe="$PWD/runtime/SheepLauncher.app/Contents/MacOS/sheep-backend"
-        pid=$(pgrep -x sheep-backend)
-        [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-        /usr/sbin/lsof -a -p "$pid" -d txt -t "$exe" | grep -qx "$pid"
-    '''
-    pid = guest(ui, selector + 'printf "%s" "$pid"')
-    if not pid.isdecimal():
-        raise RuntimeError("Could not identify the QA backend uniquely.")
-    guard = selector + f'test "$pid" = {pid}\n'
-    try:
-        guest(ui, guard + 'kill -STOP "$pid"')
-        yield
-    finally:
-        guest(ui, guard + 'kill -CONT "$pid"')
-
-
 def select_instance(ui, app):
     ui.launch(app)
     ax = ui.ax(app)
@@ -117,6 +95,54 @@ def choose(ax, choice, *, apply=False):
         dialog.get_by_id("instance-profiler-apply").expect_disabled()
         dialog.get_by_id("instance-profiler-cancel").click()
     ax.get_by_id("instance-profiler-dialog").expect_absent()
+
+
+def replaced_folder(ui, app):
+    with profiler_fixture(ui, app, "jvisualvm") as base:
+        ax = select_instance(ui, app)
+        enable_sidebar_actions(ax, "profiler")
+        ax.get_by_id("sidebar-profiler").click()
+        dialog = ax.within("instance-profiler-dialog")
+        option = dialog.get_by_id("instance-profiler-visualvm")
+        option.wait_until_actionable().click()
+        option.expect_checked()
+        submit = dialog.get_by_id("instance-profiler-apply").wait_until_actionable()
+        # Keep the old folder and an identical, independent copy, both tagged.
+        guest(ui, base + r"""
+            test ! -L WoolSource && test ! -L "$instance"
+            grep -Eq '^uuid=[a-fA-F0-9]{32}$' "$instance"
+            stage="../swap-$tag"
+            mkdir "$stage"
+            cp -R WoolSource "$stage/replacement"
+            test -f "$stage/replacement/$tag"
+            mv WoolSource "$stage/old"
+            mv "$stage/replacement" WoolSource || { mv "$stage/old" WoolSource; exit 76; }
+            mv "$stage/old" "$probe/old"
+            rmdir "$stage"
+            test "$(stat -f %i WoolSource)" != "$(stat -f %i "$probe/old")"
+            cmp -s "$instance" "$probe/old/instance.cfg"
+        """)
+        submit.click()
+        error = dialog.get_by_id("instance-profiler-error",
+                                 name="The requested instance has changed. Reopen the editor.")
+        error.wait_until_visible()
+        dialog.get_by_id("instance-profiler-cancel").click()
+        ax.get_by_id("instance-profiler-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        guest(ui, base + r"""
+            cmp -s "$instance" "$probe/old/instance.cfg"
+            test ! -f "$probe/invocation"
+        """)
+        ax = select_instance(ui, app)
+        choose(ax, "none")
+        choose(ax, "visualvm", apply=True)
+        ui.stop(app, menu=False)
+        guest(ui, base + r"""
+            grep -Fqx 'Profiler=jvisualvm' "$instance"
+            ! grep -q '^Profiler=' "$probe/old/instance.cfg"
+            test ! -f "$probe/invocation"
+        """)
+        print("Stale profiler rejected and reopened selection saved only in the replacement", flush=True)
 
 
 def wait_for_ax(ui, base, poll, description):
@@ -181,24 +207,94 @@ def wait_for_processes(ui, base):
     raise TimeoutError("The game bootstrap or profiler remained running.")
 
 
-def exercise(ui, app, *, tool):
+def configure_waiting_wrapper(ui, app, base, nested):
+    from ..instance_settings.window_size import wait_for_saved_settings
+
+    command = "/bin/bash ../profiler-fixture/wrapper.sh"
+    if nested:
+        command += " nested"
+    guest(ui, base + r'''
+        set -C
+        cat > "$probe/wrapper.sh" <<'SCRIPT'
+set -euC
+dir=../profiler-fixture
+if test "$1" = nested; then
+    shift
+    echo "$$" > "$dir/outer-pid"
+    sleep 2
+    exec 3<&0
+    /bin/bash "$0" "$@" <&3 3<&- &
+    wait "$!"
+    exit
+fi
+echo "$$" > "$dir/wrapper-pid"
+exec 3<&0
+"$@" <&3 3<&- &
+pid=$!
+echo "$pid" > "$dir/java-pid"
+wait "$pid"
+SCRIPT
+        printf 'OverrideCommands=true\n' >> "$instance"
+    ''')
+    for first in (True, False):
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-overview").click()
+        ax.get_by_id("editor-settings-search").fill("Wrapper command")
+        ax.get_by_id("editor-nav-Minecraft").click()
+        field = ax.get_by_id("instance-wrapper-command", name="Wrapper command")
+        field.wait_until_visible()
+        if field.inspect()[:2] != ["AXTextField", "id"]:
+            raise AssertionError("The instance wrapper must expose an identified text field")
+        if first:
+            field.fill(command)
+            wait_for_saved_settings(ui, base, f'grep -Fqx "WrapperCommand={command}" "$instance"')
+        field.run("value", value=command)
+        ui.stop(app, menu=False)
+
+
+def wrappers(ui, app):
+    exercise(ui, app, tool="jvisualvm", wrapped=True)
+    exercise(ui, app, tool="jvisualvm", wrapped=True, nested=True)
+
+
+def exercise(ui, app, *, tool, wrapped=False, nested=False):
     title = "JProfiler" if tool == "jprofiler" else "VisualVM"
     choice = "jprofiler" if tool == "jprofiler" else "visualvm"
     with profiler_fixture(ui, app, tool) as base:
+        if wrapped:
+            configure_waiting_wrapper(ui, app, base, nested)
         ax = select_instance(ui, app)
         choose(ax, "none")
         choose(ax, choice, apply=True)
         ui.stop(app, menu=False)
         guest(ui, base + f'grep -qx "Profiler={tool}" "$instance"')
         ax = select_instance(ui, app)
+        if nested:
+            enable_sidebar_actions(ax, "stop")
         choose(ax, choice)
 
         wait = wait_for_profiler(ui, ax, base, title)
+        if wrapped:
+            guest(ui, base + r'''
+                child=$(cat "$probe/java-pid")
+                parent=$(cat "$probe/wrapper-pid")
+                [[ "$child" =~ ^[1-9][0-9]*$ && "$parent" =~ ^[1-9][0-9]*$ ]] || exit 88
+                test "$child" != "$parent"
+                test "$(sed -n '3p' "$probe/invocation")" = "$child"
+                test "$(ps -p "$child" -o ppid= | tr -d ' ')" = "$parent"
+            ''')
+            if nested:
+                guest(ui, base + r'''
+                    outer=$(cat "$probe/outer-pid")
+                    [[ "$outer" =~ ^[1-9][0-9]*$ ]] || exit 88
+                    test "$(ps -p "$(cat "$probe/wrapper-pid")" -o ppid= | tr -d ' ')" = "$outer"
+                    test "$(ps -p "$(cat "$probe/java-pid")" -o pgid= | tr -d ' ')" = "$outer"
+                ''')
         disable = wait.get_by_id("profiler-wait-disable")
         disable.click()
         disable.expect_checked()
         if tool == "jprofiler":
-            with paused_backend(ui):
+            with held_engine(ui):
                 wait.get_by_id("profiler-wait-cancel").click()
                 wait.get_by_id("profiler-wait-progress", name="Responding…").wait_until_visible(5)
                 for identifier in ("profiler-wait-cancel", "profiler-wait-launch", "profiler-wait-disable"):
@@ -215,10 +311,27 @@ def exercise(ui, app, *, tool):
                           "No game startup after profiler confirmation", 600, starting=True)
             game.check_player(ui, base, False)
             ui.wait("Singleplayer", timeout=180)
-            ui.click("Quit Game")
-            game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1''',
-                          "Minecraft did not exit cleanly", 60)
+            if wrapped:
+                guest(ui, base + r'''
+                    test "$(/usr/sbin/lsof -a -c java -t "$log")" = "$(cat "$probe/java-pid")"
+                ''')
+            if nested:
+                ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").click(20)
+                ax.get_by_id("sidebar-stop", name="Stop Game").click(20)
+                ax.within("stop-game-dialog").get_by_id("stop-game-confirm").click()
+                ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+                guest(ui, base + r'''
+                    grep -q 'Stopping!' "$log"
+                    if kill -0 "$(cat "$probe/outer-pid")" 2>/dev/null; then exit 89; fi
+                ''')
+                print("The delayed nested wrapper released its process group and Minecraft logged shutdown after Stop.", flush=True)
+            else:
+                from ..instance_settings.window_layout_guards import quit_game
+                quit_game(ui, base)
             wait_for_processes(ui, base)
+            if wrapped:
+                guest(ui, base + 'if kill -0 "$(cat "$probe/wrapper-pid")" 2>/dev/null; then exit 89; fi')
+                print("The profiler targeted the child JVM and the waiting wrapper exited", flush=True)
             ui.stop(app, menu=False)
             guest(ui, base + r'''! grep -q '^Profiler=jvisualvm$' "$instance"''')
             ax = select_instance(ui, app)
@@ -233,7 +346,7 @@ def failures(ui, app):
         choose(ax, "jprofiler", apply=True)
         guest(ui, base + 'rm "$executable"')
         dialog = ax.within("instance-profiler-dialog")
-        with paused_backend(ui):
+        with held_engine(ui):
             ax.get_by_id("sidebar-profiler").click()
             dialog.get_by_id("instance-profiler-progress", name="Checking installed profilers…").wait_until_visible(5)
             dialog.get_by_id("instance-profiler-apply").expect_disabled()

@@ -1,3 +1,4 @@
+use crate::backend::Backend;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -10,146 +11,25 @@ use gpui::{
     Role, ScrollHandle, SharedString, Stateful, Toggled, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::ModrinthProjectType;
+use sheep_engine::downloads::{
+    Browse, Dependency, Identified, Identify, Install, InstallPlan, PlannedFile, Project,
+    ProjectDetails, Review, Search, SearchFilters, Selection, Target, Version, VersionRef, World,
+};
 
-use super::super::{creation::PackOptions, view::disabled_control};
+use super::super::{
+    creation::{PackLogo, PackOptions},
+    view::disabled_control,
+};
 use super::{Editor, Page, Section, button, color, primary, with_scrollbar};
 use crate::workspace::input::TextInput;
 
-#[derive(Clone, Deserialize)]
-struct Project {
-    id: String,
-    name: String,
-    description: String,
-    author: String,
-    #[serde(default, rename = "logoKey")]
-    logo_key: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Projects {
-    projects: Vec<Project>,
-    next_offset: Option<i32>,
-    #[serde(default, rename = "instanceVersion")]
-    instance_version: String,
-    #[serde(default, rename = "instanceLoaders")]
-    instance_loaders: BTreeSet<String>,
-    #[serde(default)]
-    missing_loader: bool,
-}
-
-#[derive(Deserialize)]
-struct VersionChoice {
-    id: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct VersionChoices {
-    versions: Vec<VersionChoice>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Version {
-    id: String,
-    name: String,
-    filename: String,
-    release_type: String,
-    required_dependencies: usize,
-    optional_dependencies: usize,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Dependency {
-    pub(super) project_id: String,
-    pub(super) version_id: String,
-}
-
-#[derive(Deserialize)]
-struct Versions {
-    versions: Vec<Version>,
-    project: ProjectDetails,
-}
-
-#[derive(Deserialize)]
-struct ProjectDetails {
-    body: String,
-    archived: bool,
-    homepage: String,
-    issues: String,
-    source: String,
-    wiki: String,
-    discord: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Installed {
-    filename: String,
-    backup_path: Option<String>,
-    installed_dependencies: usize,
-    installed_projects: usize,
-    #[serde(default)]
-    metadata_warning: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct InstallPlan {
-    #[serde(default)]
-    queued: Vec<PlannedFile>,
-    #[serde(default)]
-    optional_choices: Vec<OptionalChoice>,
-    pub(super) dependencies: Vec<PlannedFile>,
-    pub(super) satisfied_dependencies: Vec<PlannedFile>,
-    pub(super) manual_dependencies: Vec<Dependency>,
-    pub(super) manual_count: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OptionalChoice {
-    project_id: String,
-    name: String,
-    filename: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PlannedFile {
-    project_id: String,
-    name: String,
-    filename: String,
-    #[serde(default)]
-    release_type: String,
-    #[serde(default)]
-    required_by: Vec<String>,
-}
-
-impl PlannedFile {
-    pub(super) fn display(&self) -> String {
-        let mut text = format!("{} · {}", self.name, self.filename);
-        if !self.required_by.is_empty() {
-            text.push_str(&format!(" · Required by {}", self.required_by.join(", ")));
-        }
-        text
+pub(super) fn planned_file_display(file: &PlannedFile) -> String {
+    let mut text = format!("{} · {}", file.name, file.filename);
+    if !file.required_by.is_empty() {
+        text.push_str(&format!(" · Required by {}", file.required_by.join(", ")));
     }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Identified {
-    filename: String,
-    sha512: String,
-    project_id: String,
-    current_version_id: String,
-    current_version: String,
-    homepage: String,
-    dependencies: Vec<Dependency>,
+    text
 }
 
 const SEARCH_SORTS: [(&str, &str); 5] = [
@@ -169,7 +49,7 @@ enum SearchMenu {
 struct ResourceSearchFilters {
     game: Entity<TextInput>,
     category: Entity<TextInput>,
-    applied: Value,
+    applied: SearchFilters,
 }
 
 impl ResourceSearchFilters {
@@ -185,7 +65,7 @@ impl ResourceSearchFilters {
         Self {
             game: field(cx, "Minecraft version", "download-filter-game"),
             category: field(cx, "Modrinth category", "download-filter-category"),
-            applied: json!({}),
+            applied: SearchFilters::default(),
         }
     }
 
@@ -193,7 +73,7 @@ impl ResourceSearchFilters {
         for field in [&self.game, &self.category] {
             field.update(cx, |input, cx| input.set_value(String::new(), cx));
         }
-        self.applied = json!({});
+        self.applied = SearchFilters::default();
     }
 }
 
@@ -224,13 +104,6 @@ impl ModFilters {
     }
 }
 
-#[derive(Deserialize)]
-struct GameFilterOption {
-    id: String,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
 #[derive(Clone, Copy)]
 enum FilterGroup {
     Loader,
@@ -246,8 +119,8 @@ struct QueuedProject {
 }
 
 struct QueueReview {
-    params: Value,
-    reply: Value,
+    target: Target,
+    versions: Vec<VersionRef>,
     plan: InstallPlan,
     selected_optional: BTreeSet<String>,
     reviewed_optional: BTreeSet<String>,
@@ -284,7 +157,7 @@ pub(super) struct Downloads {
     checked_projects: BTreeSet<String>,
     project_menu: Option<(String, Point<Pixels>)>,
     version_picker: Option<String>,
-    version_catalogs: BTreeMap<String, Result<Vec<VersionChoice>, String>>,
+    version_catalogs: BTreeMap<String, Result<Vec<Version>, String>>,
     loading_versions: BTreeSet<String>,
     chosen_versions: BTreeMap<String, String>,
     version_epoch: u64,
@@ -297,7 +170,7 @@ pub(super) struct Downloads {
     menu: Option<SearchMenu>,
     filters: ModFilters,
     filter_options: Option<Result<PackOptions, String>>,
-    game_options: Option<Result<Vec<GameFilterOption>, String>>,
+    game_options: Option<Result<Vec<crate::backend::Release>, String>>,
     loading_filters: bool,
     saving_exclusions: bool,
     exclusion_error: Option<String>,
@@ -481,7 +354,9 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let id = self.instance.id.clone();
+        let Some(file) = self.content.selected_file(&filename) else {
+            return;
+        };
         self.downloads.curseforge = false;
         if self.downloads.section != section || self.downloads.world.is_some() {
             self.downloads.queue.clear();
@@ -510,16 +385,14 @@ impl Editor {
         } else {
             self.select(Page::Downloads, cx);
         }
+        let request = Identify {
+            target: self.download_target(),
+            file,
+        };
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request(
-                    "instances.downloads",
-                    json!({"instanceId": id, "section": section, "fileId": filename}),
-                )
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Identified>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_identify, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 let downloads = &mut editor.downloads;
                 if downloads.generation != generation {
@@ -530,7 +403,7 @@ impl Editor {
                     Ok(identified) => {
                         let project = Project {
                             id: identified.project_id.clone(),
-                            name: identified.filename.clone(),
+                            name: identified.source.file.id.clone(),
                             description: format!(
                                 "Installed version: {}",
                                 identified.current_version
@@ -597,29 +470,28 @@ impl Editor {
         }
         let Some(backend) = self.backend.clone() else {
             self.downloads.notice = Some(DownloadNotice::failure(
-                "The Sheep backend is unavailable.".into(),
+                "The launcher is still starting.".into(),
             ));
             cx.notify();
             return;
         };
-        let id = self.instance.id.clone();
-        let section = self.downloads.section;
-        let world = self.downloads.world.clone();
         let sort = self.downloads.sort;
-        let filters = if section == "mods" {
+        let filters = if self.downloads.section == "mods" {
             let state = &self.downloads.filters;
-            let mut filters = json!({
-                "loaders": state.loaders.as_ref().unwrap_or(&state.instance_loaders),
-                "anyLoader": state.loaders.as_ref().is_some_and(BTreeSet::is_empty),
-                "categories": state.categories,
-                "side": state.side(),
-                "openSource": state.open_source,
-                "hideInstalled": state.hide_installed,
-            });
-            if let Some(versions) = &state.versions {
-                filters["versions"] = json!(versions);
+            SearchFilters {
+                loaders: state
+                    .loaders
+                    .as_ref()
+                    .unwrap_or(&state.instance_loaders)
+                    .clone(),
+                any_loader: state.loaders.as_ref().is_some_and(BTreeSet::is_empty),
+                categories: state.categories.clone(),
+                side: state.side(),
+                open_source: state.open_source,
+                hide_installed: state.hide_installed,
+                versions: state.versions.clone(),
+                ..SearchFilters::default()
             }
-            filters
         } else {
             self.downloads.resource_filters.applied.clone()
         };
@@ -643,16 +515,17 @@ impl Editor {
         self.downloads.busy = true;
         self.downloads.notice = None;
         cx.notify();
+        let request = Search {
+            target: self.download_target(),
+            query,
+            offset,
+            sort,
+            filters,
+        };
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request(
-                    "instances.downloads",
-                    download_params(json!({"instanceId": id, "section": section, "query": query, "offset": offset, "sort": sort, "filters": filters}), &world),
-                )
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Projects>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_search, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 let downloads = &mut editor.downloads;
                 if generation != downloads.generation {
@@ -665,8 +538,16 @@ impl Editor {
                             downloads.project_menu = None;
                             downloads.projects = data.projects;
                         } else {
-                            let mut existing = downloads.projects.iter().map(|p| p.id.clone()).collect::<BTreeSet<_>>();
-                            downloads.projects.extend(data.projects.into_iter().filter(|p| existing.insert(p.id.clone())));
+                            let mut existing = downloads
+                                .projects
+                                .iter()
+                                .map(|p| p.id.clone())
+                                .collect::<BTreeSet<_>>();
+                            downloads.projects.extend(
+                                data.projects
+                                    .into_iter()
+                                    .filter(|p| existing.insert(p.id.clone())),
+                            );
                         }
                         downloads.missing_loader = data.missing_loader;
                         downloads.filters.instance_version = data.instance_version;
@@ -694,15 +575,7 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let id = self.instance.id.clone();
-        let section = self.downloads.section;
-        let world = self.downloads.world.clone();
-        let project_id = project.id.clone();
-        let mut params = json!({"instanceId": id, "section": section, "projectId": project_id});
-        if section == "mods" && self.page == Page::Downloads {
-            params["browseReleases"] = json!(self.downloads.filters.releases);
-            params["browseSide"] = json!(self.downloads.filters.side());
-        }
+        let request = self.browse_request(project.id.clone(), self.page == Page::Downloads);
         let generation = self.downloads.generation;
         self.downloads.selected = Some(project);
         if self.page == Page::Downloads {
@@ -718,11 +591,8 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.downloads", download_params(params, &world))
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Versions>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_project, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 let downloads = &mut editor.downloads;
                 if generation != downloads.generation {
@@ -772,17 +642,21 @@ impl Editor {
             .downloads
             .queue
             .iter()
-            .map(|entry| json!({"projectId": entry.project.id, "versionId": entry.version.id}))
+            .map(|entry| VersionRef {
+                project_id: entry.project.id.clone(),
+                version_id: entry.version.id.clone(),
+            })
             .collect();
         if !queue.is_empty() {
-            self.request_download_review(self.download_queue_params(queue), cx);
+            self.request_download_review(self.download_target(), queue, BTreeSet::new(), cx);
         }
     }
 
-    fn download_queue_params(&self, queue: Vec<Value>) -> Value {
-        download_params(
-            json!({"instanceId": self.instance.id, "section": self.downloads.section, "queue": queue}),
-            &self.downloads.world,
+    fn download_target(&self) -> Target {
+        resource_target(
+            &self.instance.id,
+            self.downloads.section,
+            self.downloads.world.as_ref(),
         )
     }
 
@@ -843,7 +717,13 @@ impl Editor {
             .collect()
     }
 
-    fn request_download_review(&mut self, params: Value, cx: &mut Context<Self>) {
+    fn request_download_review(
+        &mut self,
+        target: Target,
+        versions: Vec<VersionRef>,
+        reviewed_optional: BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable() || self.downloads.busy {
             return;
         }
@@ -856,7 +736,16 @@ impl Editor {
         self.downloads.notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend.request("instances.downloads", params.clone()).await;
+            let request = Review {
+                target: target.clone(),
+                selection: Selection::Queue {
+                    versions: versions.clone(),
+                    optional_projects: reviewed_optional.clone(),
+                },
+            };
+            let result = backend
+                .run(Backend::instances_download_review, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.downloads.generation != generation {
                     return;
@@ -866,15 +755,11 @@ impl Editor {
                     cx.notify();
                     return;
                 }
-                match result.and_then(|reply| {
-                    let reviewed_optional: BTreeSet<String> = params
-                        .get("optionalProjects")
-                        .and_then(|value| serde_json::from_value(value.clone()).ok())
-                        .unwrap_or_default();
-                    serde_json::from_value::<InstallPlan>(reply.clone())
-                        .map(|plan| QueueReview {
-                            params,
-                            reply,
+                match result {
+                    Ok(plan) => {
+                        let review = QueueReview {
+                            target,
+                            versions,
                             plan,
                             selected_optional: reviewed_optional.clone(),
                             reviewed_optional,
@@ -884,10 +769,7 @@ impl Editor {
                                 .queue_review
                                 .as_ref()
                                 .map_or_else(BTreeSet::new, |review| review.collapsed.clone()),
-                        })
-                        .map_err(|error| error.to_string())
-                }) {
-                    Ok(review) => {
+                        };
                         editor.downloads.queue_review = Some(review);
                         if !editor.reviewing_selected_downloads() {
                             editor.select(Page::DownloadReview, cx);
@@ -903,9 +785,12 @@ impl Editor {
 
     fn apply_optional_choices(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = &self.downloads.queue_review {
-            let mut params = review.params.clone();
-            params["optionalProjects"] = json!(review.selected_optional);
-            self.request_download_review(params, cx);
+            self.request_download_review(
+                review.target.clone(),
+                review.versions.clone(),
+                review.selected_optional.clone(),
+                cx,
+            );
         }
     }
 
@@ -914,36 +799,40 @@ impl Editor {
         else {
             return;
         };
-        let mut params = review.params.clone();
-        let Some(queue) = params["queue"].as_array_mut() else {
-            return;
-        };
         let excluded = review.excluded_projects.clone();
-        queue.retain(|entry| {
-            entry["projectId"]
-                .as_str()
-                .is_some_and(|id| !excluded.contains(id))
-        });
-        if queue.is_empty() {
+        let mut versions = review.versions.clone();
+        versions.retain(|entry| !excluded.contains(&entry.project_id));
+        if versions.is_empty() {
             return;
         }
-        let optional: Vec<_> = review.selected_optional.difference(&excluded).collect();
-        params["optionalProjects"] = json!(optional);
+        let request = Review {
+            target: review.target.clone(),
+            selection: Selection::Queue {
+                versions,
+                optional_projects: review
+                    .selected_optional
+                    .difference(&excluded)
+                    .cloned()
+                    .collect(),
+            },
+        };
         let generation = self.downloads.generation;
         self.downloads.busy = true;
         self.downloads.notice = None;
         cx.notify();
         cx.spawn_in(window, async move |editor, cx| {
-            let result = backend.request("instances.downloads", params.clone()).await.and_then(|reply| {
-                let plan = serde_json::from_value::<InstallPlan>(reply.clone()).map_err(|error| error.to_string())?;
-                if let Some(file) = plan.dependencies.iter().find(|file| excluded.contains(&file.project_id)) {
-                    return Err(format!(
-                        "{} is required by a checked mod. Check it again or uncheck the mod that requires it.",
-                        file.name,
-                    ));
-                }
-                Ok(reply)
-            });
+            let result = backend
+                .run(Backend::instances_download_review, request.clone())
+                .await
+                .and_then(|plan| {
+                    if let Some(file) = plan.dependencies.iter().find(|file| excluded.contains(&file.project_id)) {
+                        return Err(format!(
+                            "{} is required by a checked mod. Check it again or uncheck the mod that requires it.",
+                            file.name,
+                        ));
+                    }
+                    Ok(plan)
+                });
             let _ = cx.update(|window, cx| {
                 editor.update(cx, |editor, cx| {
                     if editor.downloads.generation != generation {
@@ -957,7 +846,7 @@ impl Editor {
                     match result {
                         Ok(plan) => {
                             editor.close_mod_popup(window, cx);
-                            editor.install_download(params, Some(plan), cx);
+                            editor.install_download(request, Some(plan), cx);
                         }
                         Err(error) => {
                             editor.report_download_failure(error);
@@ -997,7 +886,14 @@ impl Editor {
         } else {
             self.close_mod_popup(window, cx);
         }
-        self.install_download(review.params, Some(review.reply), cx);
+        let request = Review {
+            target: review.target,
+            selection: Selection::Queue {
+                versions: review.versions,
+                optional_projects: review.reviewed_optional,
+            },
+        };
+        self.install_download(request, Some(review.plan), cx);
     }
 
     fn confirm_download(
@@ -1011,28 +907,36 @@ impl Editor {
             return;
         }
         if self.downloads.identified.is_none() && version.optional_dependencies > 0 {
-            let queue = vec![json!({"projectId": project, "versionId": version.id})];
-            self.request_download_review(self.download_queue_params(queue), cx);
+            let queue = vec![VersionRef {
+                project_id: project,
+                version_id: version.id,
+            }];
+            self.request_download_review(self.download_target(), queue, BTreeSet::new(), cx);
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let mut params = download_params(
-            json!({
-                "instanceId": self.instance.id,
-                "section": self.downloads.section,
-                "projectId": project,
-                "versionId": version.id,
-            }),
-            &self.downloads.world,
-        );
+        let selected = VersionRef {
+            project_id: project.clone(),
+            version_id: version.id,
+        };
         let replacement = self.downloads.identified.is_some();
-        if let Some(source) = &self.downloads.identified {
-            params["source"] = json!({"filename": source.filename, "sha512": source.sha512});
-        }
+        let selection = if let Some(identified) = &self.downloads.identified {
+            Selection::Replace {
+                version: selected,
+                source: identified.source.clone(),
+                channel: None,
+            }
+        } else {
+            Selection::Single(selected)
+        };
+        let request = Review {
+            target: self.download_target(),
+            selection,
+        };
         if version.required_dependencies == 0 && !replacement {
-            self.install_download(params, None, cx);
+            self.install_download(request, None, cx);
             return;
         }
 
@@ -1041,7 +945,9 @@ impl Editor {
         let generation = self.downloads.generation;
         cx.notify();
         cx.spawn_in(window, async move |editor, cx| {
-            let result = backend.request("instances.downloads", params.clone()).await;
+            let result = backend
+                .run(Backend::instances_download_review, request.clone())
+                .await;
             let prompt = cx.update(|window, app| {
                 editor.update(app, |editor, cx| {
                     if editor.downloads.generation != generation {
@@ -1052,11 +958,7 @@ impl Editor {
                     if !editor.current_download_project(&project, generation) {
                         return None;
                     }
-                    let (value, plan) = match result.and_then(|value| {
-                        let plan = serde_json::from_value::<InstallPlan>(value.clone())
-                            .map_err(|error| error.to_string())?;
-                        Ok((value, plan))
-                    }) {
+                    let plan = match result {
                         Ok(plan) => plan,
                         Err(error) => {
                             editor.report_download_failure(error);
@@ -1068,7 +970,7 @@ impl Editor {
                         && plan.satisfied_dependencies.is_empty()
                         && plan.manual_count == 0
                     {
-                        editor.install_download(params.clone(), Some(value), cx);
+                        editor.install_download(request.clone(), Some(plan), cx);
                         return None;
                     }
                     let (title, details, confirm) = installation_prompt(&plan, replacement);
@@ -1080,7 +982,7 @@ impl Editor {
                             &[confirm, "Cancel"],
                             cx,
                         ),
-                        value,
+                        plan,
                     ))
                 })
             });
@@ -1090,7 +992,7 @@ impl Editor {
                 let _ = cx.update(|_, app| {
                     editor.update(app, |editor, cx| {
                         if editor.current_download_project(&project, generation) {
-                            editor.install_download(params, Some(plan), cx);
+                            editor.install_download(request, Some(plan), cx);
                         }
                     })
                 });
@@ -1132,35 +1034,31 @@ impl Editor {
                 .is_some_and(|item| item.id == project)
     }
 
-    fn install_download(&mut self, mut params: Value, plan: Option<Value>, cx: &mut Context<Self>) {
+    fn install_download(
+        &mut self,
+        review: Review,
+        confirmed: Option<InstallPlan>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable() || self.downloads.busy {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let queued = params.get("queue").and_then(Value::as_array).cloned();
-        params["action"] = json!(if queued.is_some() {
-            "installQueue"
-        } else if params.get("source").is_some() {
-            "replace"
-        } else {
-            "install"
-        });
-        if let Some(plan) = plan {
-            params["confirmedPlan"] = plan;
-        }
+        let queued = match &review.selection {
+            Selection::Queue { versions, .. } => Some(versions.clone()),
+            _ => None,
+        };
+        let request = Install { review, confirmed };
         self.downloads.busy = true;
         self.downloads.installing = true;
         self.downloads.notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.downloads.update", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Installed>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_install, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.downloads.busy = false;
                 editor.downloads.installing = false;
@@ -1174,15 +1072,12 @@ impl Editor {
                             format!("Replaced {}. Backup: {backup}", installed.filename)
                         } else if let Some(queued) = queued {
                             for entry in &queued {
-                                if let Some(id) = entry["projectId"].as_str() {
-                                    editor.downloads.checked_projects.remove(id);
-                                }
+                                editor.downloads.checked_projects.remove(&entry.project_id);
                             }
                             editor.downloads.queue.retain(|entry| {
                                 !queued.iter().any(|item| {
-                                    item["projectId"].as_str() == Some(entry.project.id.as_str())
-                                        && item["versionId"].as_str()
-                                            == Some(entry.version.id.as_str())
+                                    item.project_id == entry.project.id
+                                        && item.version_id == entry.version.id
                                 })
                             });
                             if section.is_mod() {
@@ -1332,22 +1227,12 @@ impl Editor {
         self.downloads.loading_filters = true;
         cx.spawn(async move |editor, cx| {
             let options = backend
-                .request(
-                    "packs.filterOptions",
-                    json!({"provider":"modrinth", "projectType":"mod"}),
-                )
+                .run(Backend::packs_filter_options, ModrinthProjectType::Mod)
+                .await;
+            let versions = backend
+                .versions(false)
                 .await
-                .and_then(|value| {
-                    serde_json::from_value::<PackOptions>(value).map_err(|e| e.to_string())
-                });
-            let versions =
-                backend
-                    .request("versions.list", json!({}))
-                    .await
-                    .and_then(|mut value| {
-                        serde_json::from_value::<Vec<GameFilterOption>>(value["versions"].take())
-                            .map_err(|e| e.to_string())
-                    });
+                .map(|catalog| catalog.versions);
             let _ = editor.update(cx, |editor, cx| {
                 editor.downloads.loading_filters = false;
                 editor.downloads.filter_options = Some(options);
@@ -1376,9 +1261,9 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request(
-                    "packs.setDisclosureFilter",
-                    json!({"excludeDisclosureTypes":selected}),
+                .run(
+                    Backend::packs_set_disclosure_filter,
+                    selected.iter().cloned().collect(),
                 )
                 .await;
             let _ = editor.update(cx, |editor, cx| {
@@ -1495,7 +1380,11 @@ impl Editor {
                 self.reject_search("Use at most 64 bytes per search filter.", cx);
                 return;
             }
-            fields.applied = json!({"gameVersion": game, "category": category});
+            fields.applied = SearchFilters {
+                game_version: game.to_owned(),
+                category: category.to_owned(),
+                ..SearchFilters::default()
+            };
         }
         self.search_current_query(cx);
     }
@@ -1697,17 +1586,17 @@ impl Editor {
                             .filter(|version| {
                                 filters.show_non_release
                                     || version.kind == "release"
-                                    || version.id == filters.instance_version
+                                    || version.version == filters.instance_version
                                     || filters
                                         .versions
                                         .as_ref()
-                                        .is_some_and(|versions| versions.contains(&version.id))
+                                        .is_some_and(|versions| versions.contains(&version.version))
                             })
                             .map(|version| {
                                 self.mod_filter_choice(
                                     FilterGroup::Version,
-                                    &version.id,
-                                    &version.id,
+                                    &version.version,
+                                    &version.version,
                                     cx,
                                 )
                             }),
@@ -1926,18 +1815,22 @@ impl Editor {
         state.chosen_versions.clear();
     }
 
-    fn inline_version_params(&self, id: &str) -> Value {
-        let mut params = json!({
-            "instanceId": self.instance.id,
-            "section": self.downloads.section,
-            "projectId": id,
-            "versionsOnly": true,
-        });
-        if self.downloads.section == "mods" {
-            params["browseReleases"] = json!(self.downloads.filters.releases);
-            params["browseSide"] = json!(self.downloads.filters.side());
+    fn browse_request(&self, project_id: String, use_filters: bool) -> Browse {
+        let filtered = self.downloads.section == "mods" && use_filters;
+        Browse {
+            target: self.download_target(),
+            project_id,
+            releases: if filtered {
+                self.downloads.filters.releases.clone()
+            } else {
+                BTreeSet::new()
+            },
+            side: if filtered {
+                self.downloads.filters.side()
+            } else {
+                ""
+            },
         }
-        params
     }
 
     fn load_inline_versions(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1947,17 +1840,12 @@ impl Editor {
         if !self.downloads.loading_versions.insert(id.clone()) {
             return;
         }
-        let params = self.inline_version_params(&id);
+        let request = self.browse_request(id.clone(), true);
         let epoch = self.downloads.version_epoch;
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.downloads", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<VersionChoices>(value)
-                        .map(|data| data.versions)
-                        .map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_versions, request)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 let state = &mut editor.downloads;
                 if state.version_epoch == epoch {
@@ -2135,7 +2023,7 @@ impl Editor {
                         .first()
                         .map(|version| version.id.clone())
                 });
-                (id.clone(), cached, self.inline_version_params(id))
+                (id.clone(), cached, self.browse_request(id.clone(), true))
             })
             .collect();
         let generation = state.generation;
@@ -2144,23 +2032,24 @@ impl Editor {
         self.close_download_menu();
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result: Result<Vec<Value>, String> = async {
+            let result: Result<Vec<VersionRef>, String> = async {
                 let mut queue = Vec::with_capacity(projects.len());
                 for (project, cached, params) in projects {
                     let version = if let Some(version) = cached {
                         version
                     } else {
-                        let reply = backend.request("instances.downloads", params).await?;
-                        let versions = serde_json::from_value::<VersionChoices>(reply)
-                            .map_err(|error| error.to_string())?;
-                        versions
-                            .versions
+                        backend
+                            .run(Backend::instances_download_versions, params)
+                            .await?
                             .into_iter()
                             .next()
                             .map(|version| version.id)
                             .ok_or_else(|| format!("No compatible version for {}.", project))?
                     };
-                    queue.push(json!({"projectId":project, "versionId":version}));
+                    queue.push(VersionRef {
+                        project_id: project,
+                        version_id: version,
+                    });
                 }
                 Ok(queue)
             }
@@ -2175,9 +2064,12 @@ impl Editor {
                     return;
                 }
                 match result {
-                    Ok(queue) => {
-                        editor.request_download_review(editor.download_queue_params(queue), cx)
-                    }
+                    Ok(queue) => editor.request_download_review(
+                        editor.download_target(),
+                        queue,
+                        BTreeSet::new(),
+                        cx,
+                    ),
                     Err(error) => {
                         editor.report_download_failure(error);
                         cx.notify();
@@ -2506,17 +2398,28 @@ impl Editor {
         let placeholder_size = px(if comfortable { 22. } else { 18. });
         let selected = project.clone();
         let id = format!("modrinth-versions/{}", project.id);
-        let icon = project.logo_key.as_ref().and_then(|key| logos.image(key));
+        let icon = logos.project_logo(project.logo_key.as_deref());
+        let label = match &icon {
+            PackLogo::Ready(_) => "Project icon",
+            PackLogo::Loading => "Loading project icon",
+            PackLogo::Unavailable => "Project icon unavailable",
+        };
         let artwork = match icon {
-            Some(image) => div().child(
+            PackLogo::Ready(image) => div().child(
                 gpui::img(gpui::ImageSource::Render(image))
                     .size(artwork_size)
                     .rounded_md(),
             ),
-            None => div().flex().items_center().justify_center().child(
-                crate::icons::inherited_glyph(state.section().info().1).size(placeholder_size),
-            ),
+            PackLogo::Loading | PackLogo::Unavailable => {
+                div().flex().items_center().justify_center().child(
+                    crate::icons::inherited_glyph(state.section().info().1).size(placeholder_size),
+                )
+            }
         }
+        .id(("download-project-artwork", index))
+        .accessibility_id(format!("download-project-artwork/{}", project.id))
+        .role(Role::Image)
+        .aria_label(super::translate(label))
         .size(artwork_size)
         .flex_none();
         let row = super::super::table::entry(
@@ -3298,9 +3201,9 @@ fn queue_label(id: &str, label: String) -> Stateful<Div> {
 fn planned_row(kind: &str, prefix: Option<&str>, file: &PlannedFile) -> Stateful<Div> {
     let id = format!("download-plan-{kind}/{}", file.project_id);
     let label = if let Some(prefix) = prefix {
-        format!("{prefix} · {}", file.display())
+        format!("{prefix} · {}", planned_file_display(file))
     } else {
-        file.display()
+        planned_file_display(file)
     };
     download_hint(label.clone())
         .id(id.clone())
@@ -3309,12 +3212,19 @@ fn planned_row(kind: &str, prefix: Option<&str>, file: &PlannedFile) -> Stateful
         .aria_label(label)
 }
 
-fn download_params(mut params: Value, world: &Option<(String, String, String)>) -> Value {
-    if let Some((id, _, identity)) = world {
-        params["world"] = json!(id);
-        params["worldIdentity"] = json!(identity);
+pub(super) fn resource_target(
+    instance_id: &str,
+    section: &str,
+    world: Option<&(String, String, String)>,
+) -> Target {
+    Target {
+        instance_id: instance_id.to_owned(),
+        section: section.to_owned(),
+        world: world.map(|(name, _, identity)| World {
+            name: name.clone(),
+            identity: identity.clone(),
+        }),
     }
-    params
 }
 
 pub(super) fn download_control(
@@ -3376,7 +3286,7 @@ fn installation_prompt(
         let files = plan
             .dependencies
             .iter()
-            .map(PlannedFile::display)
+            .map(planned_file_display)
             .collect::<Vec<_>>();
         details.push(format!("Required files to install:\n{}", files.join("\n")));
     }
@@ -3384,7 +3294,7 @@ fn installation_prompt(
         let files = plan
             .satisfied_dependencies
             .iter()
-            .map(PlannedFile::display)
+            .map(planned_file_display)
             .collect::<Vec<_>>();
         details.push(format!(
             "Required files already installed:\n{}",

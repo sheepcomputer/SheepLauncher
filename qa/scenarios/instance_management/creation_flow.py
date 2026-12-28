@@ -62,6 +62,14 @@ def guest(ui, command, *, cleanup=False):
 
 @contextmanager
 def fixture(ui, app, *, group=False, refresh=False):
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), creation_data(ui, app, group=group, refresh=refresh) as data:
+        yield data
+
+
+@contextmanager
+def creation_data(ui, app, *, group, refresh):
     prefix = "WoolCreation" + uuid.uuid4().hex[:12]
     base = f"prefix={prefix}\ngroup_case={int(group)}\nrefresh_case={int(refresh)}\n" + r'''
         set -eu
@@ -170,6 +178,11 @@ def fixture(ui, app, *, group=False, refresh=False):
 
 
 def identified(locator, role, *, press=False, timeout=30):
+    # The helper compares all native roles in selectors. Its sanitized
+    # inspection summary omits the progress indicator role.
+    if role == "AXProgressIndicator":
+        locator.run("visible", timeout=timeout, role=role)
+        return locator
     locator.wait_until_visible(timeout)
     expected = {role, "id"}
     if press:
@@ -338,15 +351,16 @@ def create_vanilla(ui, app, *, from_loader=False, invalid=False):
         if invalid:
             name.fill(".")
             submit(form).click(30)
-            popup = form.get_by_id("creation-notification", name="Instance creation error")
+            popup = ax.get_by_id("creation-notification", name="Instance creation error")
             popup.wait_until_visible(30)
-            popup.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
-            identified(popup.get_by_id("creation-notification-close", name="Close"), "AXButton", press=True).click()
+            notice = ax.within("creation-notification")
+            notice.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
+            identified(notice.get_by_id("creation-notification-close", name="Close"), "AXButton", press=True).click()
             popup.expect_absent()
             name.run("value", value=".")
         name.fill(prefix)
-        from ..modpacks.archives import held_fixture_backend
-        with held_fixture_backend(ui):
+        from ..engine import held_engine
+        with held_engine(ui):
             identified(submit(form), "AXButton", press=True).click(45)
             ax.get_by_id("creation-dialog").expect_absent()
             pending = identified(ax.get_by_id("pane/0/creating-instance", name=prefix + " · Creating instance…"), "AXGroup")
@@ -529,7 +543,10 @@ def choose_family(ui, app):
         back_to_summary(form)
         choose_minecraft(form, OLD)
         open_loader(form)
-        form.get_by_id("creation-loader-status", name="No compatible versions for this Minecraft release.").wait_until_visible(30)
+        ax.get_by_id("creation-notification", name="Instance creation error").wait_until_visible(30)
+        ax.within("creation-notification").get_by_id(
+            "creation-loader-status", name="No compatible versions for this Minecraft release."
+        ).wait_until_visible(30)
         form.get_by_id("creation-loader-version/0").expect_absent()
         save_loader(form).expect_disabled()
         loader(form, "none", "None")
@@ -659,7 +676,8 @@ def refresh_loader_catalog(ui, app):
         guest(ui, base + 'touch "$guard/fail"')
         refresh.click()
         refresh.wait_until_actionable(60)
-        identified(form.get_by_id("creation-loader-status"), "AXGroup")
+        ax.get_by_id("creation-notification", name="Instance creation error").wait_until_visible()
+        identified(ax.within("creation-notification").get_by_id("creation-loader-status"), "AXGroup")
         form.get_by_id("creation-loader-status", name="Loading mod loader versions…").expect_absent()
         form.get_by_id("creation-loader-version/0").expect_absent()
         save_loader(form).expect_disabled()

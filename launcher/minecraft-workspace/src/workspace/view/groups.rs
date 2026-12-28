@@ -508,10 +508,12 @@ impl Workspace {
             .child(glyph("more", color("window.mutedText").into()).size(pane_units(16.)));
         let (disclosure, options) = if let Some(cx) = cx {
             let toggle_name = name.to_owned();
+            let state = translate(if collapsed { "Collapsed" } else { "Expanded" });
             let disclosure = disclosure
                 .role(Role::Button)
                 .accessibility_id(format!("pane/{pane}/group/{name}"))
                 .aria_label(title.clone())
+                .aria_description(state)
                 .aria_expanded(!collapsed);
             let options = options
                 .role(Role::Button)
@@ -565,6 +567,11 @@ impl Workspace {
                             .accessibility_id(format!("pane/{pane}/group-caret/{index}"))
                             .role(Role::Button)
                             .aria_label(format!("Toggle {title}"))
+                            .aria_description(translate(if collapsed {
+                                "Collapsed"
+                            } else {
+                                "Expanded"
+                            }))
                             .aria_expanded(!collapsed);
                         if ready && !has_pending {
                             workspace_action(
@@ -650,22 +657,26 @@ impl Workspace {
             let collapsed = !self.groups.get(name).copied().unwrap_or(false);
             self.groups.insert(name.to_owned(), collapsed);
         }
-        let mut collapsed: Vec<_> = self
+        let mut collapsed: std::collections::BTreeSet<_> = self
             .groups
             .iter()
             .filter(|(_, value)| **value)
             .map(|(name, _)| name.clone())
             .collect();
         if self.ungrouped_collapsed {
-            collapsed.push(String::new());
+            collapsed.insert(String::new());
         }
-        self.settings.collapsed_groups = collapsed.iter().cloned().collect();
+        self.settings.collapsed_groups = collapsed;
+        self.persist_group_state(cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn persist_group_state(&mut self, cx: &mut Context<Self>) {
         if let Some(preferences) = self.workspace_store()
-            && let Err(error) = preferences.save_collapsed_groups(&collapsed)
+            && let Err(error) = preferences.save_collapsed_groups(&self.settings.collapsed_groups)
         {
             self.report_error(error.to_string(), cx);
         }
-        cx.notify();
     }
 
     pub(in crate::workspace) fn move_to_group(
@@ -690,7 +701,13 @@ impl Workspace {
             );
             return;
         }
-        self.assign_sheep_group(id, name, cx);
+        self.edit_group(
+            sheep_engine::GroupChange::Assign {
+                instance: id.to_owned(),
+                group: name.to_owned(),
+            },
+            cx,
+        );
     }
 
     fn group_menu(

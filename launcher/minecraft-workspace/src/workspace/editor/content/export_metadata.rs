@@ -1,9 +1,9 @@
 use super::*;
+use crate::backend::Backend;
 use crate::workspace::account_window::hint_below;
 use crate::workspace::notification::Notification;
 use crate::workspace::view::add::{dropdown_menu, dropdown_trigger, menu_choice};
-use std::io::{self, Write};
-use std::path::Path;
+use sheep_engine::content::ModMetadataSave;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -98,17 +98,6 @@ impl ModExport {
     }
 }
 
-fn write_export(path: &Path, data: &str) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Choose an export destination."))?;
-    let mut output = tempfile::NamedTempFile::new_in(parent)?;
-    output.write_all(data.as_bytes())?;
-    output.as_file().sync_all()?;
-    output.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
 impl Editor {
     pub(super) fn begin_mod_export(&mut self, cx: &mut Context<Self>) {
         let c = &mut self.content;
@@ -176,14 +165,15 @@ impl Editor {
             cx.notify();
             return;
         }
-        let params = json!({
-            "instanceId": self.instance.id,
-            "section": export.section.key(),
-            "export": {
-                "ids": export.ids, "format": export.format.info().0,
-                "fields": export.fields, "template": template,
-            },
-        });
+        let Some(folder) = export.section.folder() else {
+            return;
+        };
+        let params = sheep_engine::content::ResourceExport {
+            ids: export.ids.clone(),
+            format: export.format.info().0.into(),
+            fields: u64::from(export.fields),
+            template: template.clone(),
+        };
         export.busy = true;
         export.preview_scroll.set_offset(Default::default());
         export.result = None;
@@ -193,17 +183,8 @@ impl Editor {
         let generation = c.export_generation;
         cx.spawn(async move |view, cx| {
             let response = backend
-                .request("instances.content", params)
-                .await
-                .and_then(|value| {
-                    let text = value["text"].as_str();
-                    let count = value["count"].as_u64();
-                    text.zip(count)
-                        .map(|(text, count)| (text.to_owned(), count))
-                        .ok_or_else(|| {
-                            "The metadata export did not return a complete preview.".to_owned()
-                        })
-                });
+                .run(Backend::export_mod_metadata, (folder, params))
+                .await;
             let _ = view.update(cx, |editor, cx| {
                 if editor.content.export_generation != generation {
                     return;
@@ -228,6 +209,9 @@ impl Editor {
     }
 
     fn save_mod_export(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
         let c = &mut self.content;
         let Some(export) = &mut c.mod_export else {
             return;
@@ -259,9 +243,11 @@ impl Editor {
                     {
                         return;
                     }
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { write_export(&path, &data) })
+                    let result = backend
+                        .run(
+                            Backend::save_mod_metadata,
+                            ModMetadataSave { path, text: data },
+                        )
                         .await;
                     message = Some(match result {
                         Ok(()) => (false, "Mod metadata saved.".into()),

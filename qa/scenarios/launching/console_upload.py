@@ -4,6 +4,7 @@ import subprocess
 
 from ..instance_content.screenshot_upload import mock_upload
 from ..instance_content.world_refresh import guest_check
+from ..launcher_settings.console_settings import search_console
 
 
 def exercise(ui, app):
@@ -80,7 +81,43 @@ SCRIPT
             ''', "Expected two anonymized pastes and the local hosted link")
             ax.get_by_id("console-upload-status", name=f"Copied log link: http://{host}/hosted-paste").wait_until_visible()
             upload.wait_until_actionable()
-            print("Verified live marker, cancellation, failed paste, explicit retry and copied local link", flush=True)
+            guest_check(ui, base + "touch wait-response", "Could not prepare delayed console upload")
+            prepare()
+            submit.click()
+            guest_check(ui, base + """
+                for attempt in {1..50}; do
+                    test "$(grep -c '^paste$' upload-count)" -eq 3 && break
+                    sleep 0.1
+                done
+                test "$(grep -c '^paste$' upload-count)" -eq 3
+            """, "The local service did not receive the delayed console paste")
+            ax.get_by_id("editor-nav-Overview").click()
+            ax.get_by_id("editor-nav-Overview", name="Overview, selected").wait_until_visible()
+            guest_check(ui, base + """
+                printf 'next task' | pbcopy
+                touch release-response
+                for attempt in {1..50}; do
+                    test -f finished-response && break
+                    sleep 0.1
+                done
+                test -f finished-response
+                sleep 2
+                test "$(pbpaste)" = 'next task'
+            """, "A delayed console paste replaced the clipboard after leaving the page")
+            ax.get_by_id("editor-nav-Console", name="Console").click()
+            upload.wait_until_actionable()
+            ax.get_by_id("console-upload-status").expect_absent()
+            guest_check(ui, base + """test "$(pbpaste)" = 'next task'""",
+                        "Returning to Console replaced the clipboard")
+            prepare()
+            ui.shell(base + "touch console-exit")
+            search_console(ax, "[Launcher] Pre-Load command failed with code 1.", True)
+            submit.expect_disabled()
+            upload.expect_disabled()
+            ax.get_by_id("console-upload-cancel", name="Cancel").click()
+            guest_check(ui, base + '''test "$(wc -l < upload-count)" -eq 3''',
+                        "Ending a session with a pending confirmation sent more data")
+            print("Verified cancellation, failed paste, retry, copied local link, delayed response after navigation and expired confirmation", flush=True)
         finally:
             ui.shell(base + "touch console-exit")
             if ui.process and ui.process.poll() is None:

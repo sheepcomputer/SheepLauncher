@@ -86,8 +86,12 @@ fn open(instance: &Path) -> Buffer {
         .unwrap_or_else(|| (instance.to_owned(), Arc::new(Mutex::new(Log::default()))));
     let buffer = Arc::clone(&log.1);
     logs.push_back(log);
-    if logs.len() > MAX_INSTANCES {
-        logs.pop_front();
+    while logs.len() > MAX_INSTANCES
+        && let Some(index) = logs
+            .iter()
+            .position(|(_, entry)| Arc::strong_count(entry) == 1)
+    {
+        logs.remove(index);
     }
     buffer
 }
@@ -104,8 +108,22 @@ pub(crate) fn begin(instance: &Path, editor_open: bool) {
     };
 }
 
-pub(crate) fn set_limits(instance: &Path, config: &str) {
-    open(instance).lock().unwrap().limits = Limits::from_config(config);
+pub(crate) fn writer(
+    instance: &Path,
+    config: &str,
+) -> impl Fn(&str, LogLevel) + Send + Sync + 'static + use<> {
+    let buffer = open(instance);
+    let launch = {
+        let mut log = buffer.lock().unwrap();
+        log.limits = Limits::from_config(config);
+        log.launch_revision
+    };
+    move |message, level| {
+        let mut log = buffer.lock().unwrap();
+        if log.launch_revision == launch {
+            append_message(&mut log, message, level);
+        }
+    }
 }
 
 static DISPLAY: LazyLock<Mutex<Display>> = LazyLock::new(|| Mutex::new(Display::default()));
@@ -133,9 +151,12 @@ pub(crate) fn set_paused(instance: &Path, paused: bool) {
 
 pub(crate) fn backend_line(instance: &Path, message: &str, level: LogLevel) {
     let buffer = open(instance);
-    let mut log = buffer.lock().unwrap();
+    append_message(&mut buffer.lock().unwrap(), message, level);
+}
+
+fn append_message(log: &mut Log, message: &str, level: LogLevel) {
     for line in message.lines() {
-        append(&mut log, line, level);
+        append(log, line, level);
     }
 }
 
@@ -225,4 +246,91 @@ pub(crate) fn clear(instance: &Path, launch_revision: u64) -> bool {
     log.cleared = true;
     log.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_writer_preserves_pause_clear_and_restart_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path();
+        begin(key, false);
+        let first = writer(key, "");
+        first("start\nready", LogLevel::Info);
+        let initial = snapshot_changed(key, None).unwrap();
+        assert_eq!(initial.text, "start\nready\n");
+        set_paused(key, true);
+        first("paused", LogLevel::Error);
+        assert_eq!(snapshot_changed(key, None).unwrap().text, initial.text);
+        assert!(clear(key, initial.launch_revision));
+        set_paused(key, false);
+        first("after clear", LogLevel::Warning);
+        let seen = snapshot_changed(key, None).unwrap();
+        assert_eq!(seen.levels, [LogLevel::Warning]);
+        assert_eq!(seen.text, "after clear\n");
+        begin(key, true);
+        let second = writer(key, "");
+        second("fresh", LogLevel::Message);
+        first("late output", LogLevel::Error);
+        assert!(!clear(key, initial.launch_revision));
+        let restarted = snapshot_changed(key, None).unwrap();
+        assert_ne!(restarted.launch_revision, initial.launch_revision);
+        assert_eq!(restarted.text, "fresh\n");
+        assert_eq!(restarted.levels, [LogLevel::Message]);
+    }
+
+    #[test]
+    fn stalled_gui_retains_only_the_configured_console_history() {
+        for stop in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let key = directory.path();
+            begin(key, false);
+            let config = format!("ConsoleMaxLines=10000\nConsoleOverflowStop={stop}\n");
+            let log = writer(key, &config);
+            std::thread::spawn(move || {
+                for i in 0..25_000 {
+                    log(&i.to_string(), LogLevel::Debug);
+                }
+            })
+            .join()
+            .unwrap();
+            let output = snapshot_changed(key, None).unwrap();
+            assert_eq!(output.levels.len(), 10_000);
+            if stop {
+                assert!(output.text.starts_with("0\n"));
+                assert!(output.text.ends_with(OVERFLOW));
+                assert_eq!(output.levels.last(), Some(&LogLevel::Warning));
+                assert!(clear(key, output.launch_revision));
+                writer(key, &config)("continued", LogLevel::Info);
+                assert_eq!(snapshot_changed(key, None).unwrap().text, "continued\n");
+            } else {
+                assert!(output.text.starts_with("15000\n"));
+                assert!(output.text.ends_with("24999\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn history_trims_whole_lines_at_the_byte_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path();
+        begin(key, false);
+        let log = writer(key, "ConsoleOverflowStop=false");
+        let line = "x".repeat(MAX_LINE - 1);
+        for _ in 0..(MAX_BYTES / MAX_LINE + 64) {
+            log(&line, LogLevel::Info);
+        }
+        assert_eq!(buffer(key).unwrap().lock().unwrap().bytes, MAX_BYTES);
+        log(&"x".repeat(MAX_LINE + 1), LogLevel::Info);
+        let output = snapshot_changed(key, None).unwrap();
+        assert!(output.text.len() <= MAX_BYTES);
+        assert!(
+            output
+                .text
+                .ends_with("[An overlong console line was omitted.]\n")
+        );
+        assert_eq!(output.levels.last(), Some(&LogLevel::Warning));
+    }
 }

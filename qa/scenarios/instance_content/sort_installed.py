@@ -4,14 +4,14 @@
 import time
 from ax import AXError
 
-from ..instance_management.copy import fixture
+from ..instance_management.copy import fixture, game_directory
 from .reset_metadata_resource_packs import open_resource_packs, row
 from .world_refresh import guest_check
 
 
 def exercise(ui, app):
     with fixture(ui, app, "sort_installed", unique=True) as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root)
         guest_check(ui, base + r'''
             mkdir sort-fixture
             # Use this fixture's own default visibility independently of inherited preferences.
@@ -45,7 +45,28 @@ def exercise(ui, app):
             if first_position[1] >= second_position[1]:
                 raise AssertionError("The synthetic rows did not appear in the expected order")
 
+        guest_check(ui, base + r'''
+            if grep -q '^uuid=.' ../instance.cfg; then exit 72; fi
+            cp -p ../instance.cfg sort-fixture/protected.cfg
+            chmod 444 ../instance.cfg
+            stat -f '%d %i %p' ../instance.cfg > sort-fixture/protected.id
+        ''', "Could not prepare a protected legacy instance")
+        try:
+            ax = open_resource_packs(ui, app)
+            header = ax.get_by_id("installed-resource-sort-name", name="Name, ascending")
+            header.click()
+            ax.get_by_id("resource-pack-error", name="Could not save the resource sort order. Check the instance configuration and try again.").wait_until_visible()
+            header.wait_until_actionable()
+            ui.stop(app, menu=False)
+            guest_check(ui, base + r'''
+                cmp -s ../instance.cfg sort-fixture/protected.cfg
+                stat -f '%d %i %p' ../instance.cfg | cmp -s - sort-fixture/protected.id
+            ''', "Opening an instance or sorting rewrote its protected configuration")
+        finally:
+            guest_check(ui, base + "chmod 644 ../instance.cfg", "Could not restore the tagged config")
         ax = open_resource_packs(ui, app)
+        guest_check(ui, base + "grep -Eq '^uuid=[0-9a-f]{32}$' ../instance.cfg",
+                    "The writable instance did not receive a UUID on restart")
         columns = ax.get_by_id("installed-resource-columns")
         columns.click()
         ax.get_by_id("installed-resource-columns-override").expect_absent()

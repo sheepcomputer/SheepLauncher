@@ -104,9 +104,86 @@ JSON
                 test "$disabled" = false
             fi
         """)
+    _disabled_with_conflict(ui, app)
+
+
+def _disabled_with_conflict(ui, app):
+    uid = "net.minecraftforge"
+    version = "47.2.0"
+    with fixture(ui, app, "disabled-loader-conflict", unique=True) as root:
+        source = root + """
+            cd WoolSource
+            test -f "$tag"
+        """
+        ui.shell(source + r"""
+            cat > mmc-pack.json <<'JSON'
+{"formatVersion":1,"components":[
+{"uid":"net.minecraft","version":"1.20.1","important":true,"cachedName":"Minecraft"},
+{"uid":"net.fabricmc.fabric-loader","version":"0.15.11","cachedName":"Fabric Loader"},
+{"uid":"net.minecraftforge","version":"47.2.0","cachedName":"Forge","disabled":true}]}
+JSON
+            cp mmc-pack.json before-enable.json
+        """)
+        ax = _version_page(ui, app)
+        row = ax.get_by_id("instance-version-component/" + uid, name=f"Forge, {uid}, {version}, Disabled")
+        row.wait_until_visible()
+        ax.get_by_id("instance-version-component-actions/" + uid).click()
+        ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
+        ax.get_by_id("instance-loader-choice/" + uid).expect_selected()
+        ax.get_by_id("instance-version-catalog-search").fill(version)
+        ax.get_by_id("instance-version-catalog-choice/" + version).expect_selected(45)
+        ax.get_by_id("apply-component-version", name="Enable").click(45)
+        refusal = "Disable or remove Fabric Loader before installing this version."
+        ax.get_by_id("instance-version-notice", name=refusal).wait_until_visible(45)
+        ax.get_by_id("instance-loader-conflicts").expect_absent()
+        ui.shell(source + "cmp -s before-enable.json mmc-pack.json")
+        ax.get_by_id("history-back", name="Back").click()
+        row.wait_until_visible()
+        ui.stop(app, menu=False)
+        ax = _version_page(ui, app)
+        row.wait_until_visible()
+        ax.get_by_id("instance-version-component/net.fabricmc.fabric-loader",
+                     name="Fabric Loader, net.fabricmc.fabric-loader, 0.15.11, Enabled").wait_until_visible()
+        ui.stop(app, menu=False)
+        ui.shell(source + "cmp -s before-enable.json mmc-pack.json")
+        print("Disabled loader stayed disabled while a conflicting stock loader was enabled.", flush=True)
+
+
+def _loader_minimum(ui, app):
+    for version, compatible in (("1.14-pre1", False), ("1.14", True),
+                                ("1.20-pre1", True), ("24w14a", True)):
+        with fixture(ui, app, "loader-minimum", unique=True) as root:
+            source = root + """
+                cd WoolSource
+                test -f "$tag"
+            """
+            ui.shell(source + f"""
+                mkdir patches
+                printf '%s\\n' '{{"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"{version}"}}' > patches/net.minecraft.json
+                printf '%s\\n' '{{"formatVersion":1,"components":[{{"uid":"net.minecraft","version":"{version}","important":true}}]}}' > mmc-pack.json
+            """)
+            ax = _version_page(ui, app)
+            ax.get_by_id("install-component-loader").click()
+            ax.get_by_id("instance-loader-choice/net.minecraftforge").wait_until_visible(45)
+            for loader in ("net.fabricmc.fabric-loader", "org.quiltmc.quilt-loader"):
+                choice = ax.get_by_id(f"instance-loader-choice/{loader}")
+                if compatible:
+                    choice.wait_until_visible(45)
+                else:
+                    choice.expect_absent()
+            ax.get_by_id("history-back", name="Back").click(45)
+            ax.get_by_id("install-component-loader").wait_until_actionable(45)
+            ui.stop(app, menu=False)
+            ui.shell(source + f"""
+                test "$(plutil -extract components.0.uid raw -o - mmc-pack.json)" = net.minecraft
+                test "$(plutil -extract components.0.version raw -o - mmc-pack.json)" = {shlex.quote(version)}
+                ! plutil -extract components.1.uid raw -o - mmc-pack.json >/dev/null 2>&1
+            """)
 
 
 def install_loader(ui, app, uid, minecraft, *, change_version=False):
+    if uid == "net.fabricmc.fabric-loader" and not change_version:
+        _loader_minimum(ui, app)
     with fixture(ui, app, "loader-accessibility", unique=True) as root:
         source = root + """
             cd WoolSource
@@ -135,7 +212,7 @@ def install_loader(ui, app, uid, minecraft, *, change_version=False):
         """).strip()
         if change_version:
             replacement = "0.16.14" if original != "0.16.14" else "0.15.11"
-            ax.get_by_id(f"instance-version-component-actions/{uid}").click()
+            ax.get_by_id(f"instance-version-component-actions/{uid}").wait_until_actionable(90).click()
             ax.get_by_id("component-actions-menu/version", name="Change Version…").click()
             loader.expect_selected()
             ax.get_by_id("instance-version-catalog-search").fill(replacement)

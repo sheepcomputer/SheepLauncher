@@ -1,39 +1,11 @@
-use std::{
-    borrow::Cow,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Deserialize;
-use serde_json::json;
+pub(super) use sheep_engine::SkinModel as Model;
+use sheep_engine::{LocalSkin, SkinDelete, SkinDownload, SkinExport, SkinRename, SkinSelection};
 
 use crate::backend::Backend;
 
 use super::preview;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Model {
-    Classic,
-    Slim,
-}
-
-impl Model {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Classic => "Classic",
-            Self::Slim => "Slim",
-        }
-    }
-
-    pub(super) fn from_variant(variant: Option<&str>) -> Self {
-        if variant.is_some_and(|variant| variant.eq_ignore_ascii_case("slim")) {
-            Self::Slim
-        } else {
-            Self::Classic
-        }
-    }
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Skin {
@@ -61,12 +33,23 @@ impl Skin {
         }
     }
 
-    pub(super) fn from_png(name: String, model: Model, png: Vec<u8>) -> Option<Self> {
+    pub(super) fn selection(&self) -> Option<SkinSelection> {
+        let Source::Png(png) = &self.source else {
+            return None;
+        };
+        Some(SkinSelection {
+            filename: self.filename.clone()?,
+            png: png.clone(),
+        })
+    }
+
+    pub(super) fn from_png(name: String, model: Model, png: impl Into<Arc<[u8]>>) -> Option<Self> {
+        let png = png.into();
         preview::valid_skin(&png).then(|| Self {
             name: name.into(),
             model,
             filename: None,
-            source: Source::Png(png.into()),
+            source: Source::Png(png),
         })
     }
 }
@@ -105,34 +88,10 @@ pub(super) const BUNDLED: [Skin; 9] = [
     skin!("Zuri", Classic),
 ];
 
-#[derive(Deserialize)]
-struct LocalSkin {
-    filename: String,
-    name: String,
-    model: String,
-    png: String,
-}
-
-impl LocalSkin {
-    fn decode(self) -> Option<Skin> {
-        if self.png.len() > preview::MAX_SKIN_BYTES.div_ceil(3) * 4 {
-            return None;
-        }
-        let mut skin = Skin::from_png(
-            self.name,
-            Model::from_variant(Some(&self.model)),
-            STANDARD.decode(self.png).ok()?,
-        )?;
-        skin.filename = Some(self.filename);
-        Some(skin)
-    }
-}
-
-#[derive(Deserialize)]
-struct SkinPage {
-    directory: PathBuf,
-    items: Vec<LocalSkin>,
-    next: String,
+fn local(skin: LocalSkin) -> Option<Skin> {
+    let mut decoded = Skin::from_png(skin.name, skin.model, skin.png)?;
+    decoded.filename = Some(skin.filename);
+    Some(decoded)
 }
 
 pub(super) async fn local_skins(backend: &Backend) -> Result<(PathBuf, Vec<Skin>), String> {
@@ -140,11 +99,7 @@ pub(super) async fn local_skins(backend: &Backend) -> Result<(PathBuf, Vec<Skin>
     let mut skins = Vec::new();
     let mut directory = None;
     loop {
-        let response = backend
-            .request("skins.list", json!({"after": cursor}))
-            .await?;
-        let page: SkinPage = serde_json::from_value(response)
-            .map_err(|error| format!("Couldn’t read the skins from Sheep. {error}"))?;
+        let page = backend.run(Backend::skins_list, cursor.clone()).await?;
         if directory
             .as_ref()
             .is_some_and(|previous| previous != &page.directory)
@@ -152,7 +107,7 @@ pub(super) async fn local_skins(backend: &Backend) -> Result<(PathBuf, Vec<Skin>
         {
             return Err("The skins folder changed while it was being listed.".into());
         }
-        skins.extend(page.items.into_iter().filter_map(LocalSkin::decode));
+        skins.extend(page.items.into_iter().filter_map(local));
         if page.next.is_empty() {
             return Ok((page.directory, skins));
         }
@@ -161,18 +116,34 @@ pub(super) async fn local_skins(backend: &Backend) -> Result<(PathBuf, Vec<Skin>
     }
 }
 
-pub(super) async fn edit(
-    backend: &Backend,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<Option<Skin>, String> {
-    let response = backend.request(method, params).await?;
-    if method == "skins.delete" {
-        return Ok(None);
+pub(super) enum SkinAction {
+    Download(SkinDownload),
+    Delete(SkinDelete),
+    Rename(SkinRename),
+    Import(PathBuf),
+}
+
+impl SkinAction {
+    pub(super) fn filename(&self) -> Option<&str> {
+        match self {
+            Self::Delete(delete) => Some(&delete.selection.filename),
+            Self::Rename(rename) => Some(&rename.selection.filename),
+            Self::Import(_) | Self::Download(_) => None,
+        }
     }
-    serde_json::from_value::<LocalSkin>(response)
-        .ok()
-        .and_then(LocalSkin::decode)
+}
+
+pub(super) async fn edit(backend: &Backend, action: SkinAction) -> Result<Option<Skin>, String> {
+    let saved = match action {
+        SkinAction::Download(request) => backend.run(Backend::skins_download, request).await?,
+        SkinAction::Import(path) => backend.run(Backend::skins_import, path).await?,
+        SkinAction::Rename(request) => backend.run(Backend::skins_rename, request).await?,
+        SkinAction::Delete(request) => {
+            backend.run(Backend::skins_delete, request).await?;
+            return Ok(None);
+        }
+    };
+    local(saved)
         .map(Some)
         .ok_or_else(|| "Couldn’t read the saved skin.".to_owned())
 }
@@ -181,13 +152,13 @@ pub(super) async fn export(
     backend: &Backend,
     skin: &Skin,
     model: Model,
-    path: &Path,
+    path: PathBuf,
 ) -> Result<(), String> {
+    let png = match &skin.source {
+        Source::Png(bytes) => bytes.clone(),
+        Source::Bundled { .. } => Arc::from(skin.png(model)),
+    };
     backend
-        .request(
-            "skins.export",
-            json!({"path": path, "png": STANDARD.encode(skin.png(model))}),
-        )
-        .await?;
-    Ok(())
+        .run(Backend::skins_export, SkinExport { path, png })
+        .await
 }

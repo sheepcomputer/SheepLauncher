@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{Context, ImageSource, SharedString};
-use serde_json::{Value, json};
+use sheep_engine::CreationSettings;
 
 use super::{Dialog, PackLogo, Workspace};
 use crate::{
@@ -57,14 +57,14 @@ impl Workspace {
 
     pub(in crate::workspace) fn begin_creation_feedback(
         &mut self,
-        params: &Value,
+        settings: &CreationSettings,
         cx: &mut Context<Self>,
-    ) -> Option<Value> {
+    ) -> Option<(String, String)> {
         let Dialog::Add { creation, .. } = self.creation_dialog()? else {
             return None;
         };
-        let name = params["name"].as_str()?.to_owned();
-        let group = params["group"].as_str().unwrap_or_default().to_owned();
+        let name = settings.name.clone();
+        let group = settings.group.clone();
         let artwork = match (&creation.icon, creation.selected_pack_artwork(cx)) {
             (None, Some(PackLogo::Ready(image))) => ImageSource::from(image),
             _ => library_icon_source(
@@ -111,7 +111,7 @@ impl Workspace {
                 }
             });
         });
-        Some(json!({"name": name, "group": group}))
+        Some((name, group))
     }
 
     pub(in crate::workspace) fn restore_creation(

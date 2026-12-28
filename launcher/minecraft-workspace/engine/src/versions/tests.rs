@@ -1,0 +1,863 @@
+use super::*;
+use ComponentEdit::*;
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use tempfile::TempDir;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+struct Fixture {
+    engine: Engine,
+    editor: Engine,
+    root: PathBuf,
+    _temp: TempDir,
+}
+
+const FORGE: &str = "net.minecraftforge";
+const FABRIC: &str = "net.fabricmc.fabric-loader";
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(base.join("data"), base.clone()).unwrap();
+        let root = engine.data.join("instances/Seed");
+        fs::create_dir_all(root.join("minecraft")).unwrap();
+        fs::write(
+            root.join("instance.cfg"),
+            "InstanceType=OneSix\nname=Seed\n",
+        )
+        .unwrap();
+        let data = json!({"formatVersion":1,"vendorData":{"keep":true},"components":[
+            {"uid":MC,"version":"1.20.1","important":true},
+            {"uid":FORGE,"version":"47.2.0","cachedName":"Forge","cachedRequires":[{"uid":MC,"equals":"1.20.1"}]}
+        ]});
+        fs::write(root.join("mmc-pack.json"), data.to_string()).unwrap();
+        let editor = engine.for_editor(&engine.load_library().unwrap().instances[0]);
+        Self {
+            engine,
+            editor,
+            root,
+            _temp: temp,
+        }
+    }
+    fn open(&self) -> Reply<ComponentProfile> {
+        self.editor.instances_versions(())
+    }
+    fn update(&self, edit: ComponentEdit) -> Reply<ComponentProfile> {
+        self.apply(self.open()?.revision, edit)
+    }
+    fn apply(&self, revision: ComponentRevision, edit: ComponentEdit) -> Reply<ComponentProfile> {
+        self.editor
+            .instances_versions_update(ComponentUpdate::Edit { revision, edit })
+    }
+    fn reload(&self) -> Reply<ComponentProfile> {
+        self.editor
+            .instances_versions_update(ComponentUpdate::Reload)
+    }
+    fn set(&self, uid: &str, version: &str) -> Reply<ComponentProfile> {
+        self.update(SetVersion {
+            uid: uid.into(),
+            version: version.into(),
+        })
+    }
+    fn profile(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.root.join("mmc-pack.json")).unwrap()).unwrap()
+    }
+    fn catalog(&self, uid: &str, data: Value) {
+        let dir = self.engine.data.join("meta").join(uid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("index.json"),
+            json!({"formatVersion":1,"uid":uid,"versions":data}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn metadata(&self, uid: &str, version: &str, requires: Value) {
+        let folder = self.engine.data.join("meta").join(uid);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("{version}.json")),
+            json!({"formatVersion":1,"uid":uid,"version":version,"requires":requires}).to_string(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn changing_minecraft_resets_mixed_case_automatic_java_but_keeps_a_manual_override() {
+    for (switch, automatic, keep) in [
+        ("TRUE", "True", false),
+        ("true", "false", true),
+        ("False", "TRUE", true),
+    ] {
+        let f = Fixture::new();
+        let global = crate::Config::from([("AutomaticJavaSwitch".into(), switch.into())]);
+        crate::write_config(&f.engine.data.join("sheeplauncher.cfg"), &global).unwrap();
+        let path = f.root.join("instance.cfg");
+        let mut local = crate::read_config(&path).unwrap();
+        for (key, value) in [
+            ("UseLatestMinecraftVersion", "True"),
+            ("OverrideJavaLocation", "TRUE"),
+            ("AutomaticJava", automatic),
+            ("JavaPath", "local-java"),
+        ] {
+            local.insert(key.into(), value.into());
+        }
+        crate::write_config(&path, &local).unwrap();
+        let instance = f.editor.locked_instance("Seed").unwrap();
+        let mut profile = Profile::load(&f.editor, &f.root, None).unwrap();
+        profile.save_minecraft(&f.editor, &instance).unwrap();
+        let saved = crate::read_config(&path).unwrap();
+        assert_eq!(saved["UseLatestMinecraftVersion"], "false");
+        assert_eq!(crate::settings::flag(&saved, "OverrideJavaLocation"), keep);
+        assert_eq!(saved["JavaPath"], if keep { "local-java" } else { "" });
+    }
+}
+
+#[test]
+fn changing_minecraft_preserves_same_uuid_edits_made_during_selection() {
+    let f = Fixture::new();
+    let path = f.root.join("instance.cfg");
+    let mut local = crate::read_config(&path).unwrap();
+    local.insert("uuid".into(), uuid::Uuid::new_v4().to_string());
+    crate::write_config(&path, &local).unwrap();
+    let editor = f
+        .engine
+        .for_editor(&f.engine.load_library().unwrap().instances[0]);
+    let locked = editor.locked_instance("Seed").unwrap();
+    let mut profile = Profile::load(&editor, &f.root, None).unwrap();
+    profile.rows[0]["version"] = json!("1.21.1");
+    local.insert("UseLatestMinecraftVersion".into(), "true".into());
+    local.insert("VendorSetting".into(), "external".into());
+    local.insert("JavaPath".into(), "manual-java".into());
+    local.insert("OverrideJavaLocation".into(), "true".into());
+    local.insert("AutomaticJava".into(), "false".into());
+    crate::write_config(&path, &local).unwrap();
+    let _mutation = editor.library_mutation().unwrap();
+    profile.save_minecraft(&editor, &locked).unwrap();
+    let saved = crate::read_config(&path).unwrap();
+    assert_eq!(saved["uuid"], local["uuid"]);
+    assert_eq!(saved["VendorSetting"], "external");
+    assert_eq!(saved["JavaPath"], "manual-java");
+    assert_eq!(saved["OverrideJavaLocation"], "true");
+    assert_eq!(saved["UseLatestMinecraftVersion"], "false");
+    assert_eq!(f.profile()["components"][0]["version"], "1.21.1");
+}
+
+#[test]
+fn new_overrides_invalidate_version_selection_after_metadata_lookup() {
+    let f = Fixture::new();
+    let patches = f.root.join("patches");
+    fs::create_dir(&patches).unwrap();
+    let profile = Profile::load(&f.editor, &f.root, None).unwrap();
+    for uid in [MC, FORGE, FABRIC] {
+        let file = patches.join(format!("{uid}.json"));
+        let target = if uid == FABRIC { FABRIC } else { MC };
+        profile.recheck_selection(target).unwrap();
+        fs::write(&file, b"{}").unwrap();
+        assert_eq!(profile.recheck_selection(target).unwrap_err(), CHANGED);
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn failed_minecraft_settings_encoding_leaves_both_files_unchanged() {
+    let f = Fixture::new();
+    let path = f.root.join("instance.cfg");
+    let mut config = fs::read(&path).unwrap();
+    config.extend_from_slice(b"\nUseLatestMinecraftVersion=true\ninvalid[key]=1\n");
+    fs::write(&path, &config).unwrap();
+    let pack = f.root.join("mmc-pack.json");
+    let original = fs::read(&pack).unwrap();
+    let locked = f.editor.locked_instance("Seed").unwrap();
+    let mut profile = Profile::load(&f.editor, &f.root, None).unwrap();
+    profile.rows[0]["version"] = json!("1.21.1");
+    assert!(profile.save_minecraft(&f.editor, &locked).is_err());
+    assert_eq!(fs::read(path).unwrap(), config);
+    assert_eq!(fs::read(pack).unwrap(), original);
+}
+
+#[test]
+fn failed_minecraft_settings_publication_restores_original_pack_and_keeps_external_config() {
+    let f = Fixture::new();
+    let directory =
+        crate::storage::documents::Directory::open(&f.root, CHANGED, BAD_PROFILE).unwrap();
+    let pack = directory.read("mmc-pack.json").unwrap().unwrap();
+    let config = directory.read("instance.cfg").unwrap().unwrap();
+    let mut profile = Profile::load(&f.editor, &f.root, None).unwrap();
+    profile.rows[0]["version"] = json!("1.21.1");
+    let new_pack = directory.stage(profile.encoded().unwrap()).unwrap();
+    let new_config = directory
+        .stage(b"UseLatestMinecraftVersion=false\n".to_vec())
+        .unwrap();
+    let external = b"InstanceType=OneSix\nname=External\nUseLatestMinecraftVersion=true\n";
+    fs::write(f.root.join("instance.cfg"), external).unwrap();
+    assert!(
+        selection::publish_minecraft(&directory, &pack, &config, new_pack, new_config).is_err()
+    );
+    assert_eq!(fs::read(f.root.join("mmc-pack.json")).unwrap(), pack.bytes);
+    assert_eq!(fs::read(f.root.join("instance.cfg")).unwrap(), external);
+}
+
+#[test]
+fn changing_minecraft_updates_linked_stock_components_and_keeps_explicit_choices() {
+    let f = Fixture::new();
+    let release = "2024-01-01T00:00:00Z";
+    f.catalog(
+        MC,
+        json!([
+            {"version":"1.20.1","releaseTime":release},
+            {"version":"1.21.1","releaseTime":release}
+        ]),
+    );
+    let linked = |version| json!([{"uid":MC,"equals":version}]);
+    f.catalog(
+        FORGE,
+        json!([
+            {"version":"47.2.0","releaseTime":release,"requires":linked("1.20.1")},
+            {"version":"52.0.0","releaseTime":release,"requires":linked("1.21.1"),"recommended":true},
+            {"version":"52.1.0","releaseTime":"2025-01-01T00:00:00Z","requires":linked("1.21.1")}
+        ]),
+    );
+    for (version, minecraft) in [("47.2.0", "1.20.1"), ("52.0.0", "1.21.1")] {
+        f.metadata(FORGE, version, linked(minecraft));
+    }
+    for (version, suggested) in [("1.20.1", "1"), ("1.21.1", "2")] {
+        let mut requires = json!([
+            {"uid":"com.mojang.logging","suggests":suggested},
+            {"uid":"qa.local","suggests":suggested},
+            {"uid":"qa.manual","suggests":suggested},
+            {"uid":"qa.explicit","suggests":suggested}
+        ]);
+        if version == "1.20.1" {
+            requires
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"uid":"qa.retired","equals":"1"}));
+        }
+        f.metadata(MC, version, requires);
+        f.metadata("com.mojang.logging", suggested, linked(version));
+    }
+    for uid in ["qa.retired", "qa.manual", "qa.explicit"] {
+        f.metadata(uid, "1", json!([]));
+    }
+    f.metadata("qa.manual", "custom", json!([]));
+    let patch = f.root.join("patches/qa.local.json");
+    fs::create_dir_all(patch.parent().unwrap()).unwrap();
+    let local = json!({"uid":"qa.local","version":"1"}).to_string();
+    fs::write(&patch, &local).unwrap();
+    let mut manifest = f.profile();
+    manifest["components"].as_array_mut().unwrap().extend([
+        json!({"uid":"qa.local","version":"1","dependencyOnly":true}),
+        json!({"uid":"qa.manual","version":"custom","dependencyOnly":true}),
+        json!({"uid":"qa.explicit","version":"1"}),
+    ]);
+    fs::write(f.root.join("mmc-pack.json"), manifest.to_string()).unwrap();
+    f.reload().unwrap();
+    assert!(f.set(MC, "1.21.1").is_err());
+    f.update(Disable(FORGE.into())).unwrap();
+    let result = f.set(MC, "1.21.1").unwrap();
+    assert!(result.warning.is_none(), "{:?}", result.warning);
+    let saved = f.profile();
+    let rows = array(&saved["components"]);
+    let row = |uid| rows.iter().find(|row| row["uid"] == uid).unwrap();
+    assert_eq!(row(FORGE)["version"], "52.0.0");
+    assert_eq!(row(FORGE)["disabled"], true);
+    assert_eq!(row("com.mojang.logging")["version"], "2");
+    assert_eq!(row("qa.manual")["version"], "custom");
+    assert_eq!(row("qa.explicit")["version"], "1");
+    assert_eq!(row("qa.local")["version"], "1");
+    assert_eq!(fs::read_to_string(patch).unwrap(), local);
+    assert!(!rows.iter().any(|row| row["uid"] == "qa.retired"));
+    let profile = f.engine.profile(&f.root, true).unwrap();
+    assert!(!profile.components.iter().any(|row| row["uid"] == FORGE));
+    assert_eq!(profile.minecraft["version"], "1.21.1");
+    assert_eq!(f.profile(), saved);
+}
+
+#[test]
+fn linked_migration_uses_the_latest_compatible_build_without_cached_requirements() {
+    let f = Fixture::new();
+    let mut manifest = f.profile();
+    let rows = manifest["components"].as_array_mut().unwrap();
+    rows[0]["cachedVersion"] = json!("1.20.1");
+    rows[0]["version"] = json!("1.21.1");
+    rows[1]["disabled"] = json!(true);
+    rows[1].as_object_mut().unwrap().remove("cachedRequires");
+    rows.push(json!({"uid":"qa.shared","version":"1","dependencyOnly":true}));
+    fs::write(f.root.join("mmc-pack.json"), manifest.to_string()).unwrap();
+    let linked = |version| json!([{"uid":MC,"equals":version}]);
+    f.catalog(
+        FORGE,
+        json!([
+            {"version":"52.0.0","releaseTime":"2024-01-01T00:00:00Z","requires":linked("1.21.1")},
+            {"version":"52.1.0","releaseTime":"2025-01-01T00:00:00Z","requires":linked("1.21.1")},
+            {"version":"47.3.0","releaseTime":"2026-01-01T00:00:00Z","requires":linked("1.20.1"),"recommended":true}
+        ]),
+    );
+    f.metadata(FORGE, "47.2.0", linked("1.20.1"));
+    f.metadata(FORGE, "52.1.0", linked("1.21.1"));
+    for (version, suggested) in [("1.20.1", "1"), ("1.21.1", "2")] {
+        f.metadata(
+            MC,
+            version,
+            json!([{"uid":"qa.shared","suggests":suggested}]),
+        );
+        f.metadata("qa.shared", suggested, linked(version));
+    }
+    let saved = f.engine.resolve_profile(&f.root, true).unwrap();
+    assert_eq!(saved["components"][1]["version"], "52.1.0");
+    assert_eq!(saved["components"][1]["disabled"], true);
+    assert_eq!(saved["components"][2]["version"], "2");
+    assert_eq!(f.engine.resolve_profile(&f.root, true).unwrap(), saved);
+}
+
+#[test]
+fn local_pack_ids_do_not_enable_curseforge_links() {
+    let f = Fixture::new();
+    let config = fs::read_to_string(f.root.join("instance.cfg")).unwrap();
+    for (kind, id, project, url) in [
+        (
+            "modrinth",
+            "Ab_c-1",
+            Some("Ab_c-1"),
+            Some("https://modrinth.com/modpack/Ab_c-1"),
+        ),
+        ("flame", "12345", Some("12345"), None),
+        ("flame", "../42", None, None),
+        ("modrinth", "a/b", None, None),
+    ] {
+        fs::write(f.root.join("instance.cfg"), format!("{config}\nManagedPack=true\nManagedPackType={kind}\nManagedPackID={id}\nManagedPackVersionID={id}\nManagedPackName=Sample\nManagedPackVersionName=1.0\n")).unwrap();
+        let pack = f.open().unwrap().pack.unwrap();
+        assert_eq!(pack.platform, kind);
+        assert_eq!(pack.name, "Sample");
+        assert_eq!(pack.version, "1.0");
+        assert_eq!(pack.project.as_deref(), project);
+        assert_eq!(pack.version_id.as_deref(), project);
+        assert_eq!(pack.homepage.as_deref(), url);
+    }
+}
+
+#[test]
+fn version_page_filters_new_loader_choices_but_keeps_installed_loaders() {
+    let f = Fixture::new();
+    let quilt = "org.quiltmc.quilt-loader";
+    for (base, compatible) in [
+        ("1.14-pre1", false),
+        ("1.14", true),
+        ("1.20-pre1", true),
+        ("24w14a", true),
+    ] {
+        for installed in [false, true] {
+            let mut rows = vec![json!({"uid":MC,"version":base,"important":true})];
+            if installed {
+                rows.push(json!({"uid":FABRIC,"version":"0.16.14","disabled":true}));
+            }
+            let pack = json!({"formatVersion":1,"components":rows});
+            fs::write(f.root.join("mmc-pack.json"), pack.to_string()).unwrap();
+            let result = f.open().unwrap();
+            let offers = |uid: &str| result.loaders.iter().any(|loader| loader.uid == uid);
+            assert_eq!(offers(FABRIC), compatible || installed);
+            assert_eq!(offers(quilt), compatible);
+            assert!(offers(FORGE));
+            assert_eq!(f.profile(), pack);
+        }
+    }
+}
+
+#[test]
+fn edits_persist_and_never_overwrite_a_changed_or_invalid_profile() {
+    let f = Fixture::new();
+    let rows = f.open().unwrap();
+    let mc = &rows.components[0];
+    assert_eq!(mc.problems[0].description, "Patch is not loaded yet.");
+    assert_eq!(mc.name, "Minecraft");
+    assert!(!mc.removable);
+    let original = f.profile();
+    for edit in [Disable(MC.into()), Remove(MC.into()), MoveUp(MC.into())] {
+        assert!(f.update(edit).is_err());
+    }
+    assert_eq!(f.profile(), original);
+    for (edit, first) in [
+        (MoveUp(FORGE.into()), FORGE),
+        (MoveDown(FORGE.into()), MC),
+        (
+            Move {
+                uid: FORGE.into(),
+                target: MC.into(),
+            },
+            FORGE,
+        ),
+    ] {
+        f.update(edit).unwrap();
+        assert_eq!(f.profile()["components"][0]["uid"], first);
+    }
+    f.update(Disable(FORGE.into())).unwrap();
+    assert!(!f.open().unwrap().components[0].enabled);
+    f.update(Enable(FORGE.into())).unwrap();
+    assert!(f.profile()["components"][0].get("disabled").is_none());
+    assert_eq!(f.profile()["vendorData"]["keep"], true);
+    let profile = f.root.join("mmc-pack.json");
+    let revision = f.open().unwrap().revision;
+    fs::write(&profile, original.to_string()).unwrap();
+    assert_ne!(f.open().unwrap().revision, revision);
+    assert_eq!(
+        f.apply(revision, Remove(FORGE.into())).unwrap_err(),
+        CHANGED
+    );
+    assert_eq!(f.profile(), original);
+    for invalid in [
+        "{",
+        "{}",
+        "{\"formatVersion\":1,\"components\":[{\"uid\":false}]}",
+    ] {
+        fs::write(&profile, invalid).unwrap();
+        assert_eq!(f.open().unwrap_err(), BAD_PROFILE);
+        assert!(f.update(Remove(FORGE.into())).is_err());
+        assert_eq!(fs::read_to_string(&profile).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn custom_patch_import_keeps_exact_bytes_and_rejects_unsafe_references() {
+    let f = Fixture::new();
+    let file = f.engine.home.join("patch.json");
+    let original = f.profile();
+    let import = || f.update(ImportJson(file.clone()));
+    for patch in [
+        json!({"uid":MC}),
+        json!({"uid":"../escape"}),
+        json!({"uid":"local.test","libraries":[{"name":"vendor:unsafe:1","path":"../file"}]}),
+        json!({"uid":"local.test","libraries":[{"name":"vendor:unsafe:1","url":"file:///input"}]}),
+        json!({"uid":"local.test","tweakers":[]}),
+    ] {
+        fs::write(&file, patch.to_string()).unwrap();
+        assert!(import().is_err(), "{patch}");
+        assert_eq!(f.profile(), original);
+    }
+    let body = b"{ \"uid\": \"local.test\", \"version\": \"1\", \"name\": \"Fixture\" }\n";
+    fs::write(&file, body).unwrap();
+    import().unwrap();
+    let target = f.root.join("patches/local.test.json");
+    assert_eq!(fs::read(&target).unwrap(), body);
+    assert!(import().is_err());
+    f.update(Remove("local.test".into())).unwrap();
+    assert!(!target.exists());
+    assert_eq!(f.profile(), original);
+    symlink(&file, &target).unwrap();
+    assert!(import().is_err());
+    assert_eq!(fs::read(&file).unwrap(), body);
+}
+
+#[test]
+fn saved_lwjgl_choice_survives_reload_until_minecraft_changes() {
+    let f = Fixture::new();
+    let runtime = "org.lwjgl3";
+    let time = "2024-01-01T00:00:00Z";
+    let meta = f.engine.data.join("meta");
+    f.catalog(
+        runtime,
+        json!([
+            {"version":"3.3.1","releaseTime":time},
+            {"version":"3.3.2","releaseTime":time},
+            {"version":"3.3.3","releaseTime":time}
+        ]),
+    );
+    for version in ["3.3.1", "3.3.2", "3.3.3"] {
+        fs::write(
+            meta.join(runtime).join(format!("{version}.json")),
+            json!({"formatVersion":1,"uid":runtime,"version":version}).to_string(),
+        )
+        .unwrap();
+    }
+    f.catalog(
+        MC,
+        json!([
+            {"version":"1.20.1","releaseTime":time},
+            {"version":"1.21.1","releaseTime":time}
+        ]),
+    );
+    for (version, suggested) in [("1.20.1", "3.3.1"), ("1.21.1", "3.3.3")] {
+        fs::write(
+            meta.join(MC).join(format!("{version}.json")),
+            json!({"formatVersion":1,"uid":MC,"version":version,
+                   "requires":[{"uid":runtime,"suggests":suggested}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(
+        f.root.join("mmc-pack.json"),
+        json!({
+            "formatVersion":1,
+            "components":[
+                {"uid":runtime,"version":"3.3.1","dependencyOnly":true},
+                {"uid":MC,"version":"1.20.1","important":true}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(!meta.join("index.json").exists());
+    let catalog = || {
+        f.editor
+            .instances_versions_catalog((runtime.to_owned(), false))
+            .unwrap()
+    };
+    let original = f.profile();
+    assert!(
+        f.engine
+            .instances_versions_catalog((runtime.to_owned(), false))
+            .is_err()
+    );
+    assert_eq!(
+        catalog().recommended_for_minecraft.as_deref(),
+        Some("3.3.1")
+    );
+    assert_eq!(catalog().choices.len(), 3);
+    assert_eq!(f.profile(), original);
+    assert!(f.open().unwrap().components[0].changeable);
+    let saved = f.set(runtime, "3.3.2").unwrap();
+    assert!(saved.warning.is_none());
+    let manual = f.profile();
+    assert_eq!(manual["components"][0]["version"], "3.3.2");
+    f.reload().unwrap();
+    assert_eq!(f.profile(), manual);
+    assert!(f.set(runtime, "missing").is_err());
+    assert_eq!(f.profile(), manual);
+    let updated = f.set(MC, "1.21.1").unwrap();
+    assert!(updated.warning.is_none());
+    assert_eq!(f.profile()["components"][0]["version"], "3.3.3");
+    assert_eq!(f.profile()["components"][1]["version"], "1.21.1");
+    assert_eq!(
+        catalog().recommended_for_minecraft.as_deref(),
+        Some("3.3.3")
+    );
+}
+
+#[test]
+fn cached_overrides_revert_and_uncommitted_changes_roll_back() {
+    let f = Fixture::new();
+    let cache = f.engine.data.join("meta").join(MC);
+    fs::create_dir_all(&cache).unwrap();
+    let data =
+        json!({"uid":MC,"name":"Minecraft","version":"1.20.1","formatVersion":1}).to_string();
+    fs::write(cache.join("1.20.1.json"), &data).unwrap();
+    assert!(f.open().unwrap().components[0].customizable);
+    let custom = f.update(Customize(MC.into())).unwrap();
+    assert!(custom.components[0].revertible);
+    let target = f.root.join("patches/net.minecraft.json");
+    let pending = f.root.join("patches/pending.json");
+    {
+        let reviewed = Profile::load(&f.engine, &f.root, None).unwrap();
+        let mut changes = imports::Changes::new(reviewed.files);
+        changes.remove(&target).unwrap();
+        changes.create(&pending, b"partial".as_slice()).unwrap();
+        assert!(!target.exists());
+    }
+    assert!(!pending.exists());
+    assert_eq!(fs::read_to_string(&target).unwrap(), data);
+    f.update(Revert(MC.into())).unwrap();
+    assert!(!target.exists());
+}
+
+#[test]
+fn local_agents_require_a_premain_manifest_and_jar_mods_clean_up() {
+    let f = Fixture::new();
+    let path = f.engine.home.join("sample.jar");
+    let write_jar = |content: &[u8]| {
+        let mut jar = ZipWriter::new(fs::File::create(&path).unwrap());
+        jar.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default())
+            .unwrap();
+        jar.write_all(content).unwrap();
+        jar.finish().unwrap();
+    };
+    let agent = || f.update(AddAgent(path.clone()));
+    write_jar(b"Manifest-Version: 1.0\r\n");
+    assert!(agent().is_err());
+    write_jar(b"Manifest-Version: 1.0\r\nPremain-Class: fixture.Agent\r\n\r\n");
+    let original = fs::read(&path).unwrap();
+    let mut short = original.clone();
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(&original)).unwrap();
+    let entry = archive.by_index_data(0).unwrap();
+    assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
+    let header = entry.central_header_start() as usize;
+    let declared = entry.size() as u32 + 1;
+    short[header + 24..header + 28].copy_from_slice(&declared.to_le_bytes());
+    fs::write(&path, short).unwrap();
+    assert!(agent().is_err());
+    fs::write(&path, original).unwrap();
+    let snapshot = agent().unwrap();
+    assert!(snapshot.components[2].uid.starts_with("custom.agent."));
+    let snapshot = f.update(AddJarMod(path.clone())).unwrap();
+    let uid = snapshot.components[3].uid.as_str();
+    let token = uid.strip_prefix("custom.jarmod.").unwrap();
+    let payload = f.root.join(format!("jarmods/{token}.jar"));
+    assert_eq!(fs::read(&payload).unwrap(), fs::read(&path).unwrap());
+    let patch = f.root.join(format!("patches/{uid}.json"));
+    let before = (f.profile(), fs::read(&patch).unwrap());
+    fs::write(&payload, b"replacement").unwrap();
+    let second_view = f.open().unwrap();
+    assert_ne!(second_view.revision, snapshot.revision);
+    assert_eq!(
+        f.apply(snapshot.revision, Remove(uid.into())).unwrap_err(),
+        CHANGED
+    );
+    assert_eq!(fs::read(&payload).unwrap(), b"replacement");
+    assert_eq!((f.profile(), fs::read(&patch).unwrap()), before);
+    fs::remove_file(&payload).unwrap();
+    assert_eq!(
+        f.apply(second_view.revision, Remove(uid.into()))
+            .unwrap_err(),
+        CHANGED
+    );
+    assert!(patch.is_file());
+    fs::copy(&path, &payload).unwrap();
+    f.update(Remove(uid.into())).unwrap();
+    assert!(!payload.exists());
+    assert!(path.exists());
+}
+
+#[test]
+fn loader_preview_and_resolution_are_bound_to_the_reviewed_profile() {
+    for action in [
+        ConflictAction::Keep,
+        ConflictAction::Disable,
+        ConflictAction::Uninstall,
+    ] {
+        let f = Fixture::new();
+        f.catalog(FABRIC,json!([{"version":"0.16.0","releaseTime":"2024-01-01T00:00:00Z","requires":[{"uid":MC,"equals":"1.20.1"}],"conflicts":[{"uid":FORGE}]}]));
+        let preview = f
+            .editor
+            .preview_loader_install(LoaderPreviewRequest {
+                revision: f.open().unwrap().revision,
+                uid: FABRIC.into(),
+                version: "0.16.0".into(),
+            })
+            .unwrap();
+        assert_eq!(preview.conflicts()[0].uid, FORGE);
+        assert!(preview.conflicts()[0].can_disable);
+        let actions = BTreeMap::from([(FORGE.into(), action)]);
+        let mut profile = Profile::load(&f.engine, &f.root, Some(&preview.pack_digest)).unwrap();
+        let mut stale = preview.clone();
+        stale.conflicts[0].version = "47.0.0".into();
+        assert!(
+            profile
+                .set_version(&f.engine, FABRIC, "0.16.0", Some((&stale, &actions)))
+                .is_err()
+        );
+        profile
+            .set_version(&f.engine, FABRIC, "0.16.0", Some((&preview, &actions)))
+            .unwrap();
+        assert_eq!(profile.row(FABRIC).unwrap()["version"], "0.16.0");
+        assert_eq!(
+            profile.row(FORGE).map(enabled),
+            match action {
+                ConflictAction::Keep => Some(true),
+                ConflictAction::Disable => Some(false),
+                _ => None,
+            }
+        );
+        profile.save().unwrap();
+        assert_eq!(
+            f.editor
+                .instances_versions_update(ComponentUpdate::Install { preview, actions })
+                .unwrap_err(),
+            STALE
+        );
+    }
+}
+
+#[test]
+fn explicit_mappings_survive_reloads_until_minecraft_changes() {
+    for (loader, mapping) in [
+        (FABRIC, "net.fabricmc.intermediary"),
+        ("org.quiltmc.quilt-loader", "org.quiltmc.hashed"),
+    ] {
+        let f = Fixture::new();
+        let meta = f.engine.data.join("meta");
+        let versions = ["1.20.1", "1.21.1"];
+        let releases = |values: &[&str]| {
+            Value::Array(
+                values
+                    .iter()
+                    .map(|v| json!({"version":v,"releaseTime":"2024-01-01T00:00:00Z"}))
+                    .collect(),
+            )
+        };
+        f.catalog(MC, releases(&versions));
+        f.catalog(mapping, releases(&["1.20.1", "1.20.1-custom", "1.21.1"]));
+        f.catalog(loader, releases(&["1"]));
+        let write = |uid: &str, version: &str, requires: Value| {
+            fs::write(
+                meta.join(uid).join(format!("{version}.json")),
+                json!({"formatVersion":1,"uid":uid,"version":version,"requires":requires})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        for version in versions {
+            write(MC, version, json!([]));
+            write(mapping, version, json!([]));
+        }
+        write(mapping, "1.20.1-custom", json!([]));
+        write(loader, "1", json!([{"uid":mapping}]));
+        fs::write(
+            f.root.join("mmc-pack.json"),
+            json!({"formatVersion":1,"components":[
+                {"uid":MC,"version":"1.20.1","important":true},
+                {"uid":mapping,"version":"1.20.1","dependencyOnly":true},
+                {"uid":loader,"version":"1"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let chosen = f.set(mapping, "1.20.1-custom").unwrap();
+        assert!(chosen.warning.is_none());
+        let manual = f.profile();
+        assert_eq!(manual["components"][1]["version"], "1.20.1-custom");
+        assert_eq!(manual["components"][1]["dependencyOnly"], true);
+        f.reload().unwrap();
+        assert_eq!(f.profile(), manual);
+        f.set(MC, "1.20.1").unwrap();
+        assert_eq!(f.profile(), manual);
+        f.set(MC, "1.21.1").unwrap();
+        assert_eq!(f.profile()["components"][1]["version"], "1.21.1");
+    }
+}
+
+#[test]
+fn each_view_owns_its_revision_and_cannot_delete_an_unseen_override() {
+    let f = Fixture::new();
+    let folder = f.root.join("patches");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(format!("{FORGE}.json"));
+    let before = f.profile();
+    let original = f.open().unwrap();
+    let check = |view: &ComponentProfile, expected: &[u8]| {
+        let second = f.open().unwrap();
+        assert_ne!(view.revision, second.revision);
+        for edit in [Remove(FORGE.into()), Revert(FORGE.into())] {
+            assert_eq!(f.apply(view.revision.clone(), edit).unwrap_err(), CHANGED);
+            assert_eq!(f.profile(), before);
+            assert_eq!(fs::read(&path).unwrap(), expected);
+        }
+        second
+    };
+    let one = br#"{"name":"one"}"#;
+    let two = br#"{"name":"two"}"#;
+    fs::write(&path, one).unwrap();
+    let added = check(&original, one);
+    fs::write(&path, two).unwrap();
+    let edited = check(&added, two);
+    let other = folder.join("new.json");
+    fs::write(&other, two).unwrap();
+    fs::rename(other, &path).unwrap();
+    let latest = check(&edited, two);
+    f.apply(latest.revision, Revert(FORGE.into())).unwrap();
+    assert!(!path.exists());
+    assert_eq!(f.profile(), before);
+}
+
+#[test]
+fn replacement_after_review_is_preserved_even_during_transaction_rollback() {
+    let f = Fixture::new();
+    let folder = f.root.join("patches");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(format!("{FORGE}.json"));
+    fs::write(&path, b"original").unwrap();
+    let reviewed = Profile::load(&f.engine, &f.root, None).unwrap();
+    let added = folder.join("new.json");
+    {
+        let mut changes = imports::Changes::new(reviewed.files);
+        fs::write(&path, b"external edit").unwrap();
+        assert_eq!(changes.remove(&path).unwrap_err(), CHANGED);
+        changes.create(&added, b"staged".as_slice()).unwrap();
+        let replacement = folder.join("replacement.json");
+        fs::write(&replacement, b"external replacement").unwrap();
+        fs::rename(&replacement, &added).unwrap();
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"external edit");
+    assert_eq!(fs::read(&added).unwrap(), b"external replacement");
+}
+
+#[test]
+fn version_folders_require_the_bound_instance_and_reject_links() {
+    let f = Fixture::new();
+    let root = &f.root;
+    let libraries = root.join("libraries");
+    let hidden = root.join(".minecraft");
+    fs::rename(root.join("minecraft"), &hidden).unwrap();
+    assert_eq!(
+        f.editor
+            .instances_versions_open_folder(VersionFolder::Minecraft)
+            .unwrap(),
+        hidden
+    );
+    assert_eq!(
+        f.editor
+            .instances_versions_open_folder(VersionFolder::Libraries)
+            .unwrap(),
+        libraries
+    );
+    assert!(libraries.is_dir());
+    fs::remove_dir(&libraries).unwrap();
+    symlink(&hidden, &libraries).unwrap();
+    assert!(
+        f.editor
+            .instances_versions_open_folder(VersionFolder::Libraries)
+            .is_err()
+    );
+    let old = root.with_file_name("old");
+    fs::rename(root, &old).unwrap();
+    fs::create_dir(root).unwrap();
+    for file in ["instance.cfg", "mmc-pack.json"] {
+        fs::copy(old.join(file), root.join(file)).unwrap();
+    }
+    assert!(
+        f.editor
+            .instances_versions_open_folder(VersionFolder::Libraries)
+            .is_err()
+    );
+    assert!(!libraries.exists());
+    assert!(f.open().is_err());
+    assert!(f.reload().is_err());
+}
+
+#[test]
+fn opening_is_read_only_and_stale_preview_or_incomplete_choices_cannot_install() {
+    let f = Fixture::new();
+    let path = f.root.join("mmc-pack.json");
+    let bytes = fs::read(&path).unwrap();
+    let revision = f.open().unwrap().revision;
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    f.catalog(FABRIC, json!([{"version":"0.16.0","releaseTime":"2024-01-01T00:00:00Z","conflicts":[{"uid":FORGE}]}]));
+    let request = || LoaderPreviewRequest {
+        revision: revision.clone(),
+        uid: FABRIC.into(),
+        version: "0.16.0".into(),
+    };
+    let preview = f.editor.preview_loader_install(request()).unwrap();
+    let install = |actions| {
+        f.editor
+            .instances_versions_update(ComponentUpdate::Install {
+                preview: preview.clone(),
+                actions,
+            })
+    };
+    assert!(install(BTreeMap::new()).is_err());
+    assert!(install(BTreeMap::from([(MC.into(), ConflictAction::Keep)])).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    f.update(Disable(FORGE.into())).unwrap();
+    let disabled = fs::read(&path).unwrap();
+    assert_eq!(
+        f.editor.preview_loader_install(request()).unwrap_err(),
+        CHANGED
+    );
+    assert_eq!(
+        install(BTreeMap::from([(FORGE.into(), ConflictAction::Keep)])).unwrap_err(),
+        STALE
+    );
+    assert_eq!(fs::read(&path).unwrap(), disabled);
+}

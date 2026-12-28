@@ -143,7 +143,7 @@ def removal(ui, app):
         ui.key("meta-alt-c")
         guest_check(ui, base + 'test "$(/usr/bin/pbpaste)" = "$PWD/resourcepacks/Orchard.zip"',
                     "Finder did not select the exact tagged archive")
-        ui.key("meta-w")
+        ui.command_key("w")
         print("Finder selection verified by Copy as Pathname", flush=True)
 
 

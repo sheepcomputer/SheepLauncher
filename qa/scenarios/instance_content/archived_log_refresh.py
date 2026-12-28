@@ -39,6 +39,12 @@ def exercise(ui, app):
             print("Archive viewer active.", flush=True)
             if not {"AXButton", "id", "AXPress"}.issubset(reload.inspect()):
                 raise AssertionError("Reload should be an identified, actionable AX button.")
+            filter_field.fill("Initial synthetic line")
+            find_next.click()
+            match.wait_until_visible()
+            guest_check(ui, base + f"""
+                printf 'Initial synthetic line\\n' | cmp -s - <({'cat' if writer == 'cat' else 'gzip -dc'} logs/{name})
+            """, "Opening an archived log changed the source content")
             filter_field.fill("synthetic revision")
             find_next.click()
             no_match.wait_until_visible()

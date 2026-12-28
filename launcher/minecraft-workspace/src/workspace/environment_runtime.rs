@@ -213,7 +213,7 @@ impl Workspace {
         players: &[&Player],
     ) -> Result<Vec<Client>, String> {
         env.validate()?;
-        if self.busy || self.sheep_backend().is_none() {
+        if !self.library_ready() {
             return Err("The launcher is busy or unavailable.".into());
         }
         if let Some(error) = &self.sheep.account_error {

@@ -48,7 +48,8 @@ def exercise(ui, app, *, page):
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-" + page).click()
         draft = ax.get_by_id("instance-window-width" if page == "Minecraft" else "instance-memory-maximum")
-        initial, change = ("854", "701") if page == "Minecraft" else ("2048", "1792")
+        # An invalid draft stays local across navigation in the autosaving editor.
+        initial, change = ("854", "0") if page == "Minecraft" else ("2048", "7")
         draft.run("value", value=initial)
         guest_check(ui, base + 'cp "$cfg" WoolSource/baseline', "Could not snapshot the synthetic config")
 
@@ -70,15 +71,17 @@ def exercise(ui, app, *, page):
             return search
 
         draft.fill(change)
-        save = ax.get_by_id("save-settings")
-        save.wait_until_actionable()
+        validation = ("MinecraftWinWidth: Enter a whole number between 1 and 65536 pixels." if page == "Minecraft"
+                      else "MaxMemAlloc: Enter a whole number between 8 and 1048576 MiB.")
+        ax.get_by_id("settings-feedback", name=validation).wait_until_visible()
+        ax.get_by_id("save-settings").expect_absent()
         search = open_page(page)
         print("Global settings fresh route verified.", flush=True)
         search.fill("synthetic-no-results")
         click_point(ui, window_point(ui, base, first=True))
         ax.get_by_id("instance-open-global-settings").wait_until_visible()
         draft.run("value", value=change)
-        save.wait_until_actionable()
+        unchanged()
         print("Global settings draft retained on return.", flush=True)
         other = "Java" if page == "Minecraft" else "Minecraft"
         ax.get_by_id("editor-nav-" + other).click()
@@ -91,9 +94,9 @@ def exercise(ui, app, *, page):
         ax.get_by_id("instance-open-global-settings").wait_until_visible()
         ax.get_by_id("editor-nav-" + page).click()
         draft.run("value", value=change)
-        ax.get_by_id("revert-settings", name="Revert").click()
+        draft.fill(initial)
         draft.run("value", value=initial)
-        save.expect_disabled()
+        ax.get_by_id("revert-settings").expect_absent()
         unchanged()
         ui.stop(app, menu=False)
         unchanged()

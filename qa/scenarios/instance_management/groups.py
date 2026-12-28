@@ -6,19 +6,20 @@ import time
 
 from ax import AXError
 from . import group_icon
+from ..engine import held_engine
 from ..workspace import enable_sidebar_actions, library_menu
 
 
 ACTIONS = {
     "edit": "Reveal the More button on title hover and keyboard focus and dismiss its menu",
-    "display": "Check headings and isolate members by folding each section",
+    "display": "Check flat and grouped libraries and isolate members by folding each section",
     "create": "Create a group from the selected instance and verify its member",
     "assign": "Move the tagged card into an existing group with the picker",
     "unassign": "Remove membership without removing the instance",
     "drag": "Check the floating icon and title beside the pointer, then drop and verify membership after restart",
     "collapse": "Remember both folded and expanded states on restart",
-    "rename": "Cancel and apply a group rename, preserving members",
-    "remove": "Cancel and confirm group removal, retaining instance data",
+    "rename": "Cancel, reject duplicates and rename a folded group, preserving members, icon and fold state",
+    "remove": "Cancel and confirm deletion of a folded group and reuse its name without hiding members",
     "create_instance": "Open creation from the group, check the selected group and cancel",
     "empty": "Create an empty group and verify it after restart",
 }
@@ -44,17 +45,94 @@ def menu(ui, ax, label):
         item.click()
 
 
-def enter_name(ui, ax, label):
-    # The dialog fields expose their value but lack AXSetValue.
-    field = ax.get_by_role("AXTextField", label)
-    field.wait_until_visible()
-    ui.key("end")
-    for _ in "WoolGroup":
-        ui.screen.keyPress("bsp")
-    field.run("value", value="")
-    print("Group field cleared with keyboard", flush=True)
-    ui.type("meadow")
-    field.run("value", value="meadow")
+def check_flat_library(ui, app, base):
+    ui.shell(base + r'''
+        cp -p "$groups" "$guard/named"
+        printf '%s\n' '{"formatVersion":"1","groups":{}}' > "$groups"
+    ''')
+    ui.launch(app)
+    by_id = ui.ax(app).get_by_id
+    for instance in ("WoolSource", "Seed"):
+        by_id("instance/" + instance).wait_until_actionable(45)
+    for item in ("group/", "group/WoolGroup", "group/WoolPeer", "group-options/0", "group-caret/0"):
+        by_id("pane/0/" + item).expect_absent()
+    ui.stop(app, menu=False)
+    ui.shell(base + r'''
+        test "$(plutil -extract groups json -o - "$groups")" = '{}'
+        cp -p "$guard/named" "$groups"
+    ''')
+
+
+def check_fold(ui, base, expected):
+    ui.shell(base + f'expected="{expected}"\n' + r'''
+        names=$(plutil -extract collapsed_groups json -o - "$settings")
+        for group in WoolGroup meadow; do
+            if [[ "$expected" == "$group" ]]; then
+                grep -Fq "\"$group\"" <<<"$names" || exit 86
+            elif grep -Fq "\"$group\"" <<<"$names"; then
+                exit 87
+            fi
+        done
+    ''')
+
+
+def submit_group(ui, ax, prefix, *, keyboard=False):
+    dialog = ax.within(prefix + "-dialog")
+    submit = dialog.get_by_id(prefix + "-submit").wait_until_actionable()
+    cancel = dialog.get_by_id(prefix + "-cancel", name="Cancel").wait_until_actionable()
+    for control in (submit, cancel):
+        if not {"AXButton", "id", "AXPress"}.issubset(control.inspect()):
+            raise AssertionError("Expected a group dialog button with a press action")
+    position = (submit.frame(), cancel.frame())
+    with held_engine(ui):
+        if keyboard:
+            ui.key("enter")
+        else:
+            submit.click()
+        dialog.get_by_id(prefix + "-working", name="Working…").wait_until_visible()
+        submit.expect_disabled()
+        cancel.expect_disabled()
+        if (submit.frame(), cancel.frame()) != position:
+            raise AssertionError("Saving the group moved its controls")
+    ax.get_by_id(prefix + "-dialog").expect_absent(25)
+
+
+def duplicate_group(ui, ax, prefix, *, keyboard=False):
+    by_id = ax.within(prefix + "-dialog").get_by_id
+    name = by_id(prefix + "-name", name="Group name")
+    submit = by_id(prefix + "-submit").wait_until_actionable()
+    position = (name.frame(), submit.frame())
+    if keyboard:
+        ui.key("enter")
+    else:
+        submit.click()
+    by_id(prefix + "-error", name="A group with this name already exists.").wait_until_visible()
+    submit.wait_until_actionable()
+    if (name.frame(), submit.frame()) != position:
+        raise AssertionError("Duplicate-name feedback moved the group dialog controls")
+
+
+def unchanged_rename(ui, ax, base, *, environment=False):
+    snapshot = base + r"""
+        test -f "WoolSource/$tag" && test ! -L WoolSource || exit 81
+        set -o pipefail
+        signature() {
+            for file in ../instgroups.json ${doc:+"$doc"}; do
+                test -f "$file" && test ! -L "$file" || exit 82
+                stat -f '%d:%i:%m:%z' "$file"
+                /usr/bin/shasum -a 256 < "$file"
+            done
+        }
+    """
+    name = ax.get_by_id("rename-group-name", name="Group name")
+    name.run("value", value="WoolGroup")
+    if not environment:
+        name.fill("  WoolGroup  ")
+    button = ax.get_by_id("rename-group-submit", name="Rename Group").wait_until_actionable()
+    ui.shell(snapshot + 'signature > "WoolSource/group-before-$tag"')
+    button.click()
+    ax.get_by_id("rename-group-dialog").expect_absent(20)
+    ui.shell(snapshot + 'signature | cmp -s - "WoolSource/group-before-$tag"')
 
 
 def check_members(ui, base, action):
@@ -275,6 +353,8 @@ def drag_with_preview(ui, start, source_origin, target, scale):
 def exercise(ui, app, action):
     icon = "stone" if action == "rename" else ""
     with group_icon.groups(ui, app, icon=icon) as (base, _):
+        if action == "display":
+            check_flat_library(ui, app, base)
         if action == "drag":
             ui.shell(base + """test -f "WoolSource/$tag" && sed -i '' 's/^name=WoolSource$/name=Meadow/' WoolSource/instance.cfg""")
         ui.launch(app)
@@ -288,7 +368,8 @@ def exercise(ui, app, action):
         peer.wait_until_visible()
         header.wait_until_actionable()
         other.wait_until_actionable()
-        confirm = by_id("new-group-submit" if action == "empty" else "confirm-dialog")
+        prefix = {"empty": "new-group", "rename": "rename-group", "remove": "remove-group"}.get(action)
+        confirm = by_id(prefix + "-submit" if prefix else "confirm-dialog")
 
         def restart():
             ui.stop(app, menu=False)
@@ -339,7 +420,7 @@ def exercise(ui, app, action):
             confirm.expect_disabled()
             check_members(ui, base, "cancel")
             by_id("new-group-name").fill("meadow")
-            confirm.click()
+            submit_group(ui, ax, prefix)
         elif action == "drag":
             print("Using in-memory card and header positions for pointer drag", flush=True)
             # Hide any unrelated cards so both grouped sections fit in the viewport.
@@ -369,10 +450,21 @@ def exercise(ui, app, action):
                         raise
                     time.sleep(.3)
             print("Dropped card membership persisted", flush=True)
+            deadline = time.monotonic() + 15
+            while source.frame()[1] != peer.frame()[1]:
+                if time.monotonic() >= deadline:
+                    below = source.frame()[1] > other.frame()[1]
+                    raise AssertionError(f"Dropped card did not move beside its peer, below destination={below}")
+                time.sleep(.2)
             other.click()
             peer.expect_absent()
             print("Destination group folded", flush=True)
-            source.expect_absent()
+            try:
+                source.expect_absent()
+            except AssertionError:
+                below = source.frame()[1] > other.frame()[1]
+                visible = any("meadow" in word.casefold() and x < 850 * scale for word, x, _ in ui.words())
+                raise AssertionError(f"Folded card still in AX, below destination={below}, visible on grid={visible}") from None
             other.click()
         elif action == "create_instance":
             menu(ui, ax, "Add Instance")
@@ -384,17 +476,53 @@ def exercise(ui, app, action):
             by_id("creation-dialog").expect_absent()
         elif action in ("rename", "remove"):
             label = "Rename Group" if action == "rename" else "Remove Group"
+            header.click()
+            source.expect_absent()
+            peer.wait_until_visible()
+            check_fold(ui, base, "WoolGroup")
             menu(ui, ax, label)
-            by_id("close-dialog").wait_until_visible()
-            ui.key("esc")
+            by_id(prefix + "-dialog", name=label).wait_until_visible()
+            by_id(prefix + "-cancel", name="Cancel").wait_until_actionable()
+            if action == "rename":
+                ui.key("esc")
+            else:
+                by_id(prefix + "-cancel").click()
             confirm.expect_absent()
             check_members(ui, base, "cancel")
             group_icon.verify(ui, base, icon)
+            source.expect_absent()
+            check_fold(ui, base, "WoolGroup")
             menu(ui, ax, label)
             if action == "rename":
-                enter_name(ui, ax, "Group name")
-            confirm.wait_until_visible()
-            ui.key("enter")
+                unchanged_rename(ui, ax, base)
+                check_members(ui, base, "cancel")
+                check_fold(ui, base, "WoolGroup")
+                menu(ui, ax, label)
+                name = by_id("rename-group-name", name="Group name")
+                name.run("value", value="WoolGroup")
+                name.fill(" ")
+                confirm.expect_disabled()
+                ui.key("enter")
+                confirm.expect_disabled()
+                name.fill("WoolPeer")
+                duplicate_group(ui, ax, prefix)
+                check_members(ui, base, "cancel")
+                check_fold(ui, base, "WoolGroup")
+                name.fill("meadow")
+            submit_group(ui, ax, prefix, keyboard=True)
+            header.expect_absent(15)
+            check_members(ui, base, action)
+            check_fold(ui, base, "meadow" if action == "rename" else "")
+            if action == "rename":
+                renamed = by_id("pane/0/group/meadow", name="meadow")
+                renamed.wait_until_actionable()
+                source.expect_absent()
+                restart()
+                renamed.wait_until_actionable()
+                source.expect_absent()
+                renamed.click()
+                source.wait_until_visible()
+                check_fold(ui, base, "")
         confirm.expect_absent()
         source.wait_until_visible()
         peer.wait_until_visible()
@@ -405,15 +533,34 @@ def exercise(ui, app, action):
             by_id("pane/0/group/meadow", name="meadow").wait_until_visible()
         if action == "empty":
             library_menu(ax, "new-group", "New Group")
-            enter_name(ui, ax, "Group name")
-            ui.key("enter")
-            ui.wait("already exists")
+            by_id("new-group-name", name="Group name").fill("meadow")
+            duplicate_group(ui, ax, prefix, keyboard=True)
             ui.key("esc")
             confirm.expect_absent()
         if action in ("remove", "rename"):
             header.expect_absent()
+            check_fold(ui, base, "")
+        if action == "remove":
+            check_members(ui, base, action)
+            source.click()
+            enable_sidebar_actions(ax, "group")
+            by_id("sidebar-group").click()
+            ax.get_by_role("AXRadioButton", "Ungrouped").expect_checked()
+            by_id("instance-overview-group/new", name="New Group…").click()
+            by_id("instance-overview-new-group-name").fill("WoolGroup")
+            by_id("instance-overview-new-group-create").click()
+            by_id("instance-overview-group-choices").expect_absent()
+            ui.key("alt-w")
+            by_id("instance-overview-group").expect_absent()
+            header.wait_until_actionable()
+            source.wait_until_visible()
+            restart()
+            header.wait_until_actionable()
+            source.wait_until_visible()
+            check_fold(ui, base, "")
+            group_icon.verify(ui, base, "")
         ui.stop(app, menu=False)
-        check_members(ui, base, action)
+        check_members(ui, base, "cancel" if action == "remove" else action)
         if action == "rename":
             ui.shell(base + r'''
                 test "$(plutil -extract groups.meadow.icon raw "$groups")" = stone

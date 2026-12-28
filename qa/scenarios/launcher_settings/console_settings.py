@@ -27,7 +27,7 @@ LAST = "Sheep fixture last marker"
 @contextmanager
 def saved_console_preferences(ui, app):
     token = "sheep-console-settings-" + uuid.uuid4().hex
-    keys = "|".join((LINE_LIMIT[0], FONT[0], SIZE[0], STOP[0], "ConsoleAsPane", "ConsoleColors", "PrismSettingsMigrated"))
+    keys = "|".join((LINE_LIMIT[0], FONT[0], SIZE[0], STOP[0], "ConsoleAsPane", "ConsoleColors", "ConsoleWrapLines", "PrismSettingsMigrated"))
     base = f'token={token}\nkeys="^({keys})="\n' + r"""
         set -eu
         umask 077
@@ -189,26 +189,41 @@ def font_family(ui, app):
         assert_disk(ui, base, FONT, "Arial")
 
 
-def preview_ink(ui, points):
+def preview_ink(ui, panel, points):
     from PIL import Image
+    from ..workspace import pointer_scale
 
-    # Use the aligned settings label and the preview text itself as anchors.
-    x, _ = ui.wait("Font size", exact=True)
-    _, y = ui.wait(PREVIEW)
+    row = panel.get_by_id("console-preview/launcher")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        left, top, width, height = row.frame()
+        if width > 100 and abs(height - (points + 8)) <= 1:
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError(f"Preview row did not adopt its {points}-point line height.")
+    ui.wait(PREVIEW)
+    scale = pointer_scale(ui)
     with Image.open(BytesIO(ui.frame)) as raw:
-        image = raw.convert("L").crop((x - 26, y - points // 2 - 2, x + 400, y + points // 2 + 3))
+        bounds = ((left + 3) * scale, (top + 1) * scale,
+                  (left + width - 3) * scale, (top + height - 1) * scale)
+        if min(bounds) < 0 or bounds[2] > raw.width or bounds[3] > raw.height:
+            raise AssertionError("The preview row is outside the guest framebuffer.")
+        image = raw.crop(bounds).convert("L")
     histogram = image.histogram()
     background = max(range(256), key=histogram.__getitem__)
-    points = [
+    pixels = [
         (col, row)
         for row in range(image.height)
         for col in range(image.width)
         if abs(image.getpixel((col, row)) - background) >= 55
     ]
-    if not points:
+    if not pixels:
         raise AssertionError("Could not measure the rendered console preview text")
-    xs, ys = zip(*points)
-    return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+    xs, ys = zip(*pixels)
+    size = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+    print(f"Console sample at {points}pt measured {size[0]} × {size[1]} pixels.", flush=True)
+    return size
 
 
 def preview(ui, app):
@@ -230,17 +245,15 @@ def preview(ui, app):
         set_field(ui, ax, SIZE, "8")
         assert_disk(ui, base, FONT, "Menlo")
         assert_disk(ui, base, SIZE, "8")
-        small_width, small_height = preview_ink(ui, 8)
+        small_width, small_height = preview_ink(ui, panel, 8)
         set_field(ui, ax, SIZE, "16")
         assert_disk(ui, base, SIZE, "16")
-        ui.wait(PREVIEW)
-        large_width, large_height = preview_ink(ui, 16)
+        large_width, large_height = preview_ink(ui, panel, 16)
         if large_width <= small_width * 1.5 or large_height <= small_height:
             raise AssertionError("The rendered preview did not grow with the font size")
         choose_font(ui, ax, "Arial")
         assert_disk(ui, base, FONT, "Arial")
-        ui.wait(PREVIEW)
-        arial_width, _ = preview_ink(ui, 16)
+        arial_width, _ = preview_ink(ui, panel, 16)
         if arial_width >= large_width - 8:
             raise AssertionError("The rendered preview did not change to the narrower proportional family")
         print("Console sample grew from 8 to 16 and changed to narrower Arial in memory; glyph metrics measured with visual fallback", flush=True)
@@ -263,12 +276,25 @@ def set_overflow(ui, ax, enabled):
 
 def search_console(ax, text, present):
     ax.get_by_id("console-search").fill(text)
-    ax.get_by_id("console-next").click()
     result = "Match 1 of 1" if present else "No matching log lines."
-    ax.get_by_id("console-search-status", name=result).wait_until_visible(30)
+    status = ax.get_by_id("console-search-status", name=result)
+    deadline = time.monotonic() + 30
+    while True:
+        ax.get_by_id("console-next").click()
+        try:
+            status.wait_until_visible(1 if present else 30)
+            return
+        except AXError as error:
+            # An arriving line clears the earlier miss, but only a new Find
+            # action navigates to it. Keep requiring exactly one result.
+            if not present or error.reason != "missing" or time.monotonic() >= deadline:
+                raise
 
 
 def overflow_stop(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..instance_management import shortcut_game as game
+
     with saved_console_preferences(ui, app) as base, fixture(ui, app, "shortcut_game", unique=True) as root:
         source = root + r"""
             test -f "WoolSource/$tag" && test ! -L WoolSource
@@ -287,6 +313,7 @@ CFG
             cat > .minecraft/qa-console-lines.sh <<'SCRIPT'
 #!/bin/sh
 set -eu
+touch qa-console-started
 printf '%s\n' 'Sheep fixture first marker'
 /usr/bin/awk 'BEGIN { for (i = 1; i <= 10500; i++) printf "Sheep fixture line %05d\n", i }'
 printf '%s\n' 'Sheep fixture last marker'
@@ -311,15 +338,29 @@ SCRIPT
             checked(ax.get_by_id(f"preferences-toggle/{STOP[0]}", name=STOP[1]), enabled)
             ax.get_by_id(LINE_LIMIT[0], name=LINE_LIMIT[1]).run("value", value=str(limit))
             ui.stop(app, menu=False)
-            ui.launch(app)
-            ax = ui.ax(app)
-            ax.get_by_id("instance/WoolSource").click(45)
-            guest(ui, source + "rm -f -- .minecraft/qa-console-emitted")
-            ax.get_by_id("sidebar-launch", name="Launch").click()
+            ax = select_instance(ui, app)
+            guest(ui, source + r"""
+                test -f .minecraft/qa-console-lines.sh && test ! -L .minecraft/qa-console-lines.sh
+                grep -Fxq 'PreLoadCommand=/bin/sh ./qa-console-lines.sh' instance.cfg
+                rm -f -- .minecraft/qa-console-started .minecraft/qa-console-emitted
+            """)
+            game.mark_launch(ui, root)
+            ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(30).click()
             deadline = time.monotonic() + 80
-            while guest(ui, source + "\nif test -f .minecraft/qa-console-emitted; then printf ready; fi") != "ready":
-                if time.monotonic() >= deadline:
-                    raise AssertionError("The tagged pre-load command did not emit its synthetic console stream")
+            while True:
+                phase = game.rate_limit(ui, root)
+                if phase == "terminal":
+                    ui.qa_rate_limited = True
+                    raise RuntimeError("The launcher reported a terminal service rate limit.")
+                state = guest(ui, source + r"""
+                    if test -f .minecraft/qa-console-emitted; then printf emitted
+                    elif test -f .minecraft/qa-console-started; then printf started
+                    else printf pending; fi
+                """)
+                if state == "emitted" and phase == "failed-preparation":
+                    break
+                if phase.startswith("failed-") or time.monotonic() >= deadline:
+                    raise AssertionError(f"Console fixture did not finish with exit 71 during preparation ({phase}, {state})")
                 time.sleep(.25)
             ax.get_by_id("console-search").wait_until_visible(25)
             if enabled:

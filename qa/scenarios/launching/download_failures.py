@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check launch download diagnostics against a tagged guest loopback server."""
+from contextlib import contextmanager
 import hashlib
 import json
 import shlex
@@ -32,6 +33,12 @@ while (my $socket = $listener->accept()) {
     open my $counts, ">>", "download-counts" or die;
     print {$counts} "$file\n";
     close $counts;
+    if (-f "download-wait") {
+        for (1 .. 400) {
+            last if -f "download-release";
+            select undef, undef, undef, 0.1;
+        }
+    }
     if (-f "download-hold") {
         sleep 30;
         close $socket;
@@ -71,47 +78,55 @@ def synthetic_version(group, base_url):
     })
 
 
-def exercise(ui, app):
-    with preserve_workspace(ui, app) as root:
-        fixture = root + r'''
-            test -f "WoolSource/$tag"
-            cache="../libraries/qa/downloads/$tag"
-            cd WoolSource
-        '''
-        cleanup = root + r'''
-            set -o pipefail
-            test -f "WoolSource/$tag"
-            if test -f WoolSource/download-pid; then
-                pid=$(cat WoolSource/download-pid)
-                [[ "$pid" =~ ^[0-9]+$ ]]
-                if kill -0 "$pid" 2>/dev/null; then
-                    ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/WoolSource/download-fixture.pl"
-                    kill "$pid"
-                fi
+@contextmanager
+def local_downloads(ui, root):
+    fixture = root + r'''
+        test -f "WoolSource/$tag"
+        cache="../libraries/qa/downloads/$tag"
+        cd WoolSource
+    '''
+    cleanup = root + r'''
+        set -o pipefail
+        test -f "WoolSource/$tag"
+        if test -f WoolSource/download-pid; then
+            pid=$(cat WoolSource/download-pid)
+            [[ "$pid" =~ ^[0-9]+$ ]]
+            if kill -0 "$pid" 2>/dev/null; then
+                ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/WoolSource/download-fixture.pl"
+                kill "$pid"
             fi
-            cache="../libraries/qa/downloads/$tag"
-            test ! -L "$cache"
-            rm -rf -- "$cache"
-            printf '' | /usr/bin/pbcopy
-        '''
-        try:
-            guest_check(ui, fixture + f'''
-                cat > download-fixture.pl <<'MOCK'
+        fi
+        cache="../libraries/qa/downloads/$tag"
+        test ! -L "$cache"
+        rm -rf -- "$cache"
+        printf '' | /usr/bin/pbcopy
+    '''
+    try:
+        guest_check(ui, fixture + f'''
+            cat > download-fixture.pl <<'MOCK'
 {SERVER}
 MOCK
-                nohup /usr/bin/perl "$PWD/download-fixture.pl" </dev/null >/dev/null 2>&1 &
-                echo "$!" > download-pid
-                for attempt in {{1..30}}; do
-                    if test -s download-port; then exit 0; fi
-                    sleep 0.1
-                done
-                exit 81
-            ''', "Could not start the tagged download server")
-            port = ui.shell(fixture + "cat download-port")
-            if not port.isascii() or not port.isdigit() or not 1024 <= int(port) <= 65535:
-                raise AssertionError("The loopback download server has no valid port")
-            tag = ui.shell(fixture + 'printf %s "$tag"')
-            base_url = f"http://127.0.0.1:{port}"
+            nohup /usr/bin/perl "$PWD/download-fixture.pl" </dev/null >/dev/null 2>&1 &
+            echo "$!" > download-pid
+            for attempt in {{1..30}}; do
+                if test -s download-port; then exit 0; fi
+                sleep 0.1
+            done
+            exit 81
+        ''', "Could not start the tagged download server")
+        port = ui.shell(fixture + "cat download-port")
+        if not port.isascii() or not port.isdigit() or not 1024 <= int(port) <= 65535:
+            raise AssertionError("The loopback download server has no valid port")
+        tag = ui.shell(fixture + 'printf %s "$tag"')
+        base_url = f"http://127.0.0.1:{port}"
+        yield fixture, tag, base_url
+    finally:
+        guest_check(ui, cleanup, "Could not clean up the tagged launch download fixture")
+
+
+def exercise(ui, app):
+    with preserve_workspace(ui, app) as root:
+        with local_downloads(ui, root) as (fixture, tag, base_url):
             patch = shlex.quote(synthetic_version(f"qa.downloads.{tag}", base_url))
             guest_check(ui, fixture + f'''
                 mkdir patches
@@ -210,5 +225,3 @@ MOCK
             guest_check(ui, fixture + "cmp -s patches/net.minecraft.json patch-before; test ! -e .minecraft/logs/latest.log",
                         "Cancellation changed the saved instance or started Minecraft")
             ui.stop(app, menu=False)
-        finally:
-            guest_check(ui, cleanup, "Could not clean up the tagged launch download fixture")

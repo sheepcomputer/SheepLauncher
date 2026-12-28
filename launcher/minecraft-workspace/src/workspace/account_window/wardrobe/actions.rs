@@ -1,8 +1,9 @@
 use super::*;
+use crate::workspace::account_window::session::AccountAction;
+use crate::workspace::account_window::skins::SkinAction;
 use crate::workspace::input::TextInput;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Entity, FocusHandle, KeyDownEvent, Stateful};
-use serde_json::{Value, json};
+use sheep_engine::{SkinChange, SkinDelete, SkinDownload, SkinRename, SkinUpload};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
@@ -268,54 +269,61 @@ impl AccountsWindow {
             .to_owned();
         let skin = self.wardrobe.selected_skin();
         match action {
-            Action::Url | Action::Player => self.edit_skin_with_prompt(
-                "skins.download",
-                json!({"player": action == Action::Player, "source": input}),
-                Some(prompt),
-                cx,
-            ),
+            Action::Url | Action::Player => {
+                let request = if action == Action::Player {
+                    SkinDownload::Player(input)
+                } else {
+                    SkinDownload::Url(input)
+                };
+                self.edit_skin_with_prompt(SkinAction::Download(request), Some(prompt), cx);
+            }
             Action::Rename | Action::Delete => {
-                let delete = action == Action::Delete;
-                let params = json!({"filename": skin.filename, "png": STANDARD.encode(skin.png(skin.model)), "name": input, "confirmed": delete});
-                self.edit_skin_with_prompt(
-                    if delete {
-                        "skins.delete"
-                    } else {
-                        "skins.rename"
-                    },
-                    params,
-                    (!delete).then_some(prompt),
-                    cx,
-                );
+                let Some(selection) = skin.selection() else {
+                    return;
+                };
+                if action == Action::Delete {
+                    self.edit_skin_with_prompt(
+                        SkinAction::Delete(SkinDelete {
+                            selection,
+                            confirmed: true,
+                        }),
+                        None,
+                        cx,
+                    );
+                } else {
+                    self.edit_skin_with_prompt(
+                        SkinAction::Rename(SkinRename {
+                            selection,
+                            name: input,
+                        }),
+                        Some(prompt),
+                        cx,
+                    );
+                }
             }
             Action::Apply | Action::Reset => {
-                let mut params = json!({"accountId": self.wardrobe.profile_id, "confirmed": true});
-                let method = if action == Action::Apply {
+                let upload = (action == Action::Apply).then(|| {
                     let model = self.wardrobe.model_override.unwrap_or(skin.model);
-                    params["png"] = STANDARD.encode(skin.png(model)).into();
-                    params["model"] = model.label().to_uppercase().into();
-                    "accounts.skin.apply"
-                } else {
-                    "accounts.skin.reset"
-                };
-                self.request_accounts(method, params, cx);
+                    SkinUpload {
+                        png: skin.png(model).to_vec(),
+                        model,
+                    }
+                });
+                self.request_accounts(
+                    AccountAction::Skin(SkinChange {
+                        account_id: self.wardrobe.profile_id.clone().unwrap_or_default(),
+                        confirmed: true,
+                        upload,
+                    }),
+                    cx,
+                );
             }
         }
     }
 
-    pub(super) fn edit_skin(
+    pub(super) fn edit_skin_with_prompt(
         &mut self,
-        method: &'static str,
-        params: Value,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit_skin_with_prompt(method, params, None, cx);
-    }
-
-    fn edit_skin_with_prompt(
-        &mut self,
-        method: &'static str,
-        params: Value,
+        method: SkinAction,
         prompt: Option<Prompt>,
         cx: &mut Context<Self>,
     ) {
@@ -327,22 +335,19 @@ impl AccountsWindow {
         }
         let profile = self.wardrobe.profile_id.clone();
         let revision = self.wardrobe.revision;
-        let filename = params
-            .get("filename")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let filename = method.filename().map(str::to_owned);
         self.wardrobe.working = true;
         self.wardrobe.notice = Some(
             match method {
-                "skins.download" => "Downloading skin…",
-                "skins.delete" => "Deleting skin…",
+                SkinAction::Download(_) => "Downloading skin…",
+                SkinAction::Delete(_) => "Deleting skin…",
                 _ => "Saving skin…",
             }
             .to_owned(),
         );
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = skins::edit(&backend, method, params).await;
+            let result = skins::edit(&backend, method).await;
             let _ = view.update(cx, |this, cx| {
                 if this.wardrobe.revision != revision
                     || !this

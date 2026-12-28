@@ -52,6 +52,13 @@ def exercise(ui, app, view=False):
             printf 'notes=%s\n' {shlex.quote(original)} >> instance.cfg
         ''', "Could not create the disposable long notes")
 
+        guest_check(ui, base + r"""
+            printf '%s\n' 'uuid=871b3f7136fa42e18f12bb046b93af28' 'OverrideCommands=false' \
+                'ConfigVersion=1.1' 'PreLaunchCommand="\"env mesa=true\""' \
+                'linkedInstances=[WoolPrevious], "WoolPeer, 2"' >> instance.cfg
+            cp instance.cfg prior-version
+        """, "Could not prepare the early Prism settings fixture")
+
         def open_notes(oversized=False, reopen=False):
             if not reopen:
                 ui.launch(app)
@@ -75,7 +82,9 @@ def exercise(ui, app, view=False):
                     "Copy Notes lost part of the original text")
         save = ax.get_by_id("instance-notes-save", name="Save Notes")
         save.expect_disabled()
-        print("Notes clipboard verified.", flush=True)
+        guest_check(ui, base + "cmp -s prior-version instance.cfg",
+                    "Opening Notes rewrote the older instance configuration")
+        print("Notes clipboard and read-only configuration verified.", flush=True)
         if view:
             ax.get_by_id("instance-notes-refresh", name="Refresh").click()
             field.run("value", value=original)
@@ -104,7 +113,13 @@ def exercise(ui, app, view=False):
 
         ax, field = open_notes()
         field.run("value", value=changed)
-        print("Notes restart verified.", flush=True)
+        guest_check(ui, base + r"""
+            grep -Fxq 'ConfigVersion=1.3' instance.cfg
+            grep -Fxq 'PreLaunchCommand="env mesa=true"' instance.cfg
+            grep -Fxq 'linkedInstances="[\"[WoolPrevious]\",\"WoolPeer, 2\"]"' instance.cfg
+            grep -Fxq 'OverrideCommands=false' instance.cfg
+        """, "Saving notes lost a command, linked folder or override during settings migration")
+        print("Notes and upgraded instance settings survived restart.", flush=True)
         save = ax.get_by_id("instance-notes-save", name="Save Notes")
         save.expect_disabled()
         field.fill(changed + "\nUnsaved synthetic edit")
@@ -149,6 +164,34 @@ def exercise(ui, app, view=False):
         ax.get_by_id("instance-notes-save").expect_disabled()
         guest_check(ui, base + "cmp -s removed-cfg instance.cfg", "Removed notes unexpectedly changed")
         print("Notes same-session empty value verified.", flush=True)
+        from ..engine import quit_during_save
+        field.fill("Synthetic save at quit")
+        quit_during_save(ui, lambda: ax.get_by_id("instance-notes-save").click())
+        guest_check(ui, base + "grep -Fxq 'notes=Synthetic save at quit' instance.cfg",
+                    "Quitting dropped a submitted notes edit")
+        ax, field = open_notes()
+        field.run("value", value="Synthetic save at quit")
+        field.fill("Unsubmitted draft")
         ui.stop(app, menu=False)
+        guest_check(ui, base + "grep -Fxq 'notes=Synthetic save at quit' instance.cfg",
+                    "Quitting unexpectedly submitted an unsaved notes draft")
+        ax, field = open_notes()
+        field.run("value", value="Synthetic save at quit")
+        guest_check(ui, base + r"""
+            /usr/bin/perl -e '
+                my $padding = 16 * 1024 * 1024 - 8192 - (-s "instance.cfg");
+                die if $padding < 1;
+                print "\n[Synthetic]\nPadding=", "x" x $padding, "\n";
+            ' >> instance.cfg
+            cp instance.cfg expected-near-limit
+        """, "Could not prepare the near-limit instance configuration")
+        draft = "B" * (16 * 1024)
+        field.fill(draft)
+        ax.get_by_id("instance-notes-save").click()
+        ax.get_by_id("instance-notes-result", name="Launcher configuration is too large.").wait_until_visible(45)
+        field.run("value", value=draft)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + "cmp -s expected-near-limit instance.cfg",
+                    "An oversized configuration write damaged the prior file")
         print("Verified full long-note view and copy, multiline Unicode persistence after restart, "
-              "and preservation of an external edit when discarding a rejected draft.", flush=True)
+              "concurrent edits and refusal to replace a readable file with an oversized one.", flush=True)

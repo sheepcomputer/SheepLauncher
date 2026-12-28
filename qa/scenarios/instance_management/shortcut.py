@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Create actual app bundles on the guest desktop. Never copy launcher data out."""
+from contextlib import contextmanager
 import subprocess
 import uuid
-from .copy import SOURCE
+from .copy import SOURCE, fixture, preserve_settings
 from ..workspace import enable_sidebar_actions
 from . import shortcut_delete, shortcut_game
 
 
-def create_sheep(ui, mode, row, name=None):
+@contextmanager
+def shortcut_fixture(ui, app, *, playable):
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), fixture(ui, app, "shortcut_game" if playable else "shortcut") as root:
+        with preserve_settings(ui, app, root) as guarded:
+            yield guarded
+        print("Restored and verified the pre-test shortcut settings.", flush=True)
+
+
+def open_dialog(ui):
     ax = ui.ax("sheep")
     ax.get_by_id("instance/WoolSource").click(timeout=45)
     ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
@@ -17,6 +28,11 @@ def create_sheep(ui, mode, row, name=None):
     dialog = ax.within("shortcut-dialog")
     control = dialog.get_by_id
     control("shortcut-desktop").expect_checked()
+    return dialog
+
+
+def create_sheep(ui, mode, row, name=None):
+    control = open_dialog(ui).get_by_id
     if mode == "desktop":
         control("shortcut-icon").click()
         control("shortcut-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
@@ -45,11 +61,107 @@ def create_sheep(ui, mode, row, name=None):
     control("shortcut-close").click()
 
 
-def exercise(ui, app, mode):
-    game = mode in ("world", "launch", "secondary")
-    from ..launching.stop import preserve_workspace
+def destinations(ui, app):
+    from ..launcher_settings.engine_preferences import _pick
+    from ..modpacks.archives import action
 
-    with preserve_workspace(ui, app, playable=game) as root:
+    with shortcut_fixture(ui, app, playable=False) as root:
+        ident = uuid.uuid4().hex
+        name = "WoolLocal" + ident[:12]
+        base = root + f'''
+            cfg=WoolSource/instance.cfg
+            id={ident}
+            apps="$HOME/Applications/Sheep Launcher Instances"
+            folder="$PWD/WoolSource/destination"
+            bundle="$folder/{name}.app"
+            script="$bundle/Contents/MacOS/Run.command"
+            test ! -L "$HOME/Applications" && test ! -L "$apps" || exit 71
+        '''
+        applications = base + f'''
+            bundle="$apps/{name}.app"
+            script="$bundle/Contents/MacOS/Run.command"
+        '''
+        ui.shell(applications + r'''
+            test ! -e "$bundle" && test ! -L "$bundle" || exit 72
+            if test ! -e "$HOME/Applications"; then touch WoolSource/no-applications; fi
+            if test ! -e "$apps"; then touch WoolSource/no-subfolder; fi
+            printf 'uuid=%s\n' "$id" >> "$cfg"
+            mkdir "$folder"
+            printf '%s' "$id" > "$folder/Occupied.app"
+        ''')
+        try:
+            ui.launch(app)
+            ax = ui.ax(app)
+            dialog = open_dialog(ui)
+            control = dialog.get_by_id
+            other = action(dialog, "shortcut-other", "Other Folder…", "AXRadioButton")
+            _pick(ui, ax, other)
+            other.expect_checked()
+            control("shortcut-directory").expect_absent()
+            control("shortcut-submit").expect_disabled()
+            browse = action(dialog, "shortcut-choose-folder", "Choose Folder…")
+            _pick(ui, ax, browse, "~/SheepQA/sheep/instances/WoolSource/destination")
+            location = control("shortcut-directory").wait_until_visible(20)
+            if not {"AXStaticText", "id"}.issubset(location.inspect()):
+                raise AssertionError("Missing accessible shortcut destination")
+            control("shortcut-name").fill("Occupied")
+            control("shortcut-submit").click()
+            error = control("shortcut-error", name="An item with this shortcut's name already exists in the destination directory.")
+            if "AXGroup" not in error.wait_until_visible(25).inspect():
+                raise AssertionError("Missing duplicate shortcut alert")
+            control("shortcut-created").expect_absent()
+            ui.shell(base + r'''
+                test "$(cat "$folder/Occupied.app")" = "$id"
+                if grep -q '^shortcuts=' "$cfg"; then exit 73; fi
+            ''')
+            control("shortcut-name").fill(name)
+            control("shortcut-submit").click()
+            control("shortcut-created").wait_until_visible(25)
+            error.expect_absent()
+            control("shortcut-close").click()
+            verify(ui, base, app, "other")
+            dialog = open_dialog(ui)
+            target = action(dialog, "shortcut-applications", "Applications", "AXRadioButton")
+            target.click()
+            target.expect_checked()
+            dialog.get_by_id("shortcut-name").fill(name)
+            dialog.get_by_id("shortcut-submit").click()
+            dialog.get_by_id("shortcut-created").wait_until_visible(25)
+            dialog.get_by_id("shortcut-close").click()
+            ui.stop(app, menu=False)
+            ui.launch(app)
+            ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+            ui.stop(app, menu=False)
+            for destination in (base, applications):
+                verify(ui, destination, app, "other")
+                ui.shell(destination + r'''
+                    test -x "$script" && test ! -L "$bundle" || exit 74
+                    test "$(cat "$folder/Occupied.app")" = "$id"
+                ''')
+        finally:
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            ui.shell(applications + r'''
+                if test -d "$bundle" && test ! -L "$bundle" && test -f "$script" && grep -Fq "$id" "$script"; then
+                    rm -rf -- "$bundle"
+                fi
+                test ! -e "$bundle" && test ! -L "$bundle" || exit 75
+                if test -f WoolSource/no-subfolder && test -d "$apps"; then rmdir "$apps"; fi
+                if test -f WoolSource/no-applications && test -d "$HOME/Applications"; then rmdir "$HOME/Applications"; fi
+            ''')
+
+
+def exercise(ui, app, mode):
+    _exercise(ui, app, mode)
+    if mode == "delete":
+        _exercise(ui, app, mode, replace=True)
+
+
+def _exercise(ui, app, mode, *, replace=False):
+    game = mode in ("world", "launch", "secondary")
+    with shortcut_fixture(ui, app, playable=game) as root:
+        if mode == "delete" and not replace:
+            shortcut_delete.recover_interrupted_delete(ui, root)
         ident = uuid.uuid4().hex
         name = SOURCE + (" - Server example.invalid" if mode == "target" else "")
         if mode == "delete":
@@ -79,6 +191,25 @@ def exercise(ui, app, mode):
             test ! -e "$bundle" && test ! -L "$bundle" || exit 30
             printf 'uuid=%s\\n' "$id" >> "$cfg"
         ''')
+        removed = base + r"""
+            bundle="$HOME/Desktop/WoolRemoved-$id.app"
+            script="$bundle/Contents/MacOS/Run.command"
+        """
+        moved = base + r"""
+            bundle="$HOME/Desktop/WoolMoved-$id.app"
+            script="$bundle/Contents/MacOS/Run.command"
+        """
+        replacement = base + r"""
+            bundle="$HOME/Desktop/WoolLate-$id.app"
+            script="$bundle/Contents/MacOS/Run.command"
+        """
+        prior = base + r"""
+            bundle="$HOME/Desktop/WoolBefore-$id.app"
+            script="$bundle/Contents/MacOS/Run.command"
+        """
+        if replace:
+            for target in (replacement, prior):
+                ui.shell(target + 'test ! -e "$bundle" && test ! -L "$bundle"')
         try:
             row = shortcut_game.account_row(ui, base, mode == "secondary") if mode in ("options", "secondary") else 0
             if mode == "world":
@@ -99,11 +230,18 @@ def exercise(ui, app, mode):
                 if mode == "desktop":
                     check_activation(ui, base)
                 elif mode == "delete":
-                    shortcut_delete.exercise(ui, app, base, name)
+                    ui.shell(removed + 'test ! -e "$bundle" && test ! -L "$bundle"')
+                    create(ui, removed, app, mode, name="WoolRemoved-" + ident)
+                    if replace:
+                        create(ui, replacement, app, mode, name="WoolLate-" + ident)
+                    shortcut_delete.exercise(ui, app, base, name, replace=replace)
                 elif game:
                     shortcut_game.run_game(ui, app, base, mode)
         finally:
-            for owned in ([base, world_base] if mode == "world" else [base]):
+            bundles = {"world": [base, world_base], "delete": [base, removed, moved]}
+            if replace:
+                bundles["delete"].extend([replacement, prior])
+            for owned in bundles.get(mode, [base]):
                 ui.shell(owned + '''
                     if test -d "$bundle" && test ! -L "$bundle" && test -f "$script" && grep -Fq "$id" "$script"; then
                         rm -rf -- "$bundle"
@@ -178,20 +316,11 @@ def check_activation(ui, base):
         grep -qx 'JvmArgs=-Xmx64M' "$cfg"
     ''')
     ui.launch('sheep')
-    ui.ax("sheep").get_by_role("AXButton", name="WoolRenamed").wait_until_visible(40)
-    ui.shell(command, timeout=12)
-    error = ('You tried to manually set a JVM memory option (using "-XX:PermSize", "-XX-MaxHeapSize", '
-             '"-XX:InitialHeapSize", "-Xmx" or "-Xms").\n'
-             'There are dedicated boxes for these in the settings (Java tab, in the Memory group at the top).\n'
-             'This message will be displayed until you remove them from the JVM arguments.')
-    from ..launching import expect_console_diagnostic
     ax = ui.ax("sheep")
-    ax.get_by_id("instance/WoolSource").click()
-    first, *remaining = error.splitlines()
-    expect_console_diagnostic(ax, first)
-    for line in remaining:
-        ax.get_by_id("console-search").fill(line)
-        ax.get_by_id("console-next").click()
-        ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
-    ui.shell(base + 'test ! -e WoolSource/.minecraft/logs/latest.log')
+    ax.get_by_id("instance/WoolSource", name="WoolRenamed").wait_until_actionable(40).click()
+    ax.get_by_id("instance-sidebar", name="Selected instance: WoolRenamed").wait_until_visible()
+    shortcut_game.mark_launch(ui, base)
+    ui.shell(command, timeout=12)
+    from ..java.instance_preferences import MEMORY_ERROR, expect_launch_argument_error
+    expect_launch_argument_error(ui, ui.ax("sheep"), base, "WoolRenamed", MEMORY_ERROR)
     ui.stop('sheep', menu=False)

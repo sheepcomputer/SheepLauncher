@@ -15,11 +15,11 @@ impl RunningGame {
         self.pid
     }
 
-    pub fn backend_exited(&mut self, code: Option<i32>, error: Option<String>) {
+    pub fn game_exited(&mut self, code: Option<i32>, error: Option<String>) {
         self.result = Some(match (error, code) {
             (Some(error), _) => Err(error),
             (None, Some(code)) => Ok(code),
-            (None, None) => Err("The backend did not report an exit code.".to_owned()),
+            (None, None) => Err("Minecraft stopped without reporting an exit code.".to_owned()),
         });
     }
 }

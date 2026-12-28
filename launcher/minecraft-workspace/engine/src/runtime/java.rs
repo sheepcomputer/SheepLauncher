@@ -1,0 +1,951 @@
+use super::{MOJANG, flag, install::AutomaticRuntime, pins, setting};
+use crate::{Config, Engine, metadata::Profile, order::natural_cmp};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::OsString,
+    fs,
+    io::Read,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, mpsc},
+    time::{Duration, Instant},
+};
+
+pub(crate) struct Java {
+    pub(crate) path: PathBuf,
+    pub(crate) version: String,
+    pub(crate) arch: String,
+    pub(crate) vendor: String,
+    pub(crate) warnings: String,
+}
+
+pub(super) struct Selection<'a> {
+    pub override_path: &'a str,
+    pub offline: bool,
+    pub report: &'a dyn Fn(&str, &str),
+}
+
+pub(crate) fn validate_args(args: &str) -> Result<(), String> {
+    if [
+        "-XX:PermSize=",
+        "-Xms",
+        "-Xmx",
+        "-XX-MaxHeapSize",
+        "-XX:InitialHeapSize",
+    ]
+    .iter()
+    .any(|key| args.contains(key))
+    {
+        return Err("You tried to manually set a JVM memory option (using \"-XX:PermSize\", \"-XX-MaxHeapSize\", \"-XX:InitialHeapSize\", \"-Xmx\" or \"-Xms\").\nThere are dedicated boxes for these in the settings (Java tab, in the Memory group at the top).\nThis message will be displayed until you remove them from the JVM arguments.".into());
+    }
+    if args.contains("-version:") {
+        return Err("You tried to pass required Java version argument to the JVM (using \"-version:xxx\"). This is not safe and will not be allowed.\nThis message will be displayed until you remove this from the JVM arguments.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn executable(path: &Path) -> bool {
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    if cfg!(target_os = "macos")
+        && (real == Path::new("/usr/bin/java")
+            || real.starts_with("/System/Library/Frameworks/JavaVM.framework"))
+    {
+        return false;
+    }
+    real.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+pub(crate) fn jar(name: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("Missing executable directory.")?;
+    find_jar(dir, name)
+}
+
+fn find_jar(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let bundled = dir.parent().filter(|_| dir.ends_with("Contents/MacOS"));
+    bundled
+        .map(|contents| contents.join("Resources/jars"))
+        .into_iter()
+        .chain([dir.join("jars"), dir.to_owned()])
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("The {name} library is missing from this installation."))
+}
+
+pub(crate) fn clean_environment() -> BTreeMap<OsString, OsString> {
+    strip_launcher_environment(std::env::vars_os().collect())
+}
+
+fn strip_launcher_environment(
+    mut vars: BTreeMap<OsString, OsString>,
+) -> BTreeMap<OsString, OsString> {
+    for key in [
+        "JAVA_ARGS",
+        "JAVA_OPTIONS",
+        "LD_LIBRARY_PATH",
+        "CLASSPATH",
+        "CONFIGPATH",
+        "JAVA_HOME",
+        "JRE_HOME",
+        "JDK_HOME",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+    ] {
+        vars.remove(std::ffi::OsStr::new(key));
+    }
+    for key in ["QT_PLUGIN_PATH", "QT_FONTPATH"] {
+        let Some(paths) = vars.get(std::ffi::OsStr::new(key)) else {
+            continue;
+        };
+        let mut paths: Vec<_> = std::env::split_paths(paths).collect();
+        let stripped = vars.get(std::ffi::OsStr::new(&format!("LAUNCHER_{key}")));
+        for path in
+            std::env::split_paths(stripped.map_or(std::ffi::OsStr::new(""), |s| s.as_os_str()))
+        {
+            if let Some(index) = paths.iter().position(|p| p == &path) {
+                paths.remove(index);
+            }
+        }
+        if let Ok(value) = std::env::join_paths(paths) {
+            vars.insert(key.into(), value);
+        }
+    }
+    vars.retain(|key, _| !key.as_encoded_bytes().starts_with(b"LAUNCHER_"));
+    vars
+}
+
+fn output(mut reader: impl Read) -> String {
+    let mut result = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    while let Ok(size) = reader.read(&mut buffer) {
+        if size == 0 {
+            break;
+        }
+        let remaining = 65536usize.saturating_sub(result.len());
+        result.extend_from_slice(&buffer[..size.min(remaining)]);
+    }
+    String::from_utf8_lossy(&result).replace('\r', "")
+}
+
+pub(super) fn check(
+    engine: &Engine,
+    path: &Path,
+    args: &[String],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Java, String> {
+    let mut cmd = Command::new(path);
+    cmd.current_dir(&engine.data);
+    cmd.env_clear().envs(clean_environment());
+    cmd.args(args)
+        .arg("-jar")
+        .arg(jar("JavaCheck.jar")?)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (status, stdout, stderr) = run_checker(engine, cmd, cancelled)?;
+    let stderr = stderr
+        .chars()
+        .take(4096)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if !status.success() {
+        return Err(stderr);
+    }
+    let values: BTreeMap<_, _> = stdout
+        .lines()
+        .filter(|line| !line.contains("/bedrock/strata"))
+        .filter_map(|line| line.trim().split_once('='))
+        .filter(|(key, value)| !key.is_empty() && !value.is_empty() && !value.contains('='))
+        .collect();
+    let get = |key: &str| {
+        values
+            .get(key)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .ok_or("The Java checker returned invalid data.")
+    };
+    Ok(Java {
+        path: path.to_owned(),
+        version: get("java.version")?,
+        arch: get("os.arch")?,
+        vendor: get("java.vendor")?,
+        warnings: stderr,
+    })
+}
+
+fn run_checker(
+    engine: &Engine,
+    mut cmd: Command,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(std::process::ExitStatus, String, String), String> {
+    let _worker = engine.begin_staging()?;
+    let cancelled = || engine.stopping() || cancelled();
+    if cancelled() {
+        return Err("Aborted".into());
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (send, out) = mpsc::channel();
+    let (errors, err) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(output(stdout));
+    });
+    std::thread::spawn(move || {
+        let _ = errors.send(output(stderr));
+    });
+    let start = Instant::now();
+    let mut status = None;
+    let mut stdout = None;
+    let mut stderr = None;
+    loop {
+        if cancelled() || start.elapsed() >= Duration::from_secs(15) {
+            let _ = rustix::process::kill_process_group(
+                rustix::process::Pid::from_raw(child.id() as i32).unwrap(),
+                rustix::process::Signal::KILL,
+            );
+            let _ = child.wait();
+            return Err(if cancelled() {
+                "Aborted"
+            } else {
+                "The Java checker timed out."
+            }
+            .into());
+        }
+        if status.is_none() {
+            status = child.try_wait().map_err(|e| e.to_string())?;
+        }
+        if stdout.is_none() {
+            stdout = out.try_recv().ok();
+        }
+        if stderr.is_none() {
+            stderr = err.try_recv().ok();
+        }
+        if let Some(status) = status
+            && stdout.is_some()
+            && stderr.is_some()
+        {
+            return Ok((status, stdout.take().unwrap(), stderr.take().unwrap()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn version_key(version: &str) -> ([u64; 3], bool, &str) {
+    let version = version.strip_prefix("1.").unwrap_or(version);
+    let (numbers, prerelease) = version.split_once('-').unwrap_or((version, ""));
+    let mut parts = numbers.split(['.', '_', '+']);
+    let numbers = std::array::from_fn(|_| parts.next().and_then(|s| s.parse().ok()).unwrap_or(0));
+    (numbers, prerelease.is_empty(), prerelease)
+}
+
+fn sort_detected(versions: &mut [Java]) {
+    versions.sort_by(|a, b| {
+        natural_cmp(&a.arch.to_lowercase(), &b.arch.to_lowercase())
+            .then_with(|| version_key(&a.version).cmp(&version_key(&b.version)))
+            .then_with(|| {
+                natural_cmp(
+                    &a.path.to_string_lossy().to_lowercase(),
+                    &b.path.to_string_lossy().to_lowercase(),
+                )
+            })
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
+impl Java {
+    pub(crate) fn major(&self) -> u64 {
+        self.version
+            .strip_prefix("1.")
+            .unwrap_or(&self.version)
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default()
+    }
+    pub(crate) fn is_64bit(&self) -> bool {
+        matches!(
+            self.arch.as_str(),
+            "x86_64" | "amd64" | "aarch64" | "arm64" | "riscv64" | "ppc64le" | "ppc64"
+        )
+    }
+    fn verify(
+        &self,
+        settings: &Config,
+        profile: &Profile,
+        report: &dyn Fn(&str, &str),
+    ) -> Result<(), String> {
+        if !self.is_64bit() && crate::settings::number(settings, "MaxMemAlloc") > 2048 {
+            report(
+                "ERROR",
+                "Max memory allocation exceeds the supported value.\nThe selected installation of Java is 32-bit and doesn't support more than 2048MiB of RAM.\nThe instance may not start due to this.",
+            );
+        }
+        if !profile.majors.is_empty() && !profile.majors.contains(&self.major()) {
+            if flag(settings, "IgnoreJavaCompatibility") {
+                report(
+                    "WARNING",
+                    "Java major version is incompatible. Things might break.",
+                );
+                return Ok(());
+            }
+            return Err(format!(
+                "Incompatible Java major version. This instance is not compatible with Java version {}. Please switch to one of the following Java versions for this instance: {}.",
+                self.major(),
+                profile
+                    .majors
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn manager_root(home: &Path, fallback: &str, configured: Option<std::ffi::OsString>) -> PathBuf {
+    configured
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(fallback))
+}
+
+fn find_in(root: &Path, relative: &[&str], paths: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            paths.extend(relative.iter().map(|name| entry.path().join(name)));
+        }
+    }
+}
+
+fn minecraft_candidates(
+    root: &Path,
+    paths: &mut Vec<PathBuf>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let Ok(root) = root.canonicalize() else {
+        return Ok(());
+    };
+    let mut seen = BTreeSet::from([root.clone()]);
+    let mut pending = VecDeque::from([root.clone()]);
+    while let Some(dir) = pending.pop_front() {
+        if cancelled() {
+            return Err("Aborted".into());
+        }
+        let bin = dir.join("bin");
+        if bin.is_dir() {
+            paths.push(bin.join("java"));
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if cancelled() {
+                return Err("Aborted".into());
+            }
+            if seen.len() >= 16384 {
+                break;
+            }
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            if let Ok(path) = entry.path().canonicalize()
+                && path.starts_with(&root)
+                && path.is_dir()
+                && seen.insert(path.clone())
+            {
+                pending.push_back(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn managed_candidates(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    find_in(root, &["jre/bin/java", "bin/java", "java"], &mut paths);
+    paths.retain(|path| executable(path) && Engine::java_id(root, path).is_some());
+    paths
+}
+
+fn probe_candidates(
+    candidates: Vec<PathBuf>,
+    concurrency: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    probe: impl Fn(&Path, &dyn Fn() -> bool) -> Result<Java, String> + Sync,
+) -> Result<Vec<Java>, String> {
+    let count = concurrency.min(candidates.len());
+    let queue = Mutex::new(candidates.into_iter());
+    let mut versions = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..count {
+            workers.push(scope.spawn(|| {
+                let mut found = Vec::new();
+                while !cancelled() {
+                    let Some(path) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    if let Ok(java) = probe(&path, cancelled) {
+                        found.push(java);
+                    }
+                }
+                found
+            }));
+        }
+        let mut versions = Vec::new();
+        for worker in workers {
+            versions.extend(worker.join().map_err(|_| "Java detection failed.")?);
+        }
+        Ok::<_, String>(versions)
+    })?;
+    if cancelled() {
+        return Err("Aborted".into());
+    }
+    sort_detected(&mut versions);
+    Ok(versions)
+}
+
+impl Engine {
+    pub(crate) fn resolve_java(&self, text: &str) -> Option<PathBuf> {
+        self.resolve_executable(text)
+            .filter(|path| executable(path))
+    }
+
+    pub(super) fn java_candidates(
+        &self,
+        managed: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut paths = Vec::new();
+        if !managed {
+            let settings = self.global()?;
+            paths.extend(self.resolve_java(setting(&settings, "JavaPath")));
+            paths.extend(self.resolve_java("java"));
+            if let Some(home) = std::env::var_os("JAVA_HOME") {
+                paths.push(self.data.join(home).join("bin/java"));
+            }
+            if cfg!(target_os = "macos") {
+                paths.extend([
+                    PathBuf::from("/Applications/Xcode.app/Contents/Applications/Application Loader.app/Contents/MacOS/itms/java/bin/java"),
+                    PathBuf::from("/Library/Internet Plug-Ins/JavaAppletPlugin.plugin/Contents/Home/bin/java"),
+                ]);
+            }
+            for dir in [
+                PathBuf::from("/Library/Java/JavaVirtualMachines"),
+                PathBuf::from("/System/Library/Java/JavaVirtualMachines"),
+                self.home.join("Library/Java/JavaVirtualMachines"),
+            ] {
+                find_in(
+                    &dir,
+                    &[
+                        "Contents/Home/bin/java",
+                        "Contents/Home/jre/bin/java",
+                        "Contents/Commands/java",
+                    ],
+                    &mut paths,
+                );
+            }
+            for dir in [
+                manager_root(&self.home, ".sdkman", std::env::var_os("SDKMAN_DIR"))
+                    .join("candidates/java"),
+                manager_root(&self.home, ".asdf", std::env::var_os("ASDF_DATA_DIR"))
+                    .join("installs/java"),
+                self.home.join(".jdks"),
+                PathBuf::from("/usr/lib/jvm"),
+            ] {
+                find_in(&dir, &["bin/java", "jre/bin/java"], &mut paths);
+            }
+            for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
+                find_in(
+                    Path::new(prefix),
+                    &["libexec/openjdk.jdk/Contents/Home/bin/java"],
+                    &mut paths,
+                );
+            }
+            for dir in [
+                self.home
+                    .join("Library/Application Support/minecraft/runtime"),
+                self.home.join(".minecraft/runtime"),
+            ] {
+                minecraft_candidates(&dir, &mut paths, &|| self.stopping() || cancelled())?;
+            }
+        }
+        paths.extend(managed_candidates(&self.java_dir()?));
+        if !managed && let Some(extra) = std::env::var_os("SHEEP_JAVA_PATHS") {
+            paths.extend(
+                std::env::split_paths(&extra).filter_map(|p| self.resolve_java(p.to_str()?)),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        paths.retain(|path| executable(path) && path.canonicalize().is_ok_and(|p| seen.insert(p)));
+        Ok(paths)
+    }
+
+    pub(super) fn probe_java(
+        &self,
+        managed: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<Java>, String> {
+        jar("JavaCheck.jar")?;
+        let candidates = self.java_candidates(managed, cancelled)?;
+        let count = crate::settings::number(&self.effective_global()?, "NumberOfConcurrentTasks")
+            .clamp(1, 8) as usize;
+        probe_candidates(
+            candidates,
+            count,
+            &|| self.stopping() || cancelled(),
+            |path, cancelled| check(self, path, &[], cancelled),
+        )
+    }
+
+    fn pinned_java(
+        &self,
+        global: &Config,
+        majors: &[u64],
+        report: &dyn Fn(&str, &str),
+    ) -> Option<PathBuf> {
+        let pins = pins(global);
+        for major in majors {
+            let path = pins[major.to_string()].as_str().unwrap_or_default();
+            if !path.is_empty() {
+                if let Some(path) = self.resolve_java(path) {
+                    return Some(path);
+                }
+                report(
+                    "WARNING",
+                    &format!("The Java {major} path pinned in the settings does not exist."),
+                );
+            }
+        }
+        None
+    }
+
+    pub(crate) fn launch_java(
+        &self,
+        settings: &Config,
+        profile: &Profile,
+        override_path: &str,
+        offline: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        report: &dyn Fn(&str, &str),
+    ) -> Result<Java, String> {
+        self.select_java(
+            settings,
+            profile,
+            Selection {
+                override_path,
+                offline,
+                report,
+            },
+            cancelled,
+            |path| {
+                check(self, path, &[], cancelled).map_err(|e| format!("Could not start java! {e}"))
+            },
+        )
+    }
+
+    pub(super) fn launch_runtime(
+        &self,
+        profile: &Profile,
+        update: bool,
+        offline: bool,
+        cancelled: &dyn Fn() -> bool,
+        report: &dyn Fn(&str, &str),
+        mut install: impl FnMut(&serde_json::Value, bool) -> Result<AutomaticRuntime, String>,
+    ) -> Result<Option<PathBuf>, String> {
+        let _guard = loop {
+            if cancelled() || self.stopping() {
+                return Err("Aborted".into());
+            }
+            if let Ok(guard) = self.runtime.installation.try_lock() {
+                break guard;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let path = self.java_dir()?.join(&profile.java_name).join("bin/java");
+        let present = executable(&path);
+        if offline || (present && (!update || self.game_process_active())) {
+            return Ok(present.then_some(path));
+        }
+        if profile.majors.is_empty() || super::install::platform().is_empty() {
+            return Ok(present.then_some(path));
+        }
+        let refresh = self.stale_metadata_list(MOJANG);
+        let available = match self.metadata_list_cancellable(MOJANG, refresh, cancelled) {
+            Ok(index) => super::majors(&index),
+            Err(_) if cancelled() || self.stopping() => return Err("Aborted".into()),
+            Err(error) if present => {
+                report(
+                    "WARNING",
+                    &format!("Unable to check for Java updates. {error}"),
+                );
+                return Ok(Some(path));
+            }
+            Err(error) => return Err(format!("Could not load the Java runtime list. {error}")),
+        };
+        let mut failure = None;
+        let mut lookup_failure = None;
+        for major in &profile.majors {
+            if cancelled() || self.stopping() {
+                return Err("Aborted".into());
+            }
+            if !available.contains(major) {
+                continue;
+            }
+            let list = match self.metadata_version_cancellable(
+                MOJANG,
+                &format!("java{major}"),
+                false,
+                cancelled,
+            ) {
+                Ok(list) if list["runtimes"].is_array() => list,
+                _ => {
+                    lookup_failure.get_or_insert(*major);
+                    continue;
+                }
+            };
+            if let Some(runtime) = super::install::platform_runtimes(&list)
+                .find(|runtime| runtime["name"] == profile.java_name)
+            {
+                match install(runtime, present)? {
+                    AutomaticRuntime::Ready(path) => return Ok(Some(path)),
+                    AutomaticRuntime::DownloadFailed(reason) => {
+                        failure.get_or_insert(reason);
+                    }
+                }
+            }
+        }
+        if cancelled() || self.stopping() {
+            return Err("Aborted".into());
+        }
+        if let Some(error) = failure {
+            if !present {
+                return Err(format!("Could not download Java. {error}"));
+            }
+            report(
+                "WARNING",
+                &format!("Unable to update Java. Using the installed runtime. {error}"),
+            );
+        } else if present && let Some(major) = lookup_failure {
+            report(
+                "WARNING",
+                &format!(
+                    "Unable to check for Java updates. Could not load the Java {major} runtime list."
+                ),
+            );
+        } else if !present {
+            report(
+                "WARNING",
+                "No compatible Java version was found. Using the default one.",
+            );
+        }
+        Ok(present.then_some(path))
+    }
+
+    pub(super) fn select_java(
+        &self,
+        settings: &Config,
+        profile: &Profile,
+        selection: Selection<'_>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        mut probe: impl FnMut(&Path) -> Result<Java, String>,
+    ) -> Result<Java, String> {
+        let Selection {
+            override_path,
+            offline,
+            report,
+        } = selection;
+        let global = self.effective_global()?;
+        let manual_override =
+            flag(settings, "OverrideJavaLocation") && !flag(settings, "AutomaticJava");
+        let update = flag(&global, "AutomaticJavaDownload")
+            && flag(&global, "AutomaticJavaUpdate")
+            && !manual_override
+            && !offline
+            && super::install::automatic_hash(&global, &profile.java_name).is_some();
+        let mut selected = self.resolve_java(setting(settings, "JavaPath"));
+        if !override_path.is_empty() {
+            selected = self.resolve_java(override_path);
+        } else if flag(&global, "AutomaticJavaSwitch")
+            && (update || !flag(settings, "OverrideJavaLocation") || selected.is_none())
+        {
+            let pinned = self.pinned_java(&global, &profile.majors, report);
+            if let Some(pinned) = pinned {
+                selected = Some(pinned);
+            } else if flag(&global, "AutomaticJavaDownload") {
+                if super::safe_id(&profile.java_name)
+                    && let Some(path) = self.launch_runtime(
+                        profile,
+                        update,
+                        offline,
+                        cancelled,
+                        report,
+                        |runtime, present| {
+                            self.automatic_runtime(runtime, present, cancelled, |path| {
+                                let java = probe(path).map_err(|_| "The downloaded Java runtime failed its startup check.")?;
+                                if !profile.majors.contains(&java.major())
+                                    || runtime["version"]["major"].as_u64().is_some_and(|major| major != java.major())
+                                {
+                                    return Err("The downloaded Java runtime has an unexpected major version.".into());
+                                }
+                                Ok(())
+                            })
+                        },
+                    )?
+                {
+                    selected = Some(path);
+                }
+            } else if !profile.majors.is_empty() {
+                if let Some(java) = self
+                    .probe_java(false, cancelled)?
+                    .into_iter()
+                    .find(|j| profile.majors.contains(&j.major()))
+                {
+                    java.verify(settings, profile, report)?;
+                    return Ok(java);
+                }
+                report(
+                    "WARNING",
+                    "No compatible Java version was found. Using the default one.",
+                );
+            }
+        }
+        if cancelled() || self.stopping() {
+            return Err("Aborted".into());
+        }
+        let path =
+            selected.ok_or("Java path is not valid. Select an executable in Java settings.")?;
+        let java = probe(&path)?;
+        java.verify(settings, profile, report)?;
+        Ok(java)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn standalone_helpers_ignore_unrelated_parent_resources() {
+        let temp = tempfile::tempdir().unwrap();
+        let standalone = temp.path().join("standalone");
+        let bundle = temp.path().join("SheepLauncher.app/Contents");
+        for dir in [
+            temp.path().join("Resources/jars"),
+            standalone.join("jars"),
+            bundle.join("Resources/jars"),
+            bundle.join("MacOS/jars"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for name in ["JavaCheck.jar", "NewLaunch.jar", "NewLaunchLegacy.jar"] {
+            fs::write(temp.path().join("Resources/jars").join(name), b"outside").unwrap();
+            assert!(find_jar(&standalone, name).is_err());
+            let local = standalone.join("jars").join(name);
+            fs::write(&local, b"local").unwrap();
+            assert_eq!(find_jar(&standalone, name).unwrap(), local);
+            let resource = bundle.join("Resources/jars").join(name);
+            fs::write(&resource, b"bundle").unwrap();
+            fs::write(bundle.join("MacOS/jars").join(name), b"other").unwrap();
+            assert_eq!(find_jar(&bundle.join("MacOS"), name).unwrap(), resource);
+        }
+    }
+
+    #[test]
+    fn launch_environment_drops_launcher_overrides_and_preserves_user_search_paths() {
+        let vars = strip_launcher_environment(BTreeMap::from([
+            (
+                "QT_PLUGIN_PATH".into(),
+                "first:launcher:last:launcher".into(),
+            ),
+            ("LAUNCHER_QT_PLUGIN_PATH".into(), "launcher".into()),
+            ("LAUNCHER_INTERNAL".into(), "removed".into()),
+            ("JAVA_TOOL_OPTIONS".into(), "removed".into()),
+            ("JAVA_HOME".into(), "removed".into()),
+            ("LANG".into(), "en_US.UTF-8".into()),
+        ]));
+        assert_eq!(
+            vars,
+            BTreeMap::from([
+                ("QT_PLUGIN_PATH".into(), "first:last:launcher".into()),
+                ("LANG".into(), "en_US.UTF-8".into())
+            ])
+        );
+    }
+
+    #[test]
+    fn concurrent_detection_skips_failed_probes_and_returns_sorted_results() {
+        let candidates = ["21", "invalid", "17", "8"].map(PathBuf::from).to_vec();
+        let parallel = std::sync::Barrier::new(2);
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let probe = |path: &Path, _: &dyn Fn() -> bool| {
+            if started.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                parallel.wait();
+            }
+            let version = path.to_str().unwrap();
+            if version == "invalid" {
+                return Err("Failed".into());
+            }
+            Ok(Java {
+                path: path.to_owned(),
+                version: version.into(),
+                arch: "aarch64".into(),
+                vendor: "Synthetic".into(),
+                warnings: String::new(),
+            })
+        };
+        let detected = probe_candidates(candidates.clone(), 2, &|| false, probe).unwrap();
+        assert_eq!(
+            detected.iter().map(Java::major).collect::<Vec<_>>(),
+            [8, 17, 21]
+        );
+        assert!(probe_candidates(candidates, 2, &|| true, probe).is_err());
+        assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn equal_versions_prefer_natural_path_order() {
+        let mut releases = ["JDK10", "jdk2", "jdk1"].map(|dir| Java {
+            path: PathBuf::from(dir).join("bin/java"),
+            version: "17.0.12".into(),
+            arch: "aarch64".into(),
+            vendor: "Synthetic".into(),
+            warnings: String::new(),
+        });
+        sort_detected(&mut releases);
+        assert_eq!(
+            releases.map(|item| item.path),
+            ["jdk1", "jdk2", "JDK10"].map(|dir| PathBuf::from(dir).join("bin/java"))
+        );
+    }
+
+    #[test]
+    fn versions_normalize_legacy_majors_and_prefer_stable_releases() {
+        let mut versions =
+            ["1.8.0_432", "8.0.433", "21-ea+7", "21", "17.0.12", "17.0.9"].map(|version| Java {
+                version: version.into(),
+                path: PathBuf::from("fixture"),
+                arch: "aarch64".into(),
+                vendor: "Synthetic".into(),
+                warnings: String::new(),
+            });
+        sort_detected(&mut versions);
+        assert_eq!(
+            versions.map(|java| java.version),
+            ["1.8.0_432", "8.0.433", "17.0.9", "17.0.12", "21-ea+7", "21"]
+        );
+    }
+
+    #[test]
+    fn java_manager_directories_honor_alternate_roots_and_ignore_empty_values() {
+        let home = Path::new("home");
+        assert_eq!(
+            manager_root(home, ".sdkman", Some("alternate".into())),
+            Path::new("alternate")
+        );
+        assert_eq!(
+            manager_root(home, ".asdf", Some("".into())),
+            home.join(".asdf")
+        );
+        assert_eq!(manager_root(home, ".sdkman", None), home.join(".sdkman"));
+    }
+
+    #[test]
+    fn pins_follow_compatible_major_order_and_skip_missing_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+        for name in ["first", "second"] {
+            let path = engine.data.join(name);
+            fs::write(&path, b"synthetic").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let global = Config::from([(
+            "PinnedJavaPaths".into(),
+            json!({"8":"./missing","17":"./first","21":"./second"}).to_string(),
+        )]);
+        let warnings = std::cell::RefCell::new(Vec::new());
+        let report = |level: &str, message: &str| {
+            assert_eq!(level, "WARNING");
+            warnings.borrow_mut().push(message.to_owned());
+        };
+        assert_eq!(
+            engine.pinned_java(&global, &[8, 21, 17], &report),
+            Some(engine.data.join("second"))
+        );
+        assert_eq!(
+            engine.pinned_java(&global, &[17, 21], &report),
+            Some(engine.data.join("first"))
+        );
+        assert_eq!(warnings.borrow().len(), 1);
+        assert!(warnings.borrow()[0].contains("Java 8"));
+        assert!(!warnings.borrow()[0].contains("missing"));
+        assert!(engine.pinned_java(&global, &[8, 25], &report).is_none());
+        assert_eq!(warnings.borrow().len(), 2);
+    }
+
+    #[test]
+    fn shutdown_reaps_java_checker_before_releasing_the_launcher() {
+        let root = tempfile::tempdir().unwrap();
+        let (engine, _) = Engine::open(root.path().join("data"), root.path().into()).unwrap();
+        let marker = root.path().join("started");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", r#"echo $$ > "$1"; exec /bin/sleep 30"#, "fixture"])
+            .arg(&marker)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let worker = engine.clone();
+        let check = std::thread::spawn(move || run_checker(&worker, cmd, &|| false));
+        let start = Instant::now();
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(&marker)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                break pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(*engine.staging.workers.lock().unwrap(), 1);
+        engine.shutdown();
+        assert_eq!(
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap()),
+            Err(rustix::io::Errno::SRCH)
+        );
+        assert_eq!(check.join().unwrap().unwrap_err(), "Aborted");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn checker_cancellation_covers_inherited_pipes_after_the_parent_exits() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 5 & exit 0"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let root = tempfile::tempdir().unwrap();
+        let (engine, _) = Engine::open(root.path().join("data"), root.path().into()).unwrap();
+        let start = Instant::now();
+        let result = run_checker(&engine, cmd, &|| {
+            start.elapsed() >= Duration::from_millis(100)
+        });
+        assert_eq!(result.unwrap_err(), "Aborted");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}

@@ -5,6 +5,7 @@ import base64
 import shlex
 import struct
 import zlib
+from contextlib import contextmanager
 
 from .world_refresh import guest_check
 from ..instance_management.copy import fixture
@@ -13,8 +14,15 @@ from ..instance_management.copy import fixture
 MOCK = r'''
 use strict;
 use warnings;
+use IO::Select;
 use IO::Socket::INET;
 use JSON::PP;
+
+sub observed {
+    my ($marker) = @_;
+    open my $file, ">", $marker or die;
+    close $file;
+}
 
 sub varint {
     my ($value) = @_;
@@ -35,7 +43,32 @@ rename "status-port.tmp", "status-port" or die;
 $SIG{PIPE} = "IGNORE";
 while (my $socket = $listener->accept()) {
     $socket->autoflush(1);
-    sysread($socket, my $request, 512);
+    observed("socket-accepted");
+    my $reader = IO::Select->new($socket);
+    my $size;
+    next unless $reader->can_read(2);
+    next unless sysread($socket, $size, 1) && ord($size) > 0 && ord($size) < 128;
+    my $request = "";
+    while (length($request) < ord($size)) {
+        last unless $reader->can_read(2);
+        last unless sysread($socket, $request, ord($size) - length($request), length($request));
+    }
+    next unless length($request) == ord($size);
+    observed("handshake-complete");
+    my $port_bytes = pack("n", $listener->sockport);
+    if (substr($request, -1) eq chr(2)) {
+        observed("login-intent");
+        observed("login-port") if substr($request, -3, 2) eq pack("n", $listener->sockport);
+        observed("login-localhost") if index($request, chr(9) . "localhost") >= 0;
+    }
+    if ($request =~ /\A\x00[\x80-\xff]{0,4}[\x00-\x7f]\x09(?:127\.0\.0\.1|localhost)\Q$port_bytes\E\x02\z/) {
+        open my $joined, ">", "login-observed" or die;
+        print {$joined} "loopback\n";
+        close $joined;
+        close $socket;
+        next;
+    }
+    next unless substr($request, -1) eq chr(1);
     open my $state, "<", "status-players" or die;
     my $players = <$state>;
     close $state;
@@ -79,6 +112,44 @@ def servers_dat(entries):
     return f"printf '%s' {data} | /usr/bin/base64 -D > servers.dat.next\nmv servers.dat.next servers.dat\n"
 
 
+@contextmanager
+def loopback_server(ui, base):
+    try:
+        guest_check(ui, base + f'''
+            cat > status-fixture.pl <<'MOCK'
+{MOCK}
+MOCK
+            printf 2 > status-players
+            printf '%s' {shlex.quote(icon_data())} > status-icon
+            nohup /usr/bin/perl "$PWD/status-fixture.pl" </dev/null >/dev/null 2>&1 &
+            echo "$!" > status-pid
+            for attempt in {{1..30}}; do
+                if test -s status-port; then exit 0; fi
+                sleep 0.1
+            done
+            exit 81
+        ''', "Could not start the synthetic loopback status server")
+        port = ui.shell(base + "cat status-port")
+        if not port.isascii() or not port.isdigit() or not 1024 <= int(port) <= 65535:
+            raise AssertionError("The synthetic listener did not allocate an ephemeral port.")
+        yield port
+    finally:
+        guest_check(ui, base + r'''
+            if ! test -f status-pid; then exit 0; fi
+            pid=$(cat status-pid)
+            [[ "$pid" =~ ^[0-9]+$ ]]
+            if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
+            ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/status-fixture.pl"
+            kill "$pid"
+            for attempt in {1..30}; do
+                if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
+                sleep 0.1
+            done
+            exit 82
+        ''', "The tagged loopback status server did not stop")
+
+
+
 def exercise(ui, app, status_only=False):
     with fixture(ui, app, "server_refresh", unique=True) as root:
         base = root + r'''
@@ -86,24 +157,7 @@ def exercise(ui, app, status_only=False):
             cd WoolSource/.minecraft
             set -o pipefail
         '''
-        try:
-            guest_check(ui, base + f'''
-                cat > status-fixture.pl <<'MOCK'
-{MOCK}
-MOCK
-                printf 2 > status-players
-                printf '%s' {shlex.quote(icon_data())} > status-icon
-                nohup /usr/bin/perl "$PWD/status-fixture.pl" </dev/null >/dev/null 2>&1 &
-                echo "$!" > status-pid
-                for attempt in {{1..30}}; do
-                    if test -s status-port; then exit 0; fi
-                    sleep 0.1
-                done
-                exit 81
-            ''', "Could not start the synthetic loopback status server")
-            port = ui.shell(base + "cat status-port")
-            if not port.isascii() or not port.isdigit() or not 1024 <= int(port) <= 65535:
-                raise AssertionError("The synthetic listener did not allocate an ephemeral port.")
+        with loopback_server(ui, base) as port:
             reachable = f"127.0.0.1:{port}"
             unreachable = "127.0.0.1:1"
             guest_check(ui, base + servers_dat([("Fixture Grove", reachable), ("Fixture Silent", unreachable)])
@@ -168,17 +222,3 @@ MOCK
             print("Verified live player counts, live icons, placeholders for unreachable servers, "
                   "and AX refresh after an external list change without rewriting servers.dat.", flush=True)
             ui.stop(app, menu=False)
-        finally:
-            guest_check(ui, base + r'''
-                if ! test -f status-pid; then exit 0; fi
-                pid=$(cat status-pid)
-                [[ "$pid" =~ ^[0-9]+$ ]]
-                if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
-                ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/status-fixture.pl"
-                kill "$pid"
-                for attempt in {1..30}; do
-                    if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
-                    sleep 0.1
-                done
-                exit 82
-            ''', "The tagged loopback status server did not stop")

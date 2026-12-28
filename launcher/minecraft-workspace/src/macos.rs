@@ -39,7 +39,6 @@ unsafe extern "C" {
     fn mw_bind_overview_window(view: *mut c_void);
     fn mw_restore_overview_frame(bounds: *mut f64, min_width: f64, min_height: f64) -> u32;
     fn mw_copy_screenshots(paths: *const *const libc::c_char, count: usize, image: bool) -> bool;
-    fn mw_set_backend_pid(pid: libc::pid_t);
     fn mw_set_tab_preview_bounds(x: f64, y: f64, width: f64, height: f64, radius: f64);
     fn mw_adjust_glass(blur: f32, saturation: f32, brightness: f32);
     fn mw_mask_game_blur(
@@ -73,7 +72,9 @@ unsafe extern "C" {
     fn mw_frontmost_pid() -> libc::pid_t;
     fn mw_yield_to_game(pid: libc::pid_t);
     fn mw_fullscreen_chrome(tab_height: f64, hover: *mut bool, inset: *mut f64) -> bool;
-    fn mw_minimize_fullscreen_window();
+    fn mw_hide_overview_window(dismiss: bool);
+    fn mw_cancel_overview_hide();
+    fn mw_overview_is_dismissing() -> bool;
     fn mw_set_overview_pane_insets(left: f64, top: f64, right: f64, bottom: f64);
     fn mw_set_pane_content_opacity(active: libc::pid_t, inactive: f32);
     fn mw_track_overview_geometry(selection_path: *const std::ffi::c_char) -> bool;
@@ -384,7 +385,19 @@ pub fn fullscreen_chrome(tab_height: f32) -> Option<(bool, f32)> {
 }
 
 pub fn minimize_fullscreen_window() {
-    unsafe { mw_minimize_fullscreen_window() }
+    unsafe { mw_hide_overview_window(false) }
+}
+
+pub fn dismiss_overview() {
+    unsafe { mw_hide_overview_window(true) }
+}
+
+pub fn cancel_overview_hide() {
+    unsafe { mw_cancel_overview_hide() }
+}
+
+pub fn overview_is_dismissing() -> bool {
+    unsafe { mw_overview_is_dismissing() }
 }
 
 pub fn reduce_motion() -> bool {
@@ -434,13 +447,6 @@ pub(crate) fn set_live_pane_drag(pid: Option<u32>) {
 
 pub fn yield_to_game(pid: u32) {
     unsafe { mw_yield_to_game(pid as libc::pid_t) }
-}
-
-pub(super) fn set_backend_pid(pid: Option<u32>) {
-    let pid = pid
-        .and_then(|pid| libc::pid_t::try_from(pid).ok())
-        .unwrap_or(0);
-    unsafe { mw_set_backend_pid(pid) };
 }
 
 pub(crate) fn set_overview_pane_insets([left, top, right, bottom]: [f32; 4]) {

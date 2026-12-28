@@ -10,8 +10,9 @@ from ax import AXError
 from . import custom_icon, grid, group_icon, restore_selection, shortcut_game, undo_trash
 from .copy import destination, fixture
 from ..accounts.instance_profile import select_instance
+from ..engine import held_engine
 from ..launching.stop import preserve_workspace
-from ..workspace import enable_sidebar_actions
+from ..workspace import enable_sidebar_actions, pointer_scale, tab_count
 
 FOLDERS = {
     "instance": ("instance-folder", "."),
@@ -30,7 +31,7 @@ def cases(scenario):
     for key, (button, directory) in FOLDERS.items():
         yield scenario("instance_management.reveal_" + key, "Verify Finder shows the tagged " + key + " folder",
                        partial(reveal, button=button, directory=directory), manages_app=True)
-    for action in (select, context_menu, edit, refresh, refresh_active, rename_folder, change_icon, trash, protect_running):
+    for action in (select, context_menu, edit, quick_memory, refresh, refresh_active, rename_folder, change_icon, trash, protect_running):
         yield scenario("instance_management." + action.__name__, action.__doc__, action,
                        manages_app=True, game=action is protect_running)
 
@@ -61,21 +62,41 @@ def reveal(ui, app, button, directory):
             ui.shell(target + 'rmdir "$marker"')
             ui.wait_gone("Maple Orchard")
         finally:
-            ui.key("meta-w")
-        ui.stop(app, menu=False)
+            ui.command_key("w")
+        ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
+        ui.stop(app, menu=False, timeout=35)
+
+
+@contextmanager
+def visible_pair(ui, app, mode):
+    from ..launching.environments import library_groups
+
+    with fixture(ui, app, mode, unique=True) as root, library_groups(ui, app, root, pin_seed=True):
+        yield root
 
 
 def select(ui, app):
     """Switch between two cards and verify selected sidebar and actions."""
-    with fixture(ui, app, "select", unique=True) as root:
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), visible_pair(ui, app, "select") as root:
         ax = select_instance(ui, app)
         for key, label in (("Seed", "WoolTest"), ("WoolSource", "WoolSource")):
             ax.get_by_id("instance/" + key, name=label).click()
             ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
             for action in ("launch", "overview", "copy", "rename"):
                 ax.get_by_id("sidebar-" + action).wait_until_actionable()
-        ui.stop(app, menu=False)
-        grid.verify_selection(ui, app, root)
+        ui.stop(app, menu=False, timeout=35)
+        try:
+            grid.verify_selection(ui, app, root)
+        except Exception as error:
+            import traceback
+            sites = [(f.f_code.co_name, n) for f, n in traceback.walk_tb(error.__traceback__)]
+            print("Grid verification interrupted", type(error).__name__, sites[-4:], flush=True)
+            if ui.process and ui.process.poll() is None:
+                ui.key("esc")
+                ui.stop(app, menu=False, timeout=35)
+            raise
 
 
 def check_instance_menu(ax):
@@ -105,22 +126,30 @@ def check_instance_menu(ax):
 
 def context_menu(ui, app):
     """Control-click a different card, open its rename dialog and cancel."""
-    with fixture(ui, app, "context", unique=True) as root:
+    with visible_pair(ui, app, "context") as root:
         ui.shell(root + """test -f "WoolSource/$tag" && sed -i '' 's/^name=WoolSource$/name=Amber Vale/' WoolSource/instance.cfg""")
         ui.launch(app)
         ax = ui.ax(app)
         seed = ax.get_by_id("instance/Seed")
         seed.click(45)
         selected = ax.get_by_id("instance-sidebar", name="Selected instance: Amber Vale")
-        # Confirm the synthetic card's hit point before invoking its native menu.
-        point = ui.wait("Amber Vale", exact=True, leftmost=True)
-        ui.screen.mouseMove(*point)
+        tile = ax.get_by_id("instance/WoolSource", name="Amber Vale").wait_until_actionable()
+        if not {"id", "AXButton", "AXPress"}.issubset(tile.inspect()):
+            raise AssertionError("The instance card is missing its accessible label or action.")
+        scale = pointer_scale(ui)
+
+        def hit_point():
+            x, y, width, height = tile.frame()
+            return (x + width // 2) * scale, (y + height // 2) * scale
+
+        # Verify the same real pointer path by left-clicking the card first.
+        ui.screen.mouseMove(*hit_point())
         ui.screen.mousePress(1)
         selected.wait_until_visible()
         seed.click()
         ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible()
-        print("Using Control-click and GPUI menu AXPress", flush=True)
-        ui.screen.mouseMove(*point)
+        print("Using Control-click on the labelled AX card and GPUI menu AXPress", flush=True)
+        ui.screen.mouseMove(*hit_point())
         ui.screen.keyDown("ctrl")
         try:
             time.sleep(.2)
@@ -130,7 +159,7 @@ def context_menu(ui, app):
             ui.screen.keyUp("ctrl")
         check_instance_menu(ax).get_by_role("AXMenuItem", name="Rename").click()
         ax.get_by_id("rename-instance-name", name="Name").wait_until_visible()
-        ui.key("alt-w")
+        ui.command_key("w")
         selected.wait_until_visible()
         ui.stop(app, menu=False)
         ui.shell(root + 'test -f "WoolSource/$tag" && grep -qx "name=Amber Vale" WoolSource/instance.cfg')
@@ -146,6 +175,94 @@ def edit(ui, app):
         ax.get_by_id("editor-nav-Version").wait_until_actionable()
         ui.wait("WoolSource")
         ui.stop(app, menu=False)
+
+
+def quick_memory(ui, app):
+    """Check memory limits and inheritance through both the sidebar and Command Palette."""
+    with preserve_workspace(ui, app, playable=False) as root:
+        check = root + r'''
+            cfg=WoolSource/instance.cfg
+            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 78
+        '''
+        inherited = check + r'''
+            if grep -Eq '^(OverrideMemory|MinMemAlloc|MaxMemAlloc)=' "$cfg"; then exit 79; fi
+        '''
+        saved = check + r'''
+            grep -Fxq 'OverrideMemory=true' "$cfg" && grep -Fxq 'MinMemAlloc=384' "$cfg" &&
+                grep -Fxq 'MaxMemAlloc=1536' "$cfg" || exit 80
+        '''
+        ax = select_instance(ui, app)
+        enable_sidebar_actions(ax, "memory")
+        open_memory = ax.get_by_id("sidebar-memory", name="Java Memory")
+        dialog = ax.get_by_id("quick-memory-dialog", name="Java Memory: WoolSource")
+        scope = ax.within("quick-memory-dialog")
+        override = scope.get_by_id("quick-memory-override", name="Override Java memory")
+        minimum = scope.get_by_id("quick-memory-minimum", name="Minimum memory (MiB)")
+        maximum = scope.get_by_id("quick-memory-maximum", name="Maximum memory (MiB)")
+        submit = scope.get_by_id("quick-memory-submit", name="Save Memory")
+        cancel = scope.get_by_id("quick-memory-cancel", name="Cancel")
+        error = scope.get_by_id("quick-memory-error")
+        open_memory.click()
+        dialog.wait_until_visible()
+        minimum.expect_absent()
+        maximum.expect_absent()
+        override.run("visible", role="AXCheckBox")
+        override.click()
+        override.expect_checked()
+        minimum.run("value", value="512")
+        maximum.run("value", value="4096")
+        minimum.fill("text")
+        submit.click()
+        scope.get_by_id("quick-memory-error", name="Enter memory limits in whole megabytes.").wait_until_visible()
+        minimum.fill("2048")
+        maximum.fill("1024")
+        submit.click()
+        scope.get_by_id("quick-memory-error", name="Memory limits must be positive integers, with the minimum at or below the maximum.").wait_until_visible()
+        ui.shell(inherited)
+        cancel.click()
+        dialog.expect_absent()
+        ui.shell(inherited)
+        open_memory.click()
+        minimum.expect_absent()
+        override.click()
+        minimum.fill("384")
+        maximum.fill("1536")
+        with held_engine(ui):
+            submit.click()
+            scope.get_by_id("quick-memory-working").wait_until_visible()
+            for control in (minimum, maximum, override, cancel, submit):
+                control.expect_disabled()
+            error.expect_absent()
+            ui.shell(inherited)
+        dialog.expect_absent(30)
+        ui.stop(app, menu=False)
+        ui.shell(saved)
+        select_instance(ui, app)
+        ax.get_by_id("open-command-palette").click()
+        ax.get_by_id("palette-command-search").fill("Set Instance Memory")
+        ax.get_by_id("palette-instance-memory").click()
+        ax.get_by_role("AXTextField", name="Search instances").fill("WoolSource")
+        ax.get_by_id("palette-instance/WoolSource").click()
+        dialog.wait_until_visible()
+        override.expect_checked()
+        minimum.run("value", value="384")
+        maximum.run("value", value="1536")
+        override.click()
+        minimum.expect_absent()
+        maximum.expect_absent()
+        submit.click()
+        dialog.expect_absent(30)
+        ui.stop(app, menu=False)
+        ui.shell(inherited)
+        select_instance(ui, app)
+        open_memory.click()
+        dialog.wait_until_visible()
+        minimum.expect_absent()
+        maximum.expect_absent()
+        cancel.click()
+        dialog.expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(inherited)
 
 
 def add_external(ui, root):
@@ -289,8 +406,8 @@ def rename_fixture(ui, app, *, physical):
                 test ! -e "$source" && test ! -L "$source" && test -f "WoolSource/$tag" || exit 65
                 mv WoolSource "$source"
                 printf '{"formatVersion":"1","groups":{"WoolGroup":{"hidden":false,"instances":["%s"]}}}\n' "$source" > "$groups"
-                sed -i '' '/^InstRenamingMode=/d' "$cfg"
-                printf '\nInstRenamingMode=%s\n' "$rename_mode" >> "$cfg"
+                sed -E -i '' '/^(InstRenamingMode|RestoreWorkspace)=/d' "$cfg"
+                printf '\nInstRenamingMode=%s\nRestoreWorkspace=true\n' "$rename_mode" >> "$cfg"
             """)
             yield base, source
         finally:
@@ -320,15 +437,31 @@ def rename_folder(ui, app, *, physical=True):
         name = destination(base)
         base += f"target={name}\n"
         ui.shell(base + 'test ! -e "$target" && test ! -L "$target"')
+        if physical:
+            ui.shell(base + r"""
+                missing="$(cd "$guard" && pwd -P)/Removed.app"
+                test ! -e "$missing" && test ! -L "$missing"
+                test -f "$source/$tag" && test ! -L "$source/instance.cfg"
+                printf '%s\n' 'ConfigVersion=1.3' \
+                    'shortcuts="[{\"filePath\":\"'"$missing"'\",\"name\":\"Removed\",\"target\":2}]"' \
+                    >> "$source/instance.cfg"
+            """)
         ui.launch(app)
         ax = ui.ax(app)
+        if physical:
+            ax.get_by_id("instance/Seed").click(45)
+            ax.get_by_id("new-tab").click()
+            tab_count(ui, 2)
         ax.get_by_id("instance/" + source, name="WoolSource").click(45)
         ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
         ui.shell(base + r'''grep '^uuid=.' "$source/instance.cfg" > "$guard/uuid"''')
+        expected_id = name if physical else source
         for cancel in (True, False):
             ax.get_by_id("sidebar-rename").click()
             ax.get_by_id("confirm-dialog").expect_absent()
-            field = ax.get_by_id("rename-instance-name", name="Name").wait_until_actionable()
+            field = ax.get_by_id("rename-instance-name", name="Name").wait_until_visible()
+            if field.inspect()[:2] != ["AXTextField", "id"]:
+                raise AssertionError("Rename must expose an identified text field")
             field.run("value", value="WoolSource")
             checkbox = ax.get_by_id("rename-instance-folder", name="Rename instance folder")
             if physical:
@@ -339,24 +472,68 @@ def rename_folder(ui, app, *, physical=True):
             field.fill(name)
             ax.get_by_id("rename-instance-submit").expect_absent()
             ax.get_by_id("rename-instance-cancel").expect_absent()
-            ui.key("esc" if cancel else "enter")
             if cancel:
+                ui.key("esc")
                 field.run("value", value="WoolSource")
             else:
+                with held_engine(ui):
+                    ui.key("enter")
+                    field.expect_disabled()
+                    field.run("value", value=name)
+                    ui.shell(base + 'test -f "$source/$tag" && test ! -e "$target"')
+                try:
+                    ui.shell(base + f"expected={expected_id}\n" + r'''
+                        for i in {1..100}; do
+                            if test -f "$expected/$tag" && grep -qx "name=$target" "$expected/instance.cfg"; then
+                                grep '^uuid=.' "$expected/instance.cfg" | cmp -s - "$guard/uuid" || exit 65
+                                exit 0
+                            fi
+                            sleep .2
+                        done
+                        exit 66
+                    ''', timeout=25)
+                except subprocess.CalledProcessError:
+                    raise AssertionError("The editor did not commit the rename with the original identity") from None
                 field.run("value", value=name)
+                ax.get_by_id("rename-instance-notification").expect_absent()
+                # Text fields use writable AXValue. A same-value edit also
+                # checks that the disabled placeholder has been replaced.
+                field.fill(name, timeout=20)
             ui.key("alt-w")
-            field.expect_absent(15)
+            try:
+                field.expect_absent(15)
+            except AssertionError:
+                action = "cancelling" if cancel else "saving"
+                raise AssertionError(f"Rename editor stayed open after {action} and pressing Command-W") from None
             if cancel:
                 ax.get_by_id("instance/" + source, name="WoolSource").wait_until_visible()
                 ui.shell(base + 'test -f "$source/$tag" && test ! -e "$target"')
-        expected_id = name if physical else source
         old_id = source if physical else name
         restore_selection.selected(ax, expected_id, name)
         restore_selection.persisted(ui, base, expected_id)
         ui.stop(app, menu=False)
+        restore_selection.persisted(ui, base, expected_id)
+        try:
+            ui.shell(base + f"pane={int(physical)}\nexpected={expected_id}\n" + r"""
+                session=../workspace-session-v1.json
+                test -f "$session" && test ! -L "$session" || exit 70
+                test "$(plutil -extract selected raw "$session")" = "$pane" || exit 71
+                test "$(plutil -extract "tabs.$pane.root.instance" raw "$session")" = "$expected" || exit 72
+                if test "$pane" = 1; then
+                    test "$(plutil -extract tabs.0.root.instance raw "$session")" = Seed || exit 73
+                fi
+            """)
+        except subprocess.CalledProcessError as error:
+            raise AssertionError(f"Rename did not retain the focused pane and its selection after quit (check {error.returncode}).") from None
         ui.launch(app)
         restore_selection.selected(ax, expected_id, name)
         restore_selection.persisted(ui, base, expected_id)
+        tab_count(ui, 2 if physical else 1)
+        if physical:
+            ax.get_by_id("previous-tab").click()
+            restore_selection.selected(ax, "Seed", "WoolTest")
+            ax.get_by_id("next-tab").click()
+            restore_selection.selected(ax, expected_id, name)
         print("Rename checking previous ID after restart", flush=True)
         ax.get_by_id("instance/" + old_id).expect_absent()
         ui.stop(app, menu=False)
@@ -432,6 +609,36 @@ def trash(ui, app):
             grep -Fxq "uuid=$id" "$cfg"
             grep -qx original "$display/.minecraft/saves/Example/check"
         '''
+        replacement = uuid.uuid4().hex
+        changed = root + f'replacement={replacement}\n' + r'''
+            test -f "$display/$tag" && test ! -L "$display" && test ! -L "$cfg" || exit 55
+            grep -Fxq "uuid=$replacement" "$cfg"
+            grep -qx original "$display/.minecraft/saves/Example/check"
+        '''
+        ui.shell(check)
+        ax.get_by_id("sidebar-delete").click()
+        dialog.wait_until_visible()
+        ui.shell(check + f'replacement={replacement}\n' + r'''
+            test ! -L "$cfg" && test ! -e "$display/original-$tag" && test ! -L "$display/original-$tag" || exit 55
+            cp -p "$cfg" "$display/original-$tag"
+            sed -i '' "s/^uuid=$id$/uuid=$replacement/" "$cfg"
+            grep -Fxq "uuid=$replacement" "$cfg"
+        ''')
+        scope = ax.within("delete-instance-dialog")
+        scope.get_by_id("delete-instance-confirm").click()
+        scope.get_by_id("delete-instance-error", name="The requested instance has changed. Reopen the editor.").wait_until_visible()
+        ui.shell(changed)
+        scope.get_by_id("delete-instance-cancel").click()
+        dialog.expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(changed + r'''
+            test -f "$display/original-$tag" && test ! -L "$display/original-$tag" || exit 55
+            grep -Fxq "uuid=$id" "$display/original-$tag"
+            mv "$display/original-$tag" "$cfg"
+        ''')
+        ui.launch(app)
+        item.click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + display).wait_until_visible()
         for cancel in (True, False):
             ui.shell(check)
             ax.get_by_id("sidebar-delete").click()
@@ -449,7 +656,10 @@ def trash(ui, app):
 
 def protect_running(ui, app):
     """Observe Delete before, during and after a real signed-in client session."""
-    with preserve_workspace(ui, app) as root:
+    from ..launching.console_lifecycle import quit_from_title
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), preserve_workspace(ui, app) as root:
         base = root + 'log=WoolSource/.minecraft/logs/latest.log\n'
         ui.shell(base + r'''printf 'OverrideConsole=true\nShowConsole=false\n' >> WoolSource/instance.cfg''')
         ax = select_instance(ui, app)
@@ -460,18 +670,19 @@ def protect_running(ui, app):
         ax.get_by_id("sidebar-launch").click()
         shortcut_game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1''', "No signed-in client", 600, starting=True)
-        ui.wait("Singleplayer", timeout=180)
-        ui.wait("Quit Game")
+        shortcut_game.wait_title(ui)
         try:
             ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").click(15)
             ax.get_by_id("sidebar-stop", name="Stop Game").wait_until_actionable(20)
             delete.expect_absent()
             ax.get_by_id("delete-instance-dialog").expect_absent()
             ui.shell(base + 'test -f "WoolSource/$tag" && /usr/sbin/lsof -a -c java -t "$log" >/dev/null')
+            print("Running client has Stop Game and no Delete action or confirmation.", flush=True)
+            ax.get_by_id("toggle-instance-sidebar", name="Hide Instance Sidebar").click()
+            ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").wait_until_visible()
+            shortcut_game.wait_title(ui)
         finally:
-            ui.click("Quit Game")
-            shortcut_game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1''',
-                                   "Client did not finish shutdown", 60)
+            print("Running protection cleanup used", quit_from_title(ui, base), flush=True)
         ax.get_by_id("instance/WoolSource").click(30)
         delete.wait_until_actionable()
         ui.stop(app, menu=False)

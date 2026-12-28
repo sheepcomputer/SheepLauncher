@@ -39,7 +39,7 @@ def set_filter(ui, field, before, after):
             raise
         field.run("value", value=before)
         field.focus()
-        ui.key("meta-a")
+        ui.command_key("a")
         if after:
             ui.type(after)
         else:
@@ -122,6 +122,36 @@ def exercise(ui, app, *, edits_only=False):
         print("Verified keyboard menus, Rename and Copy cancellation, World Tools notice, "
               "Join availability and Delete cancellation.", flush=True)
 
+        if edits_only:
+            for action in ("copy", "rename", "delete"):
+                if action == "delete":
+                    ax.get_by_role("AXButton", name=f"Delete {removed}").click()
+                else:
+                    open_world_menu(ui, ax, removed)
+                    ax.get_by_id(f"world-{action}").click()
+                    ax.get_by_id(f"world-{action}-name").fill("StaleTarget")
+                guest_check(ui, base + """
+                    mv saves/Removed parked-row
+                    cp -R parked-row saves/Removed
+                    [[ ! saves/Removed -ef parked-row ]]
+                """, "Could not replace the world while an action was pending")
+                if action == "delete":
+                    confirm_prompt(ui, ax, "Delete")
+                    ax.get_by_id("instance-worlds-error").wait_until_visible()
+                else:
+                    ax.get_by_id("save-file-edit").click()
+                    ax.get_by_id("world-edit-error").wait_until_visible()
+                    ax.get_by_id(f"world-{action}-name").run("value", value="StaleTarget")
+                    ax.get_by_id("cancel-file-edit").click()
+                    ax.get_by_id(f"world-{action}-dialog").expect_absent()
+                guest_check(ui, base + f"""
+                    diff -qr original-saves saves >/dev/null
+                    diff -qr original-saves/Removed parked-row >/dev/null
+                    mv saves/Removed replacement-{action}
+                    mv parked-row saves/Removed
+                """, f"Stale {action} affected a save")
+            print("Rejected pending copy, rename and delete after same-name world replacements.", flush=True)
+
         # Sheep uses the entered name for both the save folder and level.dat.
         for action, source, target in (("copy", removed, "CanopyCopy"),
                                        ("rename", "CanopyCopy", "CanopyRenamed")):
@@ -162,10 +192,26 @@ def exercise(ui, app, *, edits_only=False):
         row(removed).expect_selected()
         ax.get_by_role("AXButton", name="Delete CanopyRenamed").click()
         confirm_prompt(ui, ax, "Delete")
+        # The prompt and the asynchronous reload can each hide the entire table.
+        # Check for the retained row and an actionable list before inspecting disk.
+        row(removed).wait_until_visible()
+        refresh.wait_until_actionable()
         row("CanopyRenamed").expect_absent()
+        row(removed).wait_until_visible()
+        refresh.wait_until_actionable()
+        ax.get_by_id("instance-worlds-error").expect_absent()
         guest_check(ui, base + """
-            mv original-saves/CanopyRenamed expected/deleted
-            diff -qr original-saves saves >/dev/null
+            for attempt in {1..20}; do
+                test -e saves/CanopyRenamed || break
+                sleep 0.25
+            done
+            test ! -e saves/CanopyRenamed && test ! -L saves/CanopyRenamed || exit 21
+            mv original-saves/CanopyRenamed expected/deleted || exit 22
+            for sibling in Survivor Removed Hidden; do
+                test -d "saves/$sibling" && test ! -L "saves/$sibling" || exit 23
+                diff -qr "original-saves/$sibling" "saves/$sibling" >/dev/null || exit 24
+            done
+            diff -qr original-saves saves >/dev/null || exit 25
         """, "Row Delete did not remove exactly the renamed copy")
         print("Verified collision retries, saved names, independent copy and row Delete.", flush=True)
         row(removed).click()
@@ -173,6 +219,7 @@ def exercise(ui, app, *, edits_only=False):
 
         if edits_only:
             ui.stop(app, menu=False)
+            check_world_limit(ui, app, base)
             return
 
         guest_check(ui, base + "mv saves/Removed removed-world\n" + world_file("Survivor", after)
@@ -194,11 +241,11 @@ def exercise(ui, app, *, edits_only=False):
             print("Refresh was disabled while the world list was loading.", flush=True)
             loading = ax.get_by_id("instance-worlds-status", name="Loading worlds…")
             try:
-                if "AXProgressIndicator" not in loading.inspect():
-                    raise AssertionError("A loading refresh should expose an accessible status.")
+                loading.run("visible", timeout=0, role="AXProgressIndicator")
             except AXError as error:
                 if error.reason != "missing":
                     raise
+                loading.expect_absent(timeout=0)
                 print("The loading status cleared before the next AX probe.", flush=True)
         else:
             print("The synthetic refresh completed before the next AX probe could see its busy state.",
@@ -253,6 +300,40 @@ def exercise(ui, app, *, edits_only=False):
         print("Verified missing-folder status, a recoverable error, and refresh after restoring the saves.",
               flush=True)
         ui.stop(app, menu=False)
+
+
+def check_world_limit(ui, app, base):
+    from .online_resource_common import open_section
+
+    # The root, empty Data and extra list count as three tags. Setting a
+    # missing LevelName would put this otherwise readable file over the limit.
+    nbt = (b"\x0a\0\0\x0a\0\x04Data\0\x09\0\x05extra\x01"
+           + struct.pack(">I", 249997) + bytes(249998))
+    data = base64.b64encode(gzip.compress(nbt, mtime=0)).decode("ascii")
+    guest_check(ui, base + f"""
+        mkdir saves/Boundary
+        printf %s {data} | /usr/bin/base64 -D > saves/Boundary/level.dat
+        cp -R saves boundary-saves
+    """, "Could not seed world at the tag limit")
+    ax = open_section(ui, app, "Worlds", browse=False)
+    ax.get_by_name("Boundary").wait_until_visible()
+    for action in ("copy", "rename"):
+        open_world_menu(ui, ax, "Boundary")
+        ax.get_by_id(f"world-{action}").click()
+        field = ax.get_by_id(f"world-{action}-name")
+        field.fill("LimitTarget")
+        ax.get_by_id("save-file-edit").click()
+        ax.get_by_id("world-edit-error", name="Could not prepare level.dat with the new world name.").wait_until_visible()
+        field.run("value", value="LimitTarget")
+        ax.get_by_id("cancel-file-edit").click()
+        guest_check(ui, base + "diff -qr boundary-saves saves >/dev/null",
+                    f"Over-limit {action} changed saved data")
+    ui.stop(app, menu=False)
+    ax = open_section(ui, app, "Worlds", browse=False)
+    ax.get_by_name("Boundary").wait_until_visible()
+    ax.get_by_name("LimitTarget").expect_absent()
+    guest_check(ui, base + "diff -qr boundary-saves saves >/dev/null", "World changed on restart")
+    ui.stop(app, menu=False)
 
 
 def edits(ui, app):

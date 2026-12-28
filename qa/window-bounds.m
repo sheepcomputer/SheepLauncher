@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Guest-only checks. Report only geometry for the designated test process.
+// Guest-only checks. Target only the designated Sheep test process.
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
@@ -33,13 +33,139 @@ static NSUInteger largestWindow(NSArray<NSDictionary *> *windows, pid_t pid, CGR
     return index;
 }
 
+static BOOL waitForHidden(NSRunningApplication *sheep, NSTimeInterval timeout) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (!sheep.hidden && !sheep.terminated && until.timeIntervalSinceNow > 0) {
+        NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:0.04];
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:tick
+                                              inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (event) [NSApp sendEvent:event];
+        [NSApp updateWindows];
+    }
+    return sheep.hidden && !sheep.terminated;
+}
+
+static BOOL hideSheep(NSRunningApplication *sheep) {
+    BOOL requested = [sheep hide];
+    if (waitForHidden(sheep, 0.65)) return YES;
+    if (sheep.terminated || sheep.processIdentifier != sheepPID()) return NO;
+
+    // Give macOS a known window to focus when no other foreground app is available.
+    NSWindow *probe = [[NSWindow alloc] initWithContentRect:NSMakeRect(64, 64, 180, 72)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    probe.releasedWhenClosed = NO;
+    probe.title = @"Sheep QA";
+    [probe makeKeyAndOrderFront:nil];
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    if (!waitForHidden(sheep, 0.35) && !sheep.terminated && sheep.processIdentifier == sheepPID()) {
+        requested = [sheep hide] || requested;
+    }
+    BOOL hidden = waitForHidden(sheep, 1.0);
+    [probe close];
+    return hidden || requested;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         BOOL fullFrame = argc == 3 && !strcmp(argv[2], "frame");
         BOOL order = argc == 3 && !strcmp(argv[2], "order");
         if (argc != 2 && !fullFrame && !order) return 1;
+        if (!strcmp(argv[1], "hide-sheep") && argc == 2) {
+            NSString *guest = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/.guest-only"];
+            if (![NSFileManager.defaultManager fileExistsAtPath:guest]) return 8;
+            pid_t expected = [NSProcessInfo.processInfo.environment[@"QA_PID"] intValue];
+            if (expected <= 0 || expected != sheepPID()) return 9;
+            NSRunningApplication *sheep = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (sheep.processIdentifier != expected || !sheep.finishedLaunching) return 10;
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            puts(hideSheep(sheep) ? "requested" : "refused");
+            return 0;
+        }
+        if (!strcmp(argv[1], "launcher-active") && argc == 2) {
+            pid_t pid = sheepPID();
+            puts(pid > 0 && pid == NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier ? "yes" : "no");
+            return 0;
+        }
         if (!strcmp(argv[1], "frontmost") && argc == 2) {
             printf("%d\n", NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+            return 0;
+        }
+        BOOL grid = !strcmp(argv[1], "sheep-grid-pointer");
+        if ((grid || !strcmp(argv[1], "sheep-pointer")) && argc == 2) {
+            pid_t pid = sheepPID();
+            NSScreen *screen = NSScreen.mainScreen;
+            if (!screen || pid <= 0 || pid != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return 11;
+            NSPoint point = NSEvent.mouseLocation;
+            NSInteger number = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
+            CGPoint display = CGPointMake(point.x, NSMaxY(screen.frame) - point.y);
+            NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,
+                                                                            kCGNullWindowID));
+            NSInteger hit = 0, top = 0;
+            const char *owner = "unknown", *visible = "unknown";
+            char overlay[96];
+            BOOL covered = NO, fullDockLayer = NO;
+            for (NSDictionary *window in windows) {
+                if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+                CGRect rect;
+                if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds],
+                                                            &rect) || !CGRectContainsPoint(rect, display)) continue;
+                BOOL ours = [window[(id)kCGWindowOwnerPID] intValue] == pid;
+                int layer = [window[(id)kCGWindowLayer] intValue];
+                // A software cursor follows every VNC move but does not receive clicks.
+                if (!ours && layer == CGWindowLevelForKey(kCGCursorWindowLevelKey) &&
+                    rect.size.width <= 256 && rect.size.height <= 256) continue;
+                // In Tart a display-sized Dock layer can cover every normal window.
+                // Only the grid caller verifies routing through a real selection change.
+                if (grid && !ours && !covered && !fullDockLayer &&
+                    layer == CGWindowLevelForKey(kCGDockWindowLevelKey) &&
+                    CGRectEqualToRect(rect, CGDisplayBounds(CGMainDisplayID())) &&
+                    NSPointInRect(point, screen.visibleFrame) &&
+                    [window[(id)kCGWindowNumber] integerValue] != number) {
+                    fullDockLayer = YES;
+                    continue;
+                }
+                BOOL elevated = layer > 0;
+                const char *kind = !ours ? (elevated ? "other-overlay" : "other")
+                                         : elevated ? "sheep-overlay"
+                                                    : rect.size.width >= 500 && rect.size.height >= 300
+                                                            ? "sheep" : "sheep-small";
+                if (!covered) {
+                    visible = kind;
+                    if (!ours && elevated) {
+                        snprintf(overlay, sizeof(overlay), "overlay-%d-%.0fx%.0f",
+                                 layer, rect.size.width, rect.size.height);
+                        visible = overlay;
+                    }
+                    if (ours && !elevated) top = [window[(id)kCGWindowNumber] integerValue];
+                    covered = YES;
+                }
+                if (number > 0 && [window[(id)kCGWindowNumber] integerValue] == number) {
+                    owner = kind;
+                    if (ours) hit = number;
+                    break;
+                }
+            }
+            // AppKit may not resolve a window in another process. Only accept
+            // the frontmost visible rectangle when it belongs to Sheep.
+            if (!strcmp(owner, "unknown") && top > 0) {
+                hit = top;
+                owner = fullDockLayer ? "sheep-under-dock-layer" : "sheep-bounds";
+            }
+            printf("%.0f %.0f %d %ld %s %s\n", display.x, display.y,
+                   (NSEvent.pressedMouseButtons & 1) != 0, (long)hit, owner, visible);
+            return 0;
+        }
+        if (!strcmp(argv[1], "top-edge")) {
+            NSScreen *screen = NSScreen.mainScreen;
+            if (!screen) return 7;
+            printf("%.2f\n", (NSMaxY(screen.frame) - NSEvent.mouseLocation.y) * screen.backingScaleFactor);
             return 0;
         }
         if (!strcmp(argv[1], "screen") || !strcmp(argv[1], "visible")) {
@@ -56,7 +182,8 @@ int main(int argc, const char **argv) {
         BOOL preferences = strcmp(argv[1], "preferences") == 0;
         BOOL front = !strcmp(argv[1], "sheep-front");
         BOOL enumerate = !strcmp(argv[1], "sheep-windows");
-        if (enumerate || front || prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
+        BOOL menu = !strcmp(argv[1], "app-menu");
+        if (menu || enumerate || front || prefsClose || editorClose || preferences || fullscreenControl || strcmp(argv[1], "sheep") == 0) {
             pid = sheepPID();
         }
         if (pid <= 0) return 3;
@@ -76,6 +203,12 @@ int main(int argc, const char **argv) {
                 [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             CGRect rect;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) continue;
+            if (menu && [window[(id)kCGWindowLayer] intValue] > 0 &&
+                rect.origin.x >= 10 && rect.origin.x < 120 && rect.origin.y >= 10 && rect.origin.y < 60 &&
+                rect.size.width >= 120 && rect.size.width <= 640 && rect.size.height >= 44 && rect.size.height <= 720) {
+                printf("%.0f %.0f %.0f %.0f\n", rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+                return 0;
+            }
             if (enumerate && [window[(id)kCGWindowLayer] intValue] == 0 &&
                 rect.size.width >= 500 && rect.size.height >= 300) {
                 printf("%d %.0f %.0f %.0f %.0f\n", [window[(id)kCGWindowNumber] intValue],
@@ -99,7 +232,7 @@ int main(int argc, const char **argv) {
                 prefsID = [window[(id)kCGWindowNumber] intValue];
             }
         }
-        if (enumerate) return 0;
+        if (enumerate || menu) return 0;
         if (front) return 12;
         if (prefsClose) {
             if (CGRectIsEmpty(prefs)) return 10;

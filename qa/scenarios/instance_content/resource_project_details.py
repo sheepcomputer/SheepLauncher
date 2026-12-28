@@ -2,12 +2,13 @@
 """Open Download Mods row menus and verify the browser receives each official project URL."""
 
 import re
+import shlex
 import time
 from .online_resource_common import content_fixture, expect_absent, latest, open_section, public_json, search
 from .world_refresh import guest_check
 
 
-def browser(ui, project):
+def browser(ui, project, *, modpack=False, release=None):
     if not re.fullmatch("[A-Za-z0-9_-]{1,64}", project):
         raise AssertionError("Invalid public project ID")
     for attempt in range(15):
@@ -27,6 +28,19 @@ def browser(ui, project):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
         raise AssertionError("Invalid public project slug")
     description = re.sub("[^a-z0-9]", "", metadata["description"].casefold())
+    kind = "modpack" if modpack else "mod"
+    suffixes = [""]
+    if release is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", release):
+            raise AssertionError("Invalid public release ID")
+        version = public_json(ui, "version/" + release)
+        if version["project_id"] != project or version["id"] != release:
+            raise AssertionError("The expected release no longer belongs to the project")
+        suffixes = ["/version/" + release]
+        if re.fullmatch(r"[A-Za-z0-9.+_-]{1,96}", version["version_number"]):
+            suffixes.append("/version/" + version["version_number"])
+    expected = "|".join(shlex.quote(f"https://modrinth.com/{kind}/{name}{suffix}")
+                        for name in (project, slug) for suffix in suffixes)
     for attempt in range(8):
         key = ("meta", "super")[attempt % 2]
         if attempt % 2 == 0:
@@ -44,24 +58,18 @@ def browser(ui, project):
             ui.key(key + "-a")
             ui.key(key + "-c")
         time.sleep(.25)
-        print("Project QA fixed address flags", ui.shell(f"""
-            link=$(/usr/bin/pbpaste)
-            case "$link" in
-                https://modrinth.com/mod/{project}*|https://modrinth.com/mod/{slug}*) echo expected-prefix ;;
-                https://modrinth.com/*) echo host-only ;;
-                *modrinth.com*) echo maybe-host ;;
-                *) echo no-host ;;
-            esac
-        """), flush=True)
         if ui.shell(f"""
             link=$(/usr/bin/pbpaste)
             case "${{link%/}}" in
-                https://modrinth.com/mod/{project}|https://modrinth.com/mod/{slug}) echo yes ;;
+                {expected}) echo yes ;;
                 *) echo no ;;
             esac
         """) == "yes":
             print("Project QA exact browser URL", flush=True)
             break
+        if modpack or release:
+            time.sleep(.5)
+            continue
         frame = ui.words() + ui.enlarged_words()
         normalized = [re.sub("[^a-z0-9]", "", word.casefold()) for word, _, _ in frame]
         exact = any(("modrinthcommod" + suffix) in word for word in normalized

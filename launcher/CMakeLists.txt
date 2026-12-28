@@ -1166,7 +1166,7 @@ qt_add_resources(LAUNCHER_RESOURCES
     resources/shaders/shaders.qrc
 )
 
-# The Qt desktop launcher owns its logo. Keep it out of the shared backend.
+# The Qt desktop launcher owns its logo.
 qt_add_resources(DESKTOP_LOGO "${CMAKE_CURRENT_BINARY_DIR}/../${Launcher_Branding_LogoQRC}")
 
 ######## Windows resource files ########
@@ -1299,40 +1299,6 @@ if(APPLE)
     if(Launcher_ENABLE_UPDATER)
         target_link_libraries(Launcher_logic ${SPARKLE_FRAMEWORK})
     endif()
-endif()
-
-if(SHEEP_BACKEND)
-    add_executable(sheep-backend
-        sheep/main.cpp sheep/FileDescriptor.h
-        sheep/GlobalSettings.cpp sheep/GlobalSettings.h sheep/InstanceRoots.h
-        sheep/Accounts.cpp sheep/Accounts.h
-        sheep/CurseForge.cpp sheep/CurseForge.h
-        sheep/Library.cpp sheep/Library.h
-        sheep/FtbAppImport.cpp sheep/FtbAppImport.h
-        sheep/InstanceArchive.cpp sheep/InstanceArchive.h
-        sheep/PackPrompts.cpp sheep/PackPrompts.h
-        sheep/PackCatalog.h sheep/ModrinthRequest.h sheep/ModrinthCatalog.cpp sheep/AtlCatalog.cpp sheep/FtbCatalog.cpp sheep/TechnicCatalog.cpp
-        sheep/InstanceContent.cpp sheep/InstanceContent.h
-        sheep/InstanceUpload.cpp sheep/InstanceUpload.h
-        sheep/SkinLibrary.cpp sheep/SkinLibrary.h
-        sheep/InstanceDownloads.cpp sheep/InstanceDownloads.h
-        sheep/InstanceIcons.cpp sheep/InstanceIcons.h
-        sheep/InstanceSettings.cpp sheep/InstanceSettings.h
-        sheep/InstanceVersions.cpp sheep/InstanceVersions.h
-        sheep/LaunchSession.cpp sheep/LaunchSession.h
-        sheep/RuntimeCatalog.cpp sheep/RuntimeCatalog.h
-    )
-    target_link_libraries(sheep-backend PRIVATE Launcher_logic)
-    option(SHEEP_QA_PACK_FIXTURES "Enable the guest-only ATLauncher share fixture" OFF)
-    if(SHEEP_QA_PACK_FIXTURES)
-        set_property(SOURCE ui/pages/modplatform/atlauncher/AtlOptionalModDialog.cpp
-                     APPEND PROPERTY COMPILE_DEFINITIONS SHEEP_QA_PACK_FIXTURES)
-    endif()
-    # Tell users which public client they should see on Microsoft's consent screen.
-    if("${SHEEP_MSA_APP_NAME}" MATCHES "^[A-Za-z0-9 ._-]+$")
-        target_compile_definitions(sheep-backend PRIVATE SHEEP_MSA_APP_NAME="${SHEEP_MSA_APP_NAME}")
-    endif()
-    add_dependencies(sheep-backend NewLaunchLegacy JavaCheck)
 endif()
 
 add_executable(${Launcher_Name} MACOSX_BUNDLE WIN32 main.cpp ${LAUNCHER_RCS} ${DESKTOP_LOGO})
@@ -1602,16 +1568,7 @@ else()
     message(WARNING "Unable to find `clang-format`. Not creating custom target")
 endif()
 
-if(TARGET sheep-backend)
-    qt_add_resources(sheep-backend "sheep_logo" PREFIX "/"
-        BASE "${CMAKE_SOURCE_DIR}/branding/artwork"
-        FILES "${CMAKE_SOURCE_DIR}/branding/artwork/blue.svg")
-endif()
 set(SHEEP_ARTWORK "${CMAKE_CURRENT_SOURCE_DIR}/minecraft-workspace/resources")
 file(GLOB SHEEP_GRADIENTS CONFIGURE_DEPENDS "${SHEEP_ARTWORK}/sheep-gradient-*.png")
-foreach(target IN ITEMS ${Launcher_Name} sheep-backend)
-    if(TARGET ${target})
-        qt_add_resources(${target} "sheep_instances" PREFIX "/icons/sheep/instances"
-                         BASE "${SHEEP_ARTWORK}" FILES "${SHEEP_ARTWORK}/grass.png" ${SHEEP_GRADIENTS})
-    endif()
-endforeach()
+qt_add_resources(${Launcher_Name} "sheep_instances" PREFIX "/icons/sheep/instances"
+                 BASE "${SHEEP_ARTWORK}" FILES "${SHEEP_ARTWORK}/grass.png" ${SHEEP_GRADIENTS})

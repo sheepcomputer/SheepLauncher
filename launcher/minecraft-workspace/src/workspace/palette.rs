@@ -265,6 +265,9 @@ impl PaletteSearch {
             input.present_in_palette(label);
             match &page {
                 Page::Commands => input.accessible_id("palette-command-search"),
+                Page::Picker(LibraryPicker::Instance(InstanceCommand::Copy)) => {
+                    input.accessible_id("palette-copy-instance-search")
+                }
                 Page::CreateChoice(ChoiceKind::Version) => {
                     input.accessible_id("palette-creation-version-search")
                 }
@@ -619,7 +622,12 @@ impl Workspace {
         };
         match item {
             PaletteItem::Environment(action, id) => {
-                self.dismiss_command_palette(window, cx);
+                if action == EnvironmentAction::AddPlayer {
+                    self.take_command_palette(window, cx);
+                    self.publish_launcher_focus();
+                } else {
+                    self.dismiss_command_palette(window, cx);
+                }
                 self.run_environment_action(&id, action, window, cx);
             }
             PaletteItem::Onboarding => {
@@ -1271,6 +1279,7 @@ impl Workspace {
                 permanent_token: Some(_),
                 ..
             }) => ("delete-fallback-cancel", "Cancel"),
+            Some(Dialog::Edit { .. }) => ("quick-memory-cancel", "Cancel"),
             Some(Dialog::Remove { .. }) => ("delete-instance-cancel", "Cancel"),
             Some(Dialog::Add { .. }) if self.palette_archive_import() => {
                 ("creation-import-cancel", "Cancel")

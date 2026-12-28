@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.15)
+project(SheepJavaHelpers LANGUAGES Java)
+set(CMAKE_JAVA_TARGET_OUTPUT_DIR "${CMAKE_BINARY_DIR}/jars")
+set(JARS_DEST_DIR "jars")
+add_subdirectory(../../libraries/javacheck javacheck)
+add_subdirectory(../../libraries/launcher launcher)

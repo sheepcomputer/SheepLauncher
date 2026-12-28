@@ -1,4 +1,5 @@
 use super::*;
+use crate::backend::Backend;
 use crate::workspace::{
     notification::Notification,
     view::add::{GroupEdit, GroupPicker, GroupPickerKind, overview_identity_card, section},
@@ -232,9 +233,9 @@ impl Editor {
         let name = input.value().trim();
         self.editable()
             && !self.rename.saving
-            && !self.settings.saving
+            && self.settings.saving.is_none()
             && !self.content.saving
-            && !self.details.saving
+            && self.details.saving.is_none()
             && !self.installing_instance_java()
             && !self.downloading_version_files()
             && !self.applying_resource_updates()
@@ -276,17 +277,24 @@ impl Editor {
         }
         let id = self.instance.id.clone();
         let name = self.rename.name.read(cx).value().trim().to_owned();
-        let params = serde_json::json!({
-            "instanceId": id,
-            "instanceUuid": self.instance.uuid,
-            "name": name,
-            "renameFolder": self.rename.folder,
-        });
+        let change = sheep_engine::RenameInstance {
+            name: name.clone(),
+            rename_folder: self.rename.folder,
+        };
+        let queued = backend.queue(Backend::rename_instance, change);
         self.rename.saving = true;
         self.rename.error = None;
+        if self.rename.name.read(cx).focus_handle().is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let reply = backend.request("instances.rename", params).await;
+            let reply = match queued {
+                Ok(receiver) => receiver.recv().await.unwrap_or_else(|_| {
+                    Err("The launcher closed while renaming the instance.".into())
+                }),
+                Err(error) => Err(error),
+            };
             let result = home
                 .update(cx, |workspace, _, cx| {
                     workspace.finish_instance_rename(&id, &name, reply, cx)
@@ -298,6 +306,10 @@ impl Editor {
                 let close = std::mem::take(&mut editor.rename.close_after_save);
                 match result {
                     Ok(instance) => {
+                        if let Some(engine) = &editor.backend {
+                            editor.backend =
+                                Some(std::sync::Arc::new(engine.for_editor(&instance)));
+                        }
                         editor.directory.clone_from(&instance.path);
                         editor.instance = instance;
                         editor.reset_name(window, cx);

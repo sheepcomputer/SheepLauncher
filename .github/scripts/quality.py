@@ -150,7 +150,7 @@ def local_lint(target):
     tidy_checks(base, local=True)
     if not select_plan("pull_request", changed_paths(base)).clippy:
         return
-    command = ["cargo", "clippy", "--locked", "--manifest-path", str(WORKSPACE / "Cargo.toml")]
+    command = ["cargo", "clippy", "--workspace", "--locked", "--manifest-path", str(WORKSPACE / "Cargo.toml")]
     if sys.platform == "linux":
         command.extend(["--features", "linux-lint"])
     subprocess.run([*command, "--", "-D", "warnings"], check=True)

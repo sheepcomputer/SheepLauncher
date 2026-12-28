@@ -17,15 +17,18 @@ def quit_with_settings(ui, app):
             ui.launch(app)
             ax.get_by_id("pane/0/library").wait_until_visible(45)
             open_page(ui, app, page)
+            print(f"Quitting from the application menu with {page} open", flush=True)
             ui.stop(app)
         ui.launch(app)
         ax.get_by_id("pane/0/library").wait_until_visible(45)
         open_page(ui, app, "General")
-        ui.screen.mouseMove(*editor_close_position(ui, preferences=True))
+        position = editor_close_position(ui, preferences=True)
+        ui.screen.mouseMove(*position)
         ui.screen.mousePress(1)
         ax.get_by_id("launcher-settings-search").expect_absent(20)
         ax.get_by_id("pane/0/library").wait_until_visible(20)
         open_page(ui, app, "General")
+        print("Quitting after closing and reopening General", flush=True)
         ui.stop(app)
     finally:
         if ui.process and ui.process.poll() is None:
@@ -67,6 +70,31 @@ def pointer_scale(ui):
             if frame.size == (width * scale, height * scale):
                 return scale
     raise RuntimeError("Guest framebuffer does not match the display bounds")
+
+
+def native_control_position(ui, x, y, *, fullscreen=False):
+    from io import BytesIO
+    from PIL import Image
+
+    scale = pointer_scale(ui)
+    ui.screen.mouseMove((x + 92) * scale, (y + 8) * scale)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        time.sleep(.25)
+        ui.words()
+        image = Image.open(BytesIO(ui.frame)).convert("RGB")
+        left, right = (42, 94) if fullscreen else (5, 43)
+        candidates = []
+        for i in range(max(0, (x+left)*scale), min(image.width, (x+right)*scale)):
+            for j in range(max(0, (y+3)*scale), min(image.height, (y+42)*scale)):
+                r,g,b = image.getpixel((i,j))
+                if (g > 130 and g > r+50 and g > b+30) if fullscreen else (r > 175 and r > g+60 and r > b+60):
+                    candidates.append((i,j))
+        if len(candidates) >= 12 * scale * scale:
+            xs, ys = zip(*candidates)
+            if max(xs)-min(xs) <= 19*scale and max(ys)-min(ys) <= 19*scale:
+                return round(sum(xs)/len(xs)), round(sum(ys)/len(ys))
+    raise AssertionError("Could not identify a unique native window control.")
 
 
 def tab_count(ui, expected):
@@ -174,6 +202,21 @@ def library_tab_center(ui):
     return titles[0]
 
 
+def artwork_label(ui, identifier, title):
+    control = ui.ax("sheep").get_by_id(identifier, name=title).wait_until_visible(30)
+    scale = pointer_scale(ui)
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        x, y, w, h = control.frame()
+        region = (x * scale, y * scale, (x + w) * scale, (y + h) * scale)
+        ui.words()
+        for text, col, row in ui.labels + ui.enlarged_words(region):
+            if (title.casefold() in text.casefold()
+                    and region[0] <= col < region[2] and region[1] <= row < region[3]):
+                return round(col / scale), round(row / scale), scale
+    raise TimeoutError("Could not read " + title + " inside the accessible artwork row")
+
+
 def icon_match(ui, light, general=False):
     """Compare only the pixels left of a fixed label. Never save guest frames."""
     from io import BytesIO
@@ -186,12 +229,15 @@ def icon_match(ui, light, general=False):
     if not light:
         paths = paths[::-1]
     if general:
-        x, y = ui.wait("General", exact=True, leftmost=True)
+        x, y, scale = artwork_label(ui, "preferences-navigation/General", "General")
         offsets, sizes = range(26, 61), range(13, 26)
     else:
-        x, y = library_tab_center(ui)
+        tab_count(ui, 1)
+        x, y, scale = artwork_label(ui, "workspace-tab/0", "Sheep Launcher")
         offsets, sizes = range(42, 93), [20]
     frame = Image.open(BytesIO(ui.frame)).convert("L")
+    if scale != 1:
+        frame = frame.resize((frame.width // scale, frame.height // scale), Image.Resampling.LANCZOS)
     if not general:
         brightness = ImageStat.Stat(frame.crop((x-35, y+10, x+35, y+14))).median[0]
         if (brightness > 128) != light:
@@ -267,12 +313,14 @@ def library_icon(ui, app):
         print("Original Sheep workspace preferences restored", flush=True)
 
 
-def plain_glyph(ui, label, center, *, danger=False):
+def plain_glyph(ui, label, center, *, danger=False, scale=1):
     """Inspect the 20px glyph slot in memory. A solid tile must not fill the slot."""
     from io import BytesIO
     from PIL import Image
     x, y = center
     frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+    if scale != 1:
+        frame = frame.resize((frame.width // scale, frame.height // scale), Image.Resampling.LANCZOS)
     area = frame.crop((x-11, y-11, x+11, y+11))
     background = max(area.getcolors(484))[1]
     ink = [rgb for count, rgb in area.getcolors(484)
@@ -287,8 +335,8 @@ def plain_glyph(ui, label, center, *, danger=False):
 
 
 def plain_java(ui, scheme):
-    x, y = ui.wait("Java", exact=True, leftmost=True)
-    plain_glyph(ui, "Java " + scheme, (x-31, y))
+    x, y, scale = artwork_label(ui, "preferences-navigation/Java", "Java")
+    plain_glyph(ui, "Java " + scheme, (x-31, y), scale=scale)
 
 
 def check_download(ui, x, y):
@@ -415,7 +463,7 @@ def check_sidebar_details(ui, app):
     rows = (
         ("rename", "Rename", "rename-instance-name", "Name"),
         ("group", "Change Group", "instance-overview-group", "Change group"),
-        ("copy", "Copy Instance", "confirm-dialog", "Copy Instance"),
+        ("copy", "Copy Instance", "copy-instance-dialog", "Copy Instance: WoolTest"),
         ("export-instance", "Export Instance…", "export-instance-dialog", "Export Instance: WoolTest"),
         ("create-shortcut", "Create Shortcut", "shortcut-dialog", None),
         ("delete", "Delete", "delete-instance-dialog", "Remove Instance: WoolTest"),

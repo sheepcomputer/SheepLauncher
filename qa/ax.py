@@ -142,7 +142,9 @@ class Locator:
                     return
                 raise
             if time.monotonic() >= deadline:
-                raise AssertionError("Accessibility control remained present")
+                import traceback
+                caller = traceback.extract_stack(limit=2)[0]
+                raise AssertionError(f"Accessibility control remained present in {caller.name} at line {caller.lineno}")
             time.sleep(.15)
 
     def expect_checked(self, timeout=5):

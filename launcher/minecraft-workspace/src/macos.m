@@ -53,7 +53,6 @@ static NSDictionary<NSNumber *, NSArray<NSValue *> *> *paneCutouts;
 static NSDictionary<NSNumber *, NSArray<NSValue *> *> *panePointerZones;
 static BOOL overviewWasBound;
 static BOOL workspaceIsFrontmost;
-static pid_t backendPID;
 
 typedef uint8_t (^MWLibraryURLDropHandler)(uint8_t, double, double, const char *const *, size_t);
 
@@ -181,10 +180,6 @@ void mw_accept_library_url_drops(void *nativeView, MWLibraryURLDropHandler handl
     drop.handler = handler;
     objc_setAssociatedObject(window, &libraryURLDropKey, drop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [window registerForDraggedTypes:@[@"NSFilenamesPboardType", NSPasteboardTypeURL, NSPasteboardTypeFileURL]];
-}
-
-void mw_set_backend_pid(pid_t pid) {
-    backendPID = pid;
 }
 
 static char settingsWindowDelegateKey;
@@ -924,18 +919,44 @@ static NSPoint prewarmPointer;
 static void publishOverviewGeometry(void);
 bool mw_game_pane_is_visible(pid_t pid);
 
-void mw_minimize_fullscreen_window(void) {
-    NSWindow *window = geometryWindow ?: overviewWindow();
+static __weak NSWindow *overviewHideTarget;
+static bool overviewHideDismisses;
+
+void mw_cancel_overview_hide(void) {
+    overviewHideTarget = nil;
+}
+
+bool mw_overview_is_dismissing(void) {
+    return overviewHideTarget && overviewHideTarget == boundOverview && overviewHideDismisses;
+}
+
+void mw_hide_overview_window(bool dismiss) {
+    static __weak NSWindow *pendingWindow;
+    static id exitObserver;
+    NSWindow *window = dismiss ? boundOverview : (geometryWindow ?: overviewWindow());
+    if (!window) return;
+    overviewHideTarget = window;
+    overviewHideDismisses = dismiss;
+    if (pendingWindow == window) return;
+    void (^hide)(NSWindow *) = ^(NSWindow *target) {
+        if (!target || overviewHideTarget != target) return;
+        if (overviewHideDismisses) {
+            saveOverviewFrame(target);
+            [target orderOut:nil];
+        } else {
+            [target miniaturize:nil];
+        }
+        overviewHideTarget = nil;
+    };
     if (!(window.styleMask & NSWindowStyleMaskFullScreen)) {
-        [window miniaturize:nil];
+        if (dismiss) {
+            dispatch_async(dispatch_get_main_queue(), ^{ hide(window); });
+        } else {
+            hide(window);
+        }
         return;
     }
 
-    static __weak NSWindow *pendingWindow;
-    static id exitObserver;
-    if (pendingWindow == window) {
-        return;
-    }
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     if (exitObserver) {
         [center removeObserver:exitObserver];
@@ -948,7 +969,7 @@ void mw_minimize_fullscreen_window(void) {
             pendingWindow = nil;
             __weak NSWindow *exited = note.object;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [exited miniaturize:nil];
+                hide(exited);
             });
         }];
     [window toggleFullScreen:nil];
@@ -972,10 +993,6 @@ static void updateWorkspaceAppearance(NSRunningApplication *front) {
         proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info)) {
         if (info.pbi_ppid == (uint32_t)getpid()) {
             active = YES;
-        } else if (backendPID > 0 && info.pbi_ppid == (uint32_t)backendPID) {
-            struct proc_bsdinfo backend;
-            active = proc_pidinfo(backendPID, PROC_PIDTBSDINFO, 0, &backend, sizeof(backend)) == sizeof(backend) &&
-                backend.pbi_ppid == (uint32_t)getpid();
         }
     }
     scheduleSettingsWindowLevelsUpdate();
@@ -1039,7 +1056,7 @@ static BOOL updateFullScreenMenu(NSWindow *window, BOOL fullScreen, CGFloat tabH
     if (revealedWindow) {
         if (revealedWindow == window && inside &&
             (distance <= NSApp.mainMenu.menuBarHeight + tabHeight || trackingMenus > 0 || NSEvent.pressedMouseButtons)) {
-            return NSMenu.menuBarVisible;
+            return YES;
         }
         if (saved != revealed && (revealedWindow.styleMask & NSWindowStyleMaskFullScreen) &&
             NSApp.presentationOptions == revealed) {
@@ -1048,7 +1065,7 @@ static BOOL updateFullScreenMenu(NSWindow *window, BOOL fullScreen, CGFloat tabH
         revealedWindow = nil;
     }
     NSApplicationPresentationOptions options = NSApp.presentationOptions;
-    if (!inside || distance * window.screen.backingScaleFactor >= 1 || NSEvent.pressedMouseButtons) {
+    if (!inside || distance * window.screen.backingScaleFactor > 1 || NSEvent.pressedMouseButtons) {
         return NO;
     }
     static dispatch_once_t once;
@@ -1073,7 +1090,7 @@ static BOOL updateFullScreenMenu(NSWindow *window, BOOL fullScreen, CGFloat tabH
         revealed &= ~(NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideToolbar);
         NSApp.presentationOptions = revealed;
     }
-    return NSMenu.menuBarVisible;
+    return YES;
 }
 
 bool mw_fullscreen_chrome(double tabHeight, bool *hover, double *inset) {

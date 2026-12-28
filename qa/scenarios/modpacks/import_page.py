@@ -8,8 +8,9 @@ import uuid
 from ax import AXError
 
 from ..instance_management.creation_flow import identified
+from ..engine import held_engine
 from .archives import (action, busy, cancel, choose_import_file, dismiss_launcher_error, expect_error,
-                       held_fixture_backend, name_field, native, open_import, open_palette_import,
+                        name_field, native, open_import, open_palette_import,
                        set_source, single_pane, submit)
 from .live_archives import wait_done
 from .pack_prompts import TRUST_TITLE, approve, prompt, review_rows
@@ -104,6 +105,10 @@ INI
             printf '%s\n' '{"inheritsFrom":"1.21","libraries":[{"name":"net.fabricmc:fabric-loader:0.15.11"}]}' > version.json
             zip -q technic/bin/modpack.jar version.json
             (cd technic && zip -qr "../${tag}technic.zip" bin mods)
+            printf '%s\n' 'fmlbuild.mcversion=1.20.1' > fmlversion.properties
+            printf '%s\n' '{"libraries":[{"name":"net.minecraftforge:forge:1.20.1-47.0.1-beta"}]}' > version.json
+            zip -q technic/bin/modpack.jar version.json fmlversion.properties
+            (cd technic && zip -qr "../${tag}technicforge.zip" bin mods)
             printf 'invalid nested archive' > technic/bin/modpack.jar
             (cd technic && zip -qr "../${tag}badtechnic.zip" bin mods)
 
@@ -114,6 +119,7 @@ INI
             printf 'invalid archive' > "${tag}broken.zip"
             printf 'unsupported' > unsupported.txt
             shasum "${tag}zip.zip" "${tag}pack.mrpack" "${tag}broken.zip" "${tag}technic.zip" "${tag}badtechnic.zip" unsupported.txt > sources.sha
+            shasum "${tag}technicforge.zip" >> sources.sha
         ''', "Could not prepare the local ZIP and Modrinth inputs")
         yield base, tag
     finally:
@@ -126,7 +132,7 @@ INI
                 [[ -e "$path" || -L "$path" ]] || continue
                 [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
                 case "$path" in
-                    "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}large"|"instances/${tag}badtechnic") ;;
+                    "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}technicforge"|"instances/${tag}large"|"instances/${tag}badtechnic") ;;
                     *) exit 73 ;;
                 esac
                 grep -Fxq "name=${path##*/}" "$path/instance.cfg"
@@ -186,16 +192,21 @@ def persisted(ui, base, imported=IMPORTED):
                     test -s "$path/mrpack/modrinth.index.json"
                     test "$(shasum "$game/mods/AsyncParticles-3.3.11+1.21.1.jar" | cut -d' ' -f1)" = 52d8dbe80cf49400d8bf4571e7f70dfe21f91273
                     ;;
-                technic)
-                    /usr/bin/perl -MJSON::PP -e '
+                technic|technicforge)
+                    SUFFIX="$suffix" /usr/bin/perl -MJSON::PP -e '
                         local $/;
                         my %versions = map { $_->{uid} => $_->{version} }
                             @{decode_json(<>)->{components}};
-                        die unless keys(%versions) == 2
-                            && $versions{"net.minecraft"} eq "1.21"
-                            && $versions{"net.fabricmc.fabric-loader"} eq "0.15.11";
+                        die unless keys(%versions) == 2;
+                        if ($ENV{SUFFIX} eq "technic") {
+                            die unless $versions{"net.minecraft"} eq "1.21"
+                                && $versions{"net.fabricmc.fabric-loader"} eq "0.15.11";
+                        } else {
+                            die unless $versions{"net.minecraft"} eq "1.20.1"
+                                && $versions{"net.minecraftforge"} eq "47.0.1-beta";
+                        }
                     ' "$path/mmc-pack.json"
-                    unzip -p "$dir/${tag}technic.zip" bin/modpack.jar | cmp -s - "$game/bin/modpack.jar"
+                    unzip -p "$dir/$tag$suffix.zip" bin/modpack.jar | cmp -s - "$game/bin/modpack.jar"
                     test "$(cat "$game/mods/synthetic.jar")" = "$tag"
                     ;;
             esac
@@ -326,7 +337,7 @@ def local_imports(ui, ax, base, tag):
     name_field(form).run("value", value=tag + "zip")
     form.get_by_id("creation-error").expect_absent()
     form.get_by_id("creation-import-error").expect_absent()
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
     success(ui, ax, tag + "zip", warning=COMMANDS_WARNING)
@@ -337,7 +348,7 @@ def local_imports(ui, ax, base, tag):
     name_field(form).run("value", value=tag + "pack")
     name_field(form).fill(tag + "local")
     add_group(ax, form, tag + "group")
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
     review = prompt(ax, TRUST_TITLE)
@@ -377,14 +388,14 @@ def remote_imports(ui, ax, base, tag):
     set_source(form, URL)
     name_field(form).run("value", value="Simply Optimized-1.21.1-6.0")
     name_field(form).fill(tag + "remote")
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
     success(ui, ax, tag + "remote", optional_provider="modrinth")
     print("Create Instance verified HTTPS download cancellation, a failed-download retry and a successful direct archive import.", flush=True)
 
 
-def extraction_cancel(ui, ax, base, tag):
+def large_archive(ui, base, tag):
     guest(ui, base, r'''
         cd "$dir"
         mkdir -p large/.minecraft/config
@@ -397,7 +408,44 @@ def extraction_cancel(ui, ax, base, tag):
         zip -1qr "${tag}large.zip" large
         shasum "${tag}large.zip" >> sources.sha
     ''', "Could not build the disposable extraction fixture", timeout=120)
-    path = f"/tmp/{tag}/{tag}large.zip"
+    return f"/tmp/{tag}/{tag}large.zip"
+
+
+def quit_during_extraction(ui, app):
+    with single_pane(ui, app), fixture(ui, app) as (base, tag):
+        path = large_archive(ui, base, tag)
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        form = open_import(ax)
+        set_source(form, path)
+        name_field(form).run("value", value=tag + "large")
+        submit(form).click()
+        progress = ax.get_by_id("creation-import-progress", name="Archive extraction")
+        progress.run("visible", timeout=45, role="AXProgressIndicator")
+        guest(ui, base, r"""
+            for attempt in {1..100}; do
+                if [[ -d instances/.tmp && ! -L instances/.tmp ]] &&
+                    test -n "$(find instances/.tmp -type f -path '*/config/entry-*' -print)"; then
+                    exit 0
+                fi
+                sleep .05
+            done
+            exit 82
+        """, "The tagged instance did not reach extraction")
+        ui.stop(app, menu=False, timeout=30)
+        unchanged(ui, base)
+        ui.launch(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        ax.get_by_id("instance/" + tag + "large").expect_absent()
+        progress.expect_absent()
+        ui.stop(app, menu=False)
+        unchanged(ui, base)
+        print("Quit during extraction removed staging and preserved the source and library after restart.", flush=True)
+
+
+def extraction_cancel(ui, ax, base, tag):
+    path = large_archive(ui, base, tag)
     form = open_import(ax)
     choose_import_file(ui, form, path)
     cancel_creation_extraction(ui, ax, form, base, tag)
@@ -459,9 +507,20 @@ def exercise_technic(ui, app):
         ui.launch(app)
         ax.get_by_id("instance/" + name, name=name).click(45)
         ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
+        form = open_import(ax)
+        set_source(form, f"/tmp/{tag}/{tag}technicforge.zip")
+        forge = tag + "technicforge"
+        name_field(form).run("value", value=forge)
+        submit(form).click()
+        success(ui, ax, forge)
         ui.stop(app, menu=False)
-        persisted(ui, base, ("technic",))
-        print("A malformed Technic JAR left staging and library unchanged. Retrying with a valid nested version profile preserved Fabric, the archive JAR and a bundled game file across restart.", flush=True)
+        persisted(ui, base, ("technic", "technicforge"))
+        ui.launch(app)
+        ax.get_by_id("instance/" + forge, name=forge).click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + forge).wait_until_visible()
+        ui.stop(app, menu=False)
+        persisted(ui, base, ("technic", "technicforge"))
+        print("Malformed Technic input left no changes. Fabric and Forge imports preserved the exact loader version, nested JAR and bundled mod across restart.", flush=True)
 
 
 def exercise(ui, app):

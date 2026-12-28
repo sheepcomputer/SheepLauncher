@@ -246,9 +246,7 @@ elseif(WIN32)
 endif()
 
 # API keys
-# Sheep's public Microsoft client ID is the build default. Derivative builds
-# can supply their own registration through LAUNCHER_MSA_CLIENT_ID.
-# Supply SHEEP_CURSEFORGE_API_KEY and SHEEP_IMGUR_CLIENT_ID through the build environment.
+# SheepLauncher uses Cargo. Its build settings are documented in README.md.
 
 # By using this key in your builds you accept the terms of use laid down in
 # https://docs.microsoft.com/en-us/legal/microsoft-identity-platform/terms-of-use
@@ -364,26 +362,6 @@ include(ECMQtDeclareLoggingCategory)
 
 set(Launcher_APP_BINARY_NAME "prismlauncher" CACHE STRING "Name of the Launcher binary")
 add_subdirectory(program_info)
-
-option(SHEEP_BACKEND "Build the private GPUI backend with SheepLauncher settings" OFF)
-if(SHEEP_BACKEND)
-    # Keep an explicit override across subsequent rebuilds of the same tree.
-    if(DEFINED ENV{LAUNCHER_MSA_CLIENT_ID})
-        set(Launcher_MSA_CLIENT_ID "$ENV{LAUNCHER_MSA_CLIENT_ID}" CACHE STRING "Microsoft application client ID" FORCE)
-    endif()
-    # A consent-screen label only applies to the registration that supplied it.
-    if(DEFINED ENV{SHEEP_MSA_APP_NAME} OR NOT "${SHEEP_MSA_LABEL_CLIENT_ID}" STREQUAL "${Launcher_MSA_CLIENT_ID}")
-        set(SHEEP_MSA_APP_NAME "$ENV{SHEEP_MSA_APP_NAME}" CACHE INTERNAL "Microsoft consent screen application name")
-        set(SHEEP_MSA_LABEL_CLIENT_ID "${Launcher_MSA_CLIENT_ID}" CACHE INTERNAL "Registration for the consent screen label")
-    endif()
-    set(Launcher_CURSEFORGE_API_KEY "$ENV{SHEEP_CURSEFORGE_API_KEY}")
-    set(Launcher_IMGUR_CLIENT_ID "$ENV{SHEEP_IMGUR_CLIENT_ID}")
-    set(Launcher_UserAgent "SheepLauncher/${Launcher_VERSION_NAME}")
-    set(Launcher_ConfigFile "sheeplauncher.cfg")
-    set(Launcher_UPDATER_GITHUB_REPO "")
-    set(MACOSX_SPARKLE_UPDATE_FEED_URL "")
-    set(MACOSX_SPARKLE_UPDATE_PUBLIC_KEY "")
-endif()
 
 ####################################### Install layout #######################################
 

@@ -1,14 +1,30 @@
+use crate::backend::Backend;
+use sheep_engine::{
+    Component, ComponentCatalog as Catalog, ComponentEdit, ComponentProfile as Profile,
+    ComponentUpdate, ConflictAction, LoaderConflict, LoaderInstallPreview, LoaderPreviewRequest,
+    ManagedPack, ProblemSeverity, Release as Choice, VersionFolder,
+};
 mod managed;
 
-use std::{collections::BTreeMap, ops::Range, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use gpui::{
     AccessibleAction, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, KeyDownEvent,
     PathPromptOptions, PromptLevel, Render, Role, ScrollHandle, SharedString,
     UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::{
+    CreationOutcome, CreationSettings, ImportRequest, ImportSource, PackPreviewRequest,
+    PackUpdateRequest,
+};
 
 use super::{Editor, Page, button, color, primary, with_scrollbar};
 use crate::workspace::drag_preview::{DragWithGrab, Grab};
@@ -104,40 +120,12 @@ fn component_table_row(
     row.child(actions.w(px(24.)).flex_none())
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct Component {
-    uid: String,
-    name: String,
-    version: String,
-    enabled: bool,
-    custom: bool,
-    changeable: bool,
-    removable: bool,
-    toggleable: bool,
-    customizable: bool,
-    revertible: bool,
-    move_up: bool,
-    move_down: bool,
-    override_path: Option<PathBuf>,
-    #[serde(default)]
-    problems: Vec<ComponentProblem>,
+trait SeverityDisplay {
+    fn label(self) -> &'static str;
+    fn color_role(self) -> &'static str;
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-struct ComponentProblem {
-    severity: ProblemSeverity,
-    description: String,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-enum ProblemSeverity {
-    Warning,
-    Error,
-}
-
-impl ProblemSeverity {
+impl SeverityDisplay for ProblemSeverity {
     fn label(self) -> &'static str {
         match self {
             Self::Warning => "Warning",
@@ -152,7 +140,13 @@ impl ProblemSeverity {
     }
 }
 
-impl Component {
+trait ComponentDisplay {
+    fn severity(&self) -> Option<ProblemSeverity>;
+    fn status(&self) -> &'static str;
+    fn matches(&self, query: &str) -> bool;
+}
+
+impl ComponentDisplay for Component {
     fn severity(&self) -> Option<ProblemSeverity> {
         self.problems.iter().map(|problem| problem.severity).max()
     }
@@ -175,39 +169,13 @@ impl Component {
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-struct Loader {
-    uid: String,
-    name: String,
+trait ReleaseDisplay {
+    fn kind_label(&self) -> SharedString;
+    fn release_date(&self) -> &str;
+    fn matches(&self, query: &str) -> bool;
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-struct ManagedPack {
-    #[serde(rename = "type")]
-    platform: String,
-    name: String,
-    version: String,
-    homepage: Option<String>,
-}
-#[derive(Deserialize, PartialEq, Eq)]
-struct Profile {
-    warning: Option<String>,
-    components: Vec<Component>,
-    loaders: Vec<Loader>,
-    pack: Option<ManagedPack>,
-}
-
-#[derive(Clone, Deserialize)]
-struct Choice {
-    version: String,
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default, rename = "releaseTime")]
-    release_time: String,
-    recommended: bool,
-}
-
-impl Choice {
+impl ReleaseDisplay for Choice {
     fn kind_label(&self) -> SharedString {
         if self.kind.trim().is_empty() {
             super::translate("Unspecified")
@@ -231,13 +199,6 @@ impl Choice {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Catalog {
-    choices: Vec<Choice>,
-    recommended_for_minecraft: Option<String>,
-}
-
 struct Picker {
     uid: String,
     name: String,
@@ -250,30 +211,27 @@ struct Picker {
 
 impl Picker {
     fn apply_catalog(&mut self, catalog: Catalog) -> usize {
-        let keep_selection = self.install
-            || matches!(
-                self.uid.as_str(),
-                "net.minecraft" | "org.lwjgl" | "org.lwjgl3"
-            );
-        let previous = self.selected.as_ref().filter(|_| keep_selection);
-        let index = [previous, catalog.recommended_for_minecraft.as_ref()]
-            .into_iter()
-            .flatten()
-            .find_map(|version| {
-                catalog
-                    .choices
-                    .iter()
-                    .position(|choice| &choice.version == version)
-            })
-            .or_else(|| catalog.choices.iter().position(|choice| choice.recommended))
-            .unwrap_or(0);
+        let index = [
+            self.selected.as_ref(),
+            catalog.recommended_for_minecraft.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|version| {
+            catalog
+                .choices
+                .iter()
+                .position(|choice| &choice.version == version)
+        })
+        .or_else(|| catalog.choices.iter().position(|choice| choice.recommended))
+        .unwrap_or(0);
         self.selected = catalog
             .choices
             .get(index)
             .map(|choice| choice.version.clone());
         self.recommended_for_minecraft = catalog.recommended_for_minecraft;
         self.choices = catalog.choices;
-        if keep_selection { index } else { 0 }
+        index
     }
 }
 
@@ -298,38 +256,22 @@ enum ProfileRequest {
 }
 
 enum DownloadState {
-    Running { message: String, cancelling: bool },
+    Running {
+        handle: sheep_engine::VersionDownload,
+        message: String,
+        cancelling: bool,
+    },
     Complete,
     Cancelled,
     Failed(String),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoaderConflict {
-    uid: String,
-    name: String,
-    version: String,
-    can_disable: bool,
-    can_uninstall: bool,
+trait ConflictDisplay {
+    fn label(self) -> &'static str;
+    fn key(self) -> &'static str;
 }
 
-#[derive(Deserialize)]
-struct LoaderInstallPreview {
-    revision: String,
-    conflicts: Vec<LoaderConflict>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConflictAction {
-    Keep,
-    Disable,
-    Uninstall,
-}
-
-impl ConflictAction {
-    const ALL: [Self; 3] = [Self::Keep, Self::Disable, Self::Uninstall];
-
+impl ConflictDisplay for ConflictAction {
     fn label(self) -> &'static str {
         match self {
             Self::Keep => "Keep",
@@ -345,29 +287,21 @@ impl ConflictAction {
             Self::Uninstall => "uninstall",
         }
     }
-
-    fn allowed(self, conflict: &LoaderConflict) -> bool {
-        match self {
-            Self::Keep => true,
-            Self::Disable => conflict.can_disable,
-            Self::Uninstall => conflict.can_uninstall,
-        }
-    }
 }
 
 struct LoaderConflictPrompt {
     restore_focus: Option<FocusHandle>,
-    revision: String,
-    conflicts: Vec<LoaderConflict>,
+    preview: LoaderInstallPreview,
     actions: BTreeMap<String, ConflictAction>,
 }
 
 impl LoaderConflictPrompt {
     fn active_conflict(&self) -> Option<&LoaderConflict> {
-        self.conflicts
+        self.preview
+            .conflicts()
             .iter()
             .find(|conflict| !self.actions.contains_key(&conflict.uid))
-            .or_else(|| self.conflicts.last())
+            .or_else(|| self.preview.conflicts().last())
     }
 }
 
@@ -399,7 +333,7 @@ impl LocalVersionAction {
         }
     }
 
-    fn rpc(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Self::Empty => "add-empty",
             Self::Json => "import-json",
@@ -434,6 +368,7 @@ pub(super) struct Versions {
     overview_pack: Option<ManagedPack>,
     pack_metadata_requested: bool,
     pack_notice: Option<String>,
+    pack_download: Option<Arc<AtomicBool>>,
     selected: Option<String>,
     picker: Option<Picker>,
     previous_catalog: Option<Picker>,
@@ -459,6 +394,14 @@ pub(super) struct Versions {
     reload_state: Option<ReloadState>,
     download: Option<DownloadState>,
     download_poll: Option<gpui::Task<()>>,
+}
+
+impl Drop for Versions {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.pack_download {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl Versions {
@@ -519,6 +462,7 @@ impl Versions {
             overview_pack: None,
             pack_metadata_requested: false,
             pack_notice: None,
+            pack_download: None,
             selected: None,
             picker: None,
             previous_catalog: None,
@@ -690,39 +634,38 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        self.versions.busy = true;
         self.versions.reload_state = None;
         self.versions.notice = None;
+        let (handle, completed) = match backend.queue_version_download(&self.instance.id) {
+            Ok(job) => job,
+            Err(error) => {
+                self.versions.download = Some(DownloadState::Failed(error));
+                cx.notify();
+                return;
+            }
+        };
+        self.versions.busy = true;
         self.versions.download = Some(DownloadState::Running {
+            handle,
             message: "Preparing Minecraft files…".into(),
             cancelling: false,
         });
-        let params = json!({ "instanceId": self.instance.id });
-        let poll_backend = backend.clone();
-        let poll_params = params.clone();
         self.versions.download_poll = Some(cx.spawn(async move |editor, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(status) = poll_backend
-                    .request("instances.versions.downloadStatus", poll_params.clone())
-                    .await
-                else {
-                    return;
-                };
                 let still_running = editor
                     .update(cx, |editor, cx| {
                         let Some(DownloadState::Running {
+                            handle,
                             message,
-                            cancelling,
+                            cancelling: false,
                         }) = &mut editor.versions.download
                         else {
                             return false;
                         };
-                        if !*cancelling
-                            && let Some(current) = status["message"].as_str()
-                            && message != current
-                        {
-                            *message = current.to_owned();
+                        let current = handle.message();
+                        if *message != current {
+                            *message = current;
                             cx.notify();
                         }
                         true
@@ -735,26 +678,23 @@ impl Editor {
         }));
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request("instances.versions.downloadAll", params)
-                .await;
+            use sheep_engine::VersionDownloadOutcome;
+            let result = completed
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The download status could not be read.".into()));
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.busy = false;
                 editor.versions.download_poll = None;
-                let complete =
-                    matches!(&result, Ok(reply) if reply["cancelled"].as_bool() == Some(false));
                 editor.fetch_version_profile(ProfileRequest::Snapshot, cx);
                 editor.versions.download = Some(match result {
-                    Ok(reply) if reply["cancelled"].as_bool() == Some(true) => {
-                        DownloadState::Cancelled
+                    Ok(VersionDownloadOutcome::Cancelled) => DownloadState::Cancelled,
+                    Ok(VersionDownloadOutcome::Complete) => {
+                        editor.rediscover(cx);
+                        DownloadState::Complete
                     }
-                    Ok(_) if complete => DownloadState::Complete,
-                    Ok(_) => DownloadState::Failed("The download status could not be read.".into()),
                     Err(error) => DownloadState::Failed(error),
                 });
-                if complete {
-                    editor.rediscover(cx);
-                }
                 cx.notify();
             });
         })
@@ -763,68 +703,43 @@ impl Editor {
 
     fn cancel_version_download(&mut self, cx: &mut Context<Self>) {
         let Some(DownloadState::Running {
+            handle,
             message,
             cancelling,
         }) = &mut self.versions.download
         else {
             return;
         };
-        let Some(backend) = self.backend.clone() else {
-            return;
-        };
-        if *cancelling {
-            return;
+        if !*cancelling {
+            handle.cancel();
+            *cancelling = true;
+            *message = "Canceling download…".into();
+            cx.notify();
         }
-        *cancelling = true;
-        *message = "Canceling download…".into();
-        let params = json!({ "instanceId": self.instance.id });
-        cx.notify();
-        cx.spawn(async move |editor, cx| {
-            if let Err(error) = backend
-                .request("instances.versions.cancelDownload", params)
-                .await
-            {
-                let _ = editor.update(cx, |editor, cx| {
-                    if let Some(DownloadState::Running {
-                        message,
-                        cancelling,
-                    }) = &mut editor.versions.download
-                    {
-                        *message = error;
-                        *cancelling = false;
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
     }
 
-    fn open_version_folder(&mut self, folder: &'static str, cx: &mut Context<Self>) {
+    fn current_version_editor(&self, backend: &Arc<Backend>) -> bool {
+        self.available
+            && self
+                .backend
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, backend))
+    }
+
+    fn open_version_folder(&mut self, folder: VersionFolder, cx: &mut Context<Self>) {
         let Some(backend) = self.backend.clone() else {
             return;
         };
         if !self.available || self.versions.folder_opening {
             return;
         }
-        let id = self.instance.id.clone();
         self.versions.folder_opening = true;
         self.versions.folder_error = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request(
-                    "instances.versions.openFolder",
-                    json!({ "instanceId": id, "folder": folder }),
-                )
-                .await
-                .and_then(|reply| {
-                    reply["path"]
-                        .as_str()
-                        .map(PathBuf::from)
-                        .filter(|path| path.is_absolute())
-                        .ok_or_else(|| "The selected instance folder is unavailable.".to_owned())
-                });
+                .run(Backend::instances_versions_open_folder, folder)
+                .await;
             let result = match result {
                 Ok(path) => {
                     cx.background_executor()
@@ -842,7 +757,9 @@ impl Editor {
             };
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.folder_opening = false;
-                editor.versions.folder_error = result.err();
+                if editor.current_version_editor(&backend) {
+                    editor.versions.folder_error = result.err();
+                }
                 cx.notify();
             });
         })
@@ -915,7 +832,7 @@ impl Editor {
 
     fn fetch_version_profile(&mut self, request: ProfileRequest, cx: &mut Context<Self>) {
         let Some(backend) = self.backend.clone() else {
-            self.versions.notice = Some("The Sheep backend is unavailable.".into());
+            self.versions.notice = Some("The launcher is still starting.".into());
             cx.notify();
             return;
         };
@@ -923,31 +840,28 @@ impl Editor {
         if self.versions.busy || (resolve && !self.editable()) {
             return;
         }
-        let mut params = json!({ "instanceId": self.instance.id });
         self.versions.download = None;
         if request != ProfileRequest::Reload {
             self.versions.notice = None;
         }
-        let method = if resolve {
-            self.versions.reload_state = Some(ReloadState::Running);
-            params["action"] = json!(if request == ProfileRequest::Open {
-                "open"
-            } else {
-                "reload"
-            });
-            "instances.versions.update"
-        } else {
-            self.versions.reload_state = None;
-            "instances.versions"
-        };
+        self.versions.reload_state = resolve.then_some(ReloadState::Running);
         self.versions.busy = true;
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend.request(method, params).await.and_then(|value| {
-                serde_json::from_value::<Profile>(value).map_err(|error| error.to_string())
-            });
+            let result = if request == ProfileRequest::Reload {
+                backend
+                    .run(Backend::instances_versions_update, ComponentUpdate::Reload)
+                    .await
+            } else {
+                backend.run(Backend::instances_versions, ()).await
+            };
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.busy = false;
+                if !editor.current_version_editor(&backend) {
+                    editor.versions.reload_state = None;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(profile) => {
                         if resolve {
@@ -990,20 +904,9 @@ impl Editor {
             return;
         }
         let full_page = matches!(uid.as_str(), "net.minecraft" | "org.lwjgl3");
-        let selected = if full_page || uid == "org.lwjgl" {
-            self.versions
-                .profile
-                .as_ref()
-                .and_then(|profile| {
-                    profile
-                        .components
-                        .iter()
-                        .find(|component| component.uid == uid)
-                })
-                .map(|component| component.version.clone())
-        } else {
-            None
-        };
+        let selected = self
+            .installed_component(&uid)
+            .map(|component| component.version.clone());
         let picker = Picker {
             uid,
             name,
@@ -1120,7 +1023,6 @@ impl Editor {
             return;
         }
         let page = self.page;
-        let id = self.instance.id.clone();
         let uid = picker.uid.clone();
         let request = self.versions.next_catalog_request;
         self.versions.next_catalog_request += 1;
@@ -1129,14 +1031,8 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request(
-                    "instances.versions.catalog",
-                    json!({ "instanceId": id, "uid": uid, "refresh": refresh }),
-                )
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Catalog>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_versions_catalog, (uid, refresh))
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.page == page {
                     if let Some(picker) = &mut editor.versions.picker
@@ -1146,8 +1042,9 @@ impl Editor {
                         editor.versions.previous_catalog = None;
                         match result {
                             Ok(catalog) => {
+                                let previous = picker.selected.clone();
                                 let index = picker.apply_catalog(catalog);
-                                if !refresh {
+                                if !refresh || previous != picker.selected {
                                     let query = editor
                                         .versions
                                         .search
@@ -1237,8 +1134,13 @@ impl Editor {
                 Some(_) => {}
             }
         }
-        let params = json!({ "action": "set", "uid": picker.uid, "version": version });
-        self.change_component(params, cx);
+        self.edit_component(
+            ComponentEdit::SetVersion {
+                uid: picker.uid.clone(),
+                version: version.clone(),
+            },
+            cx,
+        );
     }
 
     fn preview_loader_install(&mut self, uid: String, version: String, cx: &mut Context<Self>) {
@@ -1248,39 +1150,40 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let Some(profile) = &self.versions.profile else {
+            return;
+        };
         let page = self.page;
-        let params = json!({
-            "instanceId": self.instance.id, "action": "install-preview", "uid": uid, "version": version,
-        });
+        let request = LoaderPreviewRequest {
+            revision: profile.revision.clone(),
+            uid,
+            version,
+        };
         self.versions.busy = true;
         self.versions.notice = None;
         cx.notify();
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request("instances.versions.update", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<LoaderInstallPreview>(value)
-                        .map_err(|error| error.to_string())
-                });
+            let result = backend.run(Backend::preview_loader_install, request).await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.busy = false;
-                if editor.page != page {
+                if editor.page != page || !editor.current_version_editor(&backend) {
                     cx.notify();
                     return;
                 }
                 match result {
-                    Ok(preview) if preview.conflicts.is_empty() => {
+                    Ok(preview) if preview.conflicts().is_empty() => {
                         editor.change_component(
-                            json!({ "action": "set", "uid": uid, "version": version, "revision": preview.revision, "resolutions": {} }),
+                            ComponentUpdate::Install {
+                                preview,
+                                actions: BTreeMap::new(),
+                            },
                             cx,
                         );
                     }
                     Ok(preview) => {
                         editor.versions.conflict_prompt = Some(LoaderConflictPrompt {
                             restore_focus: None,
-                            revision: preview.revision,
-                            conflicts: preview.conflicts,
+                            preview,
                             actions: BTreeMap::new(),
                         });
                     }
@@ -1293,48 +1196,59 @@ impl Editor {
     }
 
     fn confirm_loader_install(&mut self, cx: &mut Context<Self>) {
-        let (Some(prompt), Some(picker)) = (&self.versions.conflict_prompt, &self.versions.picker)
-        else {
+        let Some(prompt) = &self.versions.conflict_prompt else {
             return;
         };
-        let Some(version) = picker.selected.as_ref() else {
-            return;
-        };
-        if prompt.actions.len() != prompt.conflicts.len() {
+        if prompt.actions.len() != prompt.preview.conflicts().len() {
             return;
         }
-        let resolutions: serde_json::Map<String, Value> = prompt
-            .conflicts
-            .iter()
-            .filter_map(|conflict| {
-                let action = prompt.actions.get(&conflict.uid)?;
-                Some((
-                    conflict.uid.clone(),
-                    json!({ "action": action.key(), "version": conflict.version }),
-                ))
-            })
-            .collect();
         self.change_component(
-            json!({
-                "action": "set", "uid": picker.uid, "version": version,
-                "revision": prompt.revision, "resolutions": resolutions,
-            }),
+            ComponentUpdate::Install {
+                preview: prompt.preview.clone(),
+                actions: prompt.actions.clone(),
+            },
             cx,
         );
     }
 
-    fn change_component(&mut self, mut params: Value, cx: &mut Context<Self>) {
+    fn edit_component(&mut self, edit: ComponentEdit, cx: &mut Context<Self>) {
+        let Some(profile) = &self.versions.profile else {
+            return;
+        };
+        self.change_component(
+            ComponentUpdate::Edit {
+                revision: profile.revision.clone(),
+                edit,
+            },
+            cx,
+        );
+    }
+
+    fn change_component(&mut self, update: ComponentUpdate, cx: &mut Context<Self>) {
         if !self.editable() || self.versions.busy {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        params["instanceId"] = json!(self.instance.id);
-        let uid = params["uid"].as_str().map(str::to_owned);
-        let installed_loader = params["action"] == "set" && params["resolutions"].is_object();
-        let toggle = matches!(params["action"].as_str(), Some("enable" | "disable"));
-        let reorder = matches!(params["action"].as_str(), Some("up" | "down" | "move"));
+        let (uid, installed_loader, toggle, reorder) = match &update {
+            ComponentUpdate::Install { preview, .. } => {
+                (Some(preview.uid().to_owned()), true, false, false)
+            }
+            ComponentUpdate::Edit { edit, .. } => (
+                edit.uid().map(str::to_owned),
+                matches!(self.page, Page::InstallLoader(_))
+                    && matches!(edit, ComponentEdit::SetVersion { .. }),
+                matches!(edit, ComponentEdit::Enable(_) | ComponentEdit::Disable(_)),
+                matches!(
+                    edit,
+                    ComponentEdit::MoveUp(_)
+                        | ComponentEdit::MoveDown(_)
+                        | ComponentEdit::Move { .. }
+                ),
+            ),
+            ComponentUpdate::Reload => return,
+        };
         let preserve_view = toggle || reorder;
         let origin = self.page;
         if !preserve_view {
@@ -1346,13 +1260,15 @@ impl Editor {
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let result = backend
-                .request("instances.versions.update", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Profile>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_versions_update, update)
+                .await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.busy = false;
+                if !editor.current_version_editor(&backend) {
+                    editor.versions.reload_state = None;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(profile) => {
                         if !preserve_view {
@@ -1377,10 +1293,10 @@ impl Editor {
                             if editor.page == origin {
                                 let parent = editor.back.pop().unwrap_or(Page::Version);
                                 editor.show_page(parent, cx);
+                                if installed_loader {
+                                    editor.resume_mod_downloads_after_loader(cx);
+                                }
                             }
-                        }
-                        if installed_loader {
-                            editor.resume_mod_downloads_after_loader(cx);
                         }
                     }
                     Err(error) => editor.versions.notice = Some(error),
@@ -1399,6 +1315,17 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(profile) = &self.versions.profile else {
+            return;
+        };
+        let update = ComponentUpdate::Edit {
+            revision: profile.revision.clone(),
+            edit: if action == "revert" {
+                ComponentEdit::Revert(uid)
+            } else {
+                ComponentEdit::Remove(uid)
+            },
+        };
         let (title, detail, confirm) = if action == "revert" {
             (
                 format!("Revert “{name}”?"),
@@ -1421,9 +1348,7 @@ impl Editor {
         );
         cx.spawn(async move |editor, cx| {
             if reply.await == Ok(1) {
-                let _ = editor.update(cx, |editor, cx| {
-                    editor.change_component(json!({ "action": action, "uid": uid }), cx)
-                });
+                let _ = editor.update(cx, |editor, cx| editor.change_component(update, cx));
             }
         })
         .detach();
@@ -1449,7 +1374,7 @@ impl Editor {
                     LocalVersionAction::Replacement => "refresh",
                     LocalVersionAction::Agent => "java",
                 };
-                Item::new(action.rpc(), super::translate(action.label()), symbol, true)
+                Item::new(action.key(), super::translate(action.label()), symbol, true)
             })
             .collect();
         self.popup_menu = Popup::open(
@@ -1487,6 +1412,10 @@ impl Editor {
             cx.notify();
             return;
         }
+        let Some(profile) = &self.versions.profile else {
+            return;
+        };
+        let revision = profile.revision.clone();
         let path = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1500,7 +1429,7 @@ impl Editor {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let Some(path) = path.to_str().map(str::to_owned) else {
+            if path.to_str().is_none() {
                 let _ = cx.update(|_, app| {
                     editor.update(app, |editor, cx| {
                         editor.versions.notice =
@@ -1524,8 +1453,14 @@ impl Editor {
             {
                 let _ = cx.update(|_, app| {
                     editor.update(app, |editor, cx| {
-                        editor
-                            .change_component(json!({ "action": action.rpc(), "path": path }), cx);
+                        let edit = match action {
+                            LocalVersionAction::Json => ComponentEdit::ImportJson(path),
+                            LocalVersionAction::JarMod => ComponentEdit::AddJarMod(path),
+                            LocalVersionAction::Replacement => ComponentEdit::ReplaceJar(path),
+                            LocalVersionAction::Agent => ComponentEdit::AddAgent(path),
+                            LocalVersionAction::Empty => return,
+                        };
+                        editor.change_component(ComponentUpdate::Edit { revision, edit }, cx);
                     })
                 });
             }
@@ -1562,10 +1497,7 @@ impl Editor {
         if !self.versions.empty_form || name.is_empty() {
             return;
         }
-        self.change_component(
-            json!({ "action": LocalVersionAction::Empty.rpc(), "name": name, "uid": uid }),
-            cx,
-        );
+        self.edit_component(ComponentEdit::AddEmpty { name, uid }, cx);
     }
 
     fn cancel_empty_component(&mut self, cx: &mut Context<Self>) {
@@ -1925,11 +1857,13 @@ impl Editor {
             self.available && self.backend.is_some() && !self.versions.folder_opening;
         let folders = [
             (
+                VersionFolder::Minecraft,
                 "minecraft",
                 "Minecraft folder",
                 self.instance.game_root.clone(),
             ),
             (
+                VersionFolder::Libraries,
                 "libraries",
                 "Local libraries",
                 self.instance.path.join("libraries"),
@@ -1954,7 +1888,7 @@ impl Editor {
                         ),
                 ),
             )
-            .children(folders.into_iter().map(|(key, label, path)| {
+            .children(folders.into_iter().map(|(folder, key, label, path)| {
                 let display = std::env::home_dir()
                     .and_then(|home| path.strip_prefix(home).ok())
                     .map_or_else(
@@ -1986,7 +1920,7 @@ impl Editor {
                                         "Open Folder",
                                         folders_enabled,
                                         cx,
-                                        move |editor, cx| editor.open_version_folder(key, cx),
+                                        move |editor, cx| editor.open_version_folder(folder, cx),
                                     )
                                     .aria_description(super::translate(label))
                                     .w(px(88.)),
@@ -2103,7 +2037,7 @@ impl Editor {
                         Self::cancel_loader_conflict,
                     ))
                     .children(
-                        ConflictAction::ALL.into_iter().rev().filter(|action| action.allowed(conflict))
+                        [ConflictAction::Keep, ConflictAction::Disable, ConflictAction::Uninstall].into_iter().rev().filter(|action| action.allowed(conflict))
                             .map(|action| {
                                 let uid = conflict.uid.clone();
                                 let id: SharedString = format!("instance-loader-conflict/{uid}/{}", action.key()).into();
@@ -2146,7 +2080,7 @@ impl Editor {
         }
         prompt.actions.insert(uid.to_owned(), action);
         window.focus(&self.versions.conflict_focus, cx);
-        if prompt.actions.len() == prompt.conflicts.len() {
+        if prompt.actions.len() == prompt.preview.conflicts().len() {
             self.confirm_loader_install(cx);
         } else {
             cx.notify();
@@ -2183,13 +2117,7 @@ impl Editor {
         let id = self.instance.id.clone();
         self.versions.pack_metadata_requested = true;
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request("instances.versions", json!({ "instanceId": id }))
-                .await
-                .and_then(|mut data| {
-                    serde_json::from_value::<Option<ManagedPack>>(data["pack"].take())
-                        .map_err(|error| error.to_string())
-                });
+            let result = backend.managed_pack(id).await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.versions.pack_metadata_requested = result.is_ok();
                 editor.versions.overview_pack = result.ok().flatten();
@@ -2244,6 +2172,12 @@ impl Editor {
                 prompt: None,
             })
         });
+        let remote = url.is_some();
+        let transfer = url.map(|url| {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.versions.pack_download = Some(cancel.clone());
+            (url, cancel)
+        });
         self.versions.busy = true;
         self.versions.pack_notice = None;
         cx.notify();
@@ -2251,16 +2185,14 @@ impl Editor {
             let parent = Some(cx.window_handle());
             let operation = async {
                 let downloaded;
-                let path = if let Some(url) = url {
+                let path = if let Some((url, cancel)) = transfer {
                     let _ = cx.update(|_, app| editor.update(app, |editor, cx| {
                         editor.versions.pack_notice = Some("Downloading the modpack…".into());
                         cx.notify();
                     }));
+                    let engine = backend.clone();
                     downloaded = cx.background_executor().spawn(async move {
-                        let directory = crate::workspace::remote_pack::download(
-                            &url,
-                            &std::sync::atomic::AtomicBool::new(false),
-                        )?;
+                        let directory = engine.download_archive(&url, &cancel)?;
                         let archive = directory.path().join("update.mrpack");
                         std::fs::rename(directory.path().join("archive.zip"), &archive)
                             .map_err(|error| error.to_string())?;
@@ -2277,12 +2209,12 @@ impl Editor {
                     None
                 };
                 let Some(path) = path else { return Ok(None) };
-                let Some(path_string) = path.to_str() else {
+                if path.to_str().is_none() {
                     return Err("The selected filename must be valid UTF-8.".into());
-                };
-                let params = json!({ "instanceId": instance_id, "path": path_string });
-                let preview = backend.request("instances.modpack.preview", params.clone()).await?;
-                let matches = preview["matches"].as_bool().unwrap_or(false);
+                }
+                let archive = PackPreviewRequest { instance_id, path: path.clone() };
+                let preview = backend.run(Backend::instances_modpack_preview, archive.clone()).await?;
+                let matches = preview.matches;
                 let actions = if matches {
                     &["Cancel", "Import Separate Copy", "Update This Instance"][..]
                 } else {
@@ -2315,20 +2247,30 @@ impl Editor {
                             "" | "." | ".." => "Imported Modrinth Pack",
                             name => name,
                         };
-                        let mut params = json!({ "path": path_string, "name": name });
-                        if let Some(group) = &group {
-                            params["group"] = json!(group);
+                        let mut params = ImportRequest::archive(path, CreationSettings {
+                            name: name.to_owned(),
+                            group: group.unwrap_or_default(),
+                            ..Default::default()
+                        });
+                        params.interactive = true;
+                        if let ImportSource::Archive { remote: source, .. } = &mut params.source {
+                            *source = remote;
                         }
                         cx.update(|_, app| editor.update(app, |editor, cx| {
                             editor.versions.pack_notice = Some("Importing a separate copy of the pack…".into());
                             cx.notify();
                         })).map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-                        (false, crate::workspace::pack_prompt::run(
-                            &backend, "instances.import", params, editor.clone(), parent, cx,
-                        ).await?)
+                        let outcome = crate::workspace::pack_prompt::run(
+                            &backend, Backend::instances_import, params, editor.clone(), parent, cx,
+                        ).await?;
+                        match outcome {
+                            CreationOutcome::Created(result) => (false, result),
+                            CreationOutcome::Updated(result) => (true, result),
+                            CreationOutcome::Cancelled => return Ok(None),
+                        }
                     }
                     Ok(2) if matches => {
-                        let version = preview["version"].as_str().unwrap_or_default();
+                        let version = &preview.version;
                         let message = format!(
                             "Install version {version}? This can replace pack files and settings. Existing worlds will be preserved."
                         );
@@ -2346,10 +2288,15 @@ impl Editor {
                             editor.versions.pack_notice = Some("Updating the modpack…".into());
                             cx.notify();
                         })).map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-                        let mut params = params;
-                        params["manifestHash"] = preview["manifestHash"].clone();
+                        let params = PackUpdateRequest {
+                            archive,
+                            manifest_hash: preview.manifest_hash,
+                            interactive: true,
+                            expected_uuid: None,
+                            operation_id: None,
+                        };
                         (true, crate::workspace::pack_prompt::run(
-                            &backend, "instances.modpack.update", params, editor.clone(), parent, cx,
+                            &backend, Backend::instances_modpack_update, params, editor.clone(), parent, cx,
                         ).await?)
                     }
                     _ => return Ok(None),
@@ -2358,15 +2305,15 @@ impl Editor {
             }.await;
 
             let profile = if matches!(&operation, Ok(Some((true, _)))) {
-                backend.request("instances.versions", json!({ "instanceId": instance_id })).await
-                    .and_then(|value| serde_json::from_value::<Profile>(value).map_err(|err| err.to_string()))
+                backend.run(Backend::instances_versions, ()).await
                     .ok()
             } else {
                 None
             };
             let _ = cx.update(|_, app| editor.update(app, |editor, cx| {
                 editor.versions.busy = false;
-                if let Some(profile) = profile {
+                editor.versions.pack_download = None;
+                if let Some(profile) = profile && editor.current_version_editor(&backend) {
                     editor.versions.set_profile(profile);
                     if editor.page == Page::Overview {
                         editor.open_pack_updates(cx);
@@ -2375,7 +2322,7 @@ impl Editor {
                 editor.versions.pack_notice = match operation {
                     Ok(Some((updated, result))) => {
                         editor.rediscover(cx);
-                        Some(result["warning"].as_str().unwrap_or(if updated {
+                        Some(result.warning.as_deref().unwrap_or(if updated {
                             "Updated the modpack."
                         } else {
                             "Imported the pack as a separate instance."
@@ -2610,8 +2557,11 @@ impl Editor {
             .on_drop(cx.listener(move |this, drag: &ComponentDrag, _, cx| {
                 if drag.can_drop_on(&drop_target) {
                     cx.stop_propagation();
-                    this.change_component(
-                        json!({ "action": "move", "uid": drag.uid, "targetUid": drop_target.uid }),
+                    this.edit_component(
+                        ComponentEdit::Move {
+                            uid: drag.uid.clone(),
+                            target: drop_target.uid.clone(),
+                        },
                         cx,
                     );
                 }
@@ -2638,14 +2588,14 @@ impl Editor {
             return;
         };
         let action = match event.keystroke.key.as_str() {
-            "up" if component.move_up => "up",
-            "down" if component.move_down => "down",
+            "up" if component.move_up => ComponentEdit::MoveUp(uid.to_owned()),
+            "down" if component.move_down => ComponentEdit::MoveDown(uid.to_owned()),
             _ => return,
         };
         window.prevent_default();
         cx.stop_propagation();
         self.versions.selected = Some(uid.to_owned());
-        self.change_component(json!({ "action": action, "uid": uid }), cx);
+        self.edit_component(action, cx);
     }
 
     fn component_more(
@@ -2691,9 +2641,14 @@ impl Editor {
                 if !editor.editable() || editor.versions.busy {
                     return;
                 }
-                if matches!(action, "enable" | "disable") {
-                    editor.change_component(json!({ "action": action, "uid": uid }), cx);
-                    return;
+                match action {
+                    "enable" => {
+                        return editor.edit_component(ComponentEdit::Enable(uid.clone()), cx);
+                    }
+                    "disable" => {
+                        return editor.edit_component(ComponentEdit::Disable(uid.clone()), cx);
+                    }
+                    _ => {}
                 }
                 editor.versions.selected = Some(uid.clone());
                 match action {
@@ -2711,7 +2666,11 @@ impl Editor {
                         window,
                         cx,
                     ),
-                    _ => editor.change_component(json!({ "action": action, "uid": uid }), cx),
+                    "customize" => editor.edit_component(ComponentEdit::Customize(uid.clone()), cx),
+                    "open-override" => {
+                        editor.edit_component(ComponentEdit::OpenOverride(uid.clone()), cx)
+                    }
+                    _ => return,
                 }
                 cx.notify();
             },
@@ -3156,5 +3115,62 @@ impl Editor {
             cx,
             |editor, cx| editor.submit_version_choice(cx),
         )
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    fn catalog(versions: &[&str]) -> Catalog {
+        Catalog {
+            choices: versions
+                .iter()
+                .map(|version| Choice {
+                    version: (*version).to_owned(),
+                    kind: "release".into(),
+                    release_time: String::new(),
+                    recommended: *version == "default",
+                })
+                .collect(),
+            recommended_for_minecraft: Some("suggested".into()),
+        }
+    }
+
+    #[test]
+    fn installed_choices_and_user_selection_take_priority_over_recommendations() {
+        for uid in [
+            "net.fabricmc.intermediary",
+            "org.quiltmc.hashed",
+            "org.lwjgl3",
+            "qa.custom",
+        ] {
+            let mut picker = Picker {
+                uid: uid.into(),
+                name: uid.into(),
+                install: false,
+                choices: Vec::new(),
+                selected: Some("installed".into()),
+                recommended_for_minecraft: None,
+                catalog_request: None,
+            };
+            assert_eq!(
+                picker.apply_catalog(catalog(&["default", "suggested", "installed"])),
+                2
+            );
+            assert_eq!(picker.selected.as_deref(), Some("installed"));
+            picker.selected = Some("chosen".into());
+            assert_eq!(
+                picker.apply_catalog(catalog(&["default", "chosen", "suggested"])),
+                1
+            );
+            assert_eq!(picker.selected.as_deref(), Some("chosen"));
+            assert_eq!(picker.apply_catalog(catalog(&["default", "suggested"])), 1);
+            assert_eq!(picker.selected.as_deref(), Some("suggested"));
+            assert_eq!(picker.apply_catalog(catalog(&["other", "default"])), 1);
+            assert_eq!(picker.selected.as_deref(), Some("default"));
+            assert_eq!(picker.apply_catalog(catalog(&[])), 0);
+            assert!(picker.selected.is_none());
+        }
     }
 }

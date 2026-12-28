@@ -43,8 +43,11 @@ def exercise(ui, app):
         test -f ../../.guest-only
         settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         backup="$settings.$tag"
+        localcfg="${settings%/*}/library/launcher.cfg"
+        savedcfg="$localcfg.$tag"
         session="../workspace-session-v1.json"
         session_backup="$session.$tag"
+        savedtabs="$session.$tag.enabled"
         fixture=ZuluSelection${tag#selection-}
         first=AAASelection${tag#selection-}
     '''
@@ -60,6 +63,8 @@ def exercise(ui, app):
     previous = ui.shell(base + r'''
         if [[ -e "$fixture" || -L "$fixture" || -e "$first" || -L "$first" ]]; then echo occupied; exit; fi
         if [[ -e "$backup" || -L "$backup" || -L "$settings" ]]; then echo unsafe; exit; fi
+        if [[ ! -f "$localcfg" || -L "$localcfg" || -e "$savedcfg" || -L "$savedcfg" ]]; then echo unsafe; exit; fi
+        if [[ -e "$savedtabs" || -L "$savedtabs" ]]; then echo unsafe; exit; fi
         if [[ -e "$session_backup" || -L "$session_backup" || -L "$session" ]]; then echo unsafe; exit; fi
         if ! grep -qx 'name=WoolTest' Seed/instance.cfg; then echo seed; exit; fi
         if [[ -e "$settings" ]]; then
@@ -78,6 +83,9 @@ def exercise(ui, app):
     previous, previous_session = states
     try:
         ui.shell(base + r'''
+            cp -p "$localcfg" "$savedcfg"
+            sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+            printf '\nRestoreWorkspace=true\n' >> "$localcfg"
             if test -f "$session"; then mv -- "$session" "$session_backup"; fi
             mkdir "$fixture"
             touch "$fixture/$tag"
@@ -119,6 +127,23 @@ def exercise(ui, app):
         persisted(ui, base, fixture)
         print("Selection restored by stable ID after display name change", flush=True)
         ui.stop(app, menu=False)
+        ui.shell(base + r'''
+            test -f "$session" && test ! -L "$session"
+            cp -p "$session" "$savedtabs"
+            sed -i '' 's/^RestoreWorkspace=true$/RestoreWorkspace=false/' "$localcfg"
+            grep -qx 'RestoreWorkspace=false' "$localcfg"
+        ''')
+        ui.launch(app)
+        ui.ax(app).get_by_id("instance/Seed").wait_until_actionable(45)
+        tab_count(ui, 1)
+        ui.ax(app).get_by_id("instance-sidebar", name="Selected instance: ZuluRenamed").expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(base + r'''
+            cmp -s "$session" "$savedtabs"
+            sed -i '' 's/^RestoreWorkspace=false$/RestoreWorkspace=true/' "$localcfg"
+            grep -qx 'RestoreWorkspace=true' "$localcfg"
+        ''')
+        print("Disabling restoration opened a fresh tab and left the saved workspace intact.", flush=True)
         ui.shell(base + remove + r'''
             mkdir "$first"
             touch "$first/$tag"
@@ -139,6 +164,13 @@ def exercise(ui, app):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         ui.shell(base + r'''
+            test ! -L "$savedcfg" && test ! -L "$localcfg" && test ! -L "$savedtabs" || exit 67
+            if test -f "$savedcfg"; then
+                cp -p "$savedcfg" "$localcfg"
+                cmp -s "$savedcfg" "$localcfg"
+                rm -- "$savedcfg"
+            fi
+            rm -f -- "$savedtabs"
             test ! -L "$settings" || exit 67
         ''' + (r'''
             test -f "$backup" && test ! -L "$backup" || exit 67

@@ -125,7 +125,7 @@ impl Editor {
     pub(super) fn play(&self, target: Option<QuickPlay>, cx: &mut Context<Self>) {
         if !self.available
             || (!self.running && !self.editable())
-            || self.settings.saving
+            || self.settings.saving.is_some()
             || (!self.running && self.settings.dirty(cx))
             || self.content.saving
             || self.applying_resource_updates()
@@ -291,14 +291,12 @@ impl Editor {
                     selected,
                 )
                 .when(page == Page::Overview, |row| row.h(px(48.)))
-                .when(page == Page::MINECRAFT, |row| {
-                    row.accessibility_id("editor-nav-Minecraft")
-                })
                 .when(
                     matches!(
                         page,
                         Page::Overview
                             | Page::Version
+                            | Page::MINECRAFT
                             | Page::JAVA
                             | Page::Notes
                             | Page::Logs
@@ -386,7 +384,7 @@ impl Editor {
         let applying = self.applying_resource_updates()
             || (self.page == Page::JavaDownload && self.installing_instance_java());
         let launch = (self.editable() || (self.running && self.available))
-            && !self.settings.saving
+            && self.settings.saving.is_none()
             && (self.running || !self.settings.dirty(cx))
             && !self.content.show_saving()
             && !applying;
@@ -404,7 +402,7 @@ impl Editor {
             |row| {
                 row.child(
                     muted(translate(if !self.available {
-                        "Backend disconnected"
+                        "Launcher unavailable"
                     } else if self.running {
                         "Stop the game to edit"
                     } else {

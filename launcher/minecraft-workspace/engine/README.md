@@ -1,0 +1,49 @@
+# Sheep engine
+
+The macOS app links this crate directly. [The workspace](../src/workspace/sheep.rs)
+owns an [`Engine`](src/lib.rs) for the selected Sheep data directory. Cloning
+the handle shares its account store, instance locks, file watcher and active
+jobs. The GUI uses the name `Backend` for this same type.
+
+## Following a request
+
+1. [Startup](../src/backend.rs) resolves the Sheep data directory. A
+   [second invocation](../src/backend/shortcut.rs) forwards its open request
+   to the window that owns that directory. This is the only reason a CLI
+   invocation needs to contact another launcher process.
+2. The owner calls `Engine::open`, loads account summaries and discovers the
+   library. [Account storage](src/accounts/store.rs) and authentication stay
+   in the engine. The UI receives profile summaries and sign-in progress.
+3. For a one-shot operation, the GUI passes a Rust method and typed arguments
+   to `Engine::run` and awaits the result. `Engine::queue` starts work immediately
+   and returns a receiver. Operations with ordering or cancellation requirements
+   have dedicated entry points such as `queue_account_edit` and `queue_launch`.
+4. The workspace handles [events](src/events.rs) for library changes, imports
+   and launches. A launch receipt means that Sheep accepted a request. Wait
+   for `Started` or `Exited` to learn what happened. Prompt responses carry
+   both the launch ID and the prompt ID.
+5. On quit, `shutdown` stops accepting work, drains queued account edits,
+   requests cancellation, waits for staging cleanup and releases the watcher.
+
+## Where state lives
+
+| Workflow | Code | What to preserve |
+| --- | --- | --- |
+| Existing libraries | [Settings](src/storage.rs), [Qt values](src/storage/qsettings.rs), [macOS bookmarks](src/storage/bookmarks.rs) | Keep unknown fields, typed lists and binary values intact when editing settings. |
+| Instance editing | [Library](src/library.rs), [document revisions](src/storage/documents.rs) | Bind edits to the selected ID, path, UUID and directory identity. Recheck the target before publishing a change. |
+| Local file saves | [Mod lists](src/content/resources/export.rs), [skins](src/skins/directory.rs), [instance exports](src/archive/export.rs) | Keep the original file open during a save. Check both the directory and the file before publication. Remove only staging files the operation still owns. |
+| Local resources | [Batch import](src/content/files/publication.rs), [staging](src/content/files/publication/work.rs), [installed files](src/content/resources.rs) | Check both enabled and disabled names. Keep a replacement file when a later part of a batch fails. |
+| Resource updates | [Version selection](src/downloads/browse.rs), [installation](src/downloads/install.rs) | Recheck the chosen archive and its Packwiz index after downloading. Keep the original file name and an instance-local backup. |
+| ZIP contents | [Entry reader](src/zip_entry.rs) | Use the shared reader when opening entries. It checks decoder memory, length and checksum. The caller still limits the total extracted size and validates destination paths. |
+| Import and updates | [Archives](src/archive.rs), [providers](src/packs.rs), [components](src/versions.rs) | Keep selections and approval prompts tied to the source that was reviewed. Stage files before publishing them. |
+| Game startup | [Launch](src/launch.rs), [preparation](src/launch/prepare.rs), [Java](src/runtime/java.rs), [process](src/launch/process.rs) | Keep the instance lock during the session. Run one JVM per game and route output to its [console](../src/launch/console.rs). |
+| World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
+
+## Checking changes
+
+Use the [macOS build instructions](../../../README.md#build-and-run-on-macos)
+to prepare the toolchain. For a focused Rust test run from this directory,
+use a module filter such as `cargo test --locked -p sheep-engine storage::`.
+For the [desktop checks](../../../qa/README.md), build with
+`qa/build-sheep.sh` from the repository root and select the affected signed-in
+scenarios. The `qa-fixtures` feature is reserved for test builds.

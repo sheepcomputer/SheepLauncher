@@ -6,8 +6,11 @@ import shlex
 import time
 import uuid
 
+from ax import AXError
+
 from ..java.instance_detect import guest_check
 from . import open_page
+from ..workspace import pointer_scale
 
 
 PASTE_KEYS = ("PastebinType", "PastebinURL", "PastebinCustomAPIBase")
@@ -142,6 +145,139 @@ def server_default(ui, app, key, label, default):
         ax.get_by_id(key, name=label).run("value", value="")
         ax.get_by_id(f"{key}/use-default").expect_disabled()
         ui.wait(default)
+
+
+def server_override(ui, app, key, label, url):
+    with isolated_settings(ui, app, (key,)) as commands:
+        seed(ui, commands, "")
+        ax = open_services(ui, app)
+        field = ax.get_by_id(key, name=label).wait_until_visible()
+        field.fill("file:///unusable")
+        ax.within("preferences-status-dialog").get_by_name(
+            f"{label} must be an HTTP or HTTPS URL."
+        ).wait_until_visible()
+        expect_saved_value(ui, commands, "", key=key)
+        field.fill(url)
+        normalized = url.replace("http://fixture.invalid", "https://fixture.invalid") + "/"
+        expect_saved_value(ui, commands, normalized, key=key)
+        ax.get_by_id("preferences-status-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        ax = open_services(ui, app)
+        ax.get_by_id(key, name=label).run("value", value=normalized)
+        ax.get_by_id(f"{key}/use-default", name="Use Default").wait_until_actionable()
+
+
+PROXY_TYPES = {"Default": "Use system settings", "None": "None", "HTTP": "HTTP", "SOCKS5": "SOCKS5"}
+PROXY_INPUTS = {"ProxyAddr": "Address", "ProxyPort": "Port", "ProxyUser": "Username", "ProxyPass": "Password"}
+
+
+def proxy_controls(ui, app, kind):
+    ui.launch(app)
+    open_page(ui, app, "Proxy")
+    ax = ui.ax(app)
+    trigger = ax.get_by_id("ProxyType", name="Proxy type · " + PROXY_TYPES[kind]).wait_until_actionable()
+    if not {"AXButton", "id", "AXPress"}.issubset(trigger.inspect()):
+        raise AssertionError("Missing proxy type action")
+    fields = {}
+    for key, title in PROXY_INPUTS.items():
+        field = ax.get_by_id(key, name=title).wait_until_visible()
+        if not {"AXTextField", "id"}.issubset(field.inspect()):
+            raise AssertionError(f"Missing proxy field {title}")
+        if kind not in ("HTTP", "SOCKS5"):
+            field.expect_disabled()
+        if key == "ProxyPass":
+            field.run("value", value="")
+        fields[key] = field
+    return ax, trigger, fields
+
+
+def proxy_mode(ui, app, *, kind):
+    previous = "SOCKS5" if kind == "None" else "None"
+    aliases = ("ProxyHostName", "ProxyUsername", "ProxyPassword")
+    with isolated_settings(ui, app, ("ProxyType", *PROXY_INPUTS, *aliases)) as commands:
+        address, user, password = aliases if kind == "HTTP" else ("ProxyAddr", "ProxyUser", "ProxyPass")
+        seed(ui, commands, f"ProxyType={previous}\n{address}=127.0.0.1\nProxyPort=1\n{user}=wool\n{password}=canopy\n")
+        ax, trigger, _ = proxy_controls(ui, app, previous)
+        trigger.click()
+        for value, name in PROXY_TYPES.items():
+            item = ax.get_by_id("ProxyType/" + value, name=name).wait_until_actionable()
+            if not {"AXRadioButton", "id", "AXPress"}.issubset(item.inspect()):
+                raise AssertionError("Proxy choices must expose a radio button action")
+            if value == previous:
+                item.expect_checked()
+        if kind is None:
+            ui.key("esc")
+            ax.get_by_id("ProxyType-options").expect_absent()
+            trigger.wait_until_actionable()
+            kind = previous
+        else:
+            ax.get_by_id("ProxyType/" + kind).click()
+            ax.get_by_id("ProxyType", name="Proxy type · " + PROXY_TYPES[kind]).wait_until_actionable()
+        expect_saved_value(ui, commands, kind, key="ProxyType")
+        ui.stop(app, menu=False)
+        guest_check(ui, commands + r'''
+            grep -Fxq ProxyAddr=127.0.0.1 "$cfg"
+            grep -Fxq ProxyPort=1 "$cfg"
+            grep -Fxq ProxyUser=wool "$cfg"
+            grep -Fxq ProxyPass=canopy "$cfg"
+            ! grep -Eq '^(ProxyHostName|ProxyUsername|ProxyPassword)=' "$cfg"
+        ''')
+        _, trigger, fields = proxy_controls(ui, app, kind)
+        for key, value in (("ProxyAddr", "127.0.0.1"), ("ProxyPort", "1"), ("ProxyUser", "wool")):
+            fields[key].run("value", value=value)
+        trigger.click()
+        ax.get_by_id("ProxyType/" + kind).expect_checked()
+        ui.key("esc")
+
+
+def proxy_edit(ui, app, *, key):
+    with isolated_settings(ui, app, ("ProxyType", *PROXY_INPUTS)) as commands:
+        seed(ui, commands, "ProxyType=HTTP\nProxyAddr=127.0.0.1\nProxyPort=1\nProxyUser=wool\nProxyPass=canopy\n")
+        ax, _, fields = proxy_controls(ui, app, "HTTP")
+        field = fields[key]
+        if key == "ProxyPass":
+            try:
+                field.focus()
+            except AXError as error:
+                if error.reason != "unsupported":
+                    raise
+                x, y, w, h = field.frame()
+                scale = pointer_scale(ui)
+                ui.screen.mouseMove(round((x + w / 2) * scale), round((y + h / 2) * scale))
+                ui.screen.mousePress(1)
+                print("Password focus uses pointer input within AX bounds.", flush=True)
+            ui.command_key("a")
+            ui.type("wintermeadow")
+            field.run("value", value="")
+            guest_check(ui, commands + r'''
+                for i in {1..60}; do
+                    if grep -Fxq ProxyPass=wintermeadow "$cfg"; then exit 0; fi
+                    sleep .2
+                done
+                exit 72
+            ''')
+            print("Synthetic password entered by keyboard. AX value is empty.", flush=True)
+        else:
+            if key in ("ProxyPort", "ProxyAddr"):
+                bad, old, message = (
+                    ("65536", "1", "Proxy port must be a whole number from 0 to 65535.")
+                    if key == "ProxyPort" else ("", "127.0.0.1", "Enter an address for the proxy.")
+                )
+                field.fill(bad)
+                ax.within("preferences-status-dialog").get_by_name(message).wait_until_visible()
+                expect_saved_value(ui, commands, old, key=key)
+            value = {"ProxyAddr": "localhost", "ProxyPort": "65535", "ProxyUser": "orchard"}[key]
+            field.fill(value)
+            expect_saved_value(ui, commands, value, key=key)
+            ax.get_by_id("preferences-status-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        _, _, fields = proxy_controls(ui, app, "HTTP")
+        if key == "ProxyPass":
+            guest_check(ui, commands + 'grep -Fxq ProxyPass=wintermeadow "$cfg"')
+        else:
+            fields[key].run("value", value=value)
+            guest_check(ui, commands + 'grep -Fxq ProxyPass=canopy "$cfg"')
+        fields["ProxyPass"].run("value", value="")
 
 
 def open_section(ui, app, section):

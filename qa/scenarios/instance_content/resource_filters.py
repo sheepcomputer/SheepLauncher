@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import re
+
 from .online_resource_common import content_fixture, expect_absent, latest, open_section, search
 from .world_refresh import guest_check
 
@@ -6,6 +8,24 @@ from .world_refresh import guest_check
 def exercise(ui, app):
     with content_fixture(ui, app, "resource_filter_loader", fabric=True) as base:
         version = latest(ui, "sodium", loader="fabric")
+        project = version["project"]
+        if not re.fullmatch(r"[A-Za-z0-9]+", project):
+            raise AssertionError("Unexpected public project ID")
+        guest_check(ui, base + f"""
+            set -C
+            mkdir -p mods/.index
+            printf synthetic > mods/qa-hidden.jar.disabled
+            cat > mods/.index/qa-hidden.pw.toml <<'META'
+name = "Installed filter fixture"
+filename = "qa-hidden.jar"
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "{project}"
+version = "qa"
+META
+            cp -R mods ../original-mods
+        """, "Could not seed the disabled installed mod")
         ax = open_section(ui, app, "Mods")
         search(ui, ax, "Sodium")
         result = ax.get_by_id(f"download-version/{version['project']}")
@@ -17,8 +37,18 @@ def exercise(ui, app):
         panel.wait_until_visible()
         ax.get_by_id("download-filter-client").wait_until_visible()
         ax.get_by_id("download-filter-server").wait_until_visible()
-        ax.get_by_id("download-filter-hide-installed").wait_until_visible()
+        hide = ax.get_by_id("download-filter-hide-installed", name="Hide installed items")
+        hide.wait_until_actionable(35)
+        if not {"id", "AXCheckBox", "AXPress"}.issubset(hide.inspect()):
+            raise AssertionError("Missing accessible installed filter")
         ax.get_by_id("download-filter-open-source").wait_until_visible()
+        hide.click()
+        hide.expect_checked()
+        result.expect_absent(35)
+        ax.get_by_id("download-status").expect_absent()
+        hide.click()
+        result.wait_until_actionable(35)
+        ax.get_by_id("download-status").expect_absent()
         fabric = ax.get_by_id("download-filter/loader/fabric")
         fabric.expect_checked(35)
         forge = ax.get_by_id("download-filter/loader/forge")
@@ -35,7 +65,7 @@ def exercise(ui, app):
         panel.expect_absent()
         ax.get_by_id("download-search-query").run("value", value="Sodium")
         expect_absent(ui, base, "mods", version)
-        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && test "$(cat mods/check)" = original',
+        guest_check(ui, base + 'cmp -s ../mmc-pack.json ../original-profile.json && diff -qr ../original-mods mods >/dev/null',
                     "Filtering altered local content")
 
 
@@ -113,6 +143,14 @@ def texture_pack(ui, app):
         game, _, _, apply = controls(ax)
         ax.get_by_id("download-status").expect_absent()
         game.fill("12w08a")
+        apply()
+        ax.get_by_id("download-status").expect_absent()
+        game.fill("a1.2.1")
+        apply()
+        ax.get_by_id(
+            "download-status", name="This Minecraft version does not support texture packs.",
+        ).wait_until_visible()
+        game.fill("a1.2.2")
         apply()
         ax.get_by_id("download-status").expect_absent()
         game.fill("1.20.1")

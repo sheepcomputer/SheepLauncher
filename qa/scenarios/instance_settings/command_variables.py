@@ -2,6 +2,7 @@
 """Verify the read-only custom-command variable reference in Sheep."""
 
 import subprocess
+import time
 
 from ax import AXError
 
@@ -72,7 +73,7 @@ def check_reference(ui, ax, enabled):
 
 
 def exercise(ui, app):
-    with fixture(ui, app, "command_variables") as root:
+    with fixture(ui, app, "command_variables", unique=True) as root:
         base = root + '''
             test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
             cfg=WoolSource/instance.cfg
@@ -99,3 +100,186 @@ def exercise(ui, app):
                         "Viewing the command variables changed the synthetic instance configuration")
             print(f"Command variables and unchanged configuration verified with override {state}.",
                   flush=True)
+
+
+def save_on_quit(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..engine import quit_during_save
+
+    with fixture(ui, app, "command_variables", unique=True) as root:
+        base = root + r'''
+            test -f "WoolSource/$tag" && test ! -L WoolSource
+            cfg=WoolSource/instance.cfg
+            test -f "$cfg" && test ! -L "$cfg"
+        '''
+        guest_check(ui, base + r'''
+            printf 'OverrideCommands=true\n' >> "$cfg"
+        ''', "Could not enable synthetic command overrides")
+
+        def open_wrapper():
+            ax = select_instance(ui, app)
+            ax.get_by_id("sidebar-overview").click()
+            ax.get_by_id("editor-settings-search").fill("Wrapper command")
+            ax.get_by_id("editor-nav-Minecraft").click()
+            field = ax.get_by_id("instance-wrapper-command", name="Wrapper command")
+            field.wait_until_visible()
+            if field.inspect()[:2] != ["AXTextField", "id"]:
+                raise AssertionError("The instance wrapper must expose an identified text field")
+            return field
+
+        field = open_wrapper()
+        field.run("value", value="")
+        command = "/usr/bin/env -i"
+        quit_during_save(ui, lambda: field.run("fill", value=command))
+        guest_check(ui, base + f'grep -Fxq "WrapperCommand={command}" "$cfg"',
+                    "Quitting discarded a valid instance edit")
+        field = open_wrapper()
+        field.run("value", value=command)
+        print("A valid instance edit persisted on immediate quit and restart.", flush=True)
+
+        def replace_during_save():
+            field.run("fill", value="/usr/bin/env")
+            time.sleep(.8)
+            guest_check(ui, base + r'''
+                next="WoolSource/replacement-$tag"
+                test ! -e "$next" && test ! -L "$next" || exit 81
+                grep -qx 'WrapperCommand=/usr/bin/env -i' "$cfg"
+                grep -Eq '^uuid=[a-f0-9]{32}$' "$cfg"
+                sed '/^uuid=/d' "$cfg" > "$next"
+                printf 'uuid=%s\n' "${tag#copy-check-}" >> "$next"
+                cp "$next" "$next.tmp"
+                mv "$next.tmp" "$cfg"
+            ''', "Could not replace the synthetic instance while holding an edit.")
+
+        quit_during_save(ui, replace_during_save)
+        guest_check(ui, base + 'cmp -s "$cfg" "WoolSource/replacement-$tag"',
+                    "An edit from a previous instance reached the replacement.")
+        open_wrapper().run("value", value=command)
+        ui.stop(app, menu=False)
+        print("A replacement with the same folder name rejected the prior editor's draft.", flush=True)
+
+
+def pre_load(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..launching import expect_console_diagnostic
+    from ..launching.restart import command_fixture, wait_for_marker
+
+    setup = r'''
+        sed -E -i '' '/^(PreLoadCommand|OverrideJavaArgs|JvmArgs|OverrideMemory|MinMemAlloc|MaxMemAlloc)=/d' instance.cfg
+        printf '%s\n' OverrideJavaArgs=true JvmArgs=-Dsheep.check=early \
+            OverrideMemory=true MinMemAlloc=384 MaxMemAlloc=1152 >> instance.cfg
+        cat > .minecraft/qa-preload.sh <<'SCRIPT'
+set -eu
+test "$#" -eq 3 && test "$1" = "$INST_JAVA_ARGS" || exit 81
+test "$2" = "$INST_MC_DIR" && test "$2" = "$(pwd -P)" || exit 82
+test "$3" = '$INST_NAME_SUFFIX' && test "$INST_NAME" = WoolSource || exit 83
+for arg in -Dsheep.check=early -Xms384m -Xmx1152m -Xdock:icon=icon.png; do
+    case " $1 " in *" $arg "*) ;; *) exit 84 ;; esac
+done
+test ! -e qa-attempts && test ! -e qa-preload-observed || exit 85
+touch qa-preload-observed
+exit 73
+SCRIPT
+    '''
+    command = "/bin/sh qa-preload.sh $INST_JAVA_ARGS $INST_MC_DIR $INST_NAME_SUFFIX"
+    with command_fixture(ui, app, "exit 79", extra_setup=setup) as (base, ax):
+        ax.get_by_id("sidebar-overview").click()
+        ax.get_by_id("editor-settings-search").fill("Pre-load command")
+        ax.get_by_id("editor-nav-Minecraft").click()
+        field = ax.get_by_id("instance-pre-load-command", name="Pre-load command")
+        if field.wait_until_visible().inspect()[:2] != ["AXTextField", "id"]:
+            raise AssertionError("Expected an identified pre-load text field")
+        field.run("value", value="")
+        field.fill(command)
+        field.run("value", value=command)
+        saved = f"grep -Fqx 'PreLoadCommand={command}' instance.cfg"
+        wait_for_marker(ui, base, saved, "The pre-load edit did not persist.", timeout=20)
+        ui.stop(app, menu=False)
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-launch", name="Launch").click()
+        wait_for_marker(ui, base, "test -f .minecraft/qa-preload-observed",
+                        "The early command did not receive the expected effective JVM arguments.", timeout=60)
+        expect_console_diagnostic(ax, "Pre-Load command failed with code 73.")
+        ui.stop(app, menu=False)
+        guest_check(ui, base + saved + " && test ! -e .minecraft/qa-attempts && test ! -e .minecraft/logs/latest.log",
+                    "The command did not persist or its failure allowed later launch phases")
+        print("Verified saved pre-load arguments, working directory and abort before pre-launch.", flush=True)
+
+
+def pre_load_reload(ui, app):
+    """Disable a command during startup and check that the launcher never runs the stale copy."""
+    from ..engine import held_engine
+    from ..instance_management import shortcut_game
+    from ..launching import expect_console_diagnostic
+    from ..launching.restart import command_fixture, wait_for_marker
+
+    setup = r"""
+        mkdir patches
+        printf '%s\n' '{"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"1.20.1","compatibleJavaMajors":[17]}' > patches/net.minecraft.json
+        printf '%s\n' 'touch qa-stale' 'exit 79' > .minecraft/qa-stale.sh
+        printf '%s\n' 'PreLoadCommand=/bin/sh qa-stale.sh' >> instance.cfg
+    """
+    with command_fixture(ui, app, "exit 72", extra_setup=setup) as (base, ax):
+        root = base + "\ncd ..\n"
+        shortcut_game.mark_launch(ui, root)
+        with held_engine(ui, operation="launch-settings"):
+            ax.get_by_id("sidebar-launch", name="Launch").click()
+            deadline = time.monotonic() + 90
+            while shortcut_game.rate_limit(ui, root) != "phase-preparation":
+                if time.monotonic() >= deadline:
+                    raise AssertionError("The signed-in launch did not reach the held settings reload")
+                time.sleep(.25)
+            guest_check(ui, base + r"""
+                test -f "$tag" && test ! -L instance.cfg && test ! -e .minecraft/qa-stale || exit 81
+                grep -Fqx 'PreLoadCommand=/bin/sh qa-stale.sh' instance.cfg
+                sed -i '' 's|^PreLoadCommand=/bin/sh qa-stale.sh$|PreLoadCommand=|' instance.cfg
+                grep -Fqx 'PreLoadCommand=' instance.cfg
+                test ! -e .minecraft/qa-attempts
+            """, "Could not disable the tagged command before pre-load")
+        wait_for_marker(ui, base, 'test -s .minecraft/qa-attempts || test -f .minecraft/qa-stale',
+                        "No command followed the settings refresh.", timeout=45)
+        expect_console_diagnostic(ax, "Pre-Launch command failed with code 72.")
+        ui.stop(app, menu=False, timeout=35)
+        guest_check(ui, base + r"""
+            test ! -e .minecraft/qa-stale && test ! -e .minecraft/logs/latest.log || exit 82
+            test "$(wc -l < .minecraft/qa-attempts)" -eq 1
+            grep -Fqx 'PreLoadCommand=' instance.cfg
+        """, "Launch ran the disabled command or rewrote its settings")
+        print("Launch reloaded the disabled command after authentication and ran pre-launch once.", flush=True)
+
+
+def wrapper_missing(ui, app):
+    """Report the missing executable by name, with no game or wrapper process started."""
+    import uuid
+    from ..instance_management import shortcut_game
+    from ..launching import expect_console_diagnostic
+    from ..launching.restart import command_fixture
+
+    name = "qa-missing-wrapper-" + uuid.uuid4().hex
+    setup = f"""
+        if command -v {name} >/dev/null 2>&1; then exit 83; fi
+        printf '%s\\n' 'WrapperCommand={name} argument' >> instance.cfg
+    """
+    with command_fixture(ui, app, "exit 0", extra_setup=setup) as (base, ax):
+        root = base + "\ncd ..\n"
+        shortcut_game.mark_launch(ui, root)
+        ax.get_by_id("sidebar-launch", name="Launch").click()
+        deadline = time.monotonic() + 600
+        while True:
+            phase = shortcut_game.rate_limit(ui, root)
+            if phase == "terminal":
+                ui.qa_rate_limited = True
+                raise RuntimeError("The launcher reported a terminal service rate limit.")
+            if phase.startswith("failed-"):
+                break
+            if phase in ("phase-spawn", "phase-game") or time.monotonic() >= deadline:
+                raise AssertionError("The missing wrapper did not stop launch before spawning Minecraft")
+            time.sleep(.5)
+        expect_console_diagnostic(ax, f"""The wrapper command "{name}" couldn't be found.""")
+        ui.stop(app, menu=False, timeout=35)
+        guest_check(ui, base + f"""
+            grep -Fqx 'WrapperCommand={name} argument' instance.cfg
+            test "$(wc -l < .minecraft/qa-attempts)" -eq 1
+            test ! -e .minecraft/logs/latest.log
+        """, "A missing wrapper changed the configured command or reached the game")
+        print("The launch console identified the missing wrapper and kept the saved setting.", flush=True)

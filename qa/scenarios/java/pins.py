@@ -150,7 +150,8 @@ def exercise(ui, app, mode):
             other_reset.wait_until_actionable()
             expected = ""
         else:
-            save(ui, ax, "", "./" + token + "-absent", "missing")
+            save(ui, ax, "", "/usr/bin/java", "missing")
+            save(ui, ax, "/usr/bin/java", "./" + token + "-absent", "missing")
             save(ui, ax, "./" + token + "-absent", "." + token + "/plain", "missing")
             plain = "." + token + "/plain"
             guest_check(ui, f"""

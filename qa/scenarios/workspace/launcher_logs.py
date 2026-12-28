@@ -13,15 +13,19 @@ ACTIVE = "SheepLauncher-0.log"
 
 
 @contextmanager
-def logs(ui, app):
+def logs(ui, app, *, host=None):
     tag = "qa-" + uuid.uuid4().hex[:12]
     name = tag + ".log"
     # Compare only the file identity from the preceding signed launch.
     prior = ui.shell(f'stat -f %i "$HOME/SheepQA/sheep/logs/{ACTIVE}"')
     if not prior.isdecimal():
         raise AssertionError("Expected a current log after signed-in preflight")
-    ui.launch(app)
-    ax = ui.ax(app)
+    if host is None:
+        ui.launch(app)
+        ax = ui.ax(app)
+    else:
+        from ..instance_content.screenshot_upload import launch_mock
+        ax = launch_mock(ui, app, host)
     ax.get_by_id("instance/Seed").wait_until_visible(45)
     base = f"""
         set -eu
@@ -168,6 +172,56 @@ def exercise(ui, app):
         print("Upload cancelled, delete cancelled, then only the tagged archive removed.", flush=True)
 
 
+def upload(ui, app):
+    from ..instance_content.screenshot_upload import confirm, mock_upload
+
+    with mock_upload(ui, app, "launcher_log_upload") as (mock, host), logs(ui, app, host=host) as (ax, base, name):
+        guest_check(ui, base + r"""
+            printf 'Synthetic sky marker\n/%s/SyntheticPrivateName/fixture\n' Users > "$item"
+        """, "Could not populate the synthetic launcher archive")
+        ax.get_by_role("AXButton", name=f"View {name}").click()
+        ax.get_by_id("archived-log-filter").fill("Synthetic sky marker")
+        ax.get_by_id("console-next").click()
+        ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
+        action = ax.get_by_id("archived-log-upload", name="Upload Log")
+        submit = ax.get_by_id("instance-upload-submit", name="Upload")
+        title = f"Upload the archived log to {host}?"
+
+        def approve():
+            confirm(ax, title)
+            submit.wait_until_actionable()
+            confirm(ax, title)
+            submit.click()
+
+        action.click()
+        confirm(ax, title)
+        ax.get_by_id("instance-upload-cancel", name="Cancel").click()
+        ax.get_by_id("instance-upload-confirm").expect_absent()
+        guest_check(ui, mock + "test ! -e upload-count", "Cancelling a launcher log sent a request")
+        action.click()
+        confirm(ax, title)
+        guest_check(ui, base + r"""printf 'Synthetic edit\n' >> "$item" """, "Could not edit the test log")
+        approve()
+        ax.get_by_id("instance-upload-result",
+                     name="The launcher log changed. Reload it before uploading.").wait_until_visible()
+        guest_check(ui, mock + "test ! -e upload-count", "The changed launcher archive reached the mock")
+        ax.get_by_id("archived-log-reload", name="Reload").click()
+        ax.get_by_id("archived-log-filter").fill("Synthetic edit")
+        ax.get_by_id("console-next").click()
+        ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
+        action.click()
+        approve()
+        ax.get_by_id("instance-upload-result", name="Upload finished. Copied hosted links.").wait_until_visible(20)
+        guest_check(ui, mock + f"""
+            test "$(cat upload-count)" = paste
+            test "$(/usr/bin/pbpaste)" = http://{host}/hosted-paste
+        """, "Expected one anonymized launcher archive and the loopback link on the clipboard")
+        guest_check(ui, base + r"""
+            printf 'Synthetic sky marker\n/%s/SyntheticPrivateName/fixture\nSynthetic edit\n' Users | cmp -s - "$item"
+        """, "Uploading changed the synthetic launcher archive")
+        print("Launcher archive cancellation, stale preview rejection, redaction and clipboard verified.", flush=True)
+
+
 def folder(ui, app):
     with logs(ui, app) as (ax, base, name):
         ax.get_by_id("archived-logs-folder", name="Open Folder").click()
@@ -185,7 +239,7 @@ def folder(ui, app):
         ui.key("meta-alt-c")
         guest_check(ui, base + 'test "$(pbpaste)" = "$PWD/$item"', "Finder did not select the tagged archive")
         if ui.shell(finder) == "finder":
-            ui.key("meta-w")
+            ui.command_key("w")
         print("Finder selected the tagged synthetic file in the launcher log directory.", flush=True)
 
 

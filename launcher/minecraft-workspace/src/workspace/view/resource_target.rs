@@ -14,6 +14,18 @@ fn checked(value: bool) -> Toggled {
     if value { Toggled::True } else { Toggled::False }
 }
 
+fn column_heading(id: &'static str, title: &str) -> Div {
+    let label = translate(title);
+    div().child(
+        div()
+            .id(id)
+            .accessibility_id(id)
+            .role(Role::Label)
+            .aria_label(label.clone())
+            .child(label),
+    )
+}
+
 impl Workspace {
     pub(super) fn resource_target_body(&self, dialog: &ResourceTarget, cx: &Context<Self>) -> Div {
         if dialog.installed {
@@ -141,8 +153,8 @@ impl Workspace {
             )
             .when(!grid, |panel| {
                 panel.child(table::header(columns(
-                    div().child(translate("Instance")),
-                    div().child(translate("Version")),
+                    column_heading("resource-target-heading-instance", "Instance"),
+                    column_heading("resource-target-heading-version", "Version"),
                 )))
             })
             .when(!list.is_empty() && selected.is_none(), |panel| {

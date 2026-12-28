@@ -1,3 +1,5 @@
+use crate::backend::Backend;
+use sheep_engine::GroupChange;
 mod account_window;
 mod background;
 mod console_pane;
@@ -198,6 +200,13 @@ enum GroupChoice {
     New,
 }
 
+struct MemoryPrompt {
+    launch_id: String,
+    prompt_id: String,
+    message: String,
+    focus: FocusHandle,
+}
+
 struct DownloadPrompt {
     launch_id: String,
     prompt_id: String,
@@ -213,6 +222,9 @@ struct DownloadFailureDialog {
     focus: FocusHandle,
 }
 
+const QUICK_MEMORY_MIN: (&str, &str) = ("quick-memory-minimum", "Minimum memory (MiB)");
+const QUICK_MEMORY_MAX: (&str, &str) = ("quick-memory-maximum", "Maximum memory (MiB)");
+
 enum Dialog {
     LauncherError {
         message: String,
@@ -220,6 +232,7 @@ enum Dialog {
         focus: FocusHandle,
     },
     DownloadFailure(DownloadFailureDialog),
+    MemoryPressure(MemoryPrompt),
     RenameTab {
         tab: u64,
         name: Entity<TextInput>,
@@ -271,20 +284,18 @@ enum Dialog {
         name: String,
     },
     Remove {
-        id: String,
-        name: String,
-        permanent_token: Option<String>,
+        instance: Box<Instance>,
+        permanent_token: Option<sheep_engine::DeleteConfirmation>,
     },
     CreateGroup {
         name: Entity<TextInput>,
     },
     RenameEnvironment {
-        id: String,
+        target: Box<environments::Selection>,
         name: Entity<TextInput>,
     },
     DeleteEnvironment {
-        id: String,
-        name: String,
+        target: Box<environments::Selection>,
     },
     RenameGroup {
         old_name: String,
@@ -318,6 +329,9 @@ impl Dialog {
     }
 
     fn input_focus(&self, cx: &Context<Workspace>) -> Option<FocusHandle> {
+        if let Self::MemoryPressure(prompt) = self {
+            return Some(prompt.focus.clone());
+        }
         if let Self::DownloadFailure(dialog) = self {
             return Some(dialog.focus.clone());
         }
@@ -374,6 +388,7 @@ pub struct Workspace {
     console_panes: std::collections::HashMap<PathBuf, gpui::Entity<console_pane::ConsolePane>>,
     console_window_requests: std::collections::HashMap<String, editor::ConsoleWindowRequest>,
     home: WindowHandle<Self>,
+    overview_dismissed: bool,
     focus: FocusHandle,
     tab_bar_focus: FocusHandle,
     toolbar_focus: FocusHandle,
@@ -424,8 +439,8 @@ pub struct Workspace {
     tab_scroll_handle: ScrollHandle,
     selected_instances: HashMap<u64, String>,
     instance_name_previews: HashMap<String, String>,
-    _frontend_lock: std::fs::File,
-    open_requests: async_channel::Receiver<crate::backend::OpenRequest>,
+    frontend_lock: crate::backend::Owner,
+    background_writes: crate::client::BackgroundWrites,
     pending_imports: std::collections::VecDeque<String>,
     sidebar_scroll: ScrollHandle,
     sidebar_bounds: Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
@@ -443,7 +458,7 @@ pub struct Workspace {
     toolbar_menu: Option<preferences::ToolbarMenu>,
     library_menu: Option<view::LibraryMenu>,
     launcher: Option<WorkspaceStore>,
-    sheep: sheep::Connection,
+    sheep: sheep::LauncherState,
     instances: Vec<Instance>,
     groups: std::collections::BTreeMap<String, bool>,
     environment_cards: Vec<environments::Environment>,
@@ -463,29 +478,70 @@ pub struct Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        self.frontend_lock.stop_accepting();
+        self.background_writes.close();
         self.cancel_pane_resize();
         self.save_workspace();
         if let Some(backend) = self.sheep_backend() {
-            backend.disconnect();
+            backend.shutdown();
         }
         macos::register_tabs_hotkey(None);
     }
 }
 
 impl Workspace {
+    fn should_close_overview(window: &mut Window, app: &mut gpui::App) -> bool {
+        if app.windows().len() <= 1 {
+            return true;
+        }
+        let Some(owner) = window.root::<Self>().flatten() else {
+            return true;
+        };
+        owner.update(app, |workspace, _| {
+            workspace.save_workspace();
+            workspace.overview_dismissed = true;
+        });
+        macos::dismiss_overview();
+        false
+    }
+
     pub fn new(
-        window: &Window,
-        owner: std::fs::File,
+        window: &mut Window,
+        owner: crate::backend::Owner,
         invocation: crate::backend::Invocation,
-        open_requests: async_channel::Receiver<crate::backend::OpenRequest>,
         cx: &mut Context<Self>,
     ) -> Self {
         macos::bind_overview_window(window);
+        window.on_window_should_close(cx, Self::should_close_overview);
+        cx.observe_window_activation(window, |workspace, window, _| {
+            if window.is_window_active() && !macos::overview_is_dismissing() {
+                workspace.overview_dismissed = false;
+            }
+        })
+        .detach();
+        let overview = window.window_handle();
+        let workspace = cx.weak_entity();
+        cx.on_window_closed(move |app, _| {
+            if app.windows().as_slice() == [overview] {
+                let workspace = workspace.clone();
+                app.defer(move |app| {
+                    if app.windows().as_slice() == [overview]
+                        && let Some(owner) = workspace.upgrade()
+                        && owner.read(app).overview_dismissed
+                    {
+                        app.quit();
+                    }
+                });
+            }
+        })
+        .detach();
         macos::set_overview_pane_insets([0., TAB_BAR_HEIGHT, 0., 0.]);
         #[cfg(target_os = "macos")]
         macos::accept_library_url_drops(window, cx);
         cx.observe_self(Self::advance_pack_drop).detach();
         cx.on_app_quit(|workspace, _| {
+            workspace.frontend_lock.stop_accepting();
+            workspace.background_writes.close();
             workspace.save_workspace();
             std::future::ready(())
         })
@@ -665,6 +721,7 @@ impl Workspace {
             console_window_requests: Default::default(),
             console_panes: Default::default(),
             home: host.downcast::<Self>().expect("library window"),
+            overview_dismissed: false,
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
             toolbar_focus: cx.focus_handle(),
@@ -715,8 +772,8 @@ impl Workspace {
             tab_scroll_handle: ScrollHandle::new(),
             selected_instances: HashMap::new(),
             instance_name_previews: HashMap::new(),
-            _frontend_lock: owner,
-            open_requests,
+            frontend_lock: owner,
+            background_writes: Default::default(),
             pending_imports: Default::default(),
             sidebar_scroll: ScrollHandle::new(),
             sidebar_bounds: Rc::default(),
@@ -734,7 +791,7 @@ impl Workspace {
             toolbar_menu: None,
             library_menu: None,
             launcher: None,
-            sheep: sheep::Connection::default(),
+            sheep: sheep::LauncherState::default(),
             instances: Vec::new(),
             groups: Default::default(),
             environment_cards: Vec::new(),
@@ -752,6 +809,7 @@ impl Workspace {
             _shortcut_recorder: shortcut_recorder,
         };
         workspace.sheep.data_override = invocation.data;
+        workspace.sheep.live_check = invocation.live_check;
         workspace.receive_open_request(invocation.request, cx);
         workspace.open_library(cx);
         workspace.apply_shortcuts(cx);
@@ -806,7 +864,11 @@ impl Workspace {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.show_pending_recovery(cx);
-        while let Ok(request) = self.open_requests.try_recv() {
+        while let Some(request) = self
+            .frontend_lock
+            .requests
+            .pop_for_engine(self.sheep.accepting_requests())
+        {
             self.receive_open_request(request, cx);
         }
         self.handle_resource_open(cx);
@@ -1336,7 +1398,7 @@ impl Workspace {
 
     fn cancel_sheep_launch(&self, launch_id: &str) {
         if let Some(backend) = self.sheep_backend() {
-            backend.cancel(launch_id);
+            let _ = backend.queue(Backend::launch_cancel, launch_id.to_owned());
         }
     }
 
@@ -1433,7 +1495,7 @@ impl Workspace {
             return;
         }
         if self.sheep_backend().is_none() {
-            self.report_error("The Sheep backend is unavailable.".into(), cx);
+            self.report_error("The launcher is still starting.".into(), cx);
             return;
         }
         let Some(launcher) = self.launcher.clone() else {
@@ -1702,6 +1764,7 @@ impl Workspace {
                     Restart::None => {}
                 }
                 let session = self.sessions.remove(index);
+                self.recheck_launch_lock(&session.id, cx);
                 launch::console::report(&session.key, &error);
                 if self.tabs.tab_id(&game_tab) == self.tabs.tab_id(self.tabs.selected()) {
                     self.cancel_pane_resize();
@@ -1776,6 +1839,9 @@ impl Workspace {
             let finished_palette = self.has_palette_form();
             if finished_palette {
                 self.palette = None;
+            }
+            if matches!(self.dialog, Some(Dialog::MemoryPressure(_))) {
+                self.answer_memory_prompt(sheep_engine::LaunchChoice::Cancel, cx);
             }
             if let Some(Dialog::DownloadFailure(failure)) = &self.dialog
                 && let Some(prompt) = &failure.prompt
@@ -1855,7 +1921,7 @@ impl Workspace {
 
     fn load_instance_versions(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(backend) = self.sheep_backend().cloned() else {
-            self.creation_error("The Sheep backend is unavailable.".into(), cx);
+            self.creation_error("The launcher is still starting.".into(), cx);
             return;
         };
         if self.busy {
@@ -1925,10 +1991,16 @@ impl Workspace {
         if self.busy {
             return;
         }
-        let minimum =
-            cx.new(|cx| TextInput::new(instance.min_mib.unwrap_or(512).to_string(), "", cx));
-        let maximum =
-            cx.new(|cx| TextInput::new(instance.max_mib.unwrap_or(4096).to_string(), "", cx));
+        let minimum = cx.new(|cx| {
+            TextInput::new(instance.min_mib.unwrap_or(512).to_string(), "", cx)
+                .accessible_id(QUICK_MEMORY_MIN.0)
+                .accessible_label(QUICK_MEMORY_MIN.1)
+        });
+        let maximum = cx.new(|cx| {
+            TextInput::new(instance.max_mib.unwrap_or(4096).to_string(), "", cx)
+                .accessible_id(QUICK_MEMORY_MAX.0)
+                .accessible_label(QUICK_MEMORY_MAX.1)
+        });
         self.show_dialog(
             Dialog::Edit {
                 override_memory: instance.max_mib.is_some(),
@@ -1946,8 +2018,7 @@ impl Workspace {
         }
         self.show_dialog(
             Dialog::Remove {
-                id: instance.id,
-                name: instance.name,
+                instance: Box::new(instance),
                 permanent_token: None,
             },
             cx,
@@ -1969,8 +2040,12 @@ impl Workspace {
             return;
         }
         let old_name = name.to_owned();
-        let name =
-            cx.new(|cx| TextInput::new(name, "Group name", cx).accessible_label("Group name"));
+        let name = cx.new(|cx| {
+            TextInput::new(name, "Group name", cx)
+                .accessible_id("rename-group-name")
+                .accessible_label("Group name")
+        });
+        cx.observe(&name, |_, _, cx| cx.notify()).detach();
         self.show_dialog(Dialog::RenameGroup { old_name, name }, cx);
     }
 
@@ -2001,13 +2076,15 @@ impl Workspace {
                 maximum,
                 override_memory,
             }) => {
-                let id = instance.id.clone();
                 let memory = if *override_memory {
                     match (
                         minimum.read(cx).value().trim().parse::<u32>(),
                         maximum.read(cx).value().trim().parse::<u32>(),
                     ) {
-                        (Ok(minimum), Ok(maximum)) => Some((minimum, maximum)),
+                        (Ok(minimum), Ok(maximum)) => Some(sheep_engine::MemoryLimits {
+                            minimum_mib: Some(minimum),
+                            maximum_mib: maximum,
+                        }),
                         _ => {
                             self.report_error("Enter memory limits in whole megabytes.".into(), cx);
                             return;
@@ -2016,9 +2093,13 @@ impl Workspace {
                 } else {
                     None
                 };
-                self.mutate_sheep("instances.memory", serde_json::json!({
-                    "instanceId": id, "minMiB": memory.map(|v| v.0), "maxMiB": memory.map(|v| v.1)
-                }), false, cx);
+                self.edit_library(
+                    Some((**instance).clone()),
+                    Backend::instances_memory,
+                    memory,
+                    |workspace, (), cx| workspace.close_dialog(cx),
+                    cx,
+                );
             }
             Some(Dialog::Copy(_)) => self.submit_copy(cx),
             Some(Dialog::Export(_)) => self.submit_export(cx),
@@ -2037,25 +2118,21 @@ impl Workspace {
                 if name.read(cx).value().trim().is_empty() {
                     return;
                 }
-                self.mutate_sheep(
-                    "groups.create",
-                    serde_json::json!({"name": name.read(cx).value().trim()}),
-                    false,
-                    cx,
-                );
+                self.edit_group(GroupChange::Create(name.read(cx).value().to_owned()), cx);
             }
-            Some(Dialog::RenameEnvironment { id, name }) => {
+            Some(Dialog::RenameEnvironment { target, name }) => {
                 let name = name.read(cx).value().trim().to_owned();
-                let id = id.clone();
-                match self.rename_environment_target(&id, name, cx) {
+                match target
+                    .rename(name)
+                    .and_then(|()| self.refresh_environment_cards(cx))
+                {
                     Ok(()) => self.close_dialog(cx),
                     Err(error) => self.report_error(error, cx),
                 }
             }
-            Some(Dialog::DeleteEnvironment { id, .. }) => {
-                let id = id.clone();
-                match self
-                    .delete_environment(&id)
+            Some(Dialog::DeleteEnvironment { target }) => {
+                match target
+                    .delete()
                     .and_then(|()| self.refresh_environment_cards(cx))
                 {
                     Ok(()) => self.close_dialog(cx),
@@ -2063,20 +2140,24 @@ impl Workspace {
                 }
             }
             Some(Dialog::RenameGroup { old_name, name }) => {
-                self.mutate_sheep(
-                    "groups.rename",
-                    serde_json::json!({"name": old_name, "newName": name.read(cx).value().trim()}),
-                    false,
+                let replacement = name.read(cx).value().trim();
+                if replacement.is_empty() {
+                    return;
+                }
+                if replacement == old_name {
+                    self.close_dialog(cx);
+                    return;
+                }
+                self.edit_group(
+                    GroupChange::Rename {
+                        from: old_name.clone(),
+                        to: replacement.to_owned(),
+                    },
                     cx,
                 );
             }
             Some(Dialog::RemoveGroup { name }) => {
-                self.mutate_sheep(
-                    "groups.remove",
-                    serde_json::json!({"name": name}),
-                    false,
-                    cx,
-                );
+                self.edit_group(GroupChange::Remove(name.clone()), cx);
             }
             Some(Dialog::StopGame {
                 launch_id, restart, ..
@@ -2094,19 +2175,35 @@ impl Workspace {
                 }
             }
             Some(Dialog::Remove {
-                id,
+                instance,
                 permanent_token,
-                ..
             }) => {
-                if self.sessions.iter().any(|s| s.id == *id) {
+                if self.sessions.iter().any(|s| s.id == instance.id) {
                     self.report_error("Stop the instance before removing it.".into(), cx);
                     return;
                 }
-                let mut params = serde_json::json!({"instanceId": id});
-                if let Some(token) = permanent_token {
-                    params["permanentToken"] = serde_json::json!(token);
-                }
-                self.mutate_sheep("instances.remove", params, false, cx);
+                self.edit_library(
+                    Some((**instance).clone()),
+                    Backend::instances_remove,
+                    *permanent_token,
+                    |workspace, outcome, cx| match outcome {
+                        sheep_engine::Removal::Confirm(token) => {
+                            if let Some(Dialog::Remove {
+                                permanent_token, ..
+                            }) = &mut workspace.dialog
+                            {
+                                *permanent_token = Some(token);
+                            }
+                        }
+                        sheep_engine::Removal::Removed { warning } => {
+                            workspace.close_dialog(cx);
+                            if let Some(warning) = warning {
+                                workspace.report_error(warning.into(), cx);
+                            }
+                        }
+                    },
+                    cx,
+                );
             }
             Some(Dialog::LauncherError { retry, .. }) => {
                 let retry = *retry;
@@ -2116,6 +2213,10 @@ impl Workspace {
                 }
             }
             Some(Dialog::Icon(_)) => self.finish_instance_icons(cx),
+            Some(Dialog::MemoryPressure(_)) => {
+                self.answer_memory_prompt(sheep_engine::LaunchChoice::Continue, cx);
+                self.close_dialog(cx);
+            }
             Some(Dialog::DownloadFailure(_)) => self.retry_download(cx),
             Some(Dialog::Profiler(_)) => self.submit_profiler(cx),
             None => {}

@@ -115,7 +115,7 @@ def apply(ax, count, ui=None, *, resource_packs=False):
         busy = ax.get_by_id("resource-update-status", name="Applying resource updates…")
         busy.wait_until_visible(3)
         ax.get_by_id("editor-nav-Version").expect_disabled()
-        ui.key("meta-w")
+        ui.command_key("w")
         ax.get_by_id("resource-update-panel").wait_until_visible()
         print("Update QA close guard", flush=True)
     ax.get_by_id("resource-update-status", name="No resources were updated." if count == 0 else "Updated 1 resource." if count == 1 else f"Updated {count} resources.").wait_until_visible(120)

@@ -1,11 +1,16 @@
+use crate::backend::Backend;
 use gpui::{Context, Div, Role, Stateful, Task, Toggled, div, prelude::*, px};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::downloads::{
+    Check, Dependency, Install, InstallPlan, Outcome, PlannedFile, Review as DownloadReview,
+    Selection, Target, Update, VersionRef,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Editor, Mods, Page, button, color, muted, primary, translate};
+use super::{Editor, FileSelection, Mods, Page, button, color, muted, primary, translate};
 use crate::icons::inherited_glyph;
-use crate::workspace::editor::downloads::{Dependency, InstallPlan, PlannedFile, download_control};
+use crate::workspace::editor::downloads::{
+    download_control, planned_file_display, resource_target,
+};
 use crate::workspace::view::add::{dropdown_menu, menu_choice};
 
 const CHANNELS: [(&str, &str); 4] = [
@@ -36,7 +41,7 @@ pub(super) enum Updates {
 
 pub(super) struct Candidate {
     name: String,
-    id: String,
+    file: FileSelection,
     enabled: bool,
 }
 
@@ -56,32 +61,16 @@ pub(super) struct FileFailure {
 struct Replacement {
     file: String,
     update: Update,
-    request: Value,
-    plan: Value,
-    details: InstallPlan,
+    request: DownloadReview,
+    plan: InstallPlan,
     enabled: bool,
     checked: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
-enum Outcome {
-    Current,
-    Locked,
-    Available(Box<Update>),
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Update {
-    project_id: String,
-    version_id: String,
-    name: String,
-    current_version: String,
-    new_version: String,
-    release_type: String,
-    changelog: String,
-    source: Value,
+struct UpdateOptions {
+    target: Target,
+    channel: String,
+    check_locked_availability: bool,
 }
 
 #[derive(Default)]
@@ -96,12 +85,13 @@ pub(super) struct ModUpdates {
 }
 
 impl ModUpdates {
-    pub(super) fn rename_check(&mut self, from: &str, to: &str) {
+    pub(super) fn rename_check(&mut self, from: &str, to: &str, revision: &str) {
         let outcome = self.outcomes.remove(from);
         self.outcomes.remove(to);
         if let Some(Ok(mut outcome)) = outcome {
             if let Outcome::Available(update) = &mut outcome {
-                update.source["filename"] = json!(to);
+                update.source.file.id = to.to_owned();
+                update.source.file.revision = revision.to_owned();
             }
             self.outcomes.insert(to.to_owned(), Ok(outcome));
         }
@@ -115,37 +105,47 @@ impl ModUpdates {
 }
 
 async fn check_file(
-    backend: &crate::backend::Backend,
-    request: &Value,
-    id: &str,
+    backend: &Backend,
+    options: &UpdateOptions,
+    file: FileSelection,
 ) -> Result<Outcome, String> {
-    let mut check = request.clone();
-    check["fileId"] = json!(id);
-    check["updateCheck"] = json!(true);
-    let value = backend.request("instances.downloads", check).await?;
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    let request = Check {
+        target: options.target.clone(),
+        channel: options.channel.clone(),
+        check_locked_availability: options.check_locked_availability,
+        file,
+    };
+    backend
+        .run(Backend::instances_download_check, request)
+        .await
 }
 
 async fn prepare_replacement(
-    backend: &crate::backend::Backend,
-    mut request: Value,
+    backend: &Backend,
+    options: &UpdateOptions,
     file: Candidate,
     update: Update,
     checked: bool,
 ) -> Result<Replacement, String> {
-    request["source"] = update.source.clone();
-    request["projectId"] = json!(update.project_id);
-    request["versionId"] = json!(update.version_id);
+    let request = DownloadReview {
+        target: options.target.clone(),
+        selection: Selection::Replace {
+            version: VersionRef {
+                project_id: update.project_id.clone(),
+                version_id: update.version_id.clone(),
+            },
+            source: update.source.clone(),
+            channel: Some(options.channel.clone()),
+        },
+    };
     let plan = backend
-        .request("instances.downloads", request.clone())
+        .run(Backend::instances_download_review, request.clone())
         .await?;
-    let details = serde_json::from_value(plan.clone()).map_err(|error| error.to_string())?;
     Ok(Replacement {
         file: file.label(),
         update,
         request,
         plan,
-        details,
         enabled: file.enabled,
         checked,
     })
@@ -153,10 +153,10 @@ async fn prepare_replacement(
 
 impl Candidate {
     fn label(&self) -> String {
-        if self.name == self.id {
+        if self.name == self.file.id {
             self.name.clone()
         } else {
-            format!("{} · {}", self.name, self.id)
+            format!("{} · {}", self.name, self.file.id)
         }
     }
 }
@@ -186,7 +186,7 @@ impl Editor {
             .into_iter()
             .filter(|item| item.can_toggle)
             .map(|item| Candidate {
-                id: item.id.clone(),
+                file: item.file_selection(),
                 name: item.name.clone(),
                 enabled: item.enabled,
             })
@@ -237,12 +237,18 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let mut request = self.content.params(&self.instance.id);
-        if let Some((_, _, identity)) = &self.content.world {
-            request["worldIdentity"] = json!(identity);
-        }
-        request["provider"] = json!("modrinth");
-        request["updateChannel"] = json!(CHANNELS[channel].0);
+        let request = UpdateOptions {
+            target: resource_target(
+                &self.instance.id,
+                self.content.section.key(),
+                self.content
+                    .world
+                    .as_ref()
+                    .filter(|_| self.content.section == super::DataPacks),
+            ),
+            channel: CHANNELS[channel].0.to_owned(),
+            check_locked_availability: false,
+        };
         if self.content.section == Mods {
             self.content.mod_updates.scan = None;
             self.content.mod_updates.scanning = false;
@@ -264,13 +270,12 @@ impl Editor {
                     return;
                 }
                 let file_name = file.label();
-                match check_file(&backend, &request, &file.id).await {
+                match check_file(&backend, &request, file.file.clone()).await {
                     Ok(Outcome::Current) => {}
                     Ok(Outcome::Locked) => review.locked += 1,
                     Ok(Outcome::Available(update)) => {
                         let checked = file.enabled;
-                        match prepare_replacement(&backend, request.clone(), file, *update, checked)
-                            .await
+                        match prepare_replacement(&backend, &request, file, *update, checked).await
                         {
                             Ok(row) => review.rows.push(row),
                             Err(message) => review.failures.push(FileFailure {
@@ -323,30 +328,30 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let ids = content
+        let files = content
             .listing
             .items
             .iter()
             .filter(|item| item.can_toggle && !content.mod_updates.outcomes.contains_key(&item.id))
-            .map(|item| item.id.clone())
+            .map(|item| item.file_selection())
             .collect::<Vec<_>>();
-        if ids.is_empty() {
+        if files.is_empty() {
             return;
         }
-        let mut request = content.params(&self.instance.id);
-        request["provider"] = json!("modrinth");
-        request["checkLockedAvailability"] = json!(true);
-        request["updateChannel"] = json!(
-            content
+        let request = UpdateOptions {
+            target: resource_target(&self.instance.id, content.section.key(), None),
+            channel: content
                 .listing
                 .update_channel
                 .as_deref()
                 .unwrap_or(CHANNELS[0].0)
-        );
+                .to_owned(),
+            check_locked_availability: true,
+        };
         let generation = content.generation;
         content.mod_updates.scanning = true;
         content.mod_updates.scan = Some(cx.spawn(async move |view, cx| {
-            for id in ids {
+            for file in files {
                 let active = view
                     .update(cx, |editor, _| {
                         editor.page == Page::Files(Mods) && editor.content.generation == generation
@@ -355,7 +360,8 @@ impl Editor {
                 if !active {
                     return;
                 }
-                let result = check_file(&backend, &request, &id).await;
+                let id = file.id.clone();
+                let result = check_file(&backend, &request, file).await;
                 let _ = view.update(cx, |editor, cx| {
                     if editor.page == Page::Files(Mods) && editor.content.generation == generation {
                         editor.content.mod_updates.outcomes.insert(id, result);
@@ -385,12 +391,14 @@ impl Editor {
             return;
         };
         let generation = self.content.generation;
-        let mut request = self.content.params(&self.instance.id);
-        request["action"] = json!("setUpdateChannel");
-        request["channel"] = json!(channel);
+        let Some(folder) = self.content.folder() else {
+            return;
+        };
         self.content.mod_updates.saving = true;
         cx.spawn(async move |view, cx| {
-            let response = backend.request("instances.content.update", request).await;
+            let response = backend
+                .run(Backend::set_resource_channel, (folder, channel.to_owned()))
+                .await;
             let _ = view.update(cx, |editor, cx| {
                 if editor.content.generation != generation {
                     return;
@@ -626,12 +634,10 @@ impl Editor {
             return;
         }
         let generation = c.generation;
-        let mut request = c.params(&self.instance.id);
-        request["action"] = json!("setModUpdateLock");
-        request["fileId"] = json!(id);
-        request["locked"] = json!(locked);
         cx.spawn(async move |view, cx| {
-            let response = backend.request("instances.content.update", request).await;
+            let response = backend
+                .run(Backend::set_mod_update_lock, (id.clone(), locked))
+                .await;
             let _ = view.update(cx, |editor, cx| {
                 let c = &mut editor.content;
                 if c.generation != generation {
@@ -678,19 +684,21 @@ impl Editor {
         let update = (**update).clone();
         let file = Candidate {
             name: item.name.clone(),
-            id: item.id.clone(),
+            file: item.file_selection(),
             enabled: item.enabled,
         };
         let file_name = file.label();
-        let mut request = self.content.params(&self.instance.id);
-        request["provider"] = json!("modrinth");
-        request["updateChannel"] = json!(self.update_channel());
+        let request = UpdateOptions {
+            target: resource_target(&self.instance.id, self.content.section.key(), None),
+            channel: self.update_channel().to_owned(),
+            check_locked_availability: false,
+        };
         let generation = self.content.generation;
         self.content.mod_updates.review_ticket += 1;
         let ticket = self.content.mod_updates.review_ticket;
         self.content.updates = Updates::Checking;
         cx.spawn(async move |view, cx| {
-            let response = prepare_replacement(&backend, request, file, update, true).await;
+            let response = prepare_replacement(&backend, &request, file, update, true).await;
             let _ = view.update(cx, |editor, cx| {
                 if !editor.checking_updates(generation)
                     || editor.content.mod_updates.review_ticket != ticket
@@ -757,21 +765,21 @@ impl Editor {
             let mut failures = review.failures;
             let mut retry = false;
             let mut mod_ids = Vec::new();
-            for mut row in review.rows.into_iter().filter(|row| row.checked) {
-                if section == Mods
-                    && let Some(filename) = row.request["source"]["filename"].as_str()
-                {
-                    mod_ids.push(filename.to_owned());
+            for row in review.rows.into_iter().filter(|row| row.checked) {
+                if section == Mods {
+                    mod_ids.push(row.update.source.file.id.clone());
                 }
-                row.request["action"] = json!("replace");
-                row.request["confirmedPlan"] = row.plan;
+                let request = Install {
+                    review: row.request,
+                    confirmed: Some(row.plan),
+                };
                 match backend
-                    .request("instances.downloads.update", row.request)
+                    .run(Backend::instances_download_install, request)
                     .await
                 {
                     Ok(result) => {
                         count += 1;
-                        if result["metadataWarning"] == true {
+                        if result.metadata_warning {
                             failures.push(FileFailure {
                                 file: row.file,
                                 message:
@@ -1103,21 +1111,21 @@ fn replacement_row(
             index,
             "required",
             "Required files to install",
-            &row.details.dependencies,
+            &row.plan.dependencies,
         ))
         .children(dependency_files(
             index,
             "installed",
             "Required files already installed",
-            &row.details.satisfied_dependencies,
+            &row.plan.satisfied_dependencies,
         ))
-        .when(row.details.manual_count > 0, |row_view| {
+        .when(row.plan.manual_count > 0, |row_view| {
             let count = count_label(
-                row.details.manual_count,
+                row.plan.manual_count,
                 "required dependency",
                 "required dependencies",
             );
-            let verb = if row.details.manual_count == 1 {
+            let verb = if row.plan.manual_count == 1 {
                 "needs"
             } else {
                 "need"
@@ -1127,12 +1135,11 @@ fn replacement_row(
                     format!("resource-update-manual-warning-{index}"),
                     format!("{count} {verb} manual installation or verification before launching."),
                 ))
-                .children(manual_references(index, &row.details.manual_dependencies))
+                .children(manual_references(index, &row.plan.manual_dependencies))
                 .when(
-                    row.details.manual_count > row.details.manual_dependencies.len(),
+                    row.plan.manual_count > row.plan.manual_dependencies.len(),
                     |row_view| {
-                        let remaining =
-                            row.details.manual_count - row.details.manual_dependencies.len();
+                        let remaining = row.plan.manual_count - row.plan.manual_dependencies.len();
                         row_view.child(info(
                             format!("resource-update-manual-more-{index}"),
                             format!(
@@ -1177,7 +1184,7 @@ fn dependency_files(
             .children(files.iter().enumerate().map(|(file_index, file)| {
                 info(
                     format!("resource-update-{kind}-dependency-{index}-{file_index}"),
-                    file.display(),
+                    planned_file_display(file),
                 )
             })),
     )

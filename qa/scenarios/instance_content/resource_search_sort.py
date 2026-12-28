@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Verify five Modrinth sort orders independently against public search results."""
+"""Compare public Modrinth results, sort order and artwork across pages."""
+import hashlib
 import json
 import time
 from ax import AXError
@@ -10,7 +11,7 @@ SORTS = {"relevance":"Relevance", "downloads":"Downloads", "follows":"Follows",
          "newest":"Newest", "updated":"Last Updated"}
 
 
-def exercise(ui, app):
+def exercise(ui, app, *, artwork=False):
     with content_fixture(ui, app, "resource_search_sort") as base:
         facets = json.dumps([[f"versions:{GAME}"], ["project_type:resourcepack"]], separators=(",", ":"))
         def projects(sort, offset=0):
@@ -67,6 +68,20 @@ def exercise(ui, app):
         field.fill("pack")
         choose("downloads")
         downloads = check_page("downloads")
+        if artwork:
+            item = next((hit for hit in downloads[:3]
+                         if (hit.get("icon_url") or "").startswith("https://cdn.modrinth.com/")), None)
+            if item is None:
+                raise AssertionError("The first public results had no supported artwork")
+            icon = ax.get_by_id("download-project-artwork/" + item["project_id"], name="Project icon")
+            icon.run("visible", timeout=35, role="AXImage")
+            cache_key = hashlib.sha256(item["icon_url"].encode()).hexdigest()
+            verify_artwork = f'''
+                icon="$HOME/SheepQA/sheep/cache/pack-logos/{cache_key}"
+                test -s "$icon" && test ! -L "$icon"
+                /usr/bin/sips -g pixelWidth "$icon" >/dev/null 2>&1
+            '''
+            guest_check(ui, base + verify_artwork, "The displayed project icon did not have a readable cache entry")
         positions = []
         for rank, entry in enumerate(downloads[:6]):
             try:
@@ -112,6 +127,24 @@ def exercise(ui, app):
         except AXError as error:
             page_error = error
             print("Page two incomplete, checking the other sort options independently", flush=True)
+        if artwork:
+            if page_error:
+                raise page_error
+            icon.expect_absent()
+            for _ in range(100):
+                ui.screen.mousePress(9 - wheel)
+                time.sleep(.15)
+                if visible(downloads[0]):
+                    break
+            project(downloads[0]).wait_until_visible()
+            icon.run("visible", timeout=3, role="AXImage")
+            guest_check(ui, base + verify_artwork + '''
+                test "$(cat resourcepacks/check)" = original
+                cmp -s ../mmc-pack.json ../original-profile.json
+            ''', "Scrolling lost the cached image or altered the instance")
+            print("Decoded project artwork persisted after paging away and returning.", flush=True)
+            ui.stop(app, menu=False)
+            return
         choose("newest")
         newest = check_page("newest")
         unique = [hit for hit in downloads if hit["project_id"] not in {v["project_id"] for v in newest}]

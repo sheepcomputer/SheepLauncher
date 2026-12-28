@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from contextlib import contextmanager
 import subprocess
+import time
+import zipfile
 from ax import AXError
+from ..zip_fixtures import encoded_zip
 from .online_resource_common import content_fixture
 from .world_refresh import guest_check, set_filter, world_file
 
@@ -12,6 +15,44 @@ def no_downloads_prompt(ui):
         # Close Sheep directly so fixture cleanup cannot send Escape to the prompt.
         ui.stop("sheep", menu=False)
         raise RuntimeError("macOS requested Downloads access. Left the permission prompt untouched.")
+
+
+def check_headings(ui, dialog):
+    from ..workspace.pane_regression import WINDOW_BOUNDS, guest_pixels
+
+    frames = []
+    for label in ("Instance", "Version"):
+        heading = dialog.get_by_id(f"resource-target-heading-{label.lower()}", name=label)
+        if not {"AXStaticText", "id"}.issubset(heading.wait_until_visible().inspect()):
+            raise AssertionError(f"Expected an identified {label} column label")
+        frames.append(heading.frame())
+    (x, y, width, height), (right, row, _, other_height) = frames
+    if x + width > right or abs(y + height / 2 - row - other_height / 2) >= 8:
+        raise AssertionError("Expected Instance and Version headings on the same table row")
+
+    screen_width, screen_height = map(int, ui.shell(WINDOW_BOUNDS + " screen").split())
+    for left, top, w, h in frames:
+        if min(left, top) < 0 or left + w > screen_width or top + h > screen_height:
+            raise AssertionError("A resource column heading is outside the display")
+
+    # AX can update before the list paints. Check the glyphs at each column's
+    # leading edge without relying on OCR for the small secondary text.
+    for _ in range(5):
+        frame = guest_pixels(ui)
+        scale = frame.width // screen_width
+        if scale not in (1, 2) or frame.size != (screen_width * scale, screen_height * scale):
+            raise AssertionError("Unexpected guest display scale")
+        for left, top, w, h in frames:
+            box = (left, top, left + min(w, 80), top + h)
+            crop = frame.crop(tuple(p * scale for p in box)).convert("L")
+            background = max(range(256), key=crop.histogram().__getitem__)
+            ink = crop.point(lambda value: 255 if abs(value - background) > 25 else 0).getbbox()
+            if not ink or ink[2] - ink[0] < 25 * scale or ink[3] - ink[1] < 5 * scale:
+                break
+        else:
+            return
+        time.sleep(.2)
+    raise AssertionError("Expected visible text in both resource column headings")
 
 
 @contextmanager
@@ -36,7 +77,7 @@ def finder_drop(ui, base):
         guest_check(ui, source + '/usr/bin/open -R "$dir/WoolQuartz.zip"',
                     "Finder could not reveal the tagged Downloads file")
         ui.wait("WoolDrop")
-        ui.key("meta-2")
+        ui.command_key("2")
         title = ui.wait("WoolDrop")
         if title[1] < target[1] + 60 * scale:
             drag(ui, title, (title[0], target[1] + 100 * scale))
@@ -106,15 +147,20 @@ def run(ui, app, *, library_drop=False):
             from ..modpacks.archives import cancel as cancel_archive
             from ..modpacks.external_packs import archive_draft, drop
 
-            guest_check(ui, base + "zip -q Incoming/WoolBundle.zip ../mmc-pack.json ../instance.cfg -j",
-                        "Could not prepare a synthetic instance archive")
+            aspen = encoded_zip([
+                ("pack.mcmeta", '{"pack":{"pack_format":15,"description":"QA"}}', zipfile.ZIP_LZMA),
+                ("assets/marker", "synthetic", zipfile.ZIP_STORED),
+            ])
+            guest_check(ui, base + f'printf %s "{aspen}" | /usr/bin/base64 -D > Incoming/Aspen.zip\n'
+                        + "zip -q Incoming/WoolBundle.zip ../mmc-pack.json ../instance.cfg -j",
+                        "Could not prepare synthetic resource and instance archives")
             incoming = ui.shell(base + 'cd Incoming && pwd')
             ui.launch(app)
         else:
             ui.app = app
             ui.process = subprocess.Popen([*ui.remote, base + r'''
             rt="$HOME/SheepQA/runtime"
-            exec /usr/bin/open -W -a "$rt/SheepLauncher.app" --env "SHEEP_DATA_DIR=$HOME/SheepQA/sheep" --env "DYLD_FRAMEWORK_PATH=$rt/lib" --env "DYLD_LIBRARY_PATH=$rt/lib" --env "QT_PLUGIN_PATH=$rt/plugins" --env "QT_QPA_PLATFORM_PLUGIN_PATH=$rt/plugins/platforms" "$PWD/Incoming/Canopy.jar"
+            exec /usr/bin/open -W -a "$rt/SheepLauncher.app" --env "SHEEP_DATA_DIR=$HOME/SheepQA/sheep" --env "DYLD_FRAMEWORK_PATH=$rt/lib" --env "DYLD_LIBRARY_PATH=$rt/lib" "$PWD/Incoming/Canopy.jar"
             '''], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ax = ui.ax(app)
         dialog = ax.within("resource-target-dialog")
@@ -143,15 +189,7 @@ def run(ui, app, *, library_drop=False):
                     raise AssertionError("Missing resource layout radio action")
             unchecked(other)
             if selected is listing:
-                # The shared table headings are static text. Check their rendered order.
-                for _ in range(5):
-                    words = ui.words() + ui.enlarged_words()
-                    names = [(x, y) for text, x, y in words if text.strip().casefold() == "instance"]
-                    versions = [(x, y) for text, x, y in words if text.strip().casefold() == "version"]
-                    if any(x < right and abs(y - row) < 8 for x, y in names for right, row in versions):
-                        break
-                else:
-                    raise AssertionError("Expected Instance and Version headings on the same table row")
+                check_headings(ui, dialog)
 
         def send(name):
             guest_check(ui, base + f'/usr/bin/open -a "$HOME/SheepQA/runtime/SheepLauncher.app" "$PWD/Incoming/{name}"',
@@ -321,12 +359,87 @@ def run(ui, app, *, library_drop=False):
         guest_check(ui, base + """test ! -e datapacks/Spruce.zip
             printf '\nGlobalDataPacksEnabled=true\n' >> ../instance.cfg
         """, "Unavailable data pack target was written")
+        guest_check(ui, base + r'''
+            for loader in Forge Lite; do
+                dir="../../$loader-${tag: -8}"
+                mkdir "$dir"
+                touch "$dir/$tag"
+                mkdir "$dir/.minecraft"
+                printf 'InstanceType=OneSix\nname=WoolSource %s Camp\n' "$loader" > "$dir/instance.cfg"
+                if test "$loader" = Forge; then
+                    uid=net.minecraftforge game=1.20.1 version=47.2.0
+                else
+                    uid=com.mumfrey.liteloader game=1.12.2 version=1.12.2
+                fi
+                printf '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"%s"},{"uid":"%s","version":"%s"}]}\n' \
+                    "$game" "$uid" "$version" > "$dir/mmc-pack.json"
+            done
+            cd Incoming
+            mkdir -p META-INF Wrapped/Shaders
+            printf 'shader' > Wrapped/Shaders/marker
+            zip -qr Wrapped.zip Wrapped
+            printf '[[mods]]\nmodId="qa_first"\nversion="1"\n' > META-INF/mods.toml
+            zip -q FabricFirst.jar fabric.mod.json META-INF/mods.toml
+            zip -q ForgeFirst.jar META-INF/mods.toml fabric.mod.json
+            printf '[[mods]]\nversion="1"\n' > META-INF/mods.toml
+            zip -q BadForge.jar META-INF/mods.toml
+            printf '{"name":"WoolLite","version":"1"}' > litemod.json
+            zip -q WoolLite.litemod litemod.json
+            cp WoolLite.litemod WrongSuffix.jar
+            ln -s fabric.mod.json Linked
+            zip -yq Linked.jar fabric.mod.json Linked
+        ''', "Could not prepare the tagged loader and wrapped shader fixtures")
         ui.launch(app)
         ax.get_by_id("instance/WoolSource").wait_until_visible(45)
         send("Spruce.zip")
         ready("Spruce.zip")
         choose()
         imported()
+        forge = dialog.get_by_role("AXRadioButton", name="WoolSource Forge Camp · 1.20.1")
+        lite = dialog.get_by_role("AXRadioButton", name="WoolSource Lite Camp · 1.12.2")
+        for filename, chosen in (("FabricFirst.jar", source), ("ForgeFirst.jar", forge), ("WoolLite.litemod", lite)):
+            send(filename)
+            ready(filename)
+            set_filter(ui, search, "", "WoolSource")
+            for candidate in (source, forge, lite):
+                candidate.wait_until_visible()
+                if candidate is chosen:
+                    candidate.expect_checked()
+                else:
+                    unchecked(candidate)
+            submit.wait_until_actionable()
+            cancel.click()
+            cancel.expect_absent()
+        invalid = "This file is not a supported Minecraft resource."
+        for filename, message in (("BadForge.jar", invalid), ("WrongSuffix.jar", invalid),
+                                  ("Linked.jar", "The pack contains too many entries or links.")):
+            send(filename)
+            dialog.get_by_id("resource-target-status", name=message).wait_until_visible(25)
+            done.click()
+            done.expect_absent()
+        send("Wrapped.zip")
+        ready("Wrapped.zip")
+        choose()
+        cancel.click()
+        cancel.expect_absent()
+        guest_check(ui, base + r'''
+            test ! -e shaderpacks/Wrapped.zip
+            test ! -e mods/FabricFirst.jar && test ! -e mods/ForgeFirst.jar
+            test ! -e mods/WoolLite.litemod && test ! -e mods/Linked.jar
+            for loader in Forge Lite; do
+                dir="../../$loader-${tag: -8}"
+                test -f "$dir/$tag" && test ! -e "$dir/.minecraft/mods"
+            done
+        ''', "An invalid or canceled import wrote to an instance")
+        send("Wrapped.zip")
+        ready("Wrapped.zip")
+        choose()
+        imported()
+        ui.stop(app, menu=False)
+        ui.launch(app)
+        ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+        ax.get_by_id("resource-target-dialog").expect_absent()
+        ax.get_by_id("launcher-error").expect_absent()
         ui.stop(app, menu=False)
         guest_check(ui, base + r'''
             test -f mods/Canopy.jar && test ! -L mods/Canopy.jar
@@ -334,4 +447,9 @@ def run(ui, app, *, library_drop=False):
             test "$(stat -f %i Incoming/Canopy.jar)" != "$(stat -f %i mods/Canopy.jar)"
             test ! -e ../../Seed/.minecraft/mods/Canopy.jar
             cmp -s Incoming/Spruce.zip datapacks/Spruce.zip
+            test -f shaderpacks/Wrapped.zip && test ! -L shaderpacks/Wrapped.zip
+            cmp -s Incoming/Wrapped.zip shaderpacks/Wrapped.zip
+            test ! Incoming/Wrapped.zip -ef shaderpacks/Wrapped.zip
+            test ! -e "../../Forge-${tag: -8}/.minecraft/shaderpacks/Wrapped.zip"
+            test ! -e "../../Lite-${tag: -8}/.minecraft/shaderpacks/Wrapped.zip"
         ''', "The resource was not independently installed only into the chosen instance")

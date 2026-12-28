@@ -125,7 +125,6 @@ def links(ui, app):
             exec /usr/bin/open -W -a "$PWD/SheepLauncher.app" \
                 --env SHEEP_DATA_DIR="$HOME/SheepQA/sheep" \
                 --env DYLD_FRAMEWORK_PATH="$PWD/lib" --env DYLD_LIBRARY_PATH="$PWD/lib" \
-                --env QT_PLUGIN_PATH="$PWD/plugins" --env QT_QPA_PLATFORM_PLUGIN_PATH="$PWD/plugins/platforms" \
                 'modrinth://modpack/fabulously-optimized'
         '''
         ui.process = subprocess.Popen([*ui.remote, launch], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

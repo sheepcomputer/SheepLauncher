@@ -1,62 +1,110 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Isolate the original cache before exercising the library action."""
-import subprocess
 import uuid
 
 from . import library_menu
 
 
-def retry_backend(ui, app):
-    # Point only this process at a non-executable fixture, then link the staged binary.
+def recover_interrupted(ui):
+    result = ui.shell(r'''
+        set -eu
+        cd "$HOME/SheepQA"
+        test -f .guest-only && test ! -L .guest-only && test ! -L sheep || exit 71
+        if test ! -L sheep/meta; then exit 0; fi
+        cd sheep
+        link=$(readlink meta)
+        backup=${link%/target}
+        backup=${backup##*/}
+        [[ "$backup" =~ ^\.qa-meta-[0-9a-f]{32}$ ]] || exit 0
+        test "$link" = "$PWD/$backup/target" || exit 0
+        for dir in "$backup" "$backup/target" "$backup/meta"; do
+            test -d "$dir" && test ! -L "$dir" || exit 72
+        done
+        for file in "$backup/target/keep" "$backup/metacache" metacache; do
+            test -f "$file" && test ! -L "$file" || exit 73
+        done
+        printf 'keep\n' | cmp -s - "$backup/target/keep" || exit 74
+        grep -q 'qa-unrelated\.jar' metacache || exit 75
+        for item in "$backup/check-index" "$backup/check-link"; do
+            test ! -e "$item" && test ! -L "$item" || exit 76
+        done
+        original=$(stat -f '%d:%i' "$backup/meta" "$backup/metacache")
+        recover_cache_swap() {
+            if [[ ! -e meta && ! -L meta && -L "$backup/check-link" ]]; then
+                mv "$backup/check-link" meta
+            fi
+            if [[ ! -e metacache && ! -L metacache && -f "$backup/check-index" ]]; then
+                mv "$backup/check-index" metacache
+            fi
+        }
+        trap recover_cache_swap EXIT
+        mv metacache "$backup/check-index"
+        mv meta "$backup/check-link"
+        mv "$backup/meta" meta
+        mv "$backup/metacache" metacache
+        test ! -L meta && test ! -L metacache || exit 77
+        test "$(stat -f '%d:%i' meta metacache)" = "$original" || exit 78
+        trap - EXIT
+        sync
+        echo recovered
+    ''')
+    if result == "recovered":
+        print("Restored the original guest cache after an interrupted linked-root check", flush=True)
+
+
+def retry_engine(ui, app):
+    from .single_instance import primary
+    from .lifetime import wait_for_windows
+
     guard = r"""
         set -eu
-        cd "$HOME/SheepQA/runtime"
-        test -f ../.guest-only && test -x SheepLauncher.app/Contents/MacOS/sheep-backend
-    """ + "fixture=.qa-retry-" + uuid.uuid4().hex + "\n"
-    ui.shell(guard + 'umask 077; mkdir "$fixture"; touch "$fixture/sheep-backend"')
+        cd "$HOME/SheepQA/sheep"
+        test -f ../.guest-only && test ! -L logs || exit 71
+    """ + "backup=.qa-logs-" + uuid.uuid4().hex + "\n"
+    ui.shell(guard + r"""
+        mkdir "$backup"
+        if test -d logs; then mv logs "$backup/"; fi
+        set -C
+        printf '%s' "$backup" > logs
+    """)
+    restore = guard + r"""
+        if test -d "$backup"; then
+            test -f logs && test "$(cat logs)" = "$backup"
+            unlink logs
+            if test -d "$backup/logs"; then mv "$backup/logs" logs; fi
+            rmdir "$backup"
+        fi
+    """
     try:
-        command = guard + r"""
-            export SHEEP_BACKEND="$PWD/$fixture/sheep-backend"
-            exec /bin/bash guest.sh sheep
-        """
-        ui.process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ax = ui.ax(app)
+        ax = primary(ui, app, "", "--show Seed")
         dialog = ax.within("launcher-error-dialog")
         dialog.get_by_id("launcher-error").wait_until_visible(45)
         retry = dialog.get_by_id("refresh-library", name="Retry")
         if not {"AXButton", "id", "AXPress"}.issubset(retry.wait_until_actionable().inspect()):
             raise AssertionError("Retry must expose an accessible button")
-        ui.shell(guard + r"""
-            test -f "$fixture/sheep-backend" && test ! -s "$fixture/sheep-backend"
-            ln -s "$PWD/SheepLauncher.app/Contents/MacOS/sheep-backend" "$fixture/ready"
-            mv -f "$fixture/ready" "$fixture/sheep-backend"
-        """)
+        ui.shell(restore)
         retry.click()
         ax.get_by_id("launcher-error-dialog").expect_absent()
         ax.get_by_id("instance/Seed").wait_until_visible(45)
         ax.get_by_id("pane/0/library").wait_until_actionable()
+        ax.get_by_id("editor-nav-Notes").expect_absent()
+        wait_for_windows(ui, 1)
     finally:
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
-        ui.shell(guard + r"""
-            test -d "$fixture" && test ! -L "$fixture"
-            if test -L "$fixture/ready"; then unlink "$fixture/ready"; fi
-            if test -L "$fixture/sheep-backend" || test ! -s "$fixture/sheep-backend"; then
-                unlink "$fixture/sheep-backend"
-            fi
-            rmdir "$fixture"
-        """)
+        ui.shell(restore)
 
 
 def exercise(ui, app):
-    retry_backend(ui, app)
+    retry_engine(ui, app)
     base = r'''
         set -eu
         cd "$HOME/SheepQA/sheep"
-        test -f ../.guest-only && test -f instances/Seed/instance.cfg
+        test -f ../.guest-only && test -f instances/Seed/instance.cfg || exit 71
     ''' + "backup=.qa-meta-" + uuid.uuid4().hex + "\n"
     ui.shell(base + r'''
-        test ! -L meta && test ! -L metacache
+        test ! -L meta
+        test ! -L metacache
         mkdir "$backup"
         if test -e meta; then mv meta "$backup/"; fi
         if test -e metacache; then mv metacache "$backup/"; fi
@@ -103,14 +151,29 @@ INDEX
         ax.get_by_id("launcher-error-dialog").expect_absent()
         ui.shell(base + 'test -L meta && test "$(cat "$backup/target/keep")" = keep')
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        ui.shell(base + r'''
-            test -d "$backup" && test ! -L "$backup"
-            if test -L meta; then unlink meta; elif test -d meta; then mv meta "$backup/disposable"; fi
-            if test -f metacache; then mv metacache "$backup/index"; fi
-            for item in meta metacache; do
-                if test -e "$backup/$item"; then mv "$backup/$item" .; fi
-            done
-            rm -rf -- "$backup"
-        ''')
+        try:
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+        finally:
+            ui.shell(base + r'''
+                test -d "$backup" && test ! -L "$backup" || exit 76
+                if test -L meta; then
+                    test "$(readlink meta)" = "$PWD/$backup/target" || exit 77
+                    unlink meta
+                elif test -d meta; then
+                    mv meta "$backup/disposable"
+                fi
+                test ! -L metacache
+                if test -f metacache; then mv metacache "$backup/index"; fi
+                for item in meta metacache; do
+                    test ! -L "$backup/$item"
+                    if test -e "$backup/$item"; then
+                        test ! -e "$item"
+                        mv "$backup/$item" .
+                        test -e "$item"
+                    fi
+                    test ! -L "$item"
+                done
+                rm -rf -- "$backup"
+                sync
+            ''')

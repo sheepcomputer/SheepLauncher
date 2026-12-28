@@ -3,6 +3,7 @@
 import uuid
 from . import shortcut, shortcut_delete
 from .copy import fixture
+from ..engine import held_engine
 from ..workspace import library_menu
 
 
@@ -41,6 +42,39 @@ def isolate(ui, base, ident):
 
 
 def exercise(ui, app):
+    _exercise(ui, app, reassign=False)
+    _exercise(ui, app, reassign=True)
+
+
+def _reassign_during_removal(ui, app, base, display):
+    with held_engine(ui, operation="shortcut-cleanup"):
+        shortcut_delete.confirm(ui, app, base, display, cancel=False)
+        snapshot = ui.shell(base + r"""
+            pid=$(pgrep -x SheepLauncher)
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 55
+            checked() {
+                /usr/sbin/lsof -a -p "$pid" -t "$script" | grep -qx "$pid" &&
+                /usr/sbin/lsof -a -p "$pid" -t "$groups" | grep -qx "$pid"
+            }
+            for attempt in {1..60}; do
+                if checked; then break; fi
+                sleep .1
+            done
+            checked || exit 55
+            test -f "$display/$tag" && test ! -L "$display" && test ! -L "$cfg" || exit 55
+            grep -Fxq "uuid=$id" "$cfg" && grep -Fq "$id" "$script" || exit 55
+            test ! -L "$groups" && test "$(plutil -extract groups.WoolUndo.instances.0 raw "$groups")" = "$display" || exit 55
+            set -C
+            printf '{"formatVersion":"1","groups":{"WoolLater":{"hidden":false,"instances":["%s"]}}}\n' "$display" > "$groups.$id"
+            mv -f "$groups.$id" "$groups"
+            stat -f %i "$groups"
+            shasum -a 256 < "$groups"
+        """, timeout=30)
+    shortcut_delete.dismiss_warning(ui.ax(app), "The instance was deleted, but its group membership could not be updated. Check the library.")
+    return snapshot
+
+
+def _exercise(ui, app, *, reassign):
     with fixture(ui, app, "shortcut") as root:
         ident = uuid.uuid4().hex
         name = "WoolUndo" + ident[:8]
@@ -72,12 +106,24 @@ def exercise(ui, app):
             ax = ui.ax(app)
             ax.get_by_id("instance/" + display).wait_until_visible(45)
             unavailable(ax)
-            shortcut_delete.confirm(ui, app, base, display, cancel=False)
+            if reassign:
+                snapshot = _reassign_during_removal(ui, app, base, display)
+            else:
+                shortcut_delete.confirm(ui, app, base, display, cancel=False)
             ax.get_by_id("delete-instance-dialog").expect_absent(25)
             ax.get_by_id("instance/" + display).expect_absent(25)
             print("Trash removal confirmed", flush=True)
             ui.shell(base + '[[ ! -e "$display" && ! -e "$bundle" ]] || exit 52')
+            check = base + 'test ! -L "$groups" && stat -f %i "$groups" && shasum -a 256 < "$groups"'
+            if reassign and ui.shell(check) != snapshot:
+                raise AssertionError("Removal replaced a newer group assignment.")
             restore(ax)
+            if reassign:
+                shortcut_delete.dismiss_warning(ax, "Some items couldn’t be restored. Check the instance group and look in the Trash for the instance or its shortcuts.")
+                if ui.shell(check) != snapshot:
+                    raise AssertionError("Undo replaced the newer group assignment.")
+            else:
+                ax.get_by_id("launcher-error-dialog").expect_absent()
             ax.get_by_id("instance/" + display).wait_until_visible(25)
             print("Library Undo restored the instance", flush=True)
             ax.get_by_id("library-status").expect_absent()
@@ -88,10 +134,14 @@ def exercise(ui, app):
             unavailable(ax)
             ui.stop(app, menu=False)
             shortcut.verify(ui, base, app, "delete")
+            if reassign and ui.shell(check) != snapshot:
+                raise AssertionError("The newer group assignment changed after restart.")
+            expected_group = "WoolLater" if reassign else "WoolUndo"
+            base += "expected_group=" + expected_group + "\n"
             ui.shell(base + r'''
                 test -f "$display/$tag" && test -f Seed/instance.cfg && test -x "$script" || exit 53
                 test "$(cat "$display/.minecraft/saves/Example/check")" = original
-                test "$(plutil -extract groups.WoolUndo.instances.0 raw "$groups")" = "$display"
+                test "$(plutil -extract "groups.$expected_group.instances.0" raw "$groups")" = "$display"
                 grep -Fxq "uuid=$id" "$cfg"
             ''')
         finally:

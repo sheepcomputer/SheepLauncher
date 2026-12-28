@@ -4,7 +4,7 @@ import subprocess
 import time
 
 from ..accounts.instance_profile import select_instance
-from ..instance_management.copy import fixture
+from ..instance_management.copy import destination, fixture
 
 
 def folder_button(ui, app, key, label):
@@ -18,7 +18,7 @@ def folder_button(ui, app, key, label):
     return ax, button
 
 
-def verify_destination(ui, root, directory):
+def verify_destination(ui, root, directory, *, reopened=False):
     deadline = time.monotonic() + 15
     while ui.shell('''osascript -l JavaScript -e '
         ObjC.import("AppKit");
@@ -34,15 +34,17 @@ def verify_destination(ui, root, directory):
     marker = {
         "minecraft": "Canopy Meadow",
         ".minecraft": "Maple Orchard",
-        "libraries": "Willow Library",
+        "libraries": "Willow Grove" if reopened else "Willow Library",
+        ".minecraft/config": "ConfigOrchard",
         ".minecraft/resourcepacks": "PackOrchard",
         ".minecraft/screenshots": "ImageOrchard",
     }[directory]
-    if directory in (".minecraft/resourcepacks", ".minecraft/screenshots"):
-        ui.key("meta-2")
+    if directory in ("libraries", ".minecraft/config", ".minecraft/resourcepacks", ".minecraft/screenshots"):
+        ui.command_key("2")
+        time.sleep(.5)
     try:
         ui.shell(root + f"""
-            test -f "WoolSource/$tag" && test -d "WoolSource/{directory}" && test ! -L "WoolSource/{directory}"
+            test -f "WoolSource/$tag" && test -d "WoolSource/{directory}" && test ! -L "WoolSource/{directory}" || exit 82
             mkdir "WoolSource/{directory}/{marker}"
         """)
     except subprocess.CalledProcessError:
@@ -51,7 +53,7 @@ def verify_destination(ui, root, directory):
     ui.shell(root + f'test -f "WoolSource/$tag" && rmdir "WoolSource/{directory}/{marker}"')
     ui.wait_gone(marker)
     print("Finder destination verified using a tagged directory marker.", flush=True)
-    ui.key("meta-w")
+    ui.command_key("w")
 
 
 def open_minecraft_folder(ui, app):
@@ -86,6 +88,7 @@ def open_minecraft_folder(ui, app):
 
 def open_libraries_folder(ui, app):
     with fixture(ui, app, "version-libraries-folder", unique=True) as root:
+        root += f"\ntarget={destination(root)}\n"
         ui.shell(root + r'''
             cd WoolSource
             test -f "$tag" && test ! -e libraries && test ! -L libraries
@@ -97,11 +100,11 @@ def open_libraries_folder(ui, app):
         ui.stop(app, menu=False)
         ui.shell(root + r'''
             test -f "WoolSource/$tag" && test -d WoolSource/libraries
-            test ! -e wooltwin && test ! -L wooltwin
-            mkdir wooltwin
-            touch "wooltwin/$tag"
+            test ! -e "$target" && test ! -L "$target"
+            mkdir "$target"
+            touch "$target/$tag"
             mv -- WoolSource/libraries WoolSource/libraries-original
-            ln -s ../wooltwin WoolSource/libraries
+            ln -s "../$target" WoolSource/libraries
         ''')
         ax, button = folder_button(ui, app, "libraries", "Open Folder")
         button.click()
@@ -115,17 +118,17 @@ def open_libraries_folder(ui, app):
         print("Finder linked libraries refusal verified.", flush=True)
         button.wait_until_actionable()
         ui.shell(root + r'''
-            test "$(readlink WoolSource/libraries)" = ../wooltwin
-            test -f "wooltwin/$tag"
+            test "$(readlink WoolSource/libraries)" = "../$target"
+            test -f "$target/$tag"
             cmp -s WoolSource/mmc-pack.json WoolSource/original.json
         ''')
         ui.shell(root + r'''
-            test -f "WoolSource/$tag" && test "$(readlink WoolSource/libraries)" = ../wooltwin
+            test -f "WoolSource/$tag" && test "$(readlink WoolSource/libraries)" = "../$target"
             unlink WoolSource/libraries
             mv WoolSource/libraries-original WoolSource/libraries
         ''')
         button.click()
-        verify_destination(ui, root, "libraries")
+        verify_destination(ui, root, "libraries", reopened=True)
         error.expect_absent()
         ui.stop(app, menu=False)
         ui.shell(root + "cmp -s WoolSource/mmc-pack.json WoolSource/original.json")

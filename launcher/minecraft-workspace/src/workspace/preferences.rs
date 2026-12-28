@@ -438,7 +438,7 @@ impl Workspace {
                                             .secret()
                                             .inset()
                                             .accessible_label(label);
-                                    if key == services::MODRINTH_TOKEN_KEY {
+                                    if matches!(key, services::MODRINTH_TOKEN_KEY | "ProxyPass") {
                                         field.accessible_id(key)
                                     } else {
                                         field
@@ -510,8 +510,10 @@ impl Workspace {
                     })
                     .detach();
                     cx.on_app_quit(|prefs, cx| {
+                        prefs.finish_pending_settings(cx);
                         prefs.finish_java_pin_edit(cx);
                         prefs.autosave(cx);
+                        prefs.finish_pending_settings(cx);
                         std::future::ready(())
                     })
                     .detach();
@@ -634,15 +636,29 @@ fn input(
                 services::USER_AGENT_KEY
                     | "MSAClientIDOverride"
                     | "TechnicClientID"
+                    | "JsonEditor"
                     | "JProfilerPort"
+                    | "ProxyAddr"
+                    | "ProxyPort"
+                    | "ProxyUser"
                     | "NumberOfConcurrentTasks"
                     | "NumberOfConcurrentDownloads"
                     | "NetworkRetryLimit"
                     | "RequestTimeout"
                     | "ConsoleMaxLines"
                     | "ConsoleFontSize"
+                    | "MinMemAlloc"
+                    | "MaxMemAlloc"
+                    | "JvmArgs"
                     | "MinecraftWinWidth"
                     | "MinecraftWinHeight"
+                    | "CustomGLFWPath"
+                    | "CustomOpenALPath"
+                    | "CustomSDLPath"
+                    | "PreLoadCommand"
+                    | "PreLaunchCommand"
+                    | "WrapperCommand"
+                    | "PostExitCommand"
                     | pane_appearance::PADDING_X
                     | pane_appearance::PADDING_Y
             )
@@ -1271,6 +1287,20 @@ impl Preferences {
                         | "DownloadGameFilesDuringInstanceCreation"
                         | crate::workspace::console_pane::KEY
                         | "ConsoleOverflowStop"
+                        | "ConsoleWrapLines"
+                        | "ConsoleColors"
+                        | "LowMemWarning"
+                        | "LaunchMaximized"
+                        | "QuitAfterGameStop"
+                        | "ShowConsole"
+                        | "ShowConsoleOnError"
+                        | "AutoCloseConsole"
+                        | "ShowGameTime"
+                        | "RecordGameTime"
+                        | "OnlineFixes"
+                        | "UseNativeGLFW"
+                        | "UseNativeOpenAL"
+                        | "UseNativeSDL"
                         | "ResourceManagement"
                         | "MuteBackgroundInstances"
                         | pane_appearance::ACTIVE_EDGES
@@ -1637,9 +1667,12 @@ impl Render for Preferences {
             self.launcher_logs = Some(logs);
         }
         let mut upload_dialog = None;
+        let mut log_notification = None;
         let body = if let Some(logs) = &self.launcher_logs {
-            let (body, dialog) = logs.update(cx, |logs, cx| logs.logs_view(window, cx));
+            let (body, dialog, notification) =
+                logs.update(cx, |logs, cx| logs.logs_view(window, cx));
             upload_dialog = dialog;
+            log_notification = notification;
             body.into_any_element()
         } else if let Some(download) = download {
             download.into_any_element()
@@ -1883,6 +1916,7 @@ impl Render for Preferences {
                 background,
             ))
             .children(upload_dialog.map(gpui::deferred))
+            .children(log_notification.map(|popup| gpui::deferred(popup).with_priority(3)))
             .children(
                 self.popup_menu
                     .as_ref()

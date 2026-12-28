@@ -5,7 +5,6 @@ from ax import AXError
 import subprocess
 import time
 import uuid
-from pathlib import Path
 
 from . import expect_quiet_abort
 from ..accounts.instance_profile import select_instance
@@ -184,6 +183,50 @@ def validation(ui, app):
         check_saved(ui, base, name)
 
 
+def missing_libraries(ui, app):
+    name = "qa" + uuid.uuid4().hex[:12]
+    with preserve_workspace(ui, app) as base:
+        ui.shell(base + r"""
+            printf 'OverrideConsole=true\nShowConsole=false\nShowConsoleOnError=false\n' >> WoolSource/instance.cfg
+            cd WoolSource
+            mkdir patches
+            cat > patches/net.minecraft.json <<'JSON'
+{"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"1.20.1",
+ "compatibleJavaMajors":[17],"mainClass":"qa.unused.Main",
+ "mainJar":{"name":"qa:client:1","MMC-hint":"local"},
+ "libraries":[{"name":"qa:runtime:1","MMC-hint":"local"}]}
+JSON
+            cp patches/net.minecraft.json before
+        """)
+        ax = select_instance(ui, app)
+        scope, field = offline_dialog(ax)
+        field.fill(name)
+        game.mark_launch(ui, base)
+        button(scope, "launch-offline-submit", "Launch Offline").click()
+        field.expect_absent()
+        ax.get_by_id("sidebar-launch-offline").wait_until_actionable(60)
+        if game.rate_limit(ui, base) != "failed-downloads":
+            raise AssertionError("Offline launch did not stop at the library check")
+        expect_quiet_abort(ax)
+        button(ax, "sidebar-overview", "Edit Instance").click()
+        ax.get_by_id("editor-nav-Console").click()
+        for message in ("Missing libraries:", "runtime-1.jar", "client-1.jar",
+                        "This instance cannot be launched because some libraries are missing"):
+            ax.get_by_id("console-search").fill(message)
+            ax.get_by_id("console-next").click()
+            ax.get_by_id("console-search-status", name="Match 1 of 1").wait_until_visible()
+        ui.stop(app, menu=False)
+        ui.shell(base + r"""
+            cd WoolSource
+            cmp -s patches/net.minecraft.json before
+            for file in libraries/client-1.jar libraries/runtime-1.jar .minecraft/logs/latest.log; do
+                test ! -e "$file" && test ! -L "$file" || exit 64
+            done
+        """)
+        check_saved(ui, base, name)
+        print("Offline launch listed both missing runtime jars without starting Minecraft", flush=True)
+
+
 def missing_metadata(ui, app):
     name = "qa" + uuid.uuid4().hex[:12]
     with preserve_workspace(ui, app) as base:
@@ -314,6 +357,7 @@ def verify_demo_menu(ui):
 def offline(ui, app, *, demo=False):
     if not demo:
         missing_metadata(ui, app)
+        missing_libraries(ui, app)
     mode = "demo" if demo else "offline"
     name = "qa" + uuid.uuid4().hex[:12]
     with preserve_workspace(ui, app) as base:
@@ -352,6 +396,19 @@ JSON
             ui.stop(app, menu=False)
             ui.shell(base + """test ! -e "$log" && sed -i '' 's/1.2.5/1.20.1/g' WoolSource/mmc-pack.json""")
             print("Demo unavailable for 1.2.5", flush=True)
+        else:
+            ui.shell(base + r"""
+                cd WoolSource
+                mkdir patches
+                plutil -insert components.2 -json '{"uid":"qa.cache-check","version":"1"}' mmc-pack.json
+                plutil -convert json mmc-pack.json
+                cat > patches/qa.cache-check.json <<'JSON'
+{"formatVersion":1,"uid":"qa.cache-check","name":"QA cache check","version":"1",
+ "mavenFiles":[{"name":"qa:download-only:1","MMC-hint":"local","MMC-filename":"qa-unused.jar"}]}
+JSON
+                cp patches/qa.cache-check.json before
+                test ! -e libraries/qa-unused.jar
+            """)
         ax = select_instance(ui, app)
         scope, field = demo_dialog(ui, ax) if demo else offline_dialog(ax)
         if demo:
@@ -410,6 +467,13 @@ JSON
         ui.key("esc")
         ui.stop(app, menu=False)
         check_saved(ui, base, name, pin)
+        if not demo:
+            ui.shell(base + r"""
+                cd WoolSource
+                cmp -s patches/qa.cache-check.json before
+                plutil -extract components json -o - mmc-pack.json | grep -Fq '"qa.cache-check"'
+                test ! -e libraries/qa-unused.jar && test ! -L libraries/qa-unused.jar || exit 68
+            """)
         print("Temporary player identity verified in the running client and absent from settings", flush=True)
 
 
@@ -419,16 +483,10 @@ def recovery_fixture(ui, app, action):
 
     mode = "shortcut" if action in ("refresh", "profile") else "shortcut_game"
     with single_pane(ui, app), fixture(ui, app, mode) as base:
-        relay = Path(__file__).with_name("recovery.pl").read_text()
-        start = base + r'''
+        start = base + f"export QA_RECOVERY={action}\n" + r'''
             umask 077
-            set -C
-            export SHEEP_BACKEND="$PWD/WoolSource/relay-$tag"
             export QA_TAG="$tag"
             printf 'OverrideConsole=true\nShowConsole=false\nShowConsoleOnError=false\n' >> WoolSource/instance.cfg
-            cat > "$SHEEP_BACKEND" <<'PERL'
-''' + relay + 'PERL\n' + f'export QA_RECOVERY={action}\n' + r'''
-            chmod 700 "$SHEEP_BACKEND"
             exec /bin/bash "$HOME/SheepQA/runtime/guest.sh" sheep
         '''
         ui.app = app

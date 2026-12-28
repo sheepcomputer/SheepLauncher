@@ -9,7 +9,7 @@ from . import expect_console_diagnostic, expect_quiet_abort
 from ..accounts.instance_profile import select_instance
 from ..workspace import enable_sidebar_actions
 from ..instance_settings.command_variables import guest_check
-from ..modpacks.archives import held_fixture_backend
+from ..engine import held_engine
 
 
 def wait_for_marker(ui, base, condition, failure, timeout=180):
@@ -87,7 +87,7 @@ def focus_surface(ax, surface):
 
 
 def pending_action(ui, ax, surface, restart, cancel, *, restarting):
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         (restart if restarting else cancel).click()
         if surface == "pane":
             action = "Restarting" if restarting else "Canceling"

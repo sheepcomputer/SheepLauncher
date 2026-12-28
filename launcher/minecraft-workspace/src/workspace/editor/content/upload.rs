@@ -1,4 +1,6 @@
+use crate::backend::Backend;
 use gpui::AccessibleAction;
+use sheep_engine::upload::{UploadPlan, UploadRequest, UploadResult};
 
 use super::*;
 
@@ -9,20 +11,11 @@ pub(super) enum Upload {
     Preparing(Section),
     Confirm {
         section: Section,
-        params: Value,
-        host: String,
-        count: u64,
+        plan: UploadPlan,
     },
     Publishing(Section),
     Done(Section, bool),
     Failed(Section, String),
-}
-
-#[derive(Deserialize)]
-struct UploadPlan {
-    host: String,
-    count: u64,
-    revision: String,
 }
 
 impl Editor {
@@ -34,7 +27,7 @@ impl Editor {
         }
     }
 
-    fn upload_params(&self, section: Section) -> Option<Value> {
+    fn upload_request(&self, section: Section) -> Option<UploadRequest> {
         if !self.available
             || self.backend.is_none()
             || self.content.loading
@@ -43,31 +36,41 @@ impl Editor {
         {
             return None;
         }
-        let mut params = self.content.params(&self.instance.id);
         match section {
             Logs => {
                 let log = self.content.log.as_ref()?;
                 if log.truncated || log.view.text_is_empty() || log.upload_revision.is_empty() {
                     return None;
                 }
-                params["id"] = json!(log.name);
-                params["uploadRevision"] = json!(log.upload_revision);
+                let name = log.name.clone();
+                let revision = log.upload_revision.clone();
+                if self.content.launcher_logs {
+                    Some(UploadRequest::LauncherLog { name, revision })
+                } else {
+                    Some(UploadRequest::ArchivedLog {
+                        instance: self.instance.id.clone(),
+                        name,
+                        revision,
+                    })
+                }
             }
             Screenshots => {
-                let ids: Vec<_> = self.content.selection().map(|item| &item.id).collect();
-                if ids.is_empty() || ids.len() > 16 {
+                let files: Vec<_> = self.content.selection().map(Item::file_selection).collect();
+                if files.is_empty() || files.len() > 16 {
                     return None;
                 }
-                params["ids"] = json!(ids);
+                Some(UploadRequest::Screenshots {
+                    instance: self.instance.id.clone(),
+                    files,
+                })
             }
-            _ => return None,
+            _ => None,
         }
-        Some(params)
     }
 
     fn prepare_upload(&mut self, cx: &mut Context<Self>) {
         let section = self.content.section;
-        let Some(mut params) = self.upload_params(section) else {
+        let Some(request) = self.upload_request(section) else {
             return;
         };
         let Some(backend) = self.backend.clone() else {
@@ -76,24 +79,8 @@ impl Editor {
         let generation = self.content.generation;
         self.content.saving = true;
         self.content.upload = Upload::Preparing(section);
-        let method = if self.content.launcher_logs {
-            "launcher.logs.uploadOptions"
-        } else {
-            "instances.content.uploadOptions"
-        };
         cx.spawn(async move |editor, cx| {
-            let result = backend
-                .request(method, params.clone())
-                .await
-                .and_then(|value| {
-                    if section == Screenshots && value["available"] == false {
-                        Ok(None)
-                    } else {
-                        serde_json::from_value::<UploadPlan>(value)
-                            .map(Some)
-                            .map_err(|error| error.to_string())
-                    }
-                });
+            let result = backend.run(Backend::prepare_upload, request).await;
             let _ = editor.update(cx, |editor, cx| {
                 if !editor.showing_upload_source(section) || editor.content.generation != generation {
                     if matches!(editor.content.upload, Upload::Preparing(source) if source == section)
@@ -104,18 +91,8 @@ impl Editor {
                     }
                 } else {
                     match result {
-                        Ok(Some(plan)) => {
-                            params["revision"] = json!(plan.revision);
-                            editor.content.upload = Upload::Confirm {
-                                section,
-                                params,
-                                host: plan.host,
-                                count: plan.count,
-                            };
-                        }
-                        Ok(None) => {
-                            editor.content.upload = Upload::Idle;
-                            editor.content.saving = false;
+                        Ok(plan) => {
+                            editor.content.upload = Upload::Confirm { section, plan };
                         }
                         Err(message) => {
                             editor.content.upload = Upload::Failed(section, message);
@@ -131,41 +108,39 @@ impl Editor {
     }
 
     fn publish_upload(&mut self, cx: &mut Context<Self>) {
-        let Upload::Confirm {
-            section, params, ..
-        } = &self.content.upload
-        else {
+        let Upload::Confirm { section, plan } = &self.content.upload else {
             return;
         };
-        if *section == Screenshots {
-            let ids: Vec<_> = self.content.selection().map(|item| &item.id).collect();
-            if params["ids"] != json!(ids) {
-                self.cancel_upload_confirmation(cx);
-                self.content.upload = Upload::Failed(
-                    Screenshots,
-                    "The selected screenshots changed. Review the selection again.".into(),
-                );
-                return;
-            }
+        if let Some(files) = plan.screenshots()
+            && !self
+                .content
+                .selection()
+                .map(Item::file_selection)
+                .eq(files.iter().cloned())
+        {
+            self.cancel_upload_confirmation(cx);
+            self.content.upload = Upload::Failed(
+                Screenshots,
+                "The selected screenshots changed. Review the selection again.".into(),
+            );
+            return;
         }
-        if !self.showing_upload_source(*section) {
+        let section = *section;
+        if !self.showing_upload_source(section) {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             self.cancel_upload_confirmation(cx);
             return;
         };
-        let section = *section;
         let generation = self.content.generation;
-        let params = params.clone();
-        self.content.upload = Upload::Publishing(section);
-        let method = if self.content.launcher_logs {
-            "launcher.logs.upload"
-        } else {
-            "instances.content.upload"
+        let Upload::Confirm { plan, .. } =
+            std::mem::replace(&mut self.content.upload, Upload::Publishing(section))
+        else {
+            unreachable!();
         };
         cx.spawn(async move |editor, cx| {
-            let result = backend.request(method, params).await;
+            let result = backend.run(Backend::publish_upload, plan).await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.content.generation != generation || !editor.showing_upload_source(section)
                 {
@@ -173,23 +148,13 @@ impl Editor {
                 }
                 editor.content.saving = false;
                 editor.content.upload = match result {
-                    Ok(data) => {
-                        let links = data["links"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if links.is_empty() {
-                            Upload::Failed(
-                                section,
-                                "The upload service did not return a hosted link.".into(),
-                            )
-                        } else {
-                            cx.write_to_clipboard(ClipboardItem::new_string(links));
-                            Upload::Done(section, data["partial"] == true)
-                        }
+                    Ok(UploadResult::Complete(link)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link));
+                        Upload::Done(section, false)
+                    }
+                    Ok(UploadResult::Partial(links)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(links.join("\n")));
+                        Upload::Done(section, true)
                     }
                     Err(error) => Upload::Failed(section, error),
                 };
@@ -233,7 +198,7 @@ impl Editor {
         } else {
             ("archived-log-upload", "Upload Log")
         };
-        let enabled = self.upload_params(section).is_some();
+        let enabled = self.upload_request(section).is_some();
         upload_button(
             button(id, label, enabled),
             id,
@@ -248,13 +213,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let Upload::Confirm {
-            section,
-            host,
-            count,
-            ..
-        } = &self.content.upload
-        else {
+        let Upload::Confirm { section, plan } = &self.content.upload else {
             if let Some(previous) = self.content.content_upload_return_focus.take()
                 && self
                     .content
@@ -268,13 +227,15 @@ impl Editor {
         if !self.showing_upload_source(*section) {
             return None;
         }
+        let host = plan.host();
+        let count = plan.count();
         let (title, description) = if *section == Logs {
             (
                 format!("Upload the archived log to {host}?"),
                 "The entire log is shared. Check for personal information.",
             )
         } else {
-            let title = if *count == 1 {
+            let title = if count == 1 {
                 format!("Upload the selected screenshot to {host}?")
             } else {
                 format!("Upload {count} screenshots to {host}?")

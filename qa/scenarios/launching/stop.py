@@ -5,28 +5,15 @@ from contextlib import contextmanager
 from . import expect_quiet_abort
 from .restart import show_sidebar
 from ..workspace import enable_sidebar_actions
-from ..instance_management.copy import fixture
+from ..instance_management.copy import fixture, preserve_settings
 from ..instance_management import shortcut_game as game
 
 
 @contextmanager
 def preserve_workspace(ui, app, *, playable=True):
     with fixture(ui, app, "shortcut_game" if playable else "shortcut") as root:
-        root += r'''
-            settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
-            safe="WoolSource/settings-$tag"
-            test ! -L "$settings" && test -f "WoolSource/$tag" || exit 70
-        '''
-        ui.shell(root + 'if test -f "$settings"; then cp -p "$settings" "$safe"; fi')
-        try:
-            yield root
-        finally:
-            if ui.process and ui.process.poll() is None:
-                ui.stop(app, menu=False)
-            ui.shell(root + '''
-                if test -f "$safe"; then cp -p "$safe" "$settings"; cmp -s "$safe" "$settings"
-                else rm -f -- "$settings"; fi
-            ''')
+        with preserve_settings(ui, app, root) as guarded:
+            yield guarded
 
 
 def restart_running(ui, app):
@@ -54,8 +41,7 @@ def exercise(ui, app, *, restart=False):
         print("Sheep client launch submitted", flush=True)
         game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" && /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
                       "No signed-in game startup", 600, starting=True)
-        ui.wait("Singleplayer", timeout=180)
-        ui.wait("Quit Game")
+        game.wait_title(ui)
         ui.shell(base + r'''
             set -C
             /usr/sbin/lsof -a -c java -t "$log" > "$owner"
@@ -82,8 +68,7 @@ def exercise(ui, app, *, restart=False):
                     grep -q 'Setting user: ' "$log" &&
                     /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
                               "Replacement client did not take over after restart", 600, starting=True)
-                ui.wait("Singleplayer", timeout=180)
-                ui.wait("Quit Game")
+                game.wait_title(ui)
                 ui.shell(base + r'''
                     replacement="$(/usr/sbin/lsof -a -c java -t "$log")"
                     test -n "$replacement" && test "$replacement" != "$(cat "$owner")" || exit 1
@@ -125,3 +110,140 @@ def exercise(ui, app, *, restart=False):
                 ui.click("Quit Game", timeout=15)
             raise
         ui.stop(app, menu=False)
+
+
+def post_exit(ui, app):
+    from ..accounts.instance_profile import select_instance
+    from ..instance_settings.window_size import wait_for_saved_settings
+
+    with preserve_workspace(ui, app) as root:
+        base = root + r'''
+            test -f "WoolSource/$tag" && test ! -L WoolSource
+            instance=WoolSource/instance.cfg
+            log=WoolSource/.minecraft/logs/latest.log
+            marker=WoolSource/post-exit-count
+            owner=WoolSource/game-owner
+            test ! -L "$marker" && test ! -L "$owner" && test ! -L "$instance"
+        '''
+        ui.shell(base + r'''
+            printf 'OverrideCommands=true\nOverrideConsole=true\nShowConsole=false\n' >> "$instance"
+            test ! -e "$marker" && test ! -e "$log"
+            set -C
+            cat > WoolSource/after-game.sh <<'SCRIPT'
+set -eu
+grep -q 'Stopping!' logs/latest.log
+test ! -L ../post-exit-count
+printf 'clean\n' >> ../post-exit-count
+SCRIPT
+        ''')
+        command = "/bin/sh ../after-game.sh"
+        for first in (True, False):
+            ax = select_instance(ui, app)
+            ax.get_by_id("sidebar-overview").click()
+            ax.get_by_id("editor-settings-search").fill("Post-exit command")
+            ax.get_by_id("editor-nav-Minecraft").click()
+            field = ax.get_by_id("instance-post-exit-command", name="Post-exit command")
+            field.wait_until_visible()
+            if field.inspect()[:2] != ["AXTextField", "id"]:
+                raise AssertionError("Expected an identified post-exit command field.")
+            if first:
+                field.fill(command)
+                wait_for_saved_settings(ui, base, f'grep -Fqx "PostExitCommand={command}" "$instance"')
+            field.run("value", value=command)
+            ui.stop(app, menu=False)
+        ax = select_instance(ui, app)
+        game.mark_launch(ui, base)
+        ax.get_by_id("sidebar-launch").click()
+        game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
+            /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
+                      "The signed-in game did not start", 600, starting=True)
+        game.wait_title(ui)
+        ui.shell(base + r'''
+            set -C
+            /usr/sbin/lsof -a -c java -t "$log" > "$owner"
+            test "$(wc -l < "$owner")" -eq 1 && test ! -e "$marker"
+        ''')
+        ui.stop(app, menu=False, timeout=32)
+        game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" &&
+            ! kill -0 "$(head -1 "$owner")" 2>/dev/null &&
+            ! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 &&
+            test -f "$marker" && printf 'clean\n' | cmp -s - "$marker"''',
+                      "Launcher quit did not close the game cleanly and run the post-exit command exactly once", 15)
+        print("The saved post-exit command ran once after the live game stopped on launcher quit.", flush=True)
+
+
+def quit_after_game(ui, app):
+    import subprocess
+
+    from .restart import wait_for_marker
+    from ..accounts.instance_profile import select_instance
+    from ..instance_settings.window_layout_guards import fixture_paths, launch, quit_game
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), preserve_workspace(ui, app) as root:
+        base = fixture_paths(root) + r'''
+            post=WoolSource/qa-post
+            test ! -L "$post" && test ! -L "$log" || exit 70
+        '''
+        ui.shell(base + r'''
+            mkdir "$post"
+            printf '%s\n' 'OverrideMiscellaneous=true' 'CloseAfterLaunch=false' 'QuitAfterGameStop=true' \
+                'OverrideConsole=true' 'ShowConsole=false' 'ShowConsoleOnError=false' \
+                'OverrideCommands=true' 'PostExitCommand=/bin/sh ../qa-post/check.sh' >> "$cfg"
+            cat > "$post/check.sh" <<'CHECK'
+#!/bin/sh
+set -eu
+grep -q 'Stopping!' logs/latest.log
+! /usr/sbin/lsof -a -c java -t logs/latest.log >/dev/null 2>&1 || exit 71
+cd ../qa-post
+test ! -e entered && test ! -e done || exit 72
+touch entered
+attempt=0
+while test "$attempt" -lt 90; do
+    attempt=$((attempt + 1))
+    if test -f release; then
+        printf 'clean\n' >> done
+        exit 0
+    fi
+    sleep 1
+done
+exit 73
+CHECK
+        ''')
+        ax = select_instance(ui, app)
+        launch(ui, ax, base)
+        ui.shell(base + r'''
+            test ! -e "$post/entered" && test ! -e "$post/done" || exit 74
+            pgrep -x SheepLauncher > "$post/owner"
+            test "$(wc -l < "$post/owner")" -eq 1
+        ''')
+        try:
+            quit_game(ui, base)
+            wait_for_marker(ui, base, 'test -f "$post/entered"', "The post-exit command did not start.", 45)
+            ui.shell(base + r'''
+                pgrep -x SheepLauncher | cmp -s - "$post/owner"
+                test ! -e "$post/done"
+            ''')
+            if ui.process.poll() is not None:
+                raise AssertionError("Sheep quit before the post-exit command finished")
+        finally:
+            ui.shell(base + 'test -d "$post" && touch "$post/release"')
+        try:
+            result = ui.process.wait(timeout=40)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("Sheep stayed open after the final successful game and command.") from None
+        if result != 0:
+            raise AssertionError("Sheep exited abnormally after game shutdown.")
+        ui.process = None
+        ui.shell(base + r'''
+            printf 'clean\n' | cmp -s - "$post/done"
+            ! pgrep -x SheepLauncher >/dev/null || exit 75
+            grep -Fxq 'QuitAfterGameStop=true' "$cfg"
+            grep -q 'Stopping!' "$log"
+            ! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 || exit 76
+        ''')
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
+        ui.stop(app, menu=False)
+        ui.shell(base + r'''printf 'clean\n' | cmp -s - "$post/done"''')
+        print("Final game exit ran post-exit once before Sheep quit and relaunched cleanly.", flush=True)

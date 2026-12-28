@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Download public catalog packs in Sheep, with separately opted-in launch checks."""
 from contextlib import contextmanager
+import re
 import subprocess
 import time
 import uuid
@@ -33,7 +34,7 @@ def guest(ui, base, command, step, timeout=180):
 @contextmanager
 def sample(ui, app, provider):
     key = "wool" + uuid.uuid4().hex[:12]
-    base = f"key={key}\nprovider={provider}\n" + r'''
+    base = f"key={key}\nprovider={provider}\nartwork={LABEL[provider]}\n" + r'''
         set -euo pipefail
         umask 077
         cd "$HOME/SheepQA/sheep/instances"
@@ -47,8 +48,8 @@ def sample(ui, app, provider):
         mkdir "$dir"
         touch "$dir/$key"
         touch "$dir/prior-icons"
-        if [[ "$provider" == modrinth && -d ../icons ]]; then
-            find ../icons -name 'Modrinth-*.png' -type f > "$dir/prior-icons"
+        if [[ -d ../icons && ! -L ../icons ]]; then
+            find ../icons -name "$artwork-*.png" -type f > "$dir/prior-icons"
         fi
     ''',"Guard new catalog paths")
     try:
@@ -74,10 +75,10 @@ def sample(ui, app, provider):
                 if [[ -e "$item" || -L "$item" ]]; then
                     [[ -d "$item" && ! -L "$item" && ! -L "$item/instance.cfg" ]]
                     grep -Fxq "name=$item" "$item/instance.cfg"
-                    if [[ "$provider" == modrinth && "$item" == "$key" ]]; then
+                    if [[ "$item" == "$key" && ! -L ../icons ]]; then
                         icon=$(sed -n 's/^iconKey=//p' "$item/instance.cfg")
                         file="../icons/$icon.png"
-                        if echo "$icon" | grep -Eq '^Modrinth-[a-f0-9]{16}$' && [[ -f "$file" && ! -L "$file" && -r "$dir/prior-icons" ]] &&
+                        if echo "$icon" | grep -Eq "^$artwork-[a-f0-9]{16}$" && [[ -f "$file" && ! -L "$file" && -r "$dir/prior-icons" ]] &&
                             ! grep -Fxq "$file" "$dir/prior-icons"; then
                             rm -- "$file"
                         fi
@@ -100,6 +101,18 @@ def present(locator):
         raise
 
 
+def check_pack_limit(ui, ax, stage, *keys):
+    messages = ("The pack server returned HTTP 429.", "Modrinth download failed with HTTP 429 Too Many Requests.")
+    limited = getattr(ui, "qa_rate_limited", False) or any(
+        present(ax.get_by_id(key, name=message)) for key in keys for message in messages
+    )
+    words = "" if limited else " ".join(w.casefold() for w, _, _ in ui.words())
+    if limited or re.search(r"\b(?:http\s*429|rate limit(?:ed)?|too many requests)\b", words):
+        ui.qa_rate_limited = True
+        raise RuntimeError(stage + " stopped after a service rate limit")
+    return words
+
+
 def wait_done(ui, ax, key, error, stage, timeout, *, optional_provider=None, reject_prompt=False, name=None):
     deadline = time.monotonic() + timeout
     update = time.monotonic() + 45
@@ -113,12 +126,12 @@ def wait_done(ui, ax, key, error, stage, timeout, *, optional_provider=None, rej
             optional_provider = None
         if present(ax.get_by_id(error)):
             # Only print known categories, never arbitrary pack messages, paths or links.
-            words = " ".join(w.lower() for w, _, _ in ui.words())
+            words = check_pack_limit(ui, ax, stage, error)
             kinds = [w for w in ("failed", "download", "request", "invalid", "blocked", "unsupported",
                                   "network", "custom launcher", "components", "resolution", "permission",
                                   "not found", "unavailable", "forbidden", "timeout", "metadata", "manifest",
                                   "resolve", "optional", "version", "hash", "unknown", "review", "error",
-                                  "rate limit", "429", "403", "404", "500", "502", "503") if w in words]
+                                  "403", "404", "500", "502", "503") if w in words]
             raise RuntimeError(stage + " alert " + ", ".join(kinds))
         if time.monotonic() > update:
             print("Still waiting for " + stage, flush=True)
@@ -157,7 +170,10 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
             panel.get_by_id(f"creation-{direction}").wait_until_actionable().click()
         alternate.wait_until_actionable(60).expect_checked()
     version = panel.get_by_id("pack-version/0", name=version_name)
-    if provider == "technic":
+    if provider == "technic" and query == "#sodium-121-minimap":
+        version = panel.get_by_id("pack-version/0", name="1.0  ·  Recommended")
+        panel.get_by_id("pack-version/1").expect_absent()
+    elif provider == "technic":
         build = {"#tekkit-2":"1.2.6", "#tekkitmain":"1.2.9i"}[query]
         version = panel.get_by_id("pack-version/0", name=build + "  ·  Recommended")
         version.wait_until_actionable()
@@ -204,6 +220,35 @@ def install(ui, ax, key, provider, query, title):
               optional_provider=optional_provider)
     ax.get_by_id("instance/"+key).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: "+key).wait_until_visible()
+
+
+def technic_zip(ui, app):
+    with sample(ui, app, "technic") as (ax, base, key):
+        install(ui, ax, key, "technic", "#sodium-121-minimap", "Sodium 1.21 + Minimap")
+        ui.stop(app, menu=False)
+        ui.launch(app)
+        ax.get_by_id("instance/" + key, name=key).click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + key).wait_until_visible()
+        ui.stop(app, menu=False)
+        # Fingerprint the sorted SHA-256 inventory from the reviewed technic.zip.
+        guest(ui, base, r'''
+            cd "$key"
+            test -f instance.cfg && test ! -L instance.cfg && test ! -L mmc-pack.json
+            grep -Fxq "name=$key" instance.cfg
+            test "$(plutil -extract components.0.uid raw mmc-pack.json)" = net.minecraft
+            test "$(plutil -extract components.0.version raw mmc-pack.json)" = 1.21
+            test "$(plutil -extract components.1.uid raw mmc-pack.json)" = net.fabricmc.fabric-loader
+            test "$(plutil -extract components.1.version raw mmc-pack.json)" = 0.15.11
+            if test -d minecraft; then cd minecraft; else cd .minecraft; fi
+            test -z "$(find bin mods -type l -print -quit)"
+            test "$(find bin mods -type f | wc -l)" -eq 7
+            inventory=$(find bin mods -type f | LC_ALL=C sort | while IFS= read -r path; do
+                shasum -a 256 -- "$path"
+            done | shasum -a 256 | cut -d' ' -f1)
+            test "$inventory" = 5376f3c3e16cc2cf83fd1c9f3168bfa3d27e8f3854e1d75266a8b894002b21ce
+            test ! -e logs/latest.log
+        ''', "Single-ZIP catalog install did not preserve the reviewed components and files")
+        print("Verified the single Technic release, Fabric loader and all seven source digests after restart.", flush=True)
 
 
 COBBLEVERSE_CONTENTS = r"""
@@ -430,6 +475,7 @@ def exercise(ui, app, *, provider, after_import=None):
             try:
                 install(ui,ax,key,provider,query,title)
             except (AXError,RuntimeError,TimeoutError) as exc:
+                check_pack_limit(ui, ax, "pack catalog", "pack-status", "pack-filter-status", "creation-error")
                 print(f"{provider} attempt for {title}: {exc}", flush=True)
                 failed_before_install = guest(ui,base,'if [[ ! -e "$key" && ! -L "$key" ]]; then echo absent; fi',
                                               "Check failed candidate did not commit")

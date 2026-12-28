@@ -97,6 +97,14 @@ def native_frame(ui, owner="sheep"):
 
 
 def window_geometry(ui, app):
+    from . import native_control_position, pointer_scale
+
+    scale = pointer_scale(ui)
+
+    def move(point, dx, dy):
+        x, y = point
+        drag(ui, (x * scale, y * scale), ((x + dx) * scale, (y + dy) * scale))
+
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
         domain = "local.sheeplauncher.SheepLauncher"
@@ -118,18 +126,31 @@ def window_geometry(ui, app):
             initial = native_frame(ui)
             x, y, width, height = initial
             point = (x + 3 * width // 4, y + 8)
-            drag(ui, point, (point[0] + 45, point[1] + 32))
+            visible_width, visible_height = map(int, ui.shell(f"{WINDOW_BOUNDS} visible").split())
+            move(point, min(45, max(1, (visible_width - width) // 4)),
+                  min(32, max(1, (visible_height - height) // 4)))
             moved = native_frame(ui)
             if moved[:2] == initial[:2] or moved[2:] != initial[2:]:
                 raise AssertionError(f"Expected a move without resizing: {initial} to {moved}")
             x, y, width, height = moved
             corner = (x + width - 2, y + height - 2)
-            drag(ui, corner, (corner[0] - 88, corner[1] - 56))
+            move(corner, -88, -56)
             expected = native_frame(ui)
+            # At a display edge AppKit can give the corner drag to one edge only.
+            if expected[2] == width:
+                left, top, w, h = expected
+                move((left + w - 2, top + h // 2), -88, 0)
+                expected = native_frame(ui)
+            if expected[3] == height:
+                left, top, w, h = expected
+                move((left + w // 2, top + h - 2), 0, -56)
+                expected = native_frame(ui)
             if expected[2] == width or expected[3] == height:
                 raise AssertionError(f"Resize did not change both dimensions: {moved} to {expected}")
             print("Window frames before, moved, resized", initial, moved, expected, flush=True)
-            ui.screen.mouseMove(expected[0] + 20, expected[1] + 15)
+            position = native_control_position(ui, *expected[:2])
+            ui.screen.mouseMove(*position)
+            time.sleep(.2)
             ui.screen.mousePress(1)
             ui.process.wait(timeout=15)
             ui.stop(app)
@@ -142,7 +163,7 @@ def window_geometry(ui, app):
                 if route == "close":
                     x, y, width, _ = actual
                     point = (x + 3 * width // 4, y + 8)
-                    drag(ui, point, (point[0] - 36, point[1] - 24))
+                    move(point, -36, -24)
                     expected = native_frame(ui)
                     if expected[:2] == actual[:2]:
                         raise AssertionError("Window did not move before quitting")
@@ -152,10 +173,15 @@ def window_geometry(ui, app):
             x, y, width, height = native_frame(ui)
             screen_width, screen_height = map(int, ui.shell(f"{WINDOW_BOUNDS} screen").split())
             visible = tuple(map(int, ui.shell(f"{WINDOW_BOUNDS} visible").split()))
-            if (width, height) != visible or not (
+            # CGWindow rounds to whole points. Keep the same one-point bound as the
+            # earlier restored-frame checks, and still require every edge on screen.
+            if any(abs(a - b) > 1 for a, b in zip((width, height), visible)) or not (
                 0 <= x and 0 <= y and x + width <= screen_width and y + height <= screen_height
             ):
-                raise AssertionError("Oversized offscreen frame was not fitted to the screen")
+                raise AssertionError(
+                    f"Oversized offscreen frame was not fitted to the screen. Got {(x, y, width, height)}, "
+                    f"visible {visible}, screen {(screen_width, screen_height)}"
+                )
             ui.stop(app, menu=False)
         finally:
             if ui.process and ui.process.poll() is None:
@@ -256,7 +282,8 @@ def change_appearance(ui, app, ax, base, *, style=None, header=None):
         ax.get_by_id("PaneHeaderBehavior").click()
         ax.get_by_id(f"PaneHeaderBehavior/{header}").click()
         saved(ui, base, "PaneHeaderBehavior", header)
-    ui.screen.mouseMove(*editor_close_position(ui, preferences=True))
+    position = editor_close_position(ui, preferences=True)
+    ui.screen.mouseMove(*position)
     time.sleep(.25)
     ui.screen.mousePress(1)
     ax.get_by_id("launcher-settings-search").expect_absent(15)

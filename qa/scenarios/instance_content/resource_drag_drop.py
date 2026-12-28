@@ -3,7 +3,9 @@
 
 import time
 
-from ..instance_management.copy import fixture
+from ..engine import held_engine
+from ..instance_management.copy import fixture, game_directory
+from ..instance_management.creation_flow import identified
 from .reset_metadata_resource_packs import open_resource_packs, row
 from .world_refresh import guest_check
 
@@ -24,9 +26,50 @@ def drag(ui, start, target, *, cancel=False):
     time.sleep(.6)
 
 
+def drop_geometry(frame, screen, scale):
+    left, top, width, height = frame
+    # The drop listener is on the body below the column headings. Keep the
+    # first two Finder rows on screen while uncovering the top of the body.
+    right = min(left + width, screen[0])
+    bottom = min(top + height, screen[1])
+    if min(left, top) < 0 or right - left < 120 or bottom - top < 100:
+        raise RuntimeError("Installed resource table is not visible")
+    y = top + min(105, max(72, (bottom - top) // 4))
+    title_y = min(screen[1] - 190, y + 140)
+    if title_y < y + 55:
+        raise RuntimeError("Not enough room to show Finder and the resource table")
+    return ((left + right) // 2 * scale, y * scale), title_y * scale
+
+
+def refocus_editor(ui, ax):
+    ui.screen.mouseMove(8, 8)
+    guest_check(ui, r"""
+        osascript -l JavaScript -e '
+            ObjC.import("AppKit")
+            const workspace = $.NSWorkspace.sharedWorkspace
+            const apps = workspace.runningApplications
+            const path = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher"
+            function run() {
+                for (let i = 0; i < apps.count; i++) {
+                    const app = apps.objectAtIndex(i)
+                    if (ObjC.unwrap(app.executableURL.path) !== path) continue
+                    app.activateWithOptions(2)
+                    for (let step = 0; step < 30; step++) {
+                        if (workspace.frontmostApplication.processIdentifier === app.processIdentifier) return
+                        delay(0.1)
+                    }
+                }
+                throw Error("Sheep editor not active")
+            }' >/dev/null
+    """, "Could not return to the running Sheep editor")
+    ax.get_by_id("editor-nav-Resource Packs", name="Resource Packs, selected").wait_until_visible()
+
+
 def exercise(ui, app):
+    from ..workspace import pointer_scale
+
     with fixture(ui, app, "resource_drag_drop", unique=True) as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root)
         disk = r'''
             test -f WoolDrop/Juniper.zip && test ! -L WoolDrop/Juniper.zip
             test "$(cat resourcepacks/check)" = original
@@ -39,28 +82,38 @@ def exercise(ui, app):
         ax = open_resource_packs(ui, app)
         add = ax.get_by_id("installed-resource-add", name="Add Local…")
         add.wait_until_actionable()
-        ax.get_by_id("installed-resource-list", name="Installed resources").wait_until_visible()
+        table = ax.get_by_id("installed-resource-list", name="Installed resources").wait_until_visible()
+        if not {"id", "AXGroup"}.issubset(table.inspect()):
+            raise AssertionError("Missing installed resource group")
+        scale = pointer_scale(ui)
+        screen = tuple(map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" screen').split()))
         print("Drop QA empty table", flush=True)
-        target = ui.wait("Drop local files here")
+
         def drop(file, *, cancel=False, many=False, empty=False):
+            if empty:
+                identified(ax.get_by_id("resource-count", name="0 installed and enabled"), "AXGroup")
+                identified(ax.get_by_id("installed-resource-empty",
+                                        name="Drop local files here or choose Add Local…"), "AXGroup")
+                ax.get_by_id("resource-pack-row/0").expect_absent()
+                if cancel:
+                    ui.wait("Drop local files here")
+            target, title_y = drop_geometry(table.frame(), screen, scale)
             reveal = "Alder.zip" if file == "Zinnia.zip" else file
             guest_check(ui, base + f'/usr/bin/open -R "$PWD/WoolDrop/{reveal}"\n',
                         "Could not reveal the synthetic archive in Finder")
             ui.wait("WoolDrop")
-            ui.key("meta-2")
-            title = ui.wait("WoolDrop")
-            if title[1] < target[1] + 75 or title[1] > 680:
-                drag(ui, title, (title[0], min(660, target[1] + 140)))
-                title = ui.wait("WoolDrop")
-            if title[1] <= target[1]:
+            ui.command_key("2")
+            title = ui.wait("WoolDrop", exact=True)
+            if title[1] < target[1] + 55 * scale or title[1] > (screen[1] - 145) * scale:
+                drag(ui, title, (title[0], title_y))
+                title = ui.wait("WoolDrop", exact=True)
+            if title[1] < target[1] + 40 * scale:
                 raise RuntimeError("Finder obscured the drop zone")
-            if empty:
-                ui.wait("Drop local files here", timeout=6)
 
             label = file.split(".")[0].casefold()
             for _ in range(10):
                 source = next(((x, y) for text, x, y in ui.words()
-                               if label in text.casefold() and y > title[1] + 32), None)
+                               if label in text.casefold() and y > title[1] + 32 * scale), None)
                 if source:
                     break
             if not source:
@@ -82,28 +135,33 @@ def exercise(ui, app):
                 image = Image.open(BytesIO(ui.frame)).convert("RGB")
                 x, y = source
                 selected = [any(b > r + 45 and b > g + 10 for r, g, b in
-                                (image.getpixel((xx, yy)) for xx in range(x, min(x+90, image.width), 4)))
-                            for yy in range(max(0, y-7), min(y+52, image.height))]
+                                (image.getpixel((xx, yy)) for xx in range(x, min(x+90*scale, image.width), 4*scale)))
+                            for yy in range(max(0, y-7*scale), min(y+52*scale, image.height), scale)]
                 print("Drop QA multi selection visible", sum(selected), flush=True)
                 if sum(selected) < 25:
                     ui.screen.keyDown("shift")
-                    time.sleep(.22)
-                    ui.screen.keyPress("down")
-                    time.sleep(.22)
-                    ui.screen.keyUp("shift")
+                    try:
+                        time.sleep(.22)
+                        ui.screen.keyPress("down")
+                        time.sleep(.22)
+                    finally:
+                        ui.screen.keyUp("shift")
             drag(ui, source, target, cancel=cancel)
             # Only close a frontmost Finder window known to contain this fixture.
             if ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit"); ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === "com.apple.finder" ? "finder" : "other"'""") == "finder":
                 ui.wait("WoolDrop", exact=True)
-                ui.key("meta-w")
+                ui.command_key("w")
             print("Drop QA native gesture", file, cancel, many, flush=True)
 
         drop("Juniper.zip", cancel=True, empty=True)
         guest_check(ui, base + disk + 'test ! -e resourcepacks/Juniper.zip\n',
                     "Canceling a Finder drag changed the resource directory")
+        refocus_editor(ui, ax)
         add.wait_until_actionable()
         drop("Juniper.zip", empty=True)
         row(ax, 0, "Juniper.zip").wait_until_visible()
+        ax.get_by_id("installed-resource-empty").expect_absent()
+        identified(ax.get_by_id("resource-count", name="1 installed and enabled"), "AXGroup")
         guest_check(ui, base + disk + r'''
             test -f resourcepacks/Juniper.zip && test ! -L resourcepacks/Juniper.zip
             cmp -s WoolDrop/Juniper.zip resourcepacks/Juniper.zip
@@ -138,9 +196,54 @@ def exercise(ui, app):
             test -L WoolDrop/Zinnia.zip && unlink WoolDrop/Zinnia.zip
             cp original.zip WoolDrop/Cedar.zip
         ''', "A linked source was followed")
+        # Replace the first installed copy with an identical file from
+        # another writer, then occupy the second name before its rename.
+        with held_engine(ui, operation="resource-added"):
+            drop("Alder.zip", many=True)
+            guest_check(ui, base + r'''
+                for attempt in {1..100}; do
+                    if test -f resourcepacks/Alder.zip || test -f resourcepacks/Cedar.zip; then break; fi
+                    sleep .1
+                done
+                first=Alder
+                last=Cedar
+                if test -f resourcepacks/Cedar.zip; then first=Cedar; last=Alder; fi
+                test -f "resourcepacks/$first.zip" && test ! -L "resourcepacks/$first.zip" || exit 73
+                test ! -e "resourcepacks/$last.zip" && test ! -L "resourcepacks/$last.zip" || exit 74
+                cmp -s "WoolDrop/$first.zip" "resourcepacks/$first.zip"
+                set -C
+                cat original.zip > replacement.zip
+                test "$(stat -f %i replacement.zip)" != "$(stat -f %i "resourcepacks/$first.zip")"
+                mv replacement.zip "resourcepacks/$first.zip"
+                cat original.zip > "resourcepacks/$last.zip"
+                for pack in Alder Cedar; do
+                    stat -f %i "resourcepacks/$pack.zip" > "$pack.inode"
+                done
+            ''', "Could not simulate a second writer during a two-file import")
+        ax.get_by_id("resource-pack-error", name=(
+            "The content changed during installation. Some files were kept. "
+            "Check the destination folder before trying again."
+        )).wait_until_visible()
+        guest_check(ui, base + r'''
+            for pack in Alder Cedar; do
+                test -f "resourcepacks/$pack.zip" && test ! -L "resourcepacks/$pack.zip" || exit 75
+                test "$(stat -f %i "resourcepacks/$pack.zip")" = "$(cat "$pack.inode")"
+                cmp -s "WoolDrop/$pack.zip" "resourcepacks/$pack.zip"
+                unlink "resourcepacks/$pack.zip"
+            done
+            cmp -s original.zip resourcepacks/Juniper.zip
+        ''', "Rollback changed a replacement or the other writer's archive")
+        ax.get_by_id("editor-nav-Notes").click()
+        ax.get_by_id("editor-nav-Resource Packs").click()
+        row(ax, 0, "Juniper.zip").wait_until_visible()
         drop("Alder.zip", many=True)
         row(ax, 0, "Alder.zip").wait_until_visible()
         row(ax, 1, "Cedar.zip").wait_until_visible()
+        ax.get_by_id("resource-pack-error").expect_absent()
+        ui.stop(app, menu=False)
+        ax = open_resource_packs(ui, app)
+        for index, pack in enumerate(("Alder.zip", "Cedar.zip", "Juniper.zip")):
+            row(ax, index, pack).wait_until_visible()
         ax.get_by_id("resource-pack-error").expect_absent()
         guest_check(ui, base + r'''
             for pack in Alder Cedar; do
@@ -163,7 +266,7 @@ def local_add(ui, app, *, kind):
     with fixture(ui, app, "resource_picker", unique=True) as root:
         folder = "/private/tmp/wooladd" + uuid.uuid4().hex[:10]
         archive = "juniper." + extension
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft || exit 61\n'
+        base = game_directory(root)
         if kind == "texture_packs":
             guest_check(ui, base + set_game_profile(LEGACY), "Could not configure a legacy texture pack instance")
         base += f'src="{folder}"\ntarget="{target}"\narchive="{archive}"\n'
@@ -214,8 +317,8 @@ def local_add(ui, app, *, kind):
             add.click()
             print("Drop QA picker reopened", flush=True)
             ui.wait("Cancel", exact=True)
-            ui.key("meta-shift-g")
-            ui.key("meta-a")
+            ui.command_key("shift-g")
+            ui.command_key("a")
             ui.type(folder + "/" + archive)
             time.sleep(.8)
             ui.key("enter")

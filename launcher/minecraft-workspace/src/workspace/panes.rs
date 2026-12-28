@@ -289,7 +289,6 @@ impl Workspace {
             || self.palette.is_some()
             || self.tab_overlay_open()
             || self.tab_close_pending
-            || self.sheep.prompt_open
             || self.dialog.is_some()
     }
 

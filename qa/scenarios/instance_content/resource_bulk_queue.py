@@ -2,6 +2,7 @@
 import shlex
 import time
 
+from ..engine import held_engine
 from ..instance_management.create_template import unchecked
 from .mod_table import choose
 from .online_resource_common import catalog, content_fixture, exact_file, expect_absent, latest, open_section
@@ -130,6 +131,56 @@ def exercise(ui, app, *, subset=False):
         print("Resource pack collision rollback verified", flush=True)
 
         plan()
+        guest_check(ui, base + """
+            test ! -L resourcepacks && test "$(cat resourcepacks/check)" = original || exit 72
+            mv resourcepacks ../qa-reviewed-folder
+            mkdir resourcepacks
+            printf replacement > resourcepacks/check
+        """, "Could not exchange the reviewed resource pack folder")
+        submit.click()
+        ax.get_by_id("download-status", name=(
+            "Review the installation plan again. The files or dependency settings have changed."
+        )).wait_until_visible(120)
+        guest_check(ui, base + """
+            test ! -L resourcepacks && test "$(cat resourcepacks/check)" = replacement || exit 73
+            test "$(cat ../qa-reviewed-folder/check)" = original
+            unlink resourcepacks/check
+            rmdir resourcepacks
+            mv ../qa-reviewed-folder resourcepacks
+        """, "The unreviewed destination received a file or lost its marker")
+        expect_absent(ui, base, "resourcepacks", first)
+        expect_absent(ui, base, "resourcepacks", second)
+        print("The folder changed after review, and Sheep preserved both folders.", flush=True)
+
+        plan()
+        first_path = shlex.quote("resourcepacks/" + first["file"])
+        with held_engine(ui, operation="resource-published"):
+            submit.click()
+            deadline = time.monotonic() + 115
+            while ui.shell(base + f"if test -f {first_path}; then echo ready; fi") != "ready":
+                if time.monotonic() >= deadline:
+                    raise AssertionError("The batch did not publish its first resource pack")
+                time.sleep(.25)
+            exact_file(ui, base, "resourcepacks", first)
+            guest_check(ui, base + f"""
+                test ! -L {first_path} && test "$(stat -f %l {first_path})" = 2 || exit 74
+                printf edited-in-place > {first_path}
+                set -C
+                printf collision > {path}
+            """, "Could not edit the first pack and introduce the second-file collision")
+        ax.get_by_id("download-status", name=(
+            f"Could not install {second['file']}. A file with this name is already present in the instance. "
+            f"Check these files in the instance: {first['file']}"
+        )).wait_until_visible(45)
+        guest_check(ui, base + f"""
+            test ! -L {first_path} && test "$(cat {first_path})" = edited-in-place || exit 75
+            test ! -L {path} && test "$(cat {path})" = collision || exit 76
+            mv {first_path} ../qa-edited-first
+            mv {path} ../qa-second-collision
+        """, "Rollback removed a local edit or a conflicting file")
+        print("Sheep retained the edited resource and identified it in the rollback notice.", flush=True)
+
+        plan()
         submit.click()
         ax.get_by_id("editor-nav-Resource Packs", name="Resource Packs, selected").wait_until_visible(120)
         ax.get_by_id("download-status", name="Installed 2 resource packs.").wait_until_visible(30)
@@ -137,6 +188,10 @@ def exercise(ui, app, *, subset=False):
         ui.stop(app, menu=False)
         exact_file(ui, base, "resourcepacks", first)
         exact_file(ui, base, "resourcepacks", second)
+        guest_check(ui, base + """
+            test "$(cat ../qa-edited-first)" = edited-in-place
+            test "$(cat ../qa-second-collision)" = collision
+        """, "The retry discarded a previously preserved file")
         ax = open_section(ui, app, "Resource Packs", browse=False)
         ax.get_by_id("resource-count", name="2 installed and enabled").wait_until_visible()
         ui.stop(app, menu=False)

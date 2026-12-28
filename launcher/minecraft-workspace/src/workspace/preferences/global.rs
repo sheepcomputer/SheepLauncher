@@ -1,28 +1,27 @@
 use super::{Edits, Preferences, launcher, services};
 use crate::backend::Backend;
 use gpui::{AnyWindowHandle, Context, Window};
-use serde::Deserialize;
-use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use sheep_engine::{GlobalSettings, Reply};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct GlobalState {
     loading: u64,
-    pub(super) saving: bool,
+    pending: Option<PendingSettings>,
     pub(super) pin_save_failed: bool,
     close_after_save: Option<AnyWindowHandle>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
-    values: BTreeMap<String, String>,
-    #[serde(default)]
-    input_defaults: BTreeMap<String, String>,
-    java_downloader: bool,
-    pinned_java_resolved: Option<BTreeMap<String, bool>>,
-    #[serde(rename = "systemMemoryMiB")]
-    system_memory_mib: u64,
+struct PendingSettings {
+    backend: Arc<Backend>,
+    changes: Edits,
+    reply: async_channel::Receiver<Reply<GlobalSettings>>,
+}
+
+impl GlobalState {
+    pub(super) fn saving(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 pub(super) fn local_only(key: &str) -> bool {
@@ -103,7 +102,7 @@ impl Preferences {
             return;
         };
         cx.spawn(async move |weak, cx| {
-            let result = backend.request("settings.get", json!({})).await;
+            let result = backend.settings().await;
             let _ = weak.update(cx, |this, cx| {
                 if this.global.loading != generation {
                     return;
@@ -120,12 +119,11 @@ impl Preferences {
     fn receive_settings(
         &mut self,
         backend: &Backend,
-        result: Result<serde_json::Value, String>,
+        result: Reply<GlobalSettings>,
         sent: &Edits,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let snapshot: Snapshot = serde_json::from_value(result?)
-            .map_err(|_| "Invalid launcher settings reply.".to_string())?;
+        let snapshot = result?;
         if let Some(pins) = sent.get("PinnedJavaPaths") {
             if snapshot.values.get("PinnedJavaPaths") != Some(pins) {
                 return Err("The pinned Java settings were not saved.".into());
@@ -212,7 +210,7 @@ impl Preferences {
         cached.retain(|key, value| crate::client::setting(&config, key).as_ref() != Some(value));
         crate::client::save_global_preferences(&self.launcher, &cached)
             .map_err(|e| e.to_string())?;
-        if !cached.is_empty() || !sent.is_empty() {
+        if !cached.is_empty() {
             let _ = self.owner.update(cx, |owner, cx| {
                 owner.load_library(cx);
                 cx.notify();
@@ -241,7 +239,7 @@ impl Preferences {
         {
             changes.insert("PinnedJavaPaths", self.values["PinnedJavaPaths"].clone());
         }
-        if changes.is_empty() || self.global.saving {
+        if changes.is_empty() || self.global.saving() {
             return Ok(());
         }
         if (changes.contains_key("InstanceDir") || changes.contains_key("AdditionalInstanceDirs"))
@@ -255,26 +253,28 @@ impl Preferences {
         let backend = self
             .sheep
             .clone()
-            .ok_or("Connect to the Sheep backend to save these settings.")?;
-        let response = backend.queue_request("settings.update", json!({"changes":changes}))?;
-        self.global.saving = true;
+            .ok_or("The launcher is still starting. Try saving again shortly.")?;
+        let updates = changes
+            .iter()
+            .map(|(&key, value)| (key.to_owned(), value.clone()))
+            .collect();
+        let response = backend.queue(Backend::settings_update, updates)?;
+        self.global.pending = Some(PendingSettings {
+            backend,
+            changes,
+            reply: response.clone(),
+        });
         self.global.loading += 1;
         cx.spawn(async move |weak, cx| {
             let result = response
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Disconnected while saving settings.".into()));
+                .unwrap_or_else(|_| Err("The launcher stopped before saving settings.".into()));
             let _ = weak.update(cx, |this, cx| {
-                this.global.saving = false;
-                let result = if this
-                    .sheep
-                    .as_ref()
-                    .is_some_and(|b| Arc::ptr_eq(b, &backend))
-                {
-                    this.receive_settings(&backend, result, &changes, cx)
-                } else {
-                    Err("The backend changed. Retry saving the settings.".into())
+                let Some(pending) = this.global.pending.take() else {
+                    return;
                 };
+                let result = this.receive_global_save(pending, result, cx);
                 if let Err(error) = result {
                     this.global.pin_save_failed = this.runtime.pending_pin.is_some();
                     this.save_error = Some(error);
@@ -291,7 +291,7 @@ impl Preferences {
                     if this.pending_save.is_none() {
                         this.autosave(cx);
                     }
-                    if !this.global.saving
+                    if !this.global.saving()
                         && let Some(handle) = this.global.close_after_save.take()
                     {
                         cx.defer(move |cx| {
@@ -308,10 +308,38 @@ impl Preferences {
         Ok(())
     }
 
+    fn receive_global_save(
+        &mut self,
+        pending: PendingSettings,
+        result: Reply<GlobalSettings>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self
+            .sheep
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &pending.backend))
+        {
+            return Err("Reopen Launcher Settings and save your changes again.".into());
+        }
+        self.receive_settings(&pending.backend, result, &pending.changes, cx)
+    }
+
+    pub(super) fn finish_pending_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.global.pending.take() {
+            let result = pending
+                .reply
+                .recv_blocking()
+                .unwrap_or_else(|_| Err("The launcher stopped before saving settings.".into()));
+            if let Err(error) = self.receive_global_save(pending, result, cx) {
+                self.save_error = Some(error);
+            }
+        }
+    }
+
     pub(super) fn wait_for_settings(&mut self, window: &Window, _cx: &mut Context<Self>) -> bool {
-        if self.global.saving {
+        if self.global.saving() {
             self.global.close_after_save = Some(window.window_handle());
         }
-        self.global.saving
+        self.global.saving()
     }
 }
