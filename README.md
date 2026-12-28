@@ -194,7 +194,9 @@ the topics to include. The PR agent follows the
 [integration build guide](.agents/skills/integration-build/SKILL.md).
 Install the macOS prerequisites and populate the Cargo cache first.
 The preview uses the same Rust engine, bundled Java helpers and Microsoft
-application ID as a local Sheep build. From the tooling checkout, run
+application ID as a local Sheep build. Use a tooling checkout that contains
+the Rust launcher changes. The Python script calls the adjacent
+`integration_build.sh` to package the app. From that checkout, run
 
 ```sh
 tool="$PWD/tools/integration_build.py"
@@ -207,9 +209,10 @@ Use the actual local commit IDs. The script requires Git with
 `merge-tree --write-tree --merge-base` support. It uses the local
 `origin/main` snapshot by default. Refresh that ref when needed or pass
 `--base` explicitly. No push, GitHub check or merge is required.
-Each invocation recomputes the requested combination and reuses unchanged
-source files and Ninja and Cargo outputs. The private index leaves the
-integration checkout, staged work and topic branches untouched.
+Each invocation recomputes the requested combination, reuses unchanged
+source files and Cargo outputs, then stages the app in a fresh directory.
+The private index leaves the integration checkout, staged work and topic
+branches untouched.
 
 Open `build/integration/SheepLauncher.app` in the integration worktree
 after a successful build. The adjacent `inputs.json` records exactly what

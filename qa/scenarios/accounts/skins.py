@@ -635,7 +635,18 @@ def preview(ui, app):
         if different(front, settled()) < .01:
             raise AssertionError("The focused preview did not rotate with the arrow keys")
         image.focus()
-        ui.key("home")
+        # Use the native macOS Home key, as in the library navigation checks.
+        guest(ui, r"""
+            test -f "$HOME/SheepQA/.guest-only" || exit 71
+            test "$("$HOME/SheepQA/runtime/window-bounds" launcher-active)" = yes || exit 72
+            osascript -l JavaScript -e '
+                ObjC.import("CoreGraphics")
+                for (const down of [true, false]) {
+                    const event = $.CGEventCreateKeyboardEvent(null, 115, down)
+                    $.CGEventSetFlags(event, 0)
+                    $.CGEventPost(0, event)
+                }' >/dev/null
+        """, "Could not deliver Home to the focused Sheep preview.")
         expect_default("after Home")
         settled(front)
         classic = role(ax.get_by_id("skin-classic", name="Classic"), "AXRadioButton", "id", "AXPress")

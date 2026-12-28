@@ -41,28 +41,36 @@ def drop_geometry(frame, screen, scale):
     return ((left + right) // 2 * scale, y * scale), title_y * scale
 
 
-def refocus_editor(ui, ax):
+BOUNDS = '"$HOME/SheepQA/runtime/window-bounds"'
+
+
+def drop_owner(ui, target, scale):
+    x, y = target
+    return ui.shell(f"{BOUNDS} drop-owner {x // scale} {y // scale}")
+
+
+def refocus_editor(ui, ax, target, scale):
+    # Closing Finder by keyboard can close the launcher if the drag switched
+    # apps. Activate only the known test process and probe it in a new process.
     ui.screen.mouseMove(8, 8)
-    guest_check(ui, r"""
-        osascript -l JavaScript -e '
-            ObjC.import("AppKit")
-            const workspace = $.NSWorkspace.sharedWorkspace
-            const apps = workspace.runningApplications
-            const path = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher"
-            function run() {
-                for (let i = 0; i < apps.count; i++) {
-                    const app = apps.objectAtIndex(i)
-                    if (ObjC.unwrap(app.executableURL.path) !== path) continue
-                    app.activateWithOptions(2)
-                    for (let step = 0; step < 30; step++) {
-                        if (workspace.frontmostApplication.processIdentifier === app.processIdentifier) return
-                        delay(0.1)
-                    }
-                }
-                throw Error("Sheep editor not active")
-            }' >/dev/null
-    """, "Could not return to the running Sheep editor")
+    active = f"{BOUNDS} launcher-active"
+    if ui.shell(active) != "yes":
+        state = ui.shell(f"{BOUNDS} activate-sheep")
+        print("Drop QA activation", state, flush=True)
+        deadline = time.monotonic() + 5
+        clicked = False
+        while ui.shell(active) != "yes":
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Sheep did not become active after the Finder gesture")
+            if not clicked and time.monotonic() >= deadline - 4 and drop_owner(ui, target, scale) == "launcher":
+                ui.screen.mouseMove(*target)
+                time.sleep(.12)
+                ui.screen.mousePress(1)
+                clicked = True
+            time.sleep(.15)
     ax.get_by_id("editor-nav-Resource Packs", name="Resource Packs, selected").wait_until_visible()
+    if drop_owner(ui, target, scale) != "launcher":
+        raise RuntimeError("The running editor no longer covers the measured resource table")
 
 
 def exercise(ui, app):
@@ -146,17 +154,17 @@ def exercise(ui, app):
                         time.sleep(.22)
                     finally:
                         ui.screen.keyUp("shift")
+            owner = drop_owner(ui, target, scale)
+            if owner != "launcher":
+                raise RuntimeError(f"Resource drop point is {owner} after positioning Finder")
             drag(ui, source, target, cancel=cancel)
-            # Only close a frontmost Finder window known to contain this fixture.
-            if ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit"); ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === "com.apple.finder" ? "finder" : "other"'""") == "finder":
-                ui.wait("WoolDrop", exact=True)
-                ui.command_key("w")
             print("Drop QA native gesture", file, cancel, many, flush=True)
+            return target
 
-        drop("Juniper.zip", cancel=True, empty=True)
+        empty_body = drop("Juniper.zip", cancel=True, empty=True)
         guest_check(ui, base + disk + 'test ! -e resourcepacks/Juniper.zip\n',
                     "Canceling a Finder drag changed the resource directory")
-        refocus_editor(ui, ax)
+        refocus_editor(ui, ax, empty_body, scale)
         add.wait_until_actionable()
         drop("Juniper.zip", empty=True)
         row(ax, 0, "Juniper.zip").wait_until_visible()

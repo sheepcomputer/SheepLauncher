@@ -74,7 +74,38 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         BOOL fullFrame = argc == 3 && !strcmp(argv[2], "frame");
         BOOL order = argc == 3 && !strcmp(argv[2], "order");
+        if (argc == 4 && !strcmp(argv[1], "drop-owner")) {
+            pid_t pid = sheepPID();
+            if (pid <= 0) return 9;
+            CGPoint point = CGPointMake(atoi(argv[2]), atoi(argv[3]));
+            NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+            for (NSDictionary *window in windows) {
+                if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+                CGRect frame;
+                if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds],
+                                                            &frame) || !CGRectContainsPoint(frame, point)) continue;
+                puts([window[(id)kCGWindowOwnerPID] intValue] == pid ? "launcher" : "covered");
+                return 0;
+            }
+            puts("outside");
+            return 0;
+        }
         if (argc != 2 && !fullFrame && !order) return 1;
+        if (!strcmp(argv[1], "activate-sheep") && argc == 2) {
+            NSString *guest = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/.guest-only"];
+            if (![NSFileManager.defaultManager fileExistsAtPath:guest]) return 8;
+            pid_t pid = sheepPID();
+            if (pid <= 0) return 9;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (!app.finishedLaunching || app.terminated || pid != sheepPID()) return 10;
+            if (app.active) {
+                puts("active");
+            } else {
+                puts([app activateWithOptions:0] ? "requested" : "refused");
+            }
+            return 0;
+        }
         if (!strcmp(argv[1], "hide-sheep") && argc == 2) {
             NSString *guest = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/.guest-only"];
             if (![NSFileManager.defaultManager fileExistsAtPath:guest]) return 8;
