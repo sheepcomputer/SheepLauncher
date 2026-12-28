@@ -23,9 +23,17 @@ TARGET = "New World"
 EXAMPLE = "example.invalid"
 
 
-def open_editor(ax):
+def open_editor(ax, *, search=False):
     ax.get_by_id("sidebar-overview").click()
+    if search:
+        # Search before selecting Minecraft. This jumps to Quick Play without
+        # removing any of the surrounding scrollable settings sections.
+        field = ax.get_by_id("editor-settings-search", name="Search instance settings")
+        field.fill("Quick Play")
+        ax.get_by_id("editor-nav-Version").expect_absent()
     ax.get_by_id("editor-nav-Minecraft").click()
+    if search:
+        field.run("value", value="Quick Play")
     enable = ax.get_by_id(ENABLE, name="Enable Quick Play")
     enable.wait_until_actionable()
     if not {"AXCheckBox", "id", "AXPress"}.issubset(enable.inspect()):

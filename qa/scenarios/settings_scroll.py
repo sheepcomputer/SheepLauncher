@@ -157,7 +157,7 @@ def instance(ui, app):
         guest_check(ui, seed + servers_dat(entries) + "cp servers.dat baseline\n",
                     "Could not seed the saved destinations")
         ax = select_instance(ui, app)
-        quick_play.open_editor(ax).click()
+        quick_play.open_editor(ax, search=True).click()
         choose = ax.get_by_id("instance-quick-play-choose-server", name="Choose Server")
         loading = ax.get_by_id(quick_play.STATUS, name="Loading saved destinations…")
         check_loading(ui, choose, loading, role="AXGroup")
