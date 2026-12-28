@@ -224,7 +224,16 @@ def package_relocation(ui, app):
             standalone="$moved/Standalone Launcher"
             test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L "$moved" || exit 64
         """
+        # First discovery assigns a missing UUID. Seed one before taking the
+        # byte-for-byte baseline so only the relocation workflow is measured.
+        unchanged = layout + r"""
+            cmp -s WoolSource/instance.cfg WoolSource/before-relocation || exit 71
+            test ! -e WoolSource/.minecraft/logs/latest.log && test ! -L WoolSource/.minecraft/logs/latest.log || exit 72
+        """
         archives.check(ui, layout + r"""
+            test -f WoolSource/instance.cfg && test ! -L WoolSource/instance.cfg || exit 73
+            printf 'uuid=%s\n' "${tag#copy-check-}" >> WoolSource/instance.cfg
+            cp WoolSource/instance.cfg WoolSource/before-relocation
             mkdir "$moved"
             cp -RP "$rt/SheepLauncher.app" "$moved/SheepLauncher.app"
             mkdir "$standalone"
@@ -263,11 +272,11 @@ def package_relocation(ui, app):
                 rm -- "$check"
             done
             if /usr/bin/pgrep -x SheepLauncher >/dev/null; then exit 68; fi
-            cp WoolSource/instance.cfg WoolSource/before-relocation
         """, "The relocated bundle, standalone CLI or Java helpers did not match the installed Sheep build")
         ax = select_instance(ui, app)
         sidebar = ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource")
         remember(ui, base)
+        archives.check(ui, unchanged, "The initial launch changed the instance or started a game")
         for executable in ("$bundle/MacOS/SheepLauncher", "$standalone/SheepLauncher"):
             visibility(ui, base, hide=True)
             ui.shell(layout + f"""
@@ -277,11 +286,9 @@ def package_relocation(ui, app):
             visibility(ui, base)
             sidebar.wait_until_visible()
             same_process(ui, base)
+            archives.check(ui, unchanged, "Relocated activation changed the instance or started a game")
         ui.stop(app, menu=False)
-        archives.check(ui, layout + """
-            cmp -s WoolSource/instance.cfg WoolSource/before-relocation
-            test ! -e WoolSource/.minecraft/logs/latest.log
-        """, "Relocated activation changed the selected instance or launched a game")
+        archives.check(ui, unchanged, "Closing after relocation changed the instance or started a game")
         print("Both relocated layouts preserved the CLI, Java helpers, original launcher and selection.", flush=True)
 
 

@@ -270,6 +270,33 @@ fn existing_folder_spelling_is_resolved_for_edit_and_creation_without_rewriting_
 }
 
 #[test]
+fn discovery_only_initializes_an_instance_identity_once() {
+    let (_temp, engine) = fixture();
+    let root = engine.data.join("instances/Seed");
+    let file = root.join("instance.cfg");
+    let original = instance_config(&root).unwrap();
+    assert!(!original.contains_key("uuid"));
+    let first = list(&engine);
+    let id = &first.instances[0].uuid;
+    assert!(Uuid::parse_str(id).is_ok());
+    let initialized = fs::read(&file).unwrap();
+    let mut current = instance_config(&root).unwrap();
+    assert_eq!(current.remove("uuid").as_ref(), Some(id));
+    assert_eq!(current.remove("ConfigVersion").as_deref(), Some("1.3"));
+    assert_eq!(current, original);
+    assert_eq!(list(&engine).instances[0].uuid, *id);
+    assert_eq!(fs::read(&file).unwrap(), initialized);
+
+    let supplied = b"InstanceType=OneSix\nname=Seed\nuuid=11111111111141118111111111111111\n";
+    fs::write(&file, supplied).unwrap();
+    assert_eq!(
+        list(&engine).instances[0].uuid,
+        "11111111111141118111111111111111"
+    );
+    assert_eq!(fs::read(&file).unwrap(), supplied);
+}
+
+#[test]
 fn vanished_and_replaced_configurations_cannot_receive_an_old_uuid_repair() {
     let (_temp, engine) = fixture();
     let path = engine.data.join("instances/Seed");

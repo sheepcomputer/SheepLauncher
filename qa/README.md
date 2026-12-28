@@ -185,7 +185,9 @@ executable beside each launcher. It calls the same Java test method as the
 settings dialog using a disposable data directory. After removing the test
 executable, verify that each launcher brings the original window forward
 without starting a game. Keep the guest data directory and existing
-shortcuts in place.
+shortcuts in place. Give the test instance a UUID before taking its first
+snapshot. Compare the entire configuration and check that no Minecraft log
+appears after startup, after each activation and after launcher shutdown.
 
 Run `java.downloader_quit` with `java.downloader_abort` and
 `java.instance_download_abort` when changing managed Java cancellation.
