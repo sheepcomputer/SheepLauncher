@@ -628,7 +628,9 @@ During each floating move and resize, hold the mouse button through three
 checkpoints. Sample at 100 ms and require a match within 300 ms at each
 checkpoint. Compare the title against both its original position and the
 previous checkpoint. Record timing and image error values only. Confirm
-the panorama still moves while held before cancelling or releasing.
+the panorama still moves while held before cancelling or releasing. After
+Escape, require two samples with the original title, both native frames,
+the game above Sheep and the handle in its original position.
 
 ### Local FTB App imports
 

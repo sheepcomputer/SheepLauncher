@@ -870,9 +870,11 @@ def sample_held_frame(ui, step, expected, previous, original, match):
     while True:
         image = guest_pixels(ui)
         elapsed = time.monotonic() - started
-        score = match(image, expected)
-        stale = match(image, original)
-        prior = stale if previous == original else match(image, previous)
+        native, scaled = match(image, expected)
+        score = min(native, scaled)
+        stale = min(match(image, original))
+        prior = stale if previous == original else min(match(image, previous))
+        print("Held title native scaled", round(native, 1), round(scaled, 1), flush=True)
         print("Held title step ms expected stale previous", step, round(elapsed * 1000),
               round(score, 1), round(stale, 1), round(prior, 1), flush=True)
         if elapsed <= .3 and score <= 30 and score + 3 < min(stale, prior):
@@ -884,11 +886,34 @@ def sample_held_frame(ui, step, expected, previous, original, match):
         time.sleep(.025)
 
 
+def wait_float_restored(ui, owners, back, front, grip, initial_grip, match):
+    # The native window can regain its frame before the live layer gives
+    # way to the game. Do not use that transition as the next reference.
+    deadline = time.monotonic() + 5
+    stable = 0
+    while time.monotonic() < deadline:
+        frames = live_frames(ui, owners)
+        ordered = frame_order(ui, owners[1]) == "above"
+        handle = grip.frame()
+        error = min(match(guest_pixels(ui), front))
+        ready = frames == (back, front) and ordered and handle == initial_grip and error <= 5
+        stable = stable + 1 if ready else 0
+        if stable >= 2:
+            print("Restored game frame, grip and title error", round(error, 1), flush=True)
+            return
+        time.sleep(.15)
+    print("Game restoration check", frames == (back, front), ordered, handle == initial_grip,
+          round(error, 1), flush=True)
+    raise AssertionError("Cancelled game gesture did not restore the frame, grip, order and title")
+
+
 def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
     """Match the foreground client's title artwork while the mouse remains down."""
+    back, front = wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     x, y, w, h = front
     grip = float_grip(ax, 1, "bottom-right") if resize else ax.get_by_id("pane-drag-handle/1")
-    start = center(grip.frame())
+    initial_grip = grip.frame()
+    start = center(initial_grip)
     ui.screen.mouseMove(*pixels(start, scale))
     time.sleep(.3)
     reference = guest_pixels(ui).crop(pixels((x, y, x+w, y+h), scale)).convert("L")
@@ -904,7 +929,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
         scaled = rendered.resize(reference.size).crop(source)
         candidates = (native, scaled)
         expected = reference.crop(source).resize((41, 14))
-        return min(ImageStat.Stat(ImageChops.difference(
+        return tuple(ImageStat.Stat(ImageChops.difference(
             actual.resize(expected.size), expected)).mean[0] for actual in candidates)
 
     scores = []
@@ -919,7 +944,15 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
             if step % 4:
                 continue
             expected = (x, y, w+dx, h+dy) if resize else (x+dx, y+dy, w, h)
-            image, score, stale = sample_held_frame(ui, step, expected, previous, front, match)
+            try:
+                image, score, stale = sample_held_frame(ui, step, expected, previous, front, match)
+            except AssertionError:
+                try:
+                    gx, gy = center(grip.frame())
+                    print("Held grip expected actual", dx, dy, gx-start[0], gy-start[1], flush=True)
+                except AXError:
+                    print("Held grip unavailable", flush=True)
+                raise
             scores.append((round((time.monotonic()-started)*1000), round(score, 1), round(stale, 1)))
             previous = expected
         # A second held sample detects a frozen panorama independently of geometry.
@@ -931,14 +964,16 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
         print("Held panorama mean RGB delta after 450ms", round(max(motion.mean), 2), flush=True)
         if max(motion.mean) < 2:
             raise AssertionError("Game panorama stayed static during the held gesture")
-        if match(latest, expected) > 30:
+        if min(match(latest, expected)) > 30:
             raise AssertionError("Game image disappeared while holding the gesture")
         if cancel:
             ui.key("esc")
     finally:
         ui.screen.mouseUp(1)
-    target = front if cancel else expected
-    wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], target))
+    if cancel:
+        wait_float_restored(ui, owners, back, front, grip, initial_grip, match)
+    else:
+        wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], expected))
     print("Held game resize" if resize else "Held game move", "elapsed ms and expected/stale image errors", scores,
           "cancelled" if cancel else "released", flush=True)
 
