@@ -41,7 +41,8 @@ def prepare(ui, root, index):
             $patch->{minecraftArguments} .= " " . ("x" x 1048576);
             print encode_json($patch);
         ' "$metadata" > patches/net.minecraft.json
-        printf '%s\n' OverrideCommands=true 'WrapperCommand=/bin/sh qa-wrapper.sh' \
+        # This fixture uses a quoted JSON environment, so select the matching INI format.
+        printf '%s\n' ConfigVersion=1.3 OverrideCommands=true 'WrapperCommand=/bin/sh qa-wrapper.sh' \
             'PostExitCommand=/bin/sh qa-post.sh' OverrideConsole=true ShowConsole=false \
             ShowConsoleOnError=false LogPrePostOutput=false OverrideMiscellaneous=true \
             CloseAfterLaunch=false QuitAfterGameStop=false OverrideGameTime=true RecordGameTime=true \

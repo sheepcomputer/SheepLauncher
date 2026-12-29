@@ -104,19 +104,21 @@ def pending(ui, ax, tool):
 
 def browse(ui, ax, tool, path=None):
     press(ax, tool + "-browse")
-    time.sleep(1)
-    if not path:
-        ui.key("esc")
-        return
-    # Native macOS sheets are outside the GPUI tree.
-    ui.command_key("shift-g")
-    time.sleep(.4)
-    ui.command_key("a")
-    ui.type(path)
-    time.sleep(.8)
-    ui.key("enter")
-    time.sleep(.8)
-    ui.key("enter")
+    cancel = ax.get_by_role("AXButton", name="Cancel").wait_until_actionable(20)
+    if path is None:
+        cancel.click()
+    else:
+        # Use the native sheet's Go to Folder shortcut for the tagged path.
+        ui.command_key("shift-g")
+        time.sleep(.4)
+        ui.command_key("a")
+        ui.type(path)
+        time.sleep(.8)
+        ui.key("enter")
+        time.sleep(.8)
+        ui.key("enter")
+    ax.get_by_id("launcher-settings-page", name="Tools").wait_until_visible(20)
+    ax.get_by_id(tool + "-browse", name="Browse").wait_until_actionable(20)
 
 
 def exercise(ui, app, *, tool, mode):
