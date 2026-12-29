@@ -1047,7 +1047,12 @@ def verify_game_content(ui, owners, frames, scale):
 
 
 def overlay_games(ui, app, *, check_surface=False):
-    with window_fixture(ui, app) as root, preferences(ui, app, root) as base:
+    from ..launching.environments import library_groups
+
+    # Group the other fixtures before creating the follower so both tagged
+    # cards stay in the first row, even when a split halves the grid width.
+    with (window_fixture(ui, app) as root, library_groups(ui, app, root),
+          preferences(ui, app, root) as base):
         configure(ui, base, "comfortable", "always")
         if check_surface:
             guest_check(ui, base + r"""
@@ -1080,6 +1085,8 @@ def overlay_games(ui, app, *, check_surface=False):
         try:
             ax = start(ui, app)
             button(ax, 0, *CONTROLS[0]).click()
+            for index in (0, 1):
+                library(ax, index).wait_until_visible()
             right_owner = launch_game(ui, ax, right_base, ax.get_by_id(f"pane/1/instance/{follower}"))
             left_owner = launch_game(ui, ax, left_base, ax.get_by_id("pane/0/instance/WoolSource"), second=True)
             owners = (left_owner, right_owner)
