@@ -1120,7 +1120,7 @@ def exercise_app(ui, case):
         shortcut_game.wait_before_launch(ui)
     app = "sheep"
     if case.manages_app:
-        isolated = case.id in {
+        isolated = case.id.startswith("launching.environment_") or case.id in {
             "workspace.application_icon",
             "workspace.library_icon",
             "workspace.library_background_menu",
@@ -1137,8 +1137,7 @@ def exercise_app(ui, case):
             "instance_management.rename",
             "instance_management.rename_folder",
             "instance_settings.wrapper",
-            "launching.environment_players",
-            "launching.environment_snapshot_quit",
+            "launcher_settings.environment_routing",
             "modpacks.archive_drag_drop",
             "modpacks.archive_drop_batch",
             "modpacks.atlauncher_dependencies",

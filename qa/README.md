@@ -347,9 +347,13 @@ behind the waiting wrapper, including a Java path that forwards to the real
 runtime. JavaCheck reports its runtime home only when Sheep requests it.
 
 Run `launching.environment_snapshot_quit` with the environment launch cases.
-Confirm an active copy inside the tagged player folder before quitting. Check
-for staging files, partial players or changes to the source immediately and
-after restart. In `launching.environment_players`, check that each player's
+Start each environment case with a single library pane and restore the
+guest session after the case. Confirm an active copy inside the tagged
+player folder before quitting. Check for staging files or partial players
+and verify all 24,000 source files by name and contents. After restart,
+select the original source in the saved split and repeat the file checks.
+
+In `launching.environment_players`, check that each player's
 instance has a distinct ID. Restarting the clients should preserve the IDs
 and the separate save markers. Open Add Player from the palette and verify
 that Sheep keeps focus while editing the name. Close the draft without

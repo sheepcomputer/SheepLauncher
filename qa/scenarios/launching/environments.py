@@ -1120,9 +1120,45 @@ def recover_player(ui, ax, base):
     print("Only the crashed game was replaced", flush=True)
 
 
+def reopen_player_copy(ui, app, base):
+    # Sheep saves the pending two-client tab as two Library panes.
+    focus = ui.shell(base + r'''
+        session=../workspace-session-v1.json
+        test -f "$session" && test ! -L "$session" || exit 87
+        read_field() { plutil -extract "$1" raw -o - "$session"; }
+        test "$(read_field selected)" = 1
+        test "$(read_field tabs.0.root.kind)" = library
+        test "$(read_field tabs.1.root.kind)" = split
+        for child in first second; do
+            test "$(read_field "tabs.1.root.$child.kind")" = library
+            test "$(read_field "tabs.1.root.$child.instance")" = WoolSource
+        done
+        read_field tabs.1.focused
+    ''')
+    if focus not in ("0", "1"):
+        raise AssertionError("Invalid saved player pane selection")
+    print("Reopening the interrupted player split as two library panes.", flush=True)
+    ui.launch(app)
+    ax = ui.ax(app)
+    ax.get_by_id("workspace-tab/1").wait_until_visible(45).expect_checked()
+    for pane in (1, 2):
+        ax.get_by_id(f"pane/{pane}/library", name="Installed instances").wait_until_visible()
+        ax.get_by_id(f"pane/{pane}/instance/WoolSource", name="WoolSource").wait_until_actionable()
+    ax.get_by_id(f"pane/{1 + int(focus)}/instance/WoolSource", name="WoolSource").click()
+    ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
+    manager(ax)
+    ax.get_by_id("environment-new").wait_until_visible()
+    return ax
+
+
 def snapshot_quit(ui, app):
-    with environment_fixture(ui, app, playable=True) as base, library_groups(ui, app, base):
-        ui.shell(base + r'''
+    from ..launcher_settings.sorting import preferences
+
+    with (environment_fixture(ui, app, playable=True) as base, library_groups(ui, app, base),
+          preferences(ui, app, base) as local):
+        ui.shell(local + r'''
+            sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+            printf '\nRestoreWorkspace=true\n' >> "$localcfg"
             printf '%s\n' OverrideCommands=true PreLoadCommand=/usr/bin/false >> WoolSource/instance.cfg
             mkdir WoolSource/.minecraft/copy-check
             cd WoolSource/.minecraft/copy-check
@@ -1138,6 +1174,7 @@ def snapshot_quit(ui, app):
                 }
             '
         ''', timeout=90)
+        print("Opening the source before starting the player copy.", flush=True)
         ax = open_environments(ui, app)
         new_pair(ax)
         source = base + SAVED + OWNERS
@@ -1166,15 +1203,33 @@ def snapshot_quit(ui, app):
             test -f "$clients/$id/$tag" && test ! -L "$clients/$id" || exit 1
             test -z "$(find "$clients/$id" -mindepth 2 -maxdepth 2 -print)"
             test -z "$(find "$clients/$id" -name '.snapshot-*' -print)"
-            test "$(find WoolSource/.minecraft/copy-check -type f | wc -l)" -eq 24000
             test ! -e WoolSource/.minecraft/logs/latest.log
+            tree=WoolSource/.minecraft/copy-check
+            test -d "$tree" && test ! -L "$tree" || exit 86
+            cd "$tree"
+            test "$(find . -mindepth 1 | wc -l)" -eq 24150
+            /usr/bin/perl -e '
+                use strict;
+                local $/;
+                for my $dir (1..150) {
+                    die unless -d $dir && !-l $dir;
+                    for my $index (1..160) {
+                        my $path = "$dir/entry-$index";
+                        die unless -f $path && !-l $path && (stat $path)[3] == 1;
+                        open(my $file, "<", $path) or die;
+                        die unless <$file> eq "$dir $index";
+                        close $file or die;
+                    }
+                }
+            '
         '''
-        ui.shell(intact)
-        ax = open_environments(ui, app)
+        ui.shell(intact, timeout=90)
+        print("Quit discarded both pending players and preserved every source entry.", flush=True)
+        ax = reopen_player_copy(ui, app, base)
         control(ax, "environment-0-launch", "Launch")
         ax.get_by_id("environment-status").expect_absent()
         ui.stop(app, menu=False)
-        ui.shell(intact)
+        ui.shell(intact, timeout=90)
         print("Quit mid-copy left no staged or published players, including after reopening.", flush=True)
 
 
