@@ -134,22 +134,24 @@ def window_fixture(ui, app, *, playable=True):
             yield root
         finally:
             with cleanup_guard(ui):
-                if ui.process and ui.process.poll() is None:
-                    ui.stop(app, menu=False)
-                guest_check(ui, base + r'''
-                    set -o pipefail
-                    test -f "$frame" && test -f "$frame.revision" || exit 72
-                    /usr/bin/shasum -a 256 < "$frame" | cmp -s - "$frame.revision"
-                    if test -s "$frame"; then
-                        defaults write "$domain" "$key" -string "$(cat "$frame")"
-                        defaults read "$domain" "$key" | cmp -s - "$frame"
-                    elif defaults read "$domain" "$key" >/dev/null 2>&1; then
-                        defaults delete "$domain" "$key"
-                        ! defaults read "$domain" "$key" >/dev/null 2>&1 || exit 73
-                    fi
-                    unlink "$frame.revision"
-                    unlink "$frame"
-                ''', "Could not restore the original launcher frame")
+                try:
+                    if ui.process and ui.process.poll() is None:
+                        ui.stop(app, menu=False)
+                finally:
+                    guest_check(ui, base + r'''
+                        set -o pipefail
+                        test -f "$frame" && test -f "$frame.revision" || exit 72
+                        /usr/bin/shasum -a 256 < "$frame" | cmp -s - "$frame.revision"
+                        if test -s "$frame"; then
+                            defaults write "$domain" "$key" -string "$(cat "$frame")"
+                            defaults read "$domain" "$key" | cmp -s - "$frame"
+                        elif defaults read "$domain" "$key" >/dev/null 2>&1; then
+                            defaults delete "$domain" "$key"
+                            ! defaults read "$domain" "$key" >/dev/null 2>&1 || exit 73
+                        fi
+                        unlink "$frame.revision"
+                        unlink "$frame"
+                    ''', "Could not restore the original launcher frame")
 
 
 def initial_bounds(ui, base):
