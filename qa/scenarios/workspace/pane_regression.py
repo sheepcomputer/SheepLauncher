@@ -929,6 +929,40 @@ def sample_held_frame(ui, step, positions, previous, original, match):
         time.sleep(.025)
 
 
+def describe_held_title(reference, image, rect, scale, unit):
+    """Diagnose a failed match in memory. Never use the fitted position to pass."""
+    x, y, width, height = rect
+    frame = image.crop(pixels((x, y, x+width, y+height), scale)).convert("L").resize(reference.size)
+    size = (41, 14)
+    target = reference.crop(game_title_box(reference.width, unit)).resize(size)
+
+    def difference(a, b):
+        return sum(ImageChops.difference(a, b).tobytes()) / (size[0]*size[1])
+
+    for factor in sorted({unit, scale}):
+        if 164*factor > frame.width or 81*factor > frame.height:
+            continue
+        x0, y0, x1, y1 = game_title_box(frame.width, factor)
+        source = reference.crop((x0, y0, x1, y1))
+        held = frame.crop((x0, y0, x1, y1))
+        print("Held crop unit initial and current deviation error", factor,
+              round(ImageStat.Stat(source).stddev[0], 1), round(ImageStat.Stat(held).stddev[0], 1),
+              round(difference(source.resize(size), held.resize(size)), 1), flush=True)
+
+        def measure(dx, dy):
+            patch = frame.crop((x0+dx, y0+dy, x1+dx, y1+dy))
+            return difference(patch.resize(size), target), dx, dy
+
+        # Search around the requested point, then refine at pixel resolution.
+        def search(xs, ys):
+            return min(measure(dx, dy) for dx in xs for dy in ys
+                       if 0 <= x0+dx and x1+dx <= frame.width and 0 <= y0+dy and y1+dy <= frame.height)
+
+        _, best_x, best_y = search(range(-128, 129, 4), range(-24, 145, 4))
+        error, dx, dy = search(range(best_x-3, best_x+4), range(best_y-3, best_y+4))
+        print("Held title fit unit dx dy error", factor, dx, dy, round(error, 1), flush=True)
+
+
 def wait_float_restored(ui, owners, back, front, grip, initial_grip, match, contrast):
     # The native window can regain its frame before the live layer gives
     # way to the game. Do not use that transition as the next reference.
@@ -1016,6 +1050,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale, unit)
             try:
                 image, score, stale = sample_held_frame(ui, step, positions, previous, front, match)
             except AssertionError:
+                describe_held_title(reference, guest_pixels(ui), expected, scale, unit)
                 try:
                     gx, gy = center(grip.frame())
                     print("Held grip expected actual", dx, dy, gx-start[0], gy-start[1], flush=True)
