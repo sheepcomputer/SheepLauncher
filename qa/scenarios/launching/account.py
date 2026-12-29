@@ -323,46 +323,99 @@ def demo_dialog(ui, ax):
     return scope, field
 
 
+def demo_menu_label(label):
+    return "".join(c for c in label.casefold() if c.isalpha())
+
+
+def has_demo_button(image, words, anchor, threshold=205):
+    qx, qy = anchor
+    for label, x, y in words:
+        value = demo_menu_label(label)
+        if not (value == "laydemoworld" or value[1:] == "laydemoworld") or y >= qy:
+            continue
+        # In the vanilla test client the main button is centered 51 GUI units
+        # left and 84 above Quit Game, independent of framebuffer resolution.
+        scale = round((qy - y) / 84)
+        if (scale < 1 or abs(qx - x - 51 * scale) > 14 * scale
+                or abs(qy - y - 84 * scale) > 12 * scale):
+            continue
+        if value == "playdemoworld":
+            return True
+        # Vision sometimes reads the blocky P as F. Verify its closed bowl
+        # and vertical stem before accepting an ambiguous first letter.
+        x = qx - 51 * scale
+        area = (x - 52 * scale, y - 6 * scale, x + 2 * scale, y + 6 * scale)
+        line = image.crop(area).point(lambda p: 255 if p > threshold else 0)
+        if not line.getbbox():
+            continue
+        left = line.getbbox()[0]
+        glyph = line.crop((left, 0, left + 5 * scale, line.height))
+        top = glyph.getbbox()[1]
+        if top + 7 * scale > glyph.height:
+            continue
+
+        def ink(col, row):
+            return bool(glyph.getpixel((col * scale + scale // 2, top + row * scale + scale // 2)))
+
+        stem = all(ink(0, row) for row in range(7))
+        bowl = any(all(ink(col, row) for col in range(4) for row in (0, bottom))
+                   and all(ink(4, row) and not ink(2, row) for row in range(1, bottom))
+                   for bottom in (2, 3, 4))
+        if stem and bowl and not any(ink(col, 6) for col in range(1, 5)):
+            return True
+    return False
+
+
 def verify_demo_menu(ui):
     from io import BytesIO
     from PIL import Image
 
-    # Read the white Minecraft bitmap text separately from its drop shadow
-    # and animated background. Keep the guest frame exclusively in memory.
-    qx, qy = ui.wait("Quit Game", timeout=180)
+    anchor = ui.wait("Quit Game", timeout=180, exact=True)
+    saw_reset = False
     for _ in range(3):
-        ui.words()
-        original = ui.frame
-        image = Image.open(BytesIO(original)).convert("L")
-        try:
-            for threshold in (205, 170):
-                buf = BytesIO()
-                image.point(lambda p: 0 if p > threshold else 255).save(buf, "PNG")
-                ui.frame = buf.getvalue()
-                words = ui.enlarged_words((qx - 330, qy - 240, qx + 165, qy))
-                for label, x, y in words:
-                    value = label.casefold()
-                    if value == "play demo world":
+        words = ui.words()
+        anchor = next(((x, y) for label, x, y in words if demo_menu_label(label) == "quitgame"), anchor)
+        qx, qy = anchor
+        image = Image.open(BytesIO(ui.frame)).convert("L")
+        if has_demo_button(image, words, anchor):
+            return
+        if any(demo_menu_label(label) == "singleplayer" and y < qy for label, _, y in words):
+            raise AssertionError("The client started in normal mode instead of demo mode")
+        # Measure GUI scale from Options and Quit Game. When Options is
+        # unreadable, check each scale that fits inside the guest frame.
+        scales = set(range(1, 1 + min(image.width // 320, image.height // 240)))
+        measured = [round((qx - x) / 102) for label, x, y in words
+                    if demo_menu_label(label) == "options" and x < qx and abs(y - qy) < 14]
+        scales.update(s for s in measured if 1 <= s <= 12)
+        for scale in sorted(scales, key=lambda s: (s not in measured, -s)):
+            x, y = qx - 51 * scale, qy - 84 * scale
+            left, top = max(0, x - 77 * scale), max(0, y - 9 * scale)
+            right, bottom = min(image.width, x + 77 * scale), min(image.height, y + 9 * scale)
+            if left >= right or top >= bottom:
+                continue
+            region = (left, top, right, bottom)
+            original = ui.frame
+            try:
+                for style, cutoff in (("light", 219), ("normal", 170), ("inverted", 205)):
+                    if style == "inverted":
+                        buf = BytesIO()
+                        image.point(lambda p: 0 if p > cutoff else 255).save(buf, "PNG")
+                        ui.frame = buf.getvalue()
+                    labels = list(ui.enlarged_words(region, light_text=style == "light"))
+                    # This crop contains just the single button. Vision may
+                    # return Play, Demo and World as separate observations.
+                    parts = sorted((u, word) for word, u, v in labels if abs(v - y) <= 4 * scale)
+                    if len(parts) > 1:
+                        labels.append((" ".join(word for _, word in parts), x, y))
+                    if has_demo_button(image, labels, anchor, cutoff):
                         return
-                    if value[1:] != "lay demo world":
-                        continue
-                    # Vision can mistake Minecraft's blocky capital P for F.
-                    # Verify the initial glyph's closed bowl and vertical stem.
-                    scale = round((qy - y) / 84)
-                    if scale < 1:
-                        continue
-                    area = (x - 48 * scale, y - 5 * scale, x + 48 * scale, y + 5 * scale)
-                    line = image.crop(area).point(lambda p: 255 if p > threshold else 0)
-                    bounds = line.getbbox()
-                    if bounds:
-                        left, top = bounds[:2]
-                        bitmap = tuple("".join("#" if line.getpixel((left + col * scale, top + row * scale))
-                                               else "." for col in range(5)) for row in range(7))
-                        if bitmap == ("####.", "#...#", "####.", "#....", "#....", "#....", "#...."):
-                            return
-        finally:
-            ui.frame = original
-    raise AssertionError("Play Demo World was not visible in the live client")
+            finally:
+                ui.frame = original
+        saw_reset |= any(demo_menu_label(label) == "resetdemoworld" for label, _, _ in words)
+        time.sleep(.3)
+    if saw_reset:
+        raise AssertionError("Reset Demo World was visible but Play Demo World could not be confirmed")
+    raise AssertionError("Play Demo World was not visible above Quit Game in the live client")
 
 
 def offline(ui, app, *, demo=False):
@@ -439,16 +492,16 @@ JSON
         game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
                       "No fresh Minecraft client startup", 360, starting=True)
-        if demo:
-            verify_demo_menu(ui)
-            print("Verified Play Demo World in the live client", flush=True)
-        else:
-            game.wait_title(ui)
         # Check the real client identity inside Tart. Singleplayer is
         # replaced by Play Demo World on the demo title screen.
         if ui.shell(base + f'''if grep -q 'Setting user: {name}$' "$log"; then echo matched; fi''') != "matched":
             raise AssertionError("Minecraft did not use the temporary player name")
         print(f"Live {mode} client reported the temporary player", flush=True)
+        if demo:
+            verify_demo_menu(ui)
+            print("Verified Play Demo World in the live client", flush=True)
+        else:
+            game.wait_title(ui)
         ui.shell(base + r'''
             set -C
             /usr/sbin/lsof -a -c java -t "$log" > "WoolSource/owner-$tag"
