@@ -248,6 +248,52 @@ fn removal_rejects_a_replaced_folder_binary_or_marker_after_prompt() {
 }
 
 #[test]
+fn managed_directory_aliases_keep_the_real_installation_path() {
+    let (_temp, engine) = fixture();
+    let root = engine.java_dir().unwrap();
+    let folder = fake_runtime(&root);
+    let home = folder.join("Contents/Home");
+    fs::create_dir_all(&home).unwrap();
+    fs::rename(folder.join("bin"), home.join("bin")).unwrap();
+    symlink("Contents/Home/bin", folder.join("bin")).unwrap();
+    let binary = folder.join("bin/java");
+    let alias = root.join("current");
+    symlink(&folder, &alias).unwrap();
+    let alias_binary = alias.join("bin/java");
+
+    assert_eq!(
+        java::prioritize_managed_candidates(&root, vec![alias_binary.clone(), binary.clone()]),
+        [binary.clone(), alias_binary]
+    );
+    assert_eq!(
+        engine.java_candidates(true, &|| false).unwrap(),
+        std::slice::from_ref(&binary)
+    );
+    let installation = engine.managed_java(&root, &binary).unwrap();
+    engine.remove_runtime(&installation).unwrap();
+    assert!(!folder.exists());
+    assert!(alias.is_symlink());
+}
+
+#[test]
+fn managed_discovery_preserves_unique_nested_aliases_but_excludes_external_targets() {
+    let (_temp, engine) = fixture();
+    let root = engine.java_dir().unwrap();
+    let nested = fake_runtime(&root.join("vendor/Contents"));
+    let external = fake_runtime(&engine.data.join("external"));
+    let alias = root.join("current");
+    symlink(nested, &alias).unwrap();
+    symlink(external, root.join("outside")).unwrap();
+
+    let binary = alias.join("bin/java");
+    assert_eq!(
+        engine.java_candidates(true, &|| false).unwrap(),
+        std::slice::from_ref(&binary)
+    );
+    assert!(engine.managed_java(&root, &binary).is_none());
+}
+
+#[test]
 fn removal_validates_managed_identity_and_preserves_link_targets() {
     let (_temp, engine) = fixture();
     let root = engine.data.join("java");

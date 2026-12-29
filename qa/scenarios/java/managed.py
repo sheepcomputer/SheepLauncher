@@ -165,18 +165,34 @@ PROBE
             raise AssertionError("Managed Java version, architecture and path were not grouped.")
         empty.expect_absent()
         ax.get_by_id("managed-java-path/0", name="java").wait_until_visible()
-        action(ax.get_by_id("copy-managed-java-path/0", name="Copy Path")).click()
-        guest_check(ui, base + r'''
-            test "$(pbpaste)" = "$PWD/$exe"
-            printf '' | pbcopy
-        ''')
+
+        def check_copied_path():
+            action(ax.get_by_id("copy-managed-java-path/0", name="Copy Path")).click()
+            guest_check(ui, base + r'''
+                test "$(pbpaste)" = "$PWD/$exe"
+                printf '' | pbcopy
+            ''')
+
+        check_copied_path()
         remove = ax.get_by_id("remove-managed-java/0", name="Remove…")
         remove.expect_disabled()
-        guest_check(ui, base + 'touch "$folder/.sheep-installed"')
+        guest_check(ui, base + r'''
+            touch "$folder/.sheep-installed"
+            ln -s Fixture "$root/current"
+            test "$root/current/bin/java" -ef "$exe"
+        ''')
         action(refresh).click()
+        action(remove)
+        row.wait_until_visible()
+        ax.get_by_id("managed-java/1").expect_absent()
+        check_copied_path()
         dialog(ui, ax, remove=False)
         action(remove)
-        guest_check(ui, base + 'cmp -s "$exe" "$root/expected"')
+        guest_check(ui, base + r'''
+            cmp -s "$exe" "$root/expected"
+            test -L "$root/current" && test "$(readlink "$root/current")" = Fixture || exit 75
+            test "$root/current/bin/java" -ef "$exe"
+        ''')
 
         hashes(both)
 
@@ -208,9 +224,12 @@ PROBE
         persisted(ui, base, "JavaDir", root)
         guest_check(ui, base + r'''
             test ! -e "$folder" && test ! -L "$folder" || exit 1
+            test -L "$root/current" && test "$(readlink "$root/current")" = Fixture || exit 2
+            test ! -e "$root/current" || exit 3
             cmp -s "$root/keep/original/bin/java" "$root/expected"
             test "$(cat "$root/keep/sibling")" = "$token"
         ''')
+        print("Managed Java exposed one real path and preserved its alias through cancellation and removal.", flush=True)
         hashes(remaining)
         guest_check(ui, base + r'''
             test -z "$(find "$root" -name '.sheep-java-remove-*')" || exit 86

@@ -405,8 +405,27 @@ fn minecraft_candidates(
 pub(super) fn managed_candidates(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     find_in(root, &["jre/bin/java", "bin/java", "java"], &mut paths);
-    paths.retain(|path| executable(path) && Engine::java_id(root, path).is_some());
-    paths
+    prioritize_managed_candidates(root, paths)
+}
+
+pub(super) fn prioritize_managed_candidates(root: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut installations = Vec::new();
+    let mut aliases = Vec::new();
+    for path in paths {
+        if !executable(&path) {
+            continue;
+        }
+        let Some(id) = Engine::java_id(root, &path) else {
+            continue;
+        };
+        if path.starts_with(root.join(id)) {
+            installations.push(path);
+        } else {
+            aliases.push(path);
+        }
+    }
+    installations.extend(aliases);
+    installations
 }
 
 fn probe_candidates(

@@ -706,6 +706,7 @@ CASES = (
         ("java.managed_open", "Open the empty installations list in a disposable Java root"),
         ("java.managed_details", "Verify the managed version, architecture, binary and copied path"),
         ("java.managed_refresh", "Rescan an added installation and changed management marker"),
+        ("java.managed_alias", "Prefer the real managed executable and keep its directory alias through cancellation and removal"),
         ("java.managed_remove", "Cancel removal, reject a replaced installation, refresh and remove only the new runtime"),
     )),
     Scenario("java.downloader_refresh", "Refresh the active Java provider and selected build metadata", partial(catalog_sources.global_page, scenario=catalog_filter_refresh.exercise), manages_app=True),

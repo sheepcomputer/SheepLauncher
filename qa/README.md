@@ -191,6 +191,12 @@ shortcuts in place. Give the test instance a UUID before taking its first
 snapshot. Compare the entire configuration and check that no Minecraft log
 appears after startup, after each activation and after launcher shutdown.
 
+Run `java.managed_alias` with the managed installation checks. After adding
+a sibling symlink to the synthetic runtime, refresh the list and verify
+that a single row shows and copies the installation's own executable path.
+Cancel removal and check both paths. After confirmed removal and restart,
+verify that the alias still exists and that the list is empty.
+
 Run `java.downloader_quit` with `java.downloader_abort` and
 `java.instance_download_abort` when changing managed Java cancellation.
 Both the Java and archive quit checks wait for on-disk staging before requesting
