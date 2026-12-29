@@ -84,18 +84,7 @@ impl Engine {
         {
             return Err("Choose a valid environment, player and Minecraft instance.".into());
         }
-        for root in self.roots()? {
-            for entry in fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
-                if entry.path() == source || entry.path().is_symlink() || !entry.path().is_dir() {
-                    continue;
-                }
-                if crate::read_config(&entry.path().join("instance.cfg"))
-                    .is_ok_and(|cfg| setting(&cfg, "uuid").eq_ignore_ascii_case(uuid))
-                {
-                    return Err("More than one instance has this ID.".into());
-                }
-            }
-        }
+        self.check_player_source(source, uuid)?;
         let _worker = self.begin_staging()?;
         let cancelled = || self.stopping() || cancelled();
         if cancelled() {

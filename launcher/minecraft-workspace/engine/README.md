@@ -38,6 +38,7 @@ jobs. The GUI uses the name `Backend` for this same type.
 | Import and updates | [Archives](src/archive.rs), [providers](src/packs.rs), [components](src/versions.rs) | Keep selections and approval prompts tied to the source that was reviewed. Stage files before publishing them. |
 | Version changes | [Component resolution](src/metadata/profile.rs), [catalogs](src/metadata.rs), [overrides](src/versions/revision.rs) | Match stock components to the new Minecraft version. Prefer a compatible recommendation, then a release. Recheck the profile and overrides after fetching metadata and before saving. |
 | Game startup | [Launch](src/launch.rs), [preparation](src/launch/prepare.rs), [Java](src/runtime/java.rs), [process](src/launch/process.rs) | Keep the instance lock during the session. Run one JVM per game and route output to its [console](../src/launch/console.rs). |
+| Multiplayer environments | [Definitions](src/environments.rs), [player copies](src/launch/player.rs), [source folders](src/library.rs) | Launch from an available folder even when a secondary folder is offline. Reject duplicate source IDs before creating or reopening a player copy. Keep full folder checks for shortcuts and operations that change other instances. |
 | World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
 
 ## Editing installed mods

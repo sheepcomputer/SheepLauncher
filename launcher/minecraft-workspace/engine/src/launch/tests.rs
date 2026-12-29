@@ -886,6 +886,62 @@ fn linked_copy_preserves_shared_options_and_rejects_unlisted_paths() {
 }
 
 #[test]
+fn player_snapshot_uses_available_roots_and_rejects_restored_duplicate_uuids() {
+    let (_temp, job, _) = fixture();
+    let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let player = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let uuid = "1111111111114111811111111111111a";
+    let config = job.path.join("instance.cfg");
+    let mut settings = crate::read_config(&config).unwrap();
+    settings.insert("uuid".into(), uuid.into());
+    crate::write_config(&config, &settings).unwrap();
+    job.engine
+        .settings_update(Config::from([(
+            "AdditionalInstanceDirs".into(),
+            r#"["other"]"#.into(),
+        )]))
+        .unwrap();
+    let secondary = job.engine.data.join("other");
+    let held = job.engine.home.join("held");
+    let duplicate = secondary.join("Duplicate");
+    fs::create_dir(&duplicate).unwrap();
+    settings.insert("uuid".into(), uuid.to_ascii_uppercase());
+    crate::write_config(&duplicate.join("instance.cfg"), &settings).unwrap();
+    fs::rename(&secondary, &held).unwrap();
+    let snapshot = || {
+        job.engine
+            .player_snapshot(&job.path, uuid, environment, player, &|| false)
+    };
+    let (path, lock, id) = snapshot().unwrap();
+    assert_ne!(id, uuid);
+    drop(lock);
+    assert!(!secondary.exists());
+    let marker = path.join(".minecraft/player-save");
+    fs::write(&marker, "retained").unwrap();
+    let (reopened, lock, reopened_id) = snapshot().unwrap();
+    assert_eq!(reopened, path);
+    assert_eq!(reopened_id, id);
+    drop(lock);
+    fs::rename(&held, &secondary).unwrap();
+    assert_eq!(
+        snapshot().unwrap_err(),
+        "More than one instance has this ID."
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "retained");
+    settings.insert("uuid".into(), uuid::Uuid::new_v4().simple().to_string());
+    crate::write_config(&duplicate.join("instance.cfg"), &settings).unwrap();
+    let (_, lock, restored_id) = snapshot().unwrap();
+    assert_eq!(restored_id, id);
+    drop(lock);
+    crate::write_config(&config, &settings).unwrap();
+    assert_eq!(
+        snapshot().unwrap_err(),
+        "The source instance changed while copying player data."
+    );
+    assert_eq!(fs::read_to_string(marker).unwrap(), "retained");
+}
+
+#[test]
 fn new_player_snapshots_get_independent_identities_and_reopen_their_own_saves() {
     let (_temp, job, _) = fixture();
     let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -984,6 +1040,11 @@ fn shutdown_waits_for_player_snapshot_cleanup_before_releasing_the_library() {
     let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let player = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     let uuid = "1111111111114111811111111111111a";
+    fs::write(
+        job.path.join("instance.cfg"),
+        format!("InstanceType=OneSix\nuuid={uuid}\n"),
+    )
+    .unwrap();
     let engine = job.engine.clone();
     let source = job.path.clone();
     let parent = engine
@@ -1030,6 +1091,11 @@ fn canceled_player_snapshot_never_publishes_incomplete_data() {
     let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let player = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     let uuid = "1111111111114111811111111111111a";
+    fs::write(
+        job.path.join("instance.cfg"),
+        format!("InstanceType=OneSix\nuuid={uuid}\n"),
+    )
+    .unwrap();
     fs::write(job.game.join("large"), vec![0u8; 256 * 1024]).unwrap();
     let count = std::cell::Cell::new(0);
     let result = job

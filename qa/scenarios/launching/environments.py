@@ -8,6 +8,7 @@ from ax import AXError
 from .stop import preserve_workspace
 from ..accounts.instance_profile import select_instance
 from ..fixture_files import preserve_workspace as preserve_files
+from ..instance_management.shortcut_game import mark_launch
 from ..workspace import library_menu
 
 @contextmanager
@@ -500,6 +501,7 @@ def library(ui, app):
                 ui.launch(app)
             source.wait_until_actionable(45)
             card.wait_until_actionable(45)
+            mark_launch(ui, base)
             x, y, w, h = visible_card(ax, card)
             point = ((x + w//2)*scale, (y + h//2)*scale)
 
@@ -1201,13 +1203,77 @@ def add_player(ui, ax, name):
     return launch
 
 
+def restored_player_source(ui, ax, base, roots, identities):
+    saved = identities + r'''
+        set -o pipefail
+        identities | cmp -s - "WoolSource/players-$tag"
+        cmp -s "$doc" "WoolSource/definition-$tag"
+        test "$(cat "$a/saves/$tag")" = first && test "$(cat "$b/saves/$tag")" = second || exit 85
+        test ! -e "WoolSource/.minecraft/saves/$tag" && test ! -e WoolSource/.minecraft/logs/latest.log || exit 86
+        records() {
+            /usr/bin/shasum -a 256 "$doc" WoolSource/instance.cfg "$a/../instance.cfg" "$b/../instance.cfg" \
+                "$a/options.txt" "$b/options.txt" "$a/saves/$tag" "$b/saves/$tag"
+        }
+    '''
+    ui.shell(saved + r'''
+        set -C
+        records > "WoolSource/before-duplicate-$tag"
+    ''' + roots + r'''
+        grep -Fxf "$guard/configured-roots" "$prefs" >/dev/null
+        test ! -e "$extra" && test ! -L "$extra" || exit 87
+        test -d "$guard/held" && test ! -L "$guard/held" && test -f "$guard/held/$prefix" || exit 88
+        copy="$guard/held/$prefix-copy"
+        mkdir "$copy"
+        cp instances/WoolSource/mmc-pack.json "$copy/"
+        printf 'InstanceType=OneSix\nname=Wool Duplicate\nuuid=%s\n' \
+            "$(printf %s "$uuid" | tr a-f A-F)" > "$copy/instance.cfg"
+        mv "$guard/held" "$extra"
+    ''')
+    manager(ax)
+    ax.get_by_id("environment-0-launch").click()
+    wait_for_environment(ui, ax, base, "restored duplicate")
+    for name in ("First", "Second"):
+        failed = ax.get_by_name(f"{name} · Failed · More than one instance has this ID.").wait_until_visible(30)
+        if not {"AXGroup", "id"}.issubset(failed.inspect()):
+            raise AssertionError("Missing accessible player failure status.")
+    wait_pair(ui, base, stopped=True)
+    ui.shell(saved + r'''
+        records | cmp -s - "WoolSource/before-duplicate-$tag"
+    ''' + roots + r'''
+        test -f "$extra/$prefix" && test ! -L "$extra/$prefix-copy" || exit 89
+        test ! -e "$guard/copy" && test ! -L "$guard/copy" || exit 90
+        mv "$extra/$prefix-copy" "$guard/copy"
+    ''')
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-restart-crashed").click()
+    wait_pair(ui, base)
+    wait_titles(ui, base, 2)
+    ui.shell(saved)
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-stop").click()
+    ax.get_by_role("AXButton", name="Continue").click()
+    wait_pair(ui, base, stopped=True)
+    ax.get_by_id("environment-status").expect_absent(30)
+    ui.shell(saved)
+    print("Restored secondary rejected duplicate IDs. Retrying reopened both original players and saves.", flush=True)
+
+
 def pair(ui, app):
-    with environment_fixture(ui, app, playable=True) as base:
+    from ..instance_management.creation_root import configured_root
+
+    with (configured_root(ui, app, "woolplayers") as (roots, _),
+          environment_fixture(ui, app, playable=True) as base):
         # Avoid a HotSpot 17 C2 compiler crash under Tart during the recovery test.
         ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\nshortcuts=[]\nlinkedInstances=[]\n' >> WoolSource/instance.cfg''')
         ax = open_environments(ui, app)
         new_pair(ax)
         ui.shell(base + SAVED + 'cp WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
+        ui.shell(roots + r'''
+            test -f "$extra/$prefix" && test ! -L "$extra" || exit 83
+            test ! -e "$guard/held" && test ! -L "$guard/held" || exit 84
+            mv "$extra" "$guard/held"
+        ''')
+        mark_launch(ui, base)
         ax.get_by_id("environment-0-launch").click()
         wait_for_environment(ui, ax, base, "pair")
         wait_pair(ui, base)
@@ -1289,6 +1355,7 @@ def pair(ui, app):
         wait_pair(ui, base, stopped=True)
         ax.get_by_id("environment-status").expect_absent(30)
         ui.shell(base + SAVED + 'cmp -s WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
+        restored_player_source(ui, ax, base, roots, identities)
 
 
 def wrapped_players(ui, app):
@@ -1327,6 +1394,7 @@ WRAPPER
         ''')
         ax = open_environments(ui, app)
         new_pair(ax, third=True)
+        mark_launch(ui, base)
         ax.get_by_id("environment-0-launch").click()
         wait_for_environment(ui, ax, base, "wrapped players")
         controls = [ax.get_by_role("AXButton", name=name + " · Running") for name in ("First", "Second", "Third")]
@@ -1405,6 +1473,7 @@ def remote(ui, app):
         overview(ax, name="Wool QA Remote")
         ax.get_by_id("environment-overview-quick-play-0", name="Player 1 Server · 127.0.0.1:51983").wait_until_visible()
         ui.key("esc")
+        mark_launch(ui, base)
         ax.get_by_id("environment-0-launch").click()
         ax.get_by_id("environment-status", name="Wool QA Remote").wait_until_visible(30)
         command = base + r'''

@@ -333,6 +333,19 @@ impl Engine {
         Ok(Self::instance_folders_in(&self.roots()?, RootScan::Complete)?.entries)
     }
 
+    pub(crate) fn check_player_source(&self, source: &Path, uuid: &str) -> Reply<()> {
+        let folders = Self::instance_folders_in(&self.roots()?, RootScan::Available)?;
+        if !folders.entries.iter().any(|(_, path)| path == source)
+            || crate::runtime::setting(&instance_config(source)?, "uuid") != uuid
+        {
+            return Err("The source instance changed while copying player data.".into());
+        }
+        if folders.duplicate_uuids.contains(&uuid.to_ascii_lowercase()) {
+            return Err("More than one instance has this ID.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn check_shortcut_uuid(&self, source: &Path, uuid: &str) -> Reply<()> {
         let folders = Self::instance_folders_in(&self.roots()?, RootScan::Complete)?;
         if !folders.entries.iter().any(|(_, path)| path == source) {

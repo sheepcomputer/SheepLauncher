@@ -356,6 +356,13 @@ that Sheep keeps focus while editing the name. Close the draft without
 launching, reopen it, and launch the third player. Compare the original
 environment file after both actions.
 
+Use a tagged secondary instance folder. Disconnect it before starting the
+pair and leave it unavailable through the restarts and Add Player. Restore
+it with a duplicate source ID. Check the failure status for each player and
+compare the saved copies, settings and source before retrying. Move the
+duplicate outside the instance roots, choose Restart Crashed and verify
+that both clients reopen their own saves.
+
 Run `instance_settings.window_concurrent` with the concurrent game checks.
 Compare each tagged game’s player with the active account inside the guest.
 Confirm distinct Java processes, an uninterrupted first game and the same
