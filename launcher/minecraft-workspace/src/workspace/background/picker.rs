@@ -4,8 +4,31 @@ use gpui::{
     linear_gradient, prelude::*, px,
 };
 use gpui_component::{
-    Colorize, Sizable, button::Button, input::Input, popover::Popover, slider::Slider,
+    Colorize, Sizable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::Input,
+    popover::Popover,
+    slider::Slider,
 };
+
+fn swatch(id: impl Into<gpui::ElementId>, color: Hsla, border: Option<Hsla>, cx: &App) -> Button {
+    Button::new(id)
+        .custom(ButtonCustomVariant::new(cx))
+        .flex_none()
+        .p_0()
+        .border_0()
+        .rounded_none()
+        .child(
+            div()
+                .id("swatch-fill")
+                .size_full()
+                .flex_none()
+                .rounded_sm()
+                .when_some(border, |fill, border| fill.border_1().border_color(border))
+                .bg(color)
+                .hover(move |style| style.bg(color.lighten(0.1))),
+        )
+}
 
 pub(super) fn color_control(
     state: &Entity<ColorPickerState>,
@@ -16,13 +39,10 @@ pub(super) fn color_control(
     let picker = state.read(cx);
     let open = picker.is_open();
     let color = picker.value().unwrap_or_default();
-    let trigger = Button::new("swatch")
+    let trigger = swatch("swatch", color, None, cx)
         .role(None::<Role>)
         .tab_stop(false)
-        .size(px(32.))
-        .bg(color)
-        .border_1()
-        .border_color(theme::color("controls.divider"));
+        .size(px(32.));
     let keyboard = state.clone();
     let accessible = state.clone();
     let popup = state.clone();
@@ -131,37 +151,16 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
 }
 
 fn palette(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
-    use gpui_component::{
-        ActiveTheme, blue, cyan, green, orange, pink, purple, red, stone, yellow,
-    };
-    let colors = cx.theme();
-    let featured = [
-        colors.red,
-        colors.red_light,
-        colors.blue,
-        colors.blue_light,
-        colors.green,
-        colors.green_light,
-        colors.yellow,
-        colors.yellow_light,
-        colors.cyan,
-        colors.cyan_light,
-        colors.magenta,
-        colors.magenta_light,
-    ];
-    let swatch = |key: String, color: Hsla| {
+    use gpui_component::{blue, cyan, green, orange, pink, purple, red, stone, yellow};
+
+    let palette_swatch = |key: String, color: Hsla| {
         let hover = state.clone();
         let select = state.clone();
-        Button::new(key.clone())
+        swatch(key.clone(), color, Some(color.darken(0.1)), cx)
             .accessibility_id(key)
             .accessibility_label(color.to_hex())
             .aria_selected(state.read(cx).value() == Some(color))
             .size_5()
-            .p_0()
-            .rounded_sm()
-            .bg(color)
-            .border_1()
-            .border_color(color.darken(0.1))
             .on_hover(move |entered, window, cx| {
                 if *entered {
                     hover.update(cx, |picker, cx| picker.preview_color(color, window, cx));
@@ -176,24 +175,14 @@ fn palette(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div().flex().gap_1().mb_2().children(
-                featured
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, color)| swatch(format!("{id}-featured-{index}"), color)),
-            ),
-        )
         .children(
             [stone, red, orange, yellow, green, cyan, blue, purple, pink]
                 .into_iter()
                 .enumerate()
                 .map(|(row, family)| {
-                    div().flex().gap_1().children(
-                        shades.map(|shade| {
-                            swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
-                        }),
-                    )
+                    div().flex().gap_1().children(shades.map(|shade| {
+                        palette_swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
+                    }))
                 }),
         )
 }

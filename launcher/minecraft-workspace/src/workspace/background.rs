@@ -22,16 +22,18 @@ use gpui_component::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fs, io,
     ops::RangeInclusive,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, LazyLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
+const CONTROL_WIDTH: f32 = 204.;
 const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=10.;
 const HTML: &str = include_str!("../../background/editor.html");
 const VENDOR: &str = include_str!("../../background/vendor/paper.js");
@@ -82,6 +84,7 @@ impl Library {
 
 #[derive(Default)]
 pub(super) struct Background {
+    playback: Option<Rc<Playback>>,
     image: Option<Arc<RenderImage>>,
     fade: f32,
 }
@@ -97,7 +100,7 @@ fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 impl Background {
-    pub(super) fn load(path: &Path) -> Self {
+    pub(super) fn load(path: &Path, cx: &mut Context<Workspace>) -> Self {
         let library = Library::load(path);
         let Some(active) = library.active().filter(|_| library.enabled) else {
             return Self::default();
@@ -105,7 +108,15 @@ impl Background {
         let image = fs::read(path.join("active.png"))
             .ok()
             .and_then(|bytes| decode(&bytes));
+        let playback = if active.animated() {
+            Playback::new(cx.weak_entity(), cx).ok().inspect(|player| {
+                player.draw(active, path, true);
+            })
+        } else {
+            None
+        };
         Self {
+            playback,
             image,
             fade: f32::from(active.fade) / 100.,
         }
@@ -126,7 +137,11 @@ impl Background {
     }
 
     pub(super) fn layer(&self, radius: gpui::AbsoluteLength) -> Option<Div> {
-        let image = self.image.clone()?;
+        let image = self
+            .playback
+            .as_ref()
+            .and_then(|player| player.image.borrow().clone())
+            .or_else(|| self.image.clone())?;
         let tint = theme::preset_color("workspace.library", "sidebar.background").alpha(1.);
         let fade = |from: f32, to: f32| {
             div()
@@ -159,6 +174,16 @@ struct Catalog {
 struct Effect {
     presets: Vec<Preset>,
     max_colors: usize,
+}
+
+impl Effect {
+    fn supports_motion(&self) -> bool {
+        self.presets.iter().any(|preset| {
+            preset.params["speed"]
+                .as_f64()
+                .is_some_and(|speed| speed != 0.)
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -199,6 +224,217 @@ struct Frame {
     id: u64,
     frame: String,
     error: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+impl Frame {
+    fn pixels(&self) -> Option<Arc<RenderImage>> {
+        if !(1..=800).contains(&self.width)
+            || !(1..=800).contains(&self.height)
+            || self.frame.len() > 4 * 1024 * 1024
+        {
+            return None;
+        }
+        let mut image = image::RgbaImage::from_raw(
+            self.width,
+            self.height,
+            STANDARD.decode(&self.frame).ok()?,
+        )?;
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
+    }
+}
+
+impl Record {
+    fn supports_motion(&self) -> bool {
+        CATALOG
+            .effects
+            .get(&self.effect)
+            .is_some_and(Effect::supports_motion)
+    }
+
+    fn animated(&self) -> bool {
+        self.supports_motion()
+            && self.params["speed"]
+                .as_f64()
+                .is_some_and(|speed| speed != 0.)
+            && (!self.needs_photo() || self.photo)
+    }
+
+    fn needs_photo(&self) -> bool {
+        matches!(
+            self.effect.as_str(),
+            "flutedGlass"
+                | "gemSmoke"
+                | "halftoneCmyk"
+                | "halftoneDots"
+                | "heatmap"
+                | "imageDithering"
+                | "lensDistortion"
+                | "liquidMetal"
+                | "paperTexture"
+                | "water"
+        )
+    }
+}
+
+struct Playback {
+    preview: PaperPreview,
+    revision: Cell<u64>,
+    pending: Cell<bool>,
+    timer: RefCell<Option<gpui::Task<()>>>,
+    animated: Cell<bool>,
+    elapsed: Cell<Duration>,
+    image: RefCell<Option<Arc<RenderImage>>>,
+}
+
+impl Playback {
+    fn new(owner: WeakEntity<Workspace>, cx: &mut gpui::App) -> io::Result<Rc<Self>> {
+        let html = HTML
+            .replace("/*VENDOR*/", VENDOR)
+            .replace("/*EDITOR*/", EDITOR);
+        let (send, recv) = async_channel::unbounded();
+        let player = Rc::new(Self {
+            preview: PaperPreview::new(&html, send)?,
+            revision: Cell::new(0),
+            pending: Cell::new(false),
+            timer: RefCell::new(None),
+            animated: Cell::new(false),
+            elapsed: Cell::new(Duration::ZERO),
+            image: RefCell::new(None),
+        });
+        let weak = Rc::downgrade(&player);
+        cx.spawn(async move |cx| {
+            while let Ok(response) = recv.recv().await {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let frame = serde_json::from_str::<Frame>(&response).ok();
+                        let image = frame
+                            .as_ref()
+                            .filter(|frame| frame.width != 0)
+                            .and_then(Frame::pixels);
+                        (frame, image)
+                    })
+                    .await;
+                let Some(player) = weak.upgrade() else { break };
+                let (frame, image) = decoded;
+                if frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.id != player.revision.get())
+                {
+                    continue;
+                }
+                player.pending.set(false);
+                if frame.as_ref().is_some_and(|frame| frame.width != 0) {
+                    if let Some(image) = image {
+                        let _ = owner.update(cx, |workspace, cx| {
+                            if let Some(previous) = player.image.replace(Some(image)) {
+                                cx.drop_image(previous, None);
+                            }
+                            if let Some((_, editor)) = &workspace.background_editor {
+                                gpui::App::notify(cx, editor.entity_id());
+                            }
+                            if workspace.background.playback.is_some() {
+                                cx.notify();
+                            }
+                        });
+                    } else {
+                        player.animated.set(false);
+                        player.timer.take();
+                    }
+                    continue;
+                }
+                if frame.as_ref().is_none_or(|frame| !frame.error.is_empty()) {
+                    player.animated.set(false);
+                    player.timer.take();
+                }
+                let editor = owner
+                    .update(cx, |workspace, cx| {
+                        cx.notify();
+                        workspace
+                            .background_editor
+                            .as_ref()
+                            .map(|(_, editor)| editor.clone())
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(editor) = editor {
+                    editor.update(cx, |editor, cx| {
+                        if editor
+                            .preview
+                            .as_ref()
+                            .is_some_and(|active| Rc::ptr_eq(active, &player))
+                        {
+                            editor.receive(frame, cx);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+        Ok(player)
+    }
+
+    fn draw(&self, record: &Record, path: &Path, source_changed: bool) {
+        let revision = self.revision.get() + 1;
+        self.revision.set(revision);
+        self.pending.set(true);
+        self.animated.set(record.animated());
+        self.elapsed.set(Duration::ZERO);
+        let mut request = json!({
+            "id": revision,
+            "effect": record.effect,
+            "params": record.params,
+            "imageFilter": record.needs_photo(),
+        });
+        if source_changed || revision == 1 {
+            let source = record
+                .photo
+                .then(|| fs::read(path.join(format!("{}.png", record.id))).ok())
+                .flatten()
+                .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+            request["source"] = json!(source);
+        }
+        self.preview.draw(&request);
+    }
+
+    fn play(self: &Rc<Self>, visible: bool, cx: &mut Context<Workspace>) {
+        if !visible || !self.animated.get() {
+            self.timer.take();
+            return;
+        }
+        if self.timer.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let timer = cx.spawn(async move |_, cx| {
+            let mut previous = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(66))
+                    .await;
+                let Some(player) = weak.upgrade() else { break };
+                let now = Instant::now();
+                player
+                    .elapsed
+                    .set(player.elapsed.get() + now.duration_since(previous));
+                previous = now;
+                if !player.pending.replace(true) {
+                    player.preview.draw(&json!({
+                        "id": player.revision.get(),
+                        "elapsed": player.elapsed.get().as_secs_f64() * 1000.,
+                    }));
+                }
+            }
+        });
+        self.timer.replace(Some(timer));
+    }
 }
 
 struct NumberField {
@@ -216,6 +452,8 @@ struct NumberRange {
 impl NumberRange {
     fn for_parameter(effect: &str, key: &str, value: f64) -> Self {
         let (min, max, step): (f32, f32, f32) = match (effect, key) {
+            ("warp", "speed") => (0., 20., 0.01),
+            (_, "speed") => (0., 5., 0.01),
             (_, "frame") => (0., 30_000., 10.),
             (_, "worldWidth" | "worldHeight") => (0., 4096., 1.),
             (_, "scale") => (0.01, 4., 0.01),
@@ -384,9 +622,8 @@ pub(super) struct BackgroundEditor {
     name: Entity<TextInput>,
     numbers: BTreeMap<String, NumberField>,
     colors: BTreeMap<String, Entity<ColorPickerState>>,
-    preview: Option<Rc<PaperPreview>>,
+    preview: Option<Rc<Playback>>,
     image: Option<Arc<RenderImage>>,
-    revision: u64,
     slider_drag: Option<&'static str>,
     pending: bool,
     closing: bool,
@@ -402,6 +639,27 @@ pub(super) struct BackgroundEditor {
 }
 
 impl Workspace {
+    pub(super) fn play_background(
+        &self,
+        visible: bool,
+        studio_visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = &self.background.playback {
+            player.play(visible, cx);
+        }
+        if let Some((_, editor)) = &self.background_editor
+            && let Some(player) = editor.read(cx).preview.clone()
+            && !self
+                .background
+                .playback
+                .as_ref()
+                .is_some_and(|active| Rc::ptr_eq(active, &player))
+        {
+            player.play(visible && studio_visible && !editor.read(cx).minimized, cx);
+        }
+    }
+
     pub(super) fn open_background_editor(
         &mut self,
         pane: u64,
@@ -424,7 +682,12 @@ impl Workspace {
         let path = store.data.join("backgrounds");
         fs::create_dir_all(&path)?;
         let owner = cx.weak_entity();
-        let editor = cx.new(|cx| BackgroundEditor::new(owner, path, cx));
+        let player = self.background.playback.clone();
+        let editor = cx.new(|cx| {
+            let mut editor = BackgroundEditor::new(owner, path, cx);
+            editor.preview = player;
+            editor
+        });
         let initial = editor.downgrade();
         self.background_editor = Some((pane, editor));
         cx.defer(move |cx| {
@@ -483,7 +746,6 @@ impl BackgroundEditor {
             scroll: Default::default(),
             preview: None,
             image: None,
-            revision: 0,
             slider_drag: None,
             pending: false,
             closing: false,
@@ -524,7 +786,7 @@ impl BackgroundEditor {
             effect: "none".into(),
             preset: 0,
             params: json!({}),
-            fade: 85,
+            fade: 100,
         });
         self.select(Some(id), cx);
     }
@@ -558,6 +820,9 @@ impl BackgroundEditor {
             return;
         };
         for (key, value) in params {
+            if key == "speed" && !record.supports_motion() {
+                continue;
+            }
             if let Some(number) = value.as_f64() {
                 let range = NumberRange::for_parameter(&record.effect, key, number);
                 self.numbers.insert(
@@ -601,6 +866,9 @@ impl BackgroundEditor {
             .get(&effect)
             .and_then(|item| item.presets.get(index))
             .map_or_else(|| json!({}), |preset| preset.params.clone());
+        if let Some(speed) = record.params.get_mut("speed") {
+            *speed = json!(0);
+        }
         record.effect = effect;
         record.preset = index;
         self.clear_fields();
@@ -630,6 +898,15 @@ impl BackgroundEditor {
             {
                 cx.drop_image(previous, None);
             }
+            if let Some(previous) = &workspace.background.playback
+                && !next
+                    .playback
+                    .as_ref()
+                    .is_some_and(|player| Rc::ptr_eq(player, previous))
+                && let Some(image) = previous.image.take()
+            {
+                cx.drop_image(image, None);
+            }
             workspace.background = next;
             cx.notify();
         });
@@ -638,6 +915,7 @@ impl BackgroundEditor {
 
     fn background(&self) -> Background {
         Background {
+            playback: self.preview.clone().filter(|player| player.animated.get()),
             image: self.image.clone(),
             fade: self
                 .library
@@ -647,25 +925,18 @@ impl BackgroundEditor {
     }
 
     fn draw(&mut self, source_changed: bool, cx: &mut Context<Self>) {
-        self.revision += 1;
         self.notice = None;
         let Some(record) = self.library.active() else {
             return;
         };
         let photo = self.path.join(format!("{}.png", record.id));
-        let needs_photo = matches!(
-            record.effect.as_str(),
-            "flutedGlass"
-                | "gemSmoke"
-                | "halftoneCmyk"
-                | "halftoneDots"
-                | "heatmap"
-                | "imageDithering"
-                | "lensDistortion"
-                | "liquidMetal"
-                | "paperTexture"
-                | "water"
-        );
+        let needs_photo = record.needs_photo();
+        if let Some(player) = &self.preview {
+            player.timer.take();
+            if let Some(previous) = player.image.take() {
+                cx.drop_image(previous, None);
+            }
+        }
         if record.effect == "none" || (needs_photo && !record.photo) {
             self.preview = None;
             self.pending = false;
@@ -680,74 +951,25 @@ impl BackgroundEditor {
             self.apply_frame(&bytes, cx);
             return;
         }
-        let mut request = json!({
-            "id": self.revision,
-            "effect": record.effect,
-            "params": record.params,
-            "imageFilter": needs_photo,
-        });
-        if source_changed || self.preview.is_none() {
-            let source = if record.photo {
-                fs::read(photo)
-                    .ok()
-                    .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
-            } else {
-                None
-            };
-            request["source"] = json!(source);
-        }
         if self.preview.is_none() {
-            let html = HTML
-                .replace("/*VENDOR*/", VENDOR)
-                .replace("/*EDITOR*/", EDITOR);
-            let (send, recv) = async_channel::unbounded();
-            let preview = match PaperPreview::new(&html, send) {
-                Ok(preview) => preview,
+            match Playback::new(self.owner.clone(), cx) {
+                Ok(player) => self.preview = Some(player),
                 Err(error) => {
                     self.notice = Some(error.to_string());
                     cx.notify();
                     return;
                 }
-            };
-            let preview = Rc::new(preview);
-            let source = Rc::downgrade(&preview);
-            self.preview = Some(preview);
-            cx.spawn(async move |editor, cx| {
-                while let Ok(response) = recv.recv().await {
-                    let Some(source) = source.upgrade() else {
-                        break;
-                    };
-                    if editor
-                        .update(cx, |editor, cx| {
-                            if editor
-                                .preview
-                                .as_ref()
-                                .is_some_and(|active| Rc::ptr_eq(active, &source))
-                            {
-                                editor.receive(&response, cx);
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            }
         }
         self.pending = true;
-        if let Some(preview) = &self.preview {
-            preview.draw(&request);
+        if let Some(player) = &self.preview {
+            player.draw(record, &self.path, source_changed);
         }
         cx.notify();
     }
 
-    fn receive(&mut self, response: &str, cx: &mut Context<Self>) {
-        let frame = serde_json::from_str::<Frame>(response).ok();
-        if frame
-            .as_ref()
-            .is_some_and(|frame| frame.id != self.revision)
-        {
+    fn receive(&mut self, frame: Option<Frame>, cx: &mut Context<Self>) {
+        if !self.pending {
             return;
         }
         self.pending = false;
@@ -831,6 +1053,13 @@ impl BackgroundEditor {
             return;
         }
         self.save(cx);
+        self.hide_preview();
+        if !self.library.enabled
+            && let Some(player) = &self.preview
+            && let Some(image) = player.image.take()
+        {
+            cx.drop_image(image, None);
+        }
         self.preview = None;
         let _ = self.owner.update(cx, |workspace, cx| {
             workspace.background_editor = None;
@@ -892,7 +1121,7 @@ impl BackgroundEditor {
 
     pub(super) fn hide_preview(&self) {
         if let Some(preview) = &self.preview {
-            preview.hide();
+            preview.preview.hide();
         }
     }
 }
@@ -937,10 +1166,35 @@ impl BackgroundEditor {
         cx.stop_propagation();
     }
 
+    fn control_column(control: impl IntoElement) -> Div {
+        div()
+            .w(px(CONTROL_WIDTH))
+            .max_w(relative(0.62))
+            .child(control)
+    }
+
     fn control_row(title: &str, control: impl IntoElement) -> Div {
         shell::setting_row()
             .child(div().flex_1().min_w_0().child(translate(title)))
-            .child(div().w(px(204.)).max_w(relative(0.62)).child(control))
+            .child(Self::control_column(control))
+    }
+
+    fn background_button(
+        id: &'static str,
+        title: &'static str,
+        icon: &'static str,
+    ) -> Stateful<Div> {
+        let label = translate(title);
+        button(id, "", true)
+            .aria_label(label.clone())
+            .px_1()
+            .gap_1()
+            .child(
+                crate::icons::inherited_glyph(icon)
+                    .size(px(13.))
+                    .flex_none(),
+            )
+            .child(label)
     }
 
     fn choice(
@@ -1008,7 +1262,7 @@ impl BackgroundEditor {
                 }));
             scrollbar::with_scrollbar("background-options-scroll", &self.menu_scroll, choices)
         });
-        let control = dropdown_menu(trigger, menu, 204., cx, |editor, cx| {
+        let control = dropdown_menu(trigger, menu, CONTROL_WIDTH, cx, |editor, cx| {
             editor.menu = None;
             editor.return_focus = None;
             cx.notify();
@@ -1090,7 +1344,7 @@ impl BackgroundEditor {
             let action = |id: &'static str, title: &'static str, enabled: bool, add: bool| {
                 let key = key.clone();
                 shell::action(
-                    button(id, title, enabled),
+                    button(id, title, enabled).flex_1().min_w_0().px_1(),
                     id,
                     enabled,
                     cx,
@@ -1114,13 +1368,17 @@ impl BackgroundEditor {
                     .mt_1()
                     .flex()
                     .justify_end()
-                    .gap_2()
-                    .child(action("background-add-color", "Add color", add, true))
-                    .child(action(
-                        "background-remove-color",
-                        "Remove color",
-                        remove,
-                        false,
+                    .child(Self::control_column(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(action("background-add-color", "Add color", add, true))
+                            .child(action(
+                                "background-remove-color",
+                                "Remove color",
+                                remove,
+                                false,
+                            )),
                     )),
             );
         }
@@ -1138,6 +1396,7 @@ impl BackgroundEditor {
                             .accessibility_label(title.clone())
                             .flex_1()
                             .min_w_0()
+                            .px_2()
                             .bg(theme::color("window.accent"))
                             .text_color(theme::color("window.text")),
                     )
@@ -1152,10 +1411,12 @@ impl BackgroundEditor {
             return div();
         };
         let text = value.as_str().unwrap_or_default().to_uppercase();
-        shell::setting_row().child(title.clone()).child(
+        Self::control_row(
+            &title,
             div()
                 .flex()
                 .items_center()
+                .justify_end()
                 .gap_2()
                 .child(
                     div()
@@ -1165,7 +1426,7 @@ impl BackgroundEditor {
                 .child(picker::color_control(
                     state,
                     format!("background-color-{key}"),
-                    title,
+                    title.clone(),
                     cx,
                 )),
         )
@@ -1282,25 +1543,54 @@ impl BackgroundEditor {
             },
         ));
         background.push(Self::control_row("Name", self.name.clone()));
-        background.push(Self::control_row(
-            "Image",
-            shell::action(
-                button(
+        background.push(
+            div().child(shell::action(
+                Self::background_button(
                     "background-image",
                     if record.photo {
                         "Change image…"
                     } else {
                         "Choose image…"
                     },
-                    true,
+                    "icon-themes",
                 )
                 .w_full(),
                 "background-image",
                 true,
                 cx,
                 |editor, window, cx| editor.import(window, cx),
-            ),
-        ));
+            )),
+        );
+        background.push(
+            div()
+                .flex()
+                .gap_2()
+                .child(shell::dropdown_action(
+                    Self::background_button("background-delete", "Delete background", "delete")
+                        .flex_1()
+                        .min_w_0(),
+                    "background-delete",
+                    true,
+                    false,
+                    cx,
+                    |editor, window, cx| {
+                        editor.confirming_delete = true;
+                        editor.open_popup(window, cx);
+                    },
+                ))
+                .child(shell::action(
+                    Self::background_button("background-add", "New background", "new-tab")
+                        .flex_1()
+                        .min_w_0(),
+                    "background-add",
+                    true,
+                    cx,
+                    |editor, _, cx| {
+                        editor.library.enabled = true;
+                        editor.add(cx);
+                    },
+                )),
+        );
         let effects = std::iter::once("none".to_string())
             .chain(
                 CATALOG
@@ -1352,7 +1642,7 @@ impl BackgroundEditor {
             .unwrap_or_default();
         let fade = record.fade;
         let slider = super::preferences::appearance::shared_slider(
-            theme::glass::Control::percent("background-fade", "Fade", 0, 85),
+            theme::glass::Control::percent("background-fade", "Fade", 0, 100),
             i32::from(fade),
             cx,
             |editor| &mut editor.slider_drag,
@@ -1384,7 +1674,8 @@ impl BackgroundEditor {
         if let Some(params) = record.params.as_object() {
             for (key, value) in params {
                 let section = match key.as_str() {
-                    "image" | "speed" => continue,
+                    "image" => continue,
+                    "speed" if !record.supports_motion() => continue,
                     "fit" | "scale" | "rotation" | "offsetX" | "offsetY" | "originX"
                     | "originY" | "worldWidth" | "worldHeight" | "aspectRatio" => &mut layout,
                     _ if value.is_array() || self.colors.contains_key(key) => &mut colors,
@@ -1393,46 +1684,6 @@ impl BackgroundEditor {
                 section.push(self.parameter(key, value, cx));
             }
         }
-        if record.effect != "none" {
-            filters.push(div().flex().justify_end().child(shell::action(
-                button("background-reset", "Reset", true),
-                "background-reset",
-                true,
-                cx,
-                |editor, _, cx| {
-                    if let Some(record) = editor.library.active() {
-                        editor.set_effect(record.effect.clone(), record.preset, cx);
-                    }
-                },
-            )));
-        }
-        background.push(
-            div()
-                .flex()
-                .justify_between()
-                .gap_2()
-                .child(shell::dropdown_action(
-                    button("background-delete", "Delete background", true),
-                    "background-delete",
-                    true,
-                    false,
-                    cx,
-                    |editor, window, cx| {
-                        editor.confirming_delete = true;
-                        editor.open_popup(window, cx);
-                    },
-                ))
-                .child(shell::action(
-                    button("background-add", "New background", true),
-                    "background-add",
-                    true,
-                    cx,
-                    |editor, _, cx| {
-                        editor.library.enabled = true;
-                        editor.add(cx);
-                    },
-                )),
-        );
         rows.children(
             [
                 ("Background", background),
@@ -1561,8 +1812,13 @@ impl Render for BackgroundEditor {
         let picker_open = self.menu.is_some()
             || self.confirming_delete
             || self.colors.values().any(|field| field.read(cx).is_open());
+        let image = self
+            .preview
+            .as_ref()
+            .and_then(|player| player.image.borrow().clone())
+            .or_else(|| self.image.clone());
         let show_live_preview =
-            self.preview.is_some() && self.image.is_none() && !picker_open && !self.minimized;
+            self.preview.is_some() && image.is_none() && !picker_open && !self.minimized;
         let (label, icon) = if self.minimized {
             ("Restore background editor", "chevron-right")
         } else {
@@ -1678,7 +1934,7 @@ impl Render for BackgroundEditor {
                             canvas(
                                 |bounds, _, _| bounds,
                                 move |bounds, _, window, _| {
-                                    preview.position(
+                                    preview.preview.position(
                                         window,
                                         bounds,
                                         show_live_preview,
@@ -1690,10 +1946,10 @@ impl Render for BackgroundEditor {
                             .inset_0(),
                         )
                     })
-                    .when_some(self.image.clone(), |slot, image| {
+                    .when_some(image.clone(), |slot, image| {
                         slot.child(Background::image_layer(image, preview_radius.into()))
                     })
-                    .when(self.image.is_none() && !show_live_preview, |slot| {
+                    .when(image.is_none() && !show_live_preview, |slot| {
                         slot.text_color(theme::color("window.mutedText"))
                             .text_size(px(12.))
                             .child(translate("Choose an image or a generated background"))
@@ -1721,6 +1977,11 @@ impl Render for BackgroundEditor {
                 .flex_1()
                 .min_h_0(),
             );
+        let can_reset = !self.closing
+            && self
+                .library
+                .active()
+                .is_some_and(|record| record.effect != "none");
         panel
             .child(content)
             .child(
@@ -1740,6 +2001,17 @@ impl Render for BackgroundEditor {
                                 .child(notice),
                         )
                     })
+                    .child(shell::action(
+                        button("background-reset", "Reset to Default", can_reset),
+                        "background-reset",
+                        can_reset,
+                        cx,
+                        |editor, _, cx| {
+                            if let Some(record) = editor.library.active() {
+                                editor.set_effect(record.effect.clone(), record.preset, cx);
+                            }
+                        },
+                    ))
                     .child(shell::action(
                         primary("background-done", "Done", !self.closing),
                         "background-done",

@@ -610,6 +610,13 @@ impl Workspace {
         let layout = WorkspaceLayout::new(self.tabs.layout(w, h), [w, h], self.pane_appearance);
         let split = layout.split.panes.len() > 1;
         let reduced_motion = macos::reduce_motion();
+        let animate_background = window.is_window_active()
+            && self.pane_motion.enabled(reduced_motion)
+            && layout
+                .split
+                .panes
+                .iter()
+                .any(|(pane, _)| matches!(pane, Tab::Library(_)));
         let progress = if self.pane_motion.enabled(reduced_motion)
             && !layout.split.panes.iter().any(|(pane, _)| {
                 self.pane_session(pane)
@@ -900,6 +907,7 @@ impl Workspace {
                 area = area.child(card);
             }
         }
+        self.play_background(animate_background, studio_visible, cx);
         if let Some((_, editor)) = &self.background_editor
             && !studio_visible
         {
