@@ -57,7 +57,16 @@ def exercise(ui, app, mode="select"):
                     touch "$path/$tag"
                     mkdir "$path/bin"
                 done
-                ln -s "$runtime" "$real/bin/java"
+                # The scanner keeps the first path to an executable. The guest's global Java
+                # selection or a different SDKMAN entry can already point at this runtime.
+                cat > "$real/check" <<'EOF'
+#!/bin/bash
+set -eu
+[[ "$#" = 2 && "$1" = -jar && "$2" = */JavaCheck.jar ]] || exit 1
+exec "$HOME/SheepQA/runtime/java17/bin/java" "$@"
+EOF
+                chmod 700 "$real/check"
+                ln -s ../check "$real/bin/java"
                 cat > "$fake/bin/java" <<'EOF'
 #!/bin/bash
 [[ "$#" = 2 && "$1" = -jar && "$2" = */JavaCheck.jar ]] || exit 1
@@ -90,6 +99,7 @@ EOF
                 ''')
             real_details, real_path, fake_path = guest_check(ui, base + r'''
                 probe=$("$runtime" -jar "$jar")
+                test "$("$real/bin/java" -jar "$jar")" = "$probe" || exit 69
                 version=$(printf '%s\n' "$probe" | sed -n 's/^java.version=//p')
                 arch=$(printf '%s\n' "$probe" | sed -n 's/^os.arch=//p')
                 test -n "$version" && test -n "$arch" || exit 63
@@ -240,9 +250,11 @@ def check_global(ui, app, mode, config, real_details, real_path, fake_path):
     real_choice = picker.get_by_name(f"{real_details} · {real_path}")
     fake_choice = picker.get_by_name(f"Java 1.8.0_432 · x86 · {fake_path}")
     refresh.wait_until_actionable(30)
+    print("Global Java discovery finished.", flush=True)
     select.expect_disabled()
     picker.get_by_name("Automatic").expect_absent()
     real_choice.wait_until_visible()
+    print("Global Java trusted result found.", flush=True)
     warning = picker.get_by_id("java-detect-32-bit-warning")
     if mode == "global":
         _prerelease_order(picker, fake_path)
