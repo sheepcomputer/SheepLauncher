@@ -354,12 +354,8 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
         .zip(rows.iter())
         .map(|(item, row)| size_key(item, row))
         .collect::<Vec<_>>();
-    let mut dependents = std::collections::HashMap::new();
-    for item in items {
-        for name in &item.requires {
-            *dependents.entry(name.as_str()).or_insert(0) += 1;
-        }
-    }
+    let requirements = super::relations(items, true);
+    let dependents = super::relations(items, false);
     for (column, &name) in columns.iter().enumerate() {
         let mut indexes = (0..items.len()).collect::<Vec<_>>();
         for (index, item) in items.iter().enumerate() {
@@ -383,11 +379,13 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
                 "Loaders" => item.loaders.clone(),
                 "Minecraft Versions" => item.supported.clone(),
                 "Release Type" => item.release.clone(),
-                "Requires" => item.requires.len().to_string(),
+                "Requires" => requirements
+                    .get(&item.dependency_id())
+                    .map_or(0, HashSet::len)
+                    .to_string(),
                 "Required By" => dependents
-                    .get(item.id.as_str())
-                    .copied()
-                    .unwrap_or_default()
+                    .get(&item.dependency_id())
+                    .map_or(0, HashSet::len)
                     .to_string(),
                 "Pack Format" => item
                     .format

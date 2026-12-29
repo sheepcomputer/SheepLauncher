@@ -269,9 +269,122 @@ def download(ui, app):
 
 def edit(ui, app, *, operation):
     """Confirm required dependencies and leave incompatible or discouraged mods alone."""
+    from contextlib import nullcontext
+    from ..launcher_settings.mod_behavior import preferences
+
     for neoforge in (False, True):
         check_edit(ui, app, operation, neoforge)
     check_edit(ui, app, operation, True, mixed=True)
+
+    settings = preferences(ui, app, ModMetadataDisabled=False) if operation == "enable" else nullcontext()
+    with settings:
+        for only_selected in (False, True):
+            check_duplicate_id(ui, app, operation, only_selected)
+
+
+def check_duplicate_id(ui, app, operation, only_selected):
+    # Alder sorts ahead of Aster. Its inactive copy must not hide an
+    # enabled dependency. Disable both copies to exercise Only Selected.
+    with content_fixture(ui, app, "mod_dependency_" + operation, fabric=True) as base:
+        enable = operation == "enable"
+        active = not (enable and only_selected)
+        guest_check(ui, base + r"""
+            mkdir graph
+            cd graph
+            printf '%s' '{"schemaVersion":1,"id":"qa_base","name":"Alder","version":"0.9"}' > fabric.mod.json
+            zip -q Alder.jar fabric.mod.json
+            cp Alder.jar ../mods/Alder.jar.disabled
+            printf '%s' '{"schemaVersion":1,"id":"qa_base","name":"Aster","version":"1.0"}' > fabric.mod.json
+            zip -q Aster.jar fabric.mod.json
+            printf '%s' '{"schemaVersion":1,"id":"qa_child","name":"Birch","version":"1.0","depends":{"qa_base":"*"}}' > fabric.mod.json
+            zip -q Birch.jar fabric.mod.json
+        """ + f"""
+            cp Aster.jar ../mods/Aster.jar{'' if active else '.disabled'}
+            cp Birch.jar ../mods/Birch.jar{'.disabled' if enable else ''}
+        """, "Could not prepare duplicate mod IDs")
+
+        if enable:
+            target = "Alder" if active else "Aster"
+            guest_check(ui, base + f"""
+                mkdir mods/.index
+                cat > mods/.index/base.pw.toml <<'INDEX'
+filename = "{target}.jar.disabled"
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "qa-base"
+version = "red"
+INDEX
+                cat > mods/.index/child.pw.toml <<'INDEX'
+filename = "Birch.jar.disabled"
+x-prismlauncher-dependencies = [{{addonId="qa-base",type="required"}}]
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "qa-child"
+version = "green"
+INDEX
+                cp -R mods/.index graph/index
+            """, "Could not add the matching project requirement")
+
+        def verify_files(aster, birch):
+            checks = ["diff -qr graph/index mods/.index >/dev/null"] if enable else []
+            for name, state in (("Alder", False), ("Aster", aster), ("Birch", birch)):
+                source = f"graph/{name}.jar"
+                for enabled, suffix in ((True, ""), (False, ".disabled")):
+                    path = f"mods/{name}.jar{suffix}"
+                    checks.append(f"test ! -L {path}")
+                    checks.append(f"cmp -s {source} {path}" if state is enabled else f"test ! -e {path}")
+            guest_check(ui, base + "\n".join(checks), "Duplicate-ID edit affected unexpected archives")
+
+        def verify_rows(ax, aster, birch):
+            rows = [("Alder", False)]
+            if aster is not None:
+                rows.append(("Aster", aster))
+            rows.append(("Birch", birch))
+            for index, (name, checked) in enumerate(rows):
+                ax.get_by_id(f"mod-row/{index}", name=name).wait_until_visible(25)
+                toggle = ax.get_by_id(f"mod-status/{index}").wait_until_visible()
+                if checked:
+                    toggle.expect_checked()
+                else:
+                    unchecked(toggle)
+            ax.get_by_id(f"mod-row/{len(rows)}").expect_absent()
+            verify_files(aster, birch)
+
+        ax = open_section(ui, app, "Mods", browse=False)
+        verify_rows(ax, active, not enable)
+        action = {"enable": "mod-status/2", "disable": "mod-status/1", "remove": "mod-trash/1"}[operation]
+        if enable and active:
+            ax.get_by_id(action).click()
+            ax.get_by_id(action).expect_checked(20)
+            ax.get_by_id("mod-edit-related-mods").expect_absent()
+        else:
+            for cancel in (True, False):
+                ax.get_by_id(action).click()
+                if operation == "remove":
+                    ax.get_by_id("mod-edit-confirm", name="Remove").click()
+                expected = "Aster (Aster.jar.disabled)" if enable else "Birch (Birch.jar)"
+                related = ax.get_by_id("mod-edit-related-item/0", name=expected)
+                related.wait_until_visible()
+                ax.get_by_id("mod-edit-related-item/1").expect_absent()
+                if cancel:
+                    ax.get_by_id("mod-edit-cancel", name="Cancel").click()
+                    related.expect_absent()
+                    verify_files(active, not enable)
+                else:
+                    if only_selected:
+                        ax.get_by_id("mod-edit-only-selected", name="Only Selected").click()
+                    else:
+                        ax.get_by_id("mod-edit-confirm", name="Disable Dependent Mods").click()
+                    related.expect_absent()
+        after = None if operation == "remove" else (active and enable)
+        ax.get_by_id("mod-status/0").wait_until_actionable(25)
+        verify_rows(ax, after, enable or only_selected)
+        ui.stop(app, menu=False)
+        ax = open_section(ui, app, "Mods", browse=False)
+        verify_rows(ax, after, enable or only_selected)
+        print("Verified duplicate mod IDs after restart", operation, "only selected", only_selected, flush=True)
 
 
 def check_edit(ui, app, operation, neoforge, *, mixed=False):

@@ -53,7 +53,21 @@ fn selection_revision(archive: &str, metadata: &str) -> String {
     format!("{archive}:{metadata}")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DependencyId<'a> {
+    Mod(&'a str),
+    File(&'a str),
+}
+
 impl Resource {
+    fn dependency_id(&self) -> DependencyId<'_> {
+        if self.mod_id.is_empty() {
+            DependencyId::File(&self.id)
+        } else {
+            DependencyId::Mod(&self.mod_id)
+        }
+    }
+
     fn selection_revision(&self, archive: &str) -> String {
         selection_revision(archive, &self.metadata_revision)
     }
@@ -303,7 +317,12 @@ fn reset_metadata(
 fn resolve_dependencies(items: &mut [Resource], indexes: &HashMap<&str, &metadata::Index>) {
     let mut mods = HashMap::new();
     let mut projects = HashMap::new();
-    for item in items.iter().filter(|item| !item.directory) {
+    let mut candidates = items
+        .iter()
+        .filter(|item| !item.directory)
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|item| item.id.ends_with(".disabled"));
+    for item in candidates {
         if !item.mod_id.is_empty() {
             mods.entry(item.mod_id.clone())
                 .or_insert_with(|| item.id.clone());
@@ -311,24 +330,70 @@ fn resolve_dependencies(items: &mut [Resource], indexes: &HashMap<&str, &metadat
         if let Some(entry) = indexes.get(enabled_name(&item.id)) {
             projects
                 .entry((entry.curseforge, entry.project.as_str()))
-                .or_insert_with(|| item.id.clone());
+                .or_insert_with(|| (item.mod_id.clone(), item.id.clone()));
         }
     }
     for item in items {
-        let mut dependencies = std::mem::take(&mut item.requires)
+        let mut manifest = std::mem::take(&mut item.requires)
             .into_iter()
-            .filter_map(|id| mods.get(&id).cloned())
-            .collect::<HashSet<_>>();
+            .filter_map(|id| mods.get(&id).map(|file| (id, file)))
+            .collect::<HashMap<_, _>>();
+        let mut dependencies = HashSet::new();
         if let Some(entry) = indexes.get(enabled_name(&item.id)) {
             for project in &entry.required {
-                if let Some(id) = projects.get(&(entry.curseforge, project.as_str())) {
-                    dependencies.insert(id.clone());
+                let Some((mod_id, file)) = projects.get(&(entry.curseforge, project.as_str()))
+                else {
+                    continue;
+                };
+                if let Some(preferred) = manifest.get_mut(mod_id) {
+                    if preferred.ends_with(".disabled") {
+                        *preferred = file;
+                    }
+                } else {
+                    dependencies.insert(file.clone());
                 }
             }
         }
+        dependencies.extend(manifest.into_values().cloned());
         dependencies.remove(&item.id);
         item.requires.extend(dependencies);
     }
+}
+
+fn relations(resources: &[Resource], enable: bool) -> HashMap<DependencyId<'_>, HashSet<usize>> {
+    if resources.iter().all(|item| item.requires.is_empty()) {
+        return HashMap::new();
+    }
+    let files = resources
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !item.directory)
+        .map(|(index, item)| (item.id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut relations = HashMap::new();
+    for (index, item) in resources.iter().enumerate() {
+        if item.directory {
+            continue;
+        }
+        for required in &item.requires {
+            let Some(&target) = files.get(required.as_str()) else {
+                continue;
+            };
+            if resources[target].dependency_id() == item.dependency_id() {
+                continue;
+            }
+            let (from, to) = if enable {
+                (index, target)
+            } else {
+                (target, index)
+            };
+            relations
+                .entry(resources[from].dependency_id())
+                .or_insert_with(HashSet::new)
+                .insert(to);
+        }
+    }
+    relations
 }
 
 fn related<'a>(
@@ -336,22 +401,24 @@ fn related<'a>(
     resources: &'a [Resource],
     enable: bool,
 ) -> Vec<&'a Resource> {
-    let mut visited: HashSet<&str> = selected.iter().map(|r| r.id.as_str()).collect();
-    let mut pending = selected.to_vec();
+    let relations = relations(resources, enable);
+    let selected_ids = selected
+        .iter()
+        .map(|item| item.dependency_id())
+        .collect::<HashSet<_>>();
+    let mut pending = selected_ids.iter().copied().collect::<Vec<_>>();
+    let mut expanded = HashSet::new();
+    let mut visited = HashSet::new();
     let mut result = Vec::new();
-    while let Some(item) = pending.pop() {
-        for resource in resources {
-            if visited.contains(resource.id.as_str()) || resource.directory {
-                continue;
-            }
-            let required = if enable {
-                item.requires.contains(&resource.id)
-            } else {
-                resource.requires.contains(&item.id)
-            };
-            if required {
-                visited.insert(&resource.id);
-                pending.push(resource);
+    while let Some(id) = pending.pop() {
+        if !expanded.insert(id) {
+            continue;
+        }
+        for &index in relations.get(&id).into_iter().flatten() {
+            let resource = &resources[index];
+            let key = resource.dependency_id();
+            if !selected_ids.contains(&key) && visited.insert(&resource.id) {
+                pending.push(key);
                 if resource.id.ends_with(".disabled") == enable {
                     result.push(resource);
                 }

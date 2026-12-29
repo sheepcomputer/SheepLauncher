@@ -2096,6 +2096,266 @@ fn resource_rows_preserve_filenames_folder_counts_and_unicode_limits() {
 }
 
 #[test]
+fn duplicate_mod_ids_share_dependents_and_prefer_enabled_archives() {
+    for (old, current) in [
+        ("A-old.jar.disabled", "Z-current.jar"),
+        ("Z-old.jar.disabled", "A-current.jar"),
+    ] {
+        let (_temp, engine, game) = fixture();
+        let mods = game.join("mods");
+        fs::create_dir(&mods).unwrap();
+        for (filename, id, dependency) in [
+            (old, "base", "leaf"),
+            (current, "base", "leaf"),
+            ("Child.jar", "child", "base"),
+            ("Leaf.jar", "leaf", "child"),
+        ] {
+            let manifest = json!({"id": id, "depends": {(dependency): "*"}});
+            zip(
+                &mods.join(filename),
+                &[("fabric.mod.json", manifest.to_string().as_bytes())],
+            );
+        }
+        let rows = list(&engine, Mods).items;
+        let row = |filename: &str| rows.iter().find(|row| row.id == filename).unwrap();
+        for filename in [old, current] {
+            assert_eq!(row(filename).resource_cells[11], "1");
+        }
+        let editor = editor(&engine);
+        for files in [vec![current], vec![old], vec![old, current]] {
+            for action in [ResourceAction::Enable(false), ResourceAction::Trash] {
+                let request = ResourceEdit {
+                    files: files
+                        .iter()
+                        .map(|name| row(name).file_selection())
+                        .collect(),
+                    action,
+                    confirmation: None,
+                };
+                let ResourceResult::Confirm {
+                    related,
+                    enable: false,
+                    ..
+                } = editor.edit_resources((Mods, request)).unwrap()
+                else {
+                    panic!("expected a dependent mod warning");
+                };
+                assert_eq!(related, ["child (Child.jar)", "leaf (Leaf.jar)"]);
+            }
+        }
+        fs::rename(mods.join("Child.jar"), mods.join("Child.jar.disabled")).unwrap();
+        let child = list(&engine, Mods)
+            .items
+            .into_iter()
+            .find(|row| row.id == "Child.jar.disabled")
+            .unwrap();
+        let request = ResourceEdit {
+            files: vec![child.file_selection()],
+            action: ResourceAction::Enable(true),
+            confirmation: None,
+        };
+        assert!(matches!(
+            editor.edit_resources((Mods, request)).unwrap(),
+            ResourceResult::Toggled(_)
+        ));
+        assert!(mods.join("Child.jar").exists());
+        assert!(mods.join(old).exists());
+    }
+}
+
+#[test]
+fn duplicate_dependents_on_unequal_paths_are_reported_once_per_file() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    fs::create_dir(&mods).unwrap();
+    for (filename, id, dependency) in [
+        ("Base.jar", "base", "leaf"),
+        ("BaseAlias.jar", "base", "leaf"),
+        ("First.jar", "child", "base"),
+        ("Middle.jar", "middle", "base"),
+        ("Second.jar", "child", "middle"),
+        ("Leaf.jar", "leaf", "child"),
+    ] {
+        let manifest = json!({"id": id, "depends": {(dependency): "*"}});
+        zip(
+            &mods.join(filename),
+            &[("fabric.mod.json", manifest.to_string().as_bytes())],
+        );
+    }
+    let rows = list(&engine, Mods).items;
+    let editor = editor(&engine);
+    for base in ["Base.jar", "BaseAlias.jar"] {
+        let request = ResourceEdit {
+            files: vec![
+                rows.iter()
+                    .find(|row| row.id == base)
+                    .unwrap()
+                    .file_selection(),
+            ],
+            action: ResourceAction::Enable(false),
+            confirmation: None,
+        };
+        let ResourceResult::Confirm { related, .. } =
+            editor.edit_resources((Mods, request)).unwrap()
+        else {
+            panic!("expected a dependent mod warning");
+        };
+        assert_eq!(
+            related,
+            [
+                "child (First.jar)",
+                "leaf (Leaf.jar)",
+                "middle (Middle.jar)",
+                "child (Second.jar)",
+            ]
+        );
+    }
+}
+
+#[test]
+fn duplicate_project_dependencies_respect_provider_and_missing_mod_ids() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    let metadata = mods.join(".index");
+    fs::create_dir_all(&metadata).unwrap();
+    for (filename, provider) in [
+        (
+            "A-old.jar.disabled",
+            r#"[update.modrinth]
+mod-id = "42""#,
+        ),
+        (
+            "B-other.jar",
+            "[update.curseforge]
+project-id = 42",
+        ),
+        (
+            "Z-current.jar",
+            r#"[update.modrinth]
+mod-id = "42""#,
+        ),
+        (
+            "Child.jar",
+            r#"[update.modrinth]
+mod-id = "child""#,
+        ),
+    ] {
+        fs::write(mods.join(filename), b"fixture").unwrap();
+        let required = if filename == "Child.jar" {
+            "42"
+        } else {
+            "missing"
+        };
+        let sidecar = format!(
+            r#"filename = "{filename}"
+x-prismlauncher-dependencies = [{{addonId="{required}",type="required"}}]
+[download]
+mode = "url"
+{provider}
+"#
+        );
+        fs::write(metadata.join(format!("{filename}.pw.toml")), sidecar).unwrap();
+    }
+    let rows = list(&engine, Mods).items;
+    let editor = editor(&engine);
+    for row in &rows {
+        let expected = if row.id == "Z-current.jar" { "1" } else { "0" };
+        assert_eq!(row.resource_cells[11], expected);
+    }
+    let request = ResourceEdit {
+        files: vec![
+            rows.iter()
+                .find(|row| row.id == "Z-current.jar")
+                .unwrap()
+                .file_selection(),
+        ],
+        action: ResourceAction::Trash,
+        confirmation: None,
+    };
+    let ResourceResult::Confirm { related, .. } = editor.edit_resources((Mods, request)).unwrap()
+    else {
+        panic!("expected a project dependency warning");
+    };
+    assert_eq!(related, ["Child.jar"]);
+}
+
+#[test]
+fn mixed_mod_and_project_requirements_prefer_enabled_then_exact_project() {
+    for (other, manifest, expected) in [
+        ("A.jar", r#"{"id":"child","depends":{"base":"*"}}"#, None),
+        (
+            "A.jar.disabled",
+            r#"{"id":"child","depends":{"base":"*"}}"#,
+            Some("base (Z.jar.disabled)"),
+        ),
+        ("A.jar", r#"{"id":"child"}"#, Some("base (Z.jar.disabled)")),
+    ] {
+        let (_temp, engine, game) = fixture();
+        let mods = game.join("mods");
+        let metadata = mods.join(".index");
+        fs::create_dir_all(&metadata).unwrap();
+        for name in [other, "Z.jar.disabled"] {
+            zip(
+                &mods.join(name),
+                &[("fabric.mod.json", br#"{"id":"base"}"#)],
+            );
+        }
+        zip(
+            &mods.join("Child.jar.disabled"),
+            &[("fabric.mod.json", manifest.as_bytes())],
+        );
+        fs::write(
+            metadata.join("base.pw.toml"),
+            r#"filename = "Z.jar"
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "exact-project"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            metadata.join("child.pw.toml"),
+            r#"filename = "Child.jar"
+x-prismlauncher-dependencies = [{addonId="exact-project",type="required"}]
+[download]
+mode = "url"
+[update.modrinth]
+mod-id = "child"
+"#,
+        )
+        .unwrap();
+        let rows = list(&engine, Mods).items;
+        let child = rows
+            .iter()
+            .find(|row| row.id == "Child.jar.disabled")
+            .unwrap();
+        assert_eq!(child.resource_cells[10], "1");
+        let request = ResourceEdit {
+            files: vec![child.file_selection()],
+            action: ResourceAction::Enable(true),
+            confirmation: None,
+        };
+        match (
+            expected,
+            editor(&engine).edit_resources((Mods, request)).unwrap(),
+        ) {
+            (None, ResourceResult::Toggled(_)) => assert!(mods.join("Child.jar").exists()),
+            (
+                Some(name),
+                ResourceResult::Confirm {
+                    related,
+                    enable: true,
+                    ..
+                },
+            ) => assert_eq!(related, [name]),
+            _ => panic!("unexpected dependency decision"),
+        }
+        assert!(mods.join("Z.jar.disabled").exists());
+    }
+}
+
+#[test]
 fn required_sidecar_dependencies_cross_enabled_intermediates() {
     let (_temp, engine, game) = fixture();
     let mods = game.join("mods");

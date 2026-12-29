@@ -40,6 +40,19 @@ jobs. The GUI uses the name `Backend` for this same type.
 | Game startup | [Launch](src/launch.rs), [preparation](src/launch/prepare.rs), [Java](src/runtime/java.rs), [process](src/launch/process.rs) | Keep the instance lock during the session. Run one JVM per game and route output to its [console](../src/launch/console.rs). |
 | World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
 
+## Editing installed mods
+
+Use the declared mod ID to find dependents. An older disabled copy and a
+newer enabled copy can have different file names and the same ID. Either
+copy should show the same dependent mods when the user removes it. Keep
+files with no declared ID separate.
+
+For a required mod, prefer an enabled copy. Match requirements from an
+update index by provider and project. If the manifest and the index name
+the same mod and all copies are disabled, offer the matching project.
+Check each file once when walking a dependency chain, even if two paths
+lead to it. **Only Selected** leaves all other files unchanged.
+
 ## Editing Minecraft data
 
 When reading NBT, expand the containers the editor needs. For example,
