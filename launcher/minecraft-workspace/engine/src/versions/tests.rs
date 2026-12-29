@@ -342,7 +342,6 @@ fn missing_minecraft_metadata_preserves_disabled_forge_until_retry() {
         assert_eq!(before.components.len(), 2);
         assert!(!before.components[1].enabled);
 
-        // Only the target Minecraft version file is absent.
         assert!(f.change_minecraft(automatic).is_err());
         assert_eq!(fs::read(&pack).unwrap(), original);
         assert_eq!(fs::read(&config).unwrap(), original_config);
@@ -776,7 +775,6 @@ fn failed_runtime_refresh_preserves_manual_choices_and_settings_until_retry() {
             assert_eq!(f.open().unwrap().components[1].version, "1.20.1");
             error
         };
-        // The catalog offers the target but its version file is unavailable.
         expect_failure();
         f.metadata(MC, "1.21.1", json!([{"uid":RUNTIME,"suggests":"3.3.3"}]));
         expect_failure();
@@ -935,7 +933,6 @@ fn saved_lwjgl_choice_survives_reload_until_minecraft_changes() {
     assert_eq!(f.profile(), manual);
     assert!(f.set(runtime, "missing").is_err());
     assert_eq!(f.profile(), manual);
-    // A listed but invalid replacement must not overwrite the working choice.
     f.metadata(runtime, "3.3.3", json!([{"uid":MC,"equals":false}]));
     assert!(f.set(runtime, "3.3.3").is_err());
     assert_eq!(f.profile(), manual);

@@ -583,8 +583,6 @@ impl Engine {
         Ok((manifest, components))
     }
 
-    // Resolve the candidate graph before publishing any change that would
-    // discard a working dependency version.
     pub(crate) fn resolve_components(
         &self,
         path: &Path,
