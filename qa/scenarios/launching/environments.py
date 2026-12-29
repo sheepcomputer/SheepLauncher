@@ -789,43 +789,67 @@ def layout_options(ui, ax, base):
     print("Verified all five layout selections and saved values", flush=True)
 
 
-def close_editor(ui, name, *, keyboard, value="Wool QA Renamed"):
+def keyboard_close(ui, name, base):
+    from ..launcher_settings.environment_routing import windows
+    from ..workspace import pointer_scale
+
+    scale = pointer_scale(ui)
+    name.wait_until_visible()
+    name.run("value", value="Wool QA")
+    x, y, w, h = name.frame()
+    bounds = windows(ui)
+    editor = next(iter(bounds), None)
+    if editor is None or not launcher_active(ui):
+        raise AssertionError("Sheep must be active before closing the environment editor")
+    left, top, width, height = bounds[editor]
+    if width != 900 or w < 80 or not (left <= x < x+w <= left+width and top <= y < y+h <= top+height):
+        raise AssertionError("The environment name is outside the frontmost settings window")
+
+    # As in the library grid, only ignore a screen-sized Dock layer when
+    # the subsequent input can be proved to reach this particular control.
+    a, b = x + w - 18, y + h//2
+    for attempt in range(4):
+        if attempt == 2:
+            ui.screen.disconnect()
+            ui.screen = ui.connect()
+        ui.screen.mouseMove(a * scale, b * scale)
+        time.sleep(.25)
+        px, py, pressed, hit, owner, visible = ui.shell(
+            '"$HOME/SheepQA/runtime/window-bounds" sheep-grid-pointer'
+        ).split()
+        if pressed != "0":
+            raise AssertionError("The mouse button was already pressed before keyboard close")
+        aligned = max(abs(int(px)-a), abs(int(py)-b)) <= 2
+        if aligned and int(hit) == editor:
+            break
+        if next(iter(windows(ui)), None) != editor:
+            raise AssertionError("The environment editor lost focus before the click")
+    else:
+        raise AssertionError(f"Environment pointer aligned={aligned}, hit={owner}, visible={visible}")
+    ui.screen.mousePress(1)
+    time.sleep(.3)
+    if not launcher_active(ui) or next(iter(windows(ui)), None) != editor:
+        raise AssertionError("The environment editor lost focus before keyboard close")
+    ui.command_key("right")
+    for key, expected in (("7", "Wool QA7"), ("bsp", "Wool QA")):
+        ui.key(key)
+        name.run("value", value=expected)
+        time.sleep(.5)
+        ui.shell(base + SAVED.replace("'Wool QA'", f"'{expected}'"))
+    print("Verified typed name and restoration before Command-W, pointer hit:", owner, flush=True)
+    ui.command_key("w")
+    name.expect_absent(15)
+    if editor in windows(ui):
+        raise AssertionError("Command-W left the environment editor open")
+    ui.shell(base + SAVED)
+
+
+def native_close(ui, name, value="Wool QA Renamed"):
     from io import BytesIO
     from PIL import Image
     from ..workspace import pointer_scale
 
     scale = pointer_scale(ui)
-    if keyboard:
-        from ..launcher_settings.environment_routing import windows
-
-        name.wait_until_visible()
-        name.run("value", value="Wool QA")
-        x, y, w, h = name.frame()
-        bounds = windows(ui)
-        editor = next(iter(bounds), None)
-        if editor is None or not launcher_active(ui):
-            raise AssertionError("Sheep must be active before closing the environment editor")
-        left, top, width, height = bounds[editor]
-        if width != 900 or not (left <= x < x+w <= left+width and top <= y < y+h <= top+height):
-            raise AssertionError("The environment name is outside the frontmost settings window")
-        a, b = x + w//2, y + h//2
-        ui.screen.mouseMove(a * scale, b * scale)
-        time.sleep(.25)
-        px, py, pressed, hit, _, _ = ui.shell(
-            '"$HOME/SheepQA/runtime/window-bounds" sheep-pointer'
-        ).split()
-        if pressed != "0" or int(hit) != editor or max(abs(int(px)-a), abs(int(py)-b)) > 2:
-            raise AssertionError("The pointer missed the environment name before keyboard close")
-        ui.screen.mousePress(1)
-        time.sleep(.3)
-        if not launcher_active(ui) or next(iter(windows(ui)), None) != editor:
-            raise AssertionError("The environment editor lost focus before keyboard close")
-        ui.command_key("w")
-        name.expect_absent(15)
-        if editor in windows(ui):
-            raise AssertionError("Command-W left the environment editor open")
-        return
-
     x, y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" editor-close').split())
     ui.words()
     image = Image.open(BytesIO(ui.frame)).convert("RGB")
@@ -874,7 +898,7 @@ def close_checks(ui, ax, base, valid):
             name.fill("")
             ui.command_key("w")
         elif mode == "native":
-            close_editor(ui, name, keyboard=False, value="")
+            native_close(ui, name, value="")
         else:
             # Lock only the disposable definition. A valid edit now reaches
             # atomic replacement, unlike a rejected empty name.
@@ -930,14 +954,14 @@ def definitions(ui, app):
         navigation(ax)
         layout_options(ui, ax, base)
         name = ax.get_by_id("environment-name")
-        close_editor(ui, name, keyboard=True)
+        keyboard_close(ui, name, base)
         ax.get_by_id("pane/0/library").wait_until_visible()
         manager(ax)
         ax.get_by_id("environment-0-edit").click()
         overview(ax)
         page(ax, "General")
         name.run("value", value="Wool QA")
-        close_editor(ui, name, keyboard=False)
+        native_close(ui, name)
         ax.get_by_id("environment-name").expect_absent()
         ax.get_by_id("pane/0/library").wait_until_visible()
         state = ui.shell(base + """

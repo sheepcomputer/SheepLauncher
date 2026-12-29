@@ -153,7 +153,7 @@ int main(int argc, const char **argv) {
                 if (!ours && layer == CGWindowLevelForKey(kCGCursorWindowLevelKey) &&
                     rect.size.width <= 256 && rect.size.height <= 256) continue;
                 // In Tart a display-sized Dock layer can cover every normal window.
-                // Only the grid caller verifies routing through a real selection change.
+                // The caller must also verify that the intended control received the input.
                 if (grid && !ours && !covered && !fullDockLayer &&
                     layer == CGWindowLevelForKey(kCGDockWindowLevelKey) &&
                     CGRectEqualToRect(rect, CGDisplayBounds(CGMainDisplayID())) &&
