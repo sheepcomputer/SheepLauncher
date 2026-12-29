@@ -9,8 +9,8 @@ import uuid
 from ax import AXError
 from .instance_detect import guest_check
 from ..launcher_settings import open_page
-from ..launcher_settings.mods_toggles import click_switch
 from ..modpacks.archives import checked
+from ..workspace import pointer_scale
 
 JAVA_KEYS = (
     "JavaPath", "JavaVersion", "JavaArchitecture", "JavaRealArchitecture", "JavaVendor",
@@ -352,7 +352,15 @@ def toggle(ui, ax, key, name, *, enabled=True):
         if error.reason not in ("unsupported", "disabled"):
             raise
         print(f"{key} requires a pointer fallback for {name} ({error.reason}).", flush=True)
-        click_switch(ui, name)
+        # The two skip switches expose roles but no AX frames. Their track centers
+        # align with the identified update switch in the same Java Installation card.
+        scale = pointer_scale(ui)
+        _, row = ui.wait(name, exact=True)
+        left, _, width, _ = ax.get_by_id("preferences-toggle/AutomaticJavaUpdate").frame()
+        ui.screen.mouseMove((left + width // 2) * scale, row)
+        time.sleep(.25)
+        ui.screen.mousePress(1)
+        time.sleep(.25)
     else:
         if not enabled:
             raise AssertionError(f"{key} is actionable while its prerequisite is off")

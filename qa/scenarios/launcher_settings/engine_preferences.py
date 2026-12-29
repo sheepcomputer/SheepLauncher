@@ -123,6 +123,27 @@ def _toggle(ax, key, label, state):
     return control
 
 
+def _confirm_picker(ui):
+    # A large directory can exceed the AX traversal budget before Cancel is resolved.
+    # Require the native button pair in one live frame before sending keyboard input.
+    from ..workspace import pointer_scale
+
+    scale = pointer_scale(ui)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        words = ui.words() + ui.enlarged_words()
+        cancel = [(x, y) for text, x, y in words if text.strip() == "Cancel"]
+        accept = [(x, y) for text, x, y in words if text.strip() in ("Open", "Choose")]
+        if any(40 * scale <= x - a <= 190 * scale and abs(y - b) <= 6 * scale
+               for a, b in cancel for x, y in accept):
+            if ui.shell('"$HOME/SheepQA/runtime/window-bounds" launcher-active') != "yes":
+                raise AssertionError("Sheep lost focus while confirming the native picker")
+            print("Confirmed the native picker visually after the AX traversal limit", flush=True)
+            return
+        time.sleep(.25)
+    raise AssertionError("Could not confirm the native picker after the AX traversal limit")
+
+
 def _pick(ui, ax, control, path=None):
     # Only native file and directory sheets need keyboard navigation.
     control.click()
@@ -131,7 +152,9 @@ def _pick(ui, ax, control, path=None):
         cancel.wait_until_actionable(5)
     except AXError as error:
         # The add-folder row has a second Cancel button behind the sheet.
-        if error.reason not in ("missing", "unsupported", "window", "ambiguous"):
+        if error.reason == "limit":
+            _confirm_picker(ui)
+        elif error.reason not in ("missing", "unsupported", "window", "ambiguous"):
             raise
         print("Native picker requires keyboard navigation:", error.reason, flush=True)
         if path is None:

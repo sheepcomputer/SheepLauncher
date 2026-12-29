@@ -9,7 +9,7 @@ import struct
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
 from ..launcher_settings.runtime_parity import global_fixture
-from ..modpacks.archives import action, checked, native, single_pane
+from ..modpacks.archives import action, checked, single_pane
 from .window_size import guest_check, wait_for_saved_settings
 
 
@@ -425,6 +425,8 @@ def cancel(ui, app):
 
 
 def global_data_packs(ui, app):
+    from ..launcher_settings.engine_preferences import _pick
+
     section = "Global Data Packs"
     gate = "instance-global-data-packs"
     label = "Enable global data packs"
@@ -455,17 +457,14 @@ def global_data_packs(ui, app):
         path.fill("qa-manual")
 
         browse = action(ax, browse_id, "Browse…").wait_until_actionable()
-        browse.click()
-        native(ui)
+        _pick(ui, ax, browse)
         browse.wait_until_actionable()
         path.run("value", value="qa-manual")
         guest_check(ui, base + 'cmp -s "$cfg" WoolSource/before-edit', "Cancel changed the data pack folder")
-        browse.click()
-        native(ui, folder + "/qa-outside")
+        _pick(ui, ax, browse, folder + "/qa-outside")
         _refused(ui, ax, base, "Choose a folder inside this instance’s game directory.")
         path.run("value", value="qa-manual")
-        browse.click()
-        native(ui, folder + "/.minecraft/qa-browse/packs")
+        _pick(ui, ax, browse, folder + "/.minecraft/qa-browse/packs")
         path.run("value", value="qa-browse/packs")
         _saved(ui, base, GlobalDataPacksEnabled=True, GlobalDataPacksPath="qa-browse/packs")
         ax = _restart(ui, app, section)

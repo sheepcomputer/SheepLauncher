@@ -8,6 +8,7 @@ from ax import AXError
 from . import open_page
 from .playtime import guest
 from ..modpacks.archives import checked
+from ..workspace import pointer_scale
 
 DISABLED = {
     "DownloadsDirWatchRecursive": ("Check subfolders for blocked mods", True),
@@ -37,15 +38,25 @@ def switch(ax, key, name):
     return ax.get_by_id(f"preferences-toggle/{key}", name=name).wait_until_visible()
 
 
-def click_switch(ui, label):
-    # The guest AX driver reports switch state but not geometry.
-    _, y = ui.wait(label, exact=True)
-    close_x, _ = map(int, guest(ui, '"$HOME/SheepQA/runtime/window-bounds" prefs-close').split())
-    # Right inset comprises the scroll padding (20), card padding (12),
-    # and the switch center (18) in the standard 900-point Settings window.
-    ui.screen.mouseMove(close_x - 14 + 900 - 20 - 12 - 18, y)
+def click_switch(ui, item, label):
+    ui.wait(label, exact=True)
+    scale = pointer_scale(ui)
+    left, top, width, height = item.frame()
+    x, y = left + width // 2, top + height // 2
+    ui.screen.mouseMove(x * scale, y * scale)
+    time.sleep(.25)
+    # Negative checks on disabled switches only count if the click lands on the control.
+    px, py, down, window, _, _ = ui.shell(
+        '"$HOME/SheepQA/runtime/window-bounds" sheep-grid-pointer'
+    ).split()
+    if down != "0" or int(window) <= 0 or max(abs(int(px) - x), abs(int(py) - y)) > 2:
+        raise AssertionError("The guest pointer did not reach the settings switch")
+    left, top, width, height = item.frame()
+    if not (left <= int(px) < left + width and top <= int(py) < top + height):
+        raise AssertionError("The settings switch moved away from the pointer")
     ui.screen.mousePress(1)
     time.sleep(.25)
+    print(f"Confirmed a pointer click on the switch at {scale}× display scale", flush=True)
 
 
 def persisted(ui, base, key, on):
@@ -100,7 +111,7 @@ def exercise(ui, app):
                         raise
                 else:
                     raise AssertionError(f"{key} accepted an AX action")
-            click_switch(ui, name)
+            click_switch(ui, item, name)
             checked(item, expected)
             persisted(ui, base, key, expected)
             ui.key("space")
@@ -110,7 +121,10 @@ def exercise(ui, app):
 
         pointer_key = "ModMetadataDisabled"
         pointer_switch = switch(ax, pointer_key, ENABLED[pointer_key])
-        click_switch(ui, ENABLED[pointer_key])
+        pointer_switch.wait_until_actionable()
+        checked(pointer_switch, False)
+        persisted(ui, base, pointer_key, False)
+        click_switch(ui, pointer_switch, ENABLED[pointer_key])
         persisted(ui, base, pointer_key, True)
         checked(pointer_switch, True)
         print("Verified pointer activation on the enabled metadata switch", flush=True)
