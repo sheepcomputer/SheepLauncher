@@ -339,11 +339,9 @@ def plain_java(ui, scheme):
     plain_glyph(ui, "Java " + scheme, (x-31, y), scale=scale)
 
 
-def check_download(ui, x, y):
+def check_download(frame, x, y):
     """Compare the visible arrow, shaft and tray to the bundled 17px Lucide download."""
-    from io import BytesIO
     from PIL import Image, ImageDraw
-    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
     crop = frame.crop((x-11, y-11, x+11, y+11))
     bg = max(crop.getcolors(484))[1]
     actual = {(i,j) for i in range(22) for j in range(22)
@@ -475,41 +473,56 @@ def check_sidebar_details(ui, app):
         button = sidebar.get_by_id("sidebar-" + key, name=label).wait_until_actionable()
         if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
             raise AssertionError("Missing sidebar button semantics for " + label)
-    x, y = ui.wait("Rename", sidebar=True)
-    # A sixth management row can put Delete below the viewport on compact windows.
-    from io import BytesIO
-    from PIL import Image
-    width, height = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" sheep').split())
-    origin, top = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" fullscreen-control').split())
-    right, lower = origin-54+width, top-15+height
-    print("Glyph sidebar bounds", x, y, right, lower, flush=True)
+    check_sidebar_artwork(ui, ax, sidebar, rows, folders)
+    check_sidebar_actions(ui, app, ax, sidebar, rows)
+
+
+def check_sidebar_artwork(ui, ax, sidebar, rows, folders):
+    from ax import AXError
+    from ..instance_management.grid import frame_in_points
+
+    # Use points for layout and glyph checks. Only guest pointer actions take pixels.
+    x, y, scale = artwork_label(ui, "sidebar-rename", "Rename")
+    left, top, width, height = ax.get_by_id("instance-sidebar").frame()
+    right, lower = left + width, top + height
+    print("Glyph sidebar scale", scale, "bounds", x, y, right, lower, flush=True)
+
+    def move(x, y):
+        ui.screen.mouseMove(x * scale, y * scale)
+
+    def caption(key, label):
+        x, y, current = artwork_label(ui, "sidebar-" + key, label)
+        if current != scale:
+            raise RuntimeError("The guest display scale changed during the sidebar check")
+        return x, y
+
     start_y = y
     for direction in (5, 4):
-        ui.screen.mouseMove(x, y)
+        move(x, y)
         time.sleep(.4)
         ui.words()
-        hover = Image.open(BytesIO(ui.frame)).convert("RGB").getpixel((x+64,y))
+        hover = frame_in_points(ui, scale).getpixel((x+64,y))
         for _ in range(8):
             ui.screen.mousePress(direction)
             time.sleep(.12)
         time.sleep(.5)
-        ui.screen.mouseMove(x-120, y)
+        move(x-120, y)
         time.sleep(.3)
-        x, y = ui.wait("Rename", sidebar=True)
-        resting = Image.open(BytesIO(ui.frame)).convert("RGB").getpixel((x+64,y))
+        x, y = caption("rename", "Rename")
+        resting = frame_in_points(ui, scale).getpixel((x+64,y))
         print("Glyph wheel", direction, "movement", y-start_y, "hover changed", hover != resting, flush=True)
         if y < start_y:
             break
     if y == start_y:
-        ui.screen.mouseMove(right-14, y)
+        move(right-14, y)
         time.sleep(.4)
         ui.screen.mouseDown(1)
         try:
-            ui.screen.mouseDrag(right-14, lower-18, step=5)
+            ui.screen.mouseDrag((right-14) * scale, (lower-18) * scale, step=5 * scale)
         finally:
             ui.screen.mouseUp(1)
         time.sleep(.5)
-        x, y = ui.wait("Rename", sidebar=True)
+        x, y = caption("rename", "Rename")
         print("Glyph drag movement", y-start_y, flush=True)
     if y == start_y:
         try:
@@ -517,13 +530,11 @@ def check_sidebar_details(ui, app):
         except AXError as error:
             print("Glyph focus", error.reason, flush=True)
         time.sleep(.5)
-        x, y = ui.wait("Rename", sidebar=True)
+        x, y = caption("rename", "Rename")
         print("Glyph focus movement", y-start_y, flush=True)
     # Verify the destructive label by its red foreground. Vision sometimes
     # merges the glyph with "Delete", whose full name is asserted via AX.
-    from io import BytesIO
-    from PIL import Image
-    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+    frame = frame_in_points(ui, scale)
     red_rows = []
     for row in range(y+120, min(y+160, frame.height)):
         reds = sum(r > max(g,b) + 35 for r,g,b in
@@ -532,29 +543,32 @@ def check_sidebar_details(ui, app):
             red_rows.append(row)
     print("Glyph destructive text rows", len(red_rows), "vertical space", frame.height-y, flush=True)
     print("Glyph Rename post-scroll", x, y, "red offsets", [r-y for r in red_rows], flush=True)
-    for label in ("Change Group", "Copy Instance", "Export Instance", "Create Shortcut", "Delete"):
-        print("Glyph", label, "offsets", [(a-x,b-y) for text,a,b in ui.labels+ui.enlarged_words() if label in text and a>850], flush=True)
     if len(red_rows) < 5:
         raise AssertionError("Missing red Delete label")
-    _, bottom = ui.wait("Delete", sidebar=True)
+    _, bottom = caption("delete", "Delete")
     if abs(bottom-y-140)>6 or abs((red_rows[0]+red_rows[-1])/2 - bottom)>5:
         raise AssertionError("Unexpected red Delete text position or sidebar spacing")
-    if not any(abs(b-y-112) <= 5 and a>850 and "Create Shortcut" in text for text,a,b in ui.labels+ui.enlarged_words()):
+    _, shortcut = caption("create-shortcut", "Create Shortcut")
+    if abs(shortcut-y-112) > 5:
         raise AssertionError("Unexpected spacing of sidebar management rows")
     for index, (_, label, _, _) in enumerate(rows):
-        ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5)
+        ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5, scale=scale)
         if label == "Rename":
-            scale = pointer_scale(ui)
             _, top, _, height = sidebar.get_by_id("sidebar-rename").frame()
             rename_center = top + height / 2
             for name in folders:
                 _, top, _, height = sidebar.get_by_id("sidebar-" + name.lower() + "-folder").frame()
-                center = (x-43, round(y + (top + height / 2 - rename_center) * scale))
-                folder = plain_glyph(ui, name + " Folder", center)
+                center = (x-43, round(y + top + height / 2 - rename_center))
+                folder = plain_glyph(ui, name + " Folder", center, scale=scale)
                 if max(abs(a-b) for a, b in zip(ink, folder)) > 15:
                     raise AssertionError(f"{name} Folder ink {folder} differs from Rename {ink}")
         if label == "Export Instance…":
-            check_download(ui, x-42, round(y + index*(bottom-y)/5))
+            check_download(frame, x-42, round(y + index*(bottom-y)/5))
+
+
+def check_sidebar_actions(ui, app, ax, sidebar, rows):
+    from ..instance_management.restore_selection import selected
+
     for key, label, target, name in rows:
         print("Checking sidebar dialog", key, flush=True)
         sidebar.get_by_id("sidebar-" + key, name=label).click()

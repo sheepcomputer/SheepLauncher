@@ -268,6 +268,9 @@ impl PaletteSearch {
                 Page::Picker(LibraryPicker::Instance(InstanceCommand::Copy)) => {
                     input.accessible_id("palette-copy-instance-search")
                 }
+                Page::Picker(LibraryPicker::Instance(InstanceCommand::Memory)) => {
+                    input.accessible_id("palette-memory-instance-search")
+                }
                 Page::CreateChoice(ChoiceKind::Version) => {
                     input.accessible_id("palette-creation-version-search")
                 }

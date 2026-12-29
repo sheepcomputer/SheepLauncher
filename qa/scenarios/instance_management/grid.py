@@ -280,7 +280,9 @@ def verify_selection(ui, app, root):
 
 @contextmanager
 def activation(ui, app, edit):
-    with preserve_workspace(ui, app) as root:
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), preserve_workspace(ui, app) as root:
         base = root + r'''
             cfg="${settings%/*}/library/launcher.cfg"
             guard="../.activation-$tag"
@@ -313,12 +315,14 @@ def activation(ui, app, edit):
             ui.screen.mousePress(1)
             ax.get_by_id("instance-sidebar", name="Selected instance: Amber Reef").wait_until_visible()
             ui.shell(base + 'test "$(plutil -extract selected_instance raw "$settings")" = WoolSource')
+            print("Activation card selected and saved", flush=True)
             if not edit:
                 shortcut_game.mark_launch(ui, base)
             time.sleep(.8)
             ui.screen.mousePress(1)
             time.sleep(.08)
             ui.screen.mousePress(1)
+            print("Activation double-click sent", flush=True)
             yield ax, base
         finally:
             try:
@@ -347,16 +351,19 @@ def edit_on_activate(ui, app):
 
 def activate_card(ui, app):
     """Launch the tagged game by double-click and verify the player and clean exit."""
+    from ..launching.console_lifecycle import quit_from_title
+
     with activation(ui, app, False) as (ax, base):
         shortcut_game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1''', "No signed-in client", 600, starting=True)
-        ui.wait("Singleplayer", timeout=180)
-        ui.wait("Quit Game")
+        print("Activation client owns the fixture log", flush=True)
+        shortcut_game.wait_title(ui)
+        print("Activation title and Quit Game visible", flush=True)
         try:
             shortcut_game.check_player(ui, base, False)
+            print("Activation player verified", flush=True)
         finally:
-            ui.click("Quit Game")
-            shortcut_game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" &&
-                ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1''', "Client did not stop", 60)
+            print("Activation cleanup used", quit_from_title(ui, base), flush=True)
         ax.get_by_id("instance/WoolSource").click(30)
         ax.get_by_id("sidebar-launch").wait_until_actionable()
+        print("Activation returned to the launch control", flush=True)
