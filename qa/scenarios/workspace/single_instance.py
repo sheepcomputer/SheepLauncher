@@ -11,6 +11,7 @@ from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
 from ..instance_settings.window_layout_guards import quit_game
 from ..launching import expect_console_diagnostic
+from ..launching.account import check_saved as check_temporary_name
 from ..launching.stop import preserve_workspace
 from ..modpacks import archives
 
@@ -863,6 +864,8 @@ def forward_launch(ui, app, *, temporary=False):
         else:
             quit_game(ui, base)
         ax.get_by_id("instance/WoolSource").wait_until_visible(30)
+        if name:
+            check_temporary_name(ui, base, name)
         print("Forwarded player, world and save lock release confirmed", flush=True)
 
         # The server has priority over an invalid world. Only use a closed
@@ -873,12 +876,13 @@ def forward_launch(ui, app, *, temporary=False):
         ''', "Loopback fixture unavailable")
         game.mark_launch(ui, base)
         arguments = "--launch WoolSource --world qa-no-save --server 127.0.0.1:1"
-        send(ui, base, arguments + (f" --offline {name}" if name else ""))
+        server_name = "qa" + uuid.uuid4().hex[:12] if temporary else None
+        send(ui, base, arguments + (f" --offline {server_name}" if server_name else ""))
         game.wait_for(ui, base, r'''grep -Eq 'Connecting to 127\.0\.0\.1, 1$' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .''',
                       "The forwarded launch did not target the synthetic loopback server", 180, starting=True)
-        if name:
-            archives.check(ui, base + f'''grep -q 'Setting user: {name}$' "$log"''',
+        if server_name:
+            archives.check(ui, base + f'''grep -q 'Setting user: {server_name}$' "$log"''',
                            "The forwarded server did not use the temporary player")
         else:
             game.check_player(ui, base, False)
@@ -899,6 +903,9 @@ def forward_launch(ui, app, *, temporary=False):
             ! grep -Eq '^(InstanceAccountId|JoinWorldOnLaunch|JoinServerOnLaunchAddress)=.' "$cfg" || exit 63
             test -s "$world/level.dat"
         ''', "Forwarding changed instance preferences or removed the synthetic world")
+        if temporary:
+            check_temporary_name(ui, base, name)
+            check_temporary_name(ui, base, server_name)
         print("Loopback server took precedence and the game exited", flush=True)
         if pause_failure is not None:
             raise pause_failure

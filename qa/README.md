@@ -157,8 +157,10 @@ stay unchanged and that the game releases the synthetic world's lock.
 
 Keep the temporary-name check separate. When offline launches are requested,
 `workspace.cli_offline` exercises the short and long forms of the offline
-option, checks the temporary name in both clients and verifies the same
-library and save outcomes. It still needs the signed-in preflight.
+option with different player names. Check the actual player in each client,
+verify the same library and save outcomes and confirm neither name persists
+in accounts, instance settings or workspace settings after exit. This
+scenario still needs the signed-in preflight.
 
 Run `workspace.forward_disconnect` with `workspace.cli_show_instance`. The
 guest opens a real editor on startup and through a second invocation, then
@@ -500,6 +502,28 @@ imports across restart. It compares the copied game files and source trees,
 then removes the fixtures and restores the guest preferences. The native folder
 picker uses keyboard navigation. Sort order uses in-memory text recognition.
 The online FTB catalog and FTB Legacy are outside this scenario.
+
+### Synthetic sign-in prompts
+
+Use the signed-in preflight and the tagged guest fixtures for these checks.
+The account manager shares a single run of `accounts.refresh_recovery`,
+`accounts.restart_sign_in` and `accounts.cancel_sign_in`. Retry the
+synthetic failure and check the QR image, its instruction and the enabled
+copy action. Cancel and verify that the prompt clears, the same account
+remains selected and the simulated recovery reaches its completion marker.
+
+Include `accounts.profile_setup`, `launching.no_account_prompt` and
+`launching.account_reauth`. Check that switching to the simulated browser
+challenge removes the device controls and switching back restores them.
+Inspect only the public controls by their accessibility IDs. Do not read
+or copy codes, open verification pages or enroll an account. These checks
+leave live enrollment, clipboard contents and QR scanning unverified.
+
+For these prompts, per-instance profile checks and temporary offline and
+demo launches, Sheep QA compares the default and ordered profile IDs and
+names against the signed-in preflight after each scenario. The guest stores
+only salted digests for the comparison and allows session renewal. The account
+data and digests stay in the VM.
 
 ### Offline profiles and skins
 

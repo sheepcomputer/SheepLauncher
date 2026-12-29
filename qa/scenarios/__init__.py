@@ -71,6 +71,14 @@ def grouped_checks(action, checks, *, game=False, single_pane=False):
 
 
 SESSION = Scenario("accounts.saved_session", "Verify the saved default and Signed In state", accounts.exercise)
+# Only compare the whole roster for read-only identity and launch checks.
+PROFILE_CHECKS = {
+    "accounts.offline_validation", "accounts.profile_setup", "accounts.refresh_recovery",
+    "accounts.restart_sign_in", "accounts.cancel_sign_in", "accounts.instance_profile",
+    "accounts.instance_profile_missing", "accounts.instance_profile_launch", "accounts.instance_profile_precedence",
+    "launching.offline_name", "launching.offline", "launching.demo", "launching.no_account_prompt",
+    "launching.account_reauth", "workspace.cli_offline",
+}
 CHOOSER = (
     Scenario("accounts.clear_default", "Sheep only: ask each time, cancel, verify pin bypass and restore",
              partial(launch_account.exercise, games=False), manages_app=True),
@@ -472,8 +480,11 @@ CASES = (
     Scenario("launcher_settings.minecraft_playtime_hours", "Persist total hours and format after restart", partial(playtime.formatting, hours=True), manages_app=True),
     Scenario("accounts.profile_setup", "Check profile name availability, cancel and confirm using synthetic sign-in replies",
              launch_identity.profile_setup, manages_app=True),
-    Scenario("accounts.refresh_recovery", "Cancel and retry synthetic refresh errors and sign in again on the selected secondary profile",
-             launch_identity.refresh_recovery, manages_app=True),
+    *grouped_checks(launch_identity.refresh_recovery, (
+        ("accounts.refresh_recovery", "Cancel and retry synthetic refresh errors and recover the selected secondary profile"),
+        ("accounts.restart_sign_in", "Retry a failed synthetic sign-in and verify the new challenge controls"),
+        ("accounts.cancel_sign_in", "Cancel the pending synthetic challenge and return to the same account manager"),
+    )),
     *grouped_checks(avatar.exercise, (
         ("accounts.account_avatar", "Verify account avatar rendering and read-only account controls"),
         ("accounts.open_manager", "Open Manage Accounts and inspect both add controls without starting sign-in"),
@@ -1169,10 +1180,11 @@ def run_suite(ui, cases, *, authenticated, record):
             outcome = "Passed"
             try:
                 if case is session:
-                    accounts.verify_profiles(ui, remember=True)
+                    check_profiles = any(c.id in PROFILE_CHECKS for c in cases)
+                    accounts.verify_profiles(ui, remember=True, check_profiles=check_profiles)
                     clear_metadata.recover_interrupted(ui)
                     ui.shell('cd "$HOME/SheepQA" && /bin/bash runtime/guest.sh sheep reset')
-                    case.action(ui)
+                    case.action(ui, check_profiles=check_profiles)
                 else:
                     exercise_app(ui, case)
             except (AssertionError, RuntimeError, TimeoutError) as error:
@@ -1209,7 +1221,7 @@ def run_suite(ui, cases, *, authenticated, record):
             if authenticated and case is not session:
                 # Stop even after a failed interaction if the selected profile changed.
                 try:
-                    accounts.verify_profiles(ui)
+                    accounts.verify_profiles(ui, check_profiles=case.id in PROFILE_CHECKS)
                 except Exception:
                     if record:
                         update(session.id, "Blocked")

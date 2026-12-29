@@ -10,6 +10,7 @@ from . import expect_quiet_abort
 from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
+from ..instance_settings.command_variables import guest_check
 from .stop import preserve_workspace
 from ..workspace import enable_sidebar_actions
 
@@ -125,7 +126,7 @@ def offline_dialog(ax):
 
 
 def check_saved(ui, base, name, pin=None):
-    ui.shell(base + f"pin={pin or ''}\nname={name}\n" + r'''
+    guest_check(ui, base + f"pin={pin or ''}\nname={name}\n" + r'''
         if test -n "$pin"; then
             grep -iqx UseAccountForInstance=true WoolSource/instance.cfg || exit 63
             grep -Fqx "InstanceAccountId=$pin" WoolSource/instance.cfg || exit 64
@@ -139,7 +140,7 @@ def check_saved(ui, base, name, pin=None):
             test ! -L "$file" && test -s "$file" || exit 61
             if grep -Eq "$pattern" "$file"; then exit 62; else test "$?" = 1; fi
         done
-    ''')
+    ''', "A temporary player name was saved or the instance profile changed")
 
 
 def validation(ui, app):
@@ -495,6 +496,25 @@ def recovery_fixture(ui, app, action):
         yield ax, base
 
 
+def check_device_prompt(ax):
+    # The QA engine supplies a synthetic challenge. Inspect the public
+    # controls only. Never read the code or activate the clipboard action.
+    button(ax, "copy-code", "Copy Code")
+    image = ax.get_by_id("sign-in-qr", name="Microsoft sign-in QR code")
+    image.run("visible", role="AXImage")
+    _, _, width, height = image.frame()
+    if width != height or width < 1:
+        raise AssertionError("Expected a square sign-in QR image")
+    ax.get_by_id("sign-in-qr-instruction", name="Scan this QR and enter the code.").run(
+        "visible", role="AXStaticText")
+    ax.get_by_id("retry-sign-in").expect_absent()
+
+
+def check_device_prompt_closed(ax):
+    for key in ("copy-code", "sign-in-qr", "sign-in-qr-instruction"):
+        ax.get_by_id(key).expect_absent()
+
+
 def recovery(ui, app, action):
     if action == "signIn":
         recovery(ui, app, "empty")
@@ -513,14 +533,16 @@ def recovery(ui, app, action):
                 submit.click()
                 if action == "reauthenticate":
                     button(ax, "retry-sign-in", "Try Again").click()
-                    button(ax, "copy-code", "Copy Code")
+                    check_device_prompt(ax)
                     browser = ax.get_by_id("sign-in-browser", name="Sign In with Microsoft in Browser")
                     browser.wait_until_actionable().click()
-                    button(ax, "sign-in", "Sign In with Code").click()
-                    ax.get_by_id("retry-sign-in").expect_absent()
-                button(ax, "copy-code", "Copy Code")
+                    device = button(ax, "sign-in", "Sign In with Code")
+                    check_device_prompt_closed(ax)
+                    device.click()
+                check_device_prompt(ax)
                 button(ax, "cancel-login", "Cancel").click()
                 ax.get_by_id("cancel-login").expect_absent()
+                check_device_prompt_closed(ax)
                 ui.shell(base + r"""
                     for i in {1..50}; do
                         if test -d "WoolSource/cancelled-$tag"; then exit 0; fi
@@ -645,10 +667,12 @@ def refresh_recovery(ui, app):
         button(ax, "reauthenticate", "Sign In Again").click()
         ax.get_by_id("sign-in-heading", name="Sign In Again").wait_until_visible()
         ax.get_by_id("sign-in-error", name="Synthetic sign-in failure").wait_until_visible()
+        check_device_prompt_closed(ax)
         button(ax, "retry-sign-in", "Try Again").click()
-        button(ax, "copy-code", "Copy Code")
+        check_device_prompt(ax)
         button(ax, "cancel-login", "Cancel").click()
         state("Your Microsoft sign-in has expired.")
+        check_device_prompt_closed(ax)
         button(ax, "reauthenticate", "Sign In Again").click()
         ax.get_by_id("accounts-status").expect_absent()
         refresh.wait_until_actionable()

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 @contextmanager
 def preserve_default(ui):
-    """Keep a salted default-account comparison entirely inside the guest."""
+    """Compare the default and optionally the ordered saved profiles inside the guest."""
     if getattr(ui, "_default_profile_guard", None):
         raise RuntimeError("The saved account guard is already active")
     token = uuid.uuid4().hex
@@ -31,15 +31,16 @@ def preserve_default(ui):
             raise RuntimeError("Could not remove the saved account comparison inside the guest.") from None
 
 
-def verify_profiles(ui, apps=("sheep",), *, remember=False):
+def verify_profiles(ui, apps=("sheep",), *, remember=False, check_profiles=False):
     # Evaluate only non-secret account metadata in the guest. No names, IDs
     # or authentication material are sent back to the runner.
     if tuple(apps) != ("sheep",):
         raise ValueError("The account check only supports Sheep")
     token = getattr(ui, "_default_profile_guard", "")
-    if remember and not token:
+    if (remember or check_profiles) and not token:
         raise ValueError("Use preserve_default to capture a saved account comparison")
     baseline = f'qa_guard={token}\nqa_remember={str(remember).lower()}\n'
+    baseline += f'qa_profiles={str(check_profiles).lower()}\n'
     try:
         ui.shell(baseline + r"""
             set -eu
@@ -48,12 +49,22 @@ def verify_profiles(ui, apps=("sheep",), *, remember=False):
             store=accounts.json
             test -s "$store" && test ! -L "$store" || exit 59
             active=
+            if [[ "$qa_profiles" == true ]]; then
+                [[ $(plutil -extract sheepDemoSelected raw "$store" 2>/dev/null || true) != true ]] || exit 58
+                profiles=("$qa_guard")
+            fi
             i=0
             while kind=$(plutil -extract "accounts.$i.type" raw "$store" 2>/dev/null); do
                 if [[ "$kind" == MSA && $(plutil -extract "accounts.$i.active" raw "$store" 2>/dev/null) == true ]]; then
                     test -z "$active"
                     active=$(plutil -extract "accounts.$i.profile.id" raw "$store")
                     [[ "$active" =~ ^[a-fA-F0-9]{32}$ ]] || exit 59
+                fi
+                if [[ "$qa_profiles" == true ]]; then
+                    # Ignore session renewal. Keep only the profile identity, name and order.
+                    id=$(plutil -extract "accounts.$i.profile.id" raw "$store" 2>/dev/null)
+                    name=$(plutil -extract "accounts.$i.profile.name" raw "$store" 2>/dev/null)
+                    profiles+=("$kind" "$(printf '%s' "$id" | tr A-F a-f)" "$name")
                 fi
                 i=$((i+1))
             done
@@ -63,18 +74,28 @@ def verify_profiles(ui, apps=("sheep",), *, remember=False):
                 anchor="../runtime/.qa-default-$qa_guard"
                 digest=$(printf '%s\n%s\n' "$qa_guard" "$active" | tr A-F a-f | shasum -a 256 | awk '{print $1}')
                 test "${#digest}" -eq 64
+                if [[ "$qa_profiles" == true ]]; then
+                    roster=$(printf '%s\0' "${profiles[@]}" | shasum -a 256 | awk '{print $1}')
+                    test "${#roster}" -eq 64
+                    digest="$digest $roster"
+                fi
                 if [[ "$qa_remember" == true ]]; then
                     umask 077
                     set -C
                     printf '%s\n' "$digest" > "$anchor"
                 else
                     test -f "$anchor" && test ! -L "$anchor" || exit 59
-                    test "$(cat "$anchor")" = "$digest" || exit 58
+                    expected=$(cat "$anchor")
+                    # Other scenarios and intermediate checks compare just the default.
+                    if [[ "$qa_profiles" != true ]]; then expected=${expected%% *}; fi
+                    test "$expected" = "$digest" || exit 58
                 fi
             fi
         """)
     except sp.CalledProcessError as error:
         if error.returncode == 58:
+            if check_profiles:
+                raise RuntimeError("Saved Sheep profiles, their order or the default changed.") from None
             raise RuntimeError("The original Sheep launcher default changed during the scenario.") from None
         raise RuntimeError("Choose a signed-in Microsoft profile as the default in Sheep. "
                            "Use --enroll sheep if sign-in is required.") from None
@@ -147,6 +168,6 @@ def account_check(ui, signed_in):
     print("PASS Sheep account manager (offline UI only)")
 
 
-def exercise(ui):
+def exercise(ui, *, check_profiles=False):
     account_check(ui, signed_in=True)
-    verify_profiles(ui)
+    verify_profiles(ui, check_profiles=check_profiles)
