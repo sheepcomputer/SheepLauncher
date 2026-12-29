@@ -1133,6 +1133,94 @@ fn queued_cancel_precedes_worker_and_releases_launch_id() {
 }
 
 #[test]
+fn rejected_automatic_component_change_keeps_the_launch_error_and_profile() {
+    let (_temp, mut job, _) = fixture();
+    let profile = job.path.join("mmc-pack.json");
+    let initial = json!({"formatVersion":1,"components":[
+        {"uid":"net.minecraft","version":"1.20.1","important":true},
+        {"uid":"org.lwjgl3","version":"3.3.2","dependencyOnly":true},
+        {"uid":"qa.alder","version":"1.0"},
+        {"uid":"qa.birch","version":"2.0"}
+    ]})
+    .to_string();
+    fs::write(&profile, &initial).unwrap();
+    let meta = job.engine.data.join("meta/net.minecraft");
+    fs::create_dir_all(&meta).unwrap();
+    fs::write(
+        meta.join("index.json"),
+        json!({"formatVersion":1,"uid":"net.minecraft",
+            "versions":[{"version":"1.20.2","type":"release","releaseTime":"2023-10-01T00:00:00Z"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        meta.join("1.20.2.json"),
+        json!({"formatVersion":1,"uid":"net.minecraft",
+            "version":"1.20.2"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let patches = job.path.join("patches");
+    fs::create_dir_all(&patches).unwrap();
+    for (uid, version, requires) in [
+        ("qa.alder", "1.0", json!([])),
+        (
+            "qa.birch",
+            "2.0",
+            json!([{"uid":"qa.alder","equals":"9.0"}]),
+        ),
+    ] {
+        fs::write(
+            patches.join(format!("{uid}.json")),
+            json!({
+                "uid":uid,"version":version,"requires":requires
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let config = job.path.join("instance.cfg");
+    let settings = "name=Seed\nInstanceType=OneSix\nUseLatestMinecraftVersion=true\nUseLatestMinecraftVersionType=release\n";
+    fs::write(&config, settings).unwrap();
+    job.account.network_offline = false;
+    job.settings = job.engine.launch_settings(&job.path).unwrap();
+    assert_eq!(
+        job.execute().unwrap_err(),
+        "Instance update failed because: qa.birch requires qa.alder 9.0."
+    );
+    assert_eq!(fs::read_to_string(profile).unwrap(), initial);
+    assert!(!job.session.process_started.load(Ordering::Acquire));
+}
+
+#[test]
+fn missing_offline_metadata_explains_how_to_prepare_the_instance() {
+    let (_temp, mut job, _) = fixture();
+    job.account.offline = true;
+    job.account.network_offline = true;
+    let profile = job.path.join("mmc-pack.json");
+    let initial = json!({"formatVersion":1,"components":[
+        {"uid":"net.minecraft","version":"qa-uninstalled","important":true}
+    ]})
+    .to_string();
+    fs::write(&profile, &initial).unwrap();
+    job.settings = job.engine.launch_settings(&job.path).unwrap();
+    assert_eq!(
+        job.execute().unwrap_err(),
+        "Instance update failed because: Minecraft component metadata is missing or invalid. Launch online first, then try offline again."
+    );
+    assert_eq!(fs::read_to_string(profile).unwrap(), initial);
+    assert!(!job.session.process_started.load(Ordering::Acquire));
+    assert!(
+        !job.engine
+            .data
+            .join("meta/net.minecraft/qa-uninstalled.json")
+            .exists()
+    );
+}
+
+#[test]
 fn imported_implicit_dependency_resolves_from_parent_in_offline_cache() {
     let (_temp, job, _) = fixture();
     let root = job.engine.data.join("meta");

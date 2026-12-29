@@ -422,6 +422,7 @@ impl Profile {
         for row in doc["components"].take().as_array().unwrap() {
             let uid = text(&row["uid"]);
             if uid.is_empty()
+                || !seen.insert(uid.to_owned())
                 || ["cachedName", "cachedVersion", "version"]
                     .iter()
                     .any(|k| row.get(k).is_some_and(|v| !v.is_string()))
@@ -432,9 +433,7 @@ impl Profile {
             {
                 return Err(malformed.into());
             }
-            if seen.insert(uid.to_owned()) {
-                rows.push(row.clone());
-            }
+            rows.push(row.clone());
         }
         let meta = engine.data.join("meta");
         let index: Value = if meta.is_symlink() {
@@ -743,6 +742,8 @@ impl Engine {
         let mut resolve = reload;
         let mut minecraft_selection = false;
         let mut warning = None;
+        let mut replacing_dependency = false;
+        let cancelled = || self.stopping();
         if !reload {
             match &update {
                 ComponentUpdate::Edit { revision, edit } => {
@@ -750,13 +751,13 @@ impl Engine {
                         return Err(CHANGED.into());
                     }
                     if let ComponentEdit::SetVersion { uid, version } = edit {
-                        profile.set_version(self, uid, version, None)?;
+                        replacing_dependency = profile.set_version(self, uid, version, None)?;
                         resolve = true;
                         minecraft_selection = uid == MC;
                     }
                 }
                 ComponentUpdate::Install { preview, actions } => {
-                    profile.set_version(
+                    replacing_dependency = profile.set_version(
                         self,
                         &preview.uid,
                         &preview.version,
@@ -765,6 +766,23 @@ impl Engine {
                     resolve = true;
                 }
                 ComponentUpdate::Reload => unreachable!(),
+            }
+            let mut overrides = None;
+            if replacing_dependency {
+                let mut revisions =
+                    OverrideRevisions::capture(self, root, &profile.rows, &cancelled)?;
+                let minecraft = profile.base().to_owned();
+                self.resolve_components(
+                    root,
+                    &mut profile.rows,
+                    &minecraft,
+                    false,
+                    &cancelled,
+                    &mut revisions,
+                )
+                .map_err(|error| format!("Could not change the version. {error}"))?;
+                overrides = Some(revisions);
+                resolve = false;
             }
             let _mutation = self.library_mutation()?;
             if !locked.current()
@@ -782,6 +800,11 @@ impl Engine {
                     profile.recheck_selection(&preview.uid)?
                 }
                 _ => {}
+            }
+            if let Some(revisions) = overrides
+                && !revisions.current()?
+            {
+                return Err(CHANGED.into());
             }
             let mut changes = imports::Changes::new(std::mem::take(&mut profile.files));
             if let ComponentUpdate::Edit { edit, .. } = &update {

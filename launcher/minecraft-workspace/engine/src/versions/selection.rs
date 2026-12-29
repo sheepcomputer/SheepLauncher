@@ -108,7 +108,7 @@ impl Profile {
         uid: &str,
         requested: &str,
         install: Option<(&LoaderInstallPreview, &BTreeMap<String, ConflictAction>)>,
-    ) -> Result<(), String> {
+    ) -> Reply<bool> {
         let selected = self.selection(engine, uid, requested)?;
         let minecraft_changed = uid == MC && requested != self.base();
         let conflicts = self.conflicts(&selected);
@@ -171,7 +171,7 @@ impl Profile {
                 return Err("Revert this component's override before changing its version.".into());
             }
         }
-        if minecraft_changed {
+        let replacing_dependency = if minecraft_changed {
             crate::metadata::reset_runtime_dependencies(
                 engine,
                 &self.root,
@@ -179,8 +179,12 @@ impl Profile {
                 requested,
                 false,
                 &|| engine.stopping(),
-            )?;
-        }
+            )?
+        } else {
+            self.row(uid).is_some_and(|row| {
+                row["dependencyOnly"] == true && stored_version(row) != requested
+            })
+        };
         let pos = self
             .rows
             .iter()
@@ -211,7 +215,7 @@ impl Profile {
                 row[cached] = selected[key].clone();
             }
         }
-        Ok(())
+        Ok(replacing_dependency)
     }
 
     pub(super) fn save_minecraft(&mut self, engine: &Engine, locked: &LockedInstance) -> Reply<()> {

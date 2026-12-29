@@ -163,6 +163,55 @@ impl Fixture {
 }
 
 #[test]
+fn online_launch_repairs_a_damaged_index_and_version_before_offline_retry() {
+    let fixture = Fixture::new("net.minecraftforge", false);
+    let engine = &fixture.engine;
+    let directory = engine.data.join("meta").join(MC);
+    let index = directory.join("index.json");
+    let version = directory.join(format!("{OLD}.json"));
+    let original = fs::read_to_string(&version).unwrap();
+    let catalog = catalog(
+        MC,
+        json!([{
+            "version":OLD, "releaseTime":"2024-01-01T00:00:00Z",
+            "sha256":hex::encode(Sha256::digest(&original))
+        }]),
+    );
+    let packages = json!({"formatVersion":1,"packages":[
+        {"uid":MC,"sha256":hex::encode(Sha256::digest(&catalog))}
+    ]});
+    fs::write(&index, "{").unwrap();
+    fs::write(&version, "damaged").unwrap();
+    let (url, server) = serve([
+        ("index.json".into(), packages.to_string()),
+        (format!("{MC}/index.json"), catalog.clone()),
+        (format!("{MC}/{OLD}.json"), original.clone()),
+    ]);
+    crate::write_config(
+        &engine.data.join("sheeplauncher.cfg"),
+        &crate::Config::from([
+            ("MetaURLOverride".into(), url),
+            ("RequestTimeout".into(), "5".into()),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        engine.metadata_version(MC, OLD, true).unwrap_err(),
+        crate::metadata::OFFLINE_METADATA_ERROR
+    );
+    assert_eq!(fs::read_to_string(&index).unwrap(), "{");
+    assert_eq!(fs::read_to_string(&version).unwrap(), "damaged");
+    let online = engine.metadata_version(MC, OLD, false).unwrap();
+    server.join().unwrap();
+    assert_eq!(fs::read_to_string(index).unwrap(), catalog);
+    assert_eq!(fs::read_to_string(version).unwrap(), original);
+    assert_eq!(
+        fixture.restart().metadata_version(MC, OLD, true).unwrap(),
+        online
+    );
+}
+
+#[test]
 fn compatible_versions_prefer_recommendations_then_releases_then_newest() {
     use crate::metadata::compatible_component;
 
@@ -264,14 +313,17 @@ fn a_minecraft_override_appearing_during_upgrade_preserves_both_user_files() {
     let server = fixture.serve_catalogs(uid, &latest, &hash);
     let patch = fixture.path.join("patches/net.minecraft.json");
     let custom = json!({"uid":MC,"version":OLD,"name":"User override"}).to_string();
-    let result = fixture
-        .engine
-        .update_latest_minecraft_cancellable(&fixture.path, true, &|| {
+    let result = fixture.engine.update_latest_minecraft_cancellable(
+        &fixture.path,
+        true,
+        &|| {
             if !patch.exists() && fs::read_to_string(&index).ok().as_ref() == Some(&latest) {
                 cached_file(&patch, &custom);
             }
             false
-        });
+        },
+        std::convert::identity,
+    );
     server.join().unwrap();
     assert_eq!(fs::read_to_string(&patch).unwrap(), custom);
     assert!(matches!(result, Err(reason) if reason.contains("changed while reloading")));

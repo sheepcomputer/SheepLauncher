@@ -221,7 +221,8 @@ pub(crate) fn reset_runtime_dependencies(
     minecraft: &str,
     offline: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Reply<bool> {
+    let mut replacing_dependency = false;
     let previous = rows.iter().find(|row| row["uid"] == "net.minecraft");
     let requirements = previous
         .and_then(|row| row.get("cachedRequires").cloned())
@@ -269,6 +270,7 @@ pub(crate) fn reset_runtime_dependencies(
                     "org.lwjgl" | "org.lwjgl3" | "net.fabricmc.intermediary" | "org.quiltmc.hashed"
                 ))
         {
+            replacing_dependency |= !version(row).is_empty();
             let data = row.as_object_mut().unwrap();
             data.remove("version");
             data.retain(|key, _| !key.starts_with("cached"));
@@ -286,6 +288,7 @@ pub(crate) fn reset_runtime_dependencies(
             continue;
         }
         let replacement = engine.linked_component_version(uid, minecraft, offline, cancelled)?;
+        replacing_dependency = true;
         let data = row.as_object_mut().unwrap();
         data.retain(|key, _| !key.starts_with("cached"));
         data.insert("version".into(), json!(replacement));
@@ -297,7 +300,7 @@ pub(crate) fn reset_runtime_dependencies(
             ));
         }
     }
-    Ok(())
+    Ok(replacing_dependency)
 }
 
 impl Engine {
@@ -307,7 +310,12 @@ impl Engine {
         path: &Path,
         release_only: bool,
     ) -> Result<bool, String> {
-        self.update_latest_minecraft_cancellable(path, release_only, &|| self.stopping())
+        self.update_latest_minecraft_cancellable(
+            path,
+            release_only,
+            &|| self.stopping(),
+            std::convert::identity,
+        )
     }
 
     pub(crate) fn update_latest_minecraft_cancellable(
@@ -315,6 +323,7 @@ impl Engine {
         path: &Path,
         release_only: bool,
         cancelled: &dyn Fn() -> bool,
+        map_resolution_error: impl FnOnce(String) -> String,
     ) -> Result<bool, String> {
         let (revision, mut manifest) = profile_snapshot(path)?;
         let entries = manifest["components"].as_array_mut().unwrap();
@@ -324,7 +333,7 @@ impl Engine {
         else {
             return Ok(false);
         };
-        let overrides = OverrideRevisions::capture(self, path, entries, cancelled)?;
+        let mut overrides = OverrideRevisions::capture(self, path, entries, cancelled)?;
         if overrides.has_override("net.minecraft") {
             return Ok(false);
         }
@@ -352,17 +361,20 @@ impl Engine {
             revision.check()?;
             return Ok(false);
         }
-        reset_runtime_dependencies(
-            self,
-            path,
-            entries,
-            text(&latest["version"]),
-            false,
-            cancelled,
-        )?;
+        let minecraft = text(&latest["version"]);
+        let replacing_dependency =
+            reset_runtime_dependencies(self, path, entries, minecraft, false, cancelled)?;
         let row = entries[index].as_object_mut().unwrap();
         row.retain(|k, _| !k.starts_with("cached"));
         row.insert("version".into(), latest["version"].clone());
+        if replacing_dependency {
+            revision.check()?;
+            if !overrides.current()? {
+                return Err(CHANGED.into());
+            }
+            self.resolve_components(path, entries, minecraft, false, cancelled, &mut overrides)
+                .map_err(map_resolution_error)?;
+        }
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
@@ -546,6 +558,42 @@ impl Engine {
         }) {
             reset_runtime_dependencies(self, path, entries, &minecraft, offline, cancelled)?;
         }
+        let components = self.resolve_components(
+            path,
+            entries,
+            &minecraft,
+            offline,
+            cancelled,
+            &mut overrides,
+        )?;
+        if cancelled() || self.stopping() {
+            return Err("Aborted".into());
+        }
+        if !revision.directory.current_directory() {
+            return Err("The instance folder changed while resolving components.".into());
+        }
+        if manifest != original {
+            revision.save(&manifest, &overrides)?;
+        } else {
+            revision.check()?;
+            if !overrides.current()? {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok((manifest, components))
+    }
+
+    // Resolve the candidate graph before publishing any change that would
+    // discard a working dependency version.
+    pub(crate) fn resolve_components(
+        &self,
+        path: &Path,
+        entries: &mut Vec<Value>,
+        minecraft: &str,
+        offline: bool,
+        cancelled: &dyn Fn() -> bool,
+        overrides: &mut OverrideRevisions<'_>,
+    ) -> Reply<Vec<Value>> {
         let mut seen = BTreeSet::new();
         let (mut loaded, required) = loop {
             let mut loaded = BTreeMap::new();
@@ -634,7 +682,7 @@ impl Engine {
                     }
                 }
                 let selected =
-                    self.choose_dependency(dep, requirement, &minecraft, offline, cancelled)?;
+                    self.choose_dependency(dep, requirement, minecraft, offline, cancelled)?;
                 changes.push((pos, requirement.first, dep, selected));
             }
             if changes.is_empty() {
@@ -681,21 +729,7 @@ impl Engine {
             let uid = text(&entry["uid"]);
             components.push(loaded.remove(uid).ok_or("Failed to resolve component.")?);
         }
-        if cancelled() || self.stopping() {
-            return Err("Aborted".into());
-        }
-        if !revision.directory.current_directory() {
-            return Err("The instance folder changed while resolving components.".into());
-        }
-        if manifest != original {
-            revision.save(&manifest, &overrides)?;
-        } else {
-            revision.check()?;
-            if !overrides.current()? {
-                return Err(CHANGED.into());
-            }
-        }
-        Ok((manifest, components))
+        Ok(components)
     }
 
     pub fn instances_versions_catalog(

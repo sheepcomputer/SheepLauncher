@@ -543,6 +543,7 @@ impl Job {
                 &self.path,
                 setting(&self.settings, "UseLatestMinecraftVersionType") == "release",
                 &|| self.cancelled(),
+                |error| self.component_failure(error),
             )?;
         }
         Ok(())
@@ -555,6 +556,36 @@ impl Job {
         )?;
         self.current_config()?;
         Ok(bytes)
+    }
+
+    fn component_failure(&self, error: String) -> String {
+        let detail = error.to_ascii_lowercase();
+        self.engine.log(if self.account.network_offline {
+            "Component failure: offline"
+        } else if detail.contains("certificate") || detail.contains("tls") {
+            "Component failure: tls"
+        } else if detail.contains("timed out") || detail.contains("timeout") {
+            "Component failure: timeout"
+        } else if detail.starts_with("http ") {
+            "Component failure: http"
+        } else if detail.contains("lookup") || detail.contains("resolve host") {
+            "Component failure: dns"
+        } else if detail.contains("checksum") {
+            "Component failure: checksum"
+        } else if detail.contains("permission") || detail.contains("os error") {
+            "Component failure: filesystem"
+        } else if detail.contains("invalid") || detail.contains("parse") {
+            "Component failure: format"
+        } else {
+            "Component failure: resolution"
+        });
+        if let Some(reason) =
+            error.strip_prefix("Could not read the instance’s component profile. ")
+        {
+            format!("Instance update failed because: Couldn't parse file: {reason}")
+        } else {
+            format!("Instance update failed because: {error}")
+        }
     }
 
     fn profile(&self) -> Result<(Profile, Java), String> {
@@ -570,35 +601,7 @@ impl Job {
             .profile_cancellable(&self.path, self.account.network_offline, &|| {
                 self.cancelled()
             })
-            .map_err(|error| {
-                let detail = error.to_ascii_lowercase();
-                self.engine.log(if self.account.network_offline {
-                    "Component failure: offline"
-                } else if detail.contains("certificate") || detail.contains("tls") {
-                    "Component failure: tls"
-                } else if detail.contains("timed out") || detail.contains("timeout") {
-                    "Component failure: timeout"
-                } else if detail.starts_with("http ") {
-                    "Component failure: http"
-                } else if detail.contains("lookup") || detail.contains("resolve host") {
-                    "Component failure: dns"
-                } else if detail.contains("checksum") {
-                    "Component failure: checksum"
-                } else if detail.contains("permission") || detail.contains("os error") {
-                    "Component failure: filesystem"
-                } else if detail.contains("invalid") || detail.contains("parse") {
-                    "Component failure: format"
-                } else {
-                    "Component failure: resolution"
-                });
-                if let Some(reason) =
-                    error.strip_prefix("Could not read the instance’s component profile. ")
-                {
-                    format!("Instance update failed because: Couldn't parse file: {reason}")
-                } else {
-                    format!("Instance update failed because: {error}")
-                }
-            })?;
+            .map_err(|error| self.component_failure(error))?;
         let current = text(&profile.minecraft["version"]);
         if matches!(self.params.mode, LaunchMode::Demo(_))
             && !super::options::supports_demo(current)

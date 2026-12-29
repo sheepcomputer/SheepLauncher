@@ -60,6 +60,44 @@ impl Fixture {
             version: version.into(),
         })
     }
+    fn seed_minecraft_change(&self) {
+        fs::write(
+            self.engine.data.join("sheeplauncher.cfg"),
+            "MetaURLOverride=http://127.0.0.1:1/\nAutomaticJavaSwitch=true\n",
+        )
+        .unwrap();
+        let config = self.root.join("instance.cfg");
+        let mut settings = crate::read_config(&config).unwrap();
+        for (key, value) in [
+            ("UseLatestMinecraftVersion", "true"),
+            ("AutomaticJava", "true"),
+            ("OverrideJavaLocation", "true"),
+            ("JavaPath", "local-java"),
+            ("VendorSetting", "keep"),
+        ] {
+            settings.insert(key.into(), value.into());
+        }
+        crate::write_config(&config, &settings).unwrap();
+        self.catalog(
+            MC,
+            json!([
+                {"version":"1.20.1","type":"release","releaseTime":"2023-01-01T00:00:00Z"},
+                {"version":"1.21.1","type":"release","releaseTime":"2024-01-01T00:00:00Z"}
+            ]),
+        );
+    }
+
+    fn change_minecraft(&self, automatic: bool) -> Reply<()> {
+        if automatic {
+            self.engine
+                .update_latest_minecraft(&self.root, true)
+                .map(|changed| assert!(changed))
+        } else {
+            self.set(MC, "1.21.1")
+                .map(|profile| assert!(profile.warning.is_none()))
+        }
+    }
+
     fn profile(&self) -> Value {
         serde_json::from_slice(&fs::read(self.root.join("mmc-pack.json")).unwrap()).unwrap()
     }
@@ -274,6 +312,61 @@ fn changing_minecraft_updates_linked_stock_components_and_keeps_explicit_choices
     assert!(!profile.components.iter().any(|row| row["uid"] == FORGE));
     assert_eq!(profile.minecraft["version"], "1.21.1");
     assert_eq!(f.profile(), saved);
+}
+
+#[test]
+fn missing_minecraft_metadata_preserves_disabled_forge_until_retry() {
+    for automatic in [false, true] {
+        let f = Fixture::new();
+        f.seed_minecraft_change();
+        let pack = f.root.join("mmc-pack.json");
+        let config = f.root.join("instance.cfg");
+        let mut manifest = f.profile();
+        manifest["components"][1]["disabled"] = json!(true);
+        fs::write(&pack, manifest.to_string()).unwrap();
+        let linked = |version| json!([{"uid":MC,"equals":version}]);
+        f.catalog(
+            FORGE,
+            json!([
+                {"version":"47.2.0","releaseTime":"2023-01-01T00:00:00Z","requires":linked("1.20.1")},
+                {"version":"52.0.0","releaseTime":"2024-01-01T00:00:00Z","requires":linked("1.21.1")}
+            ]),
+        );
+        f.metadata(FORGE, "47.2.0", linked("1.20.1"));
+        f.metadata(FORGE, "52.0.0", linked("1.21.1"));
+        f.metadata(MC, "1.20.1", json!([]));
+        assert!(f.reload().unwrap().warning.is_none());
+        let original = fs::read(&pack).unwrap();
+        let original_config = fs::read(&config).unwrap();
+        let before = f.open().unwrap();
+        assert_eq!(before.components.len(), 2);
+        assert!(!before.components[1].enabled);
+
+        // Only the target Minecraft version file is absent.
+        assert!(f.change_minecraft(automatic).is_err());
+        assert_eq!(fs::read(&pack).unwrap(), original);
+        assert_eq!(fs::read(&config).unwrap(), original_config);
+        assert_eq!(f.open().unwrap(), before);
+
+        f.metadata(MC, "1.21.1", json!([]));
+        f.change_minecraft(automatic).unwrap();
+        let saved = f.profile();
+        assert_eq!(saved["components"][0]["version"], "1.21.1");
+        assert_eq!(saved["components"][1]["version"], "52.0.0");
+        assert_eq!(saved["components"][1]["disabled"], true);
+        assert_eq!(saved["vendorData"]["keep"], true);
+        let profile = f.engine.profile(&f.root, true).unwrap();
+        assert_eq!(profile.minecraft["version"], "1.21.1");
+        assert_eq!(profile.components.len(), 1);
+        assert_eq!(f.profile(), saved);
+        if automatic {
+            assert_eq!(fs::read(&config).unwrap(), original_config);
+        } else {
+            let settings = crate::read_config(&config).unwrap();
+            assert_eq!(settings["UseLatestMinecraftVersion"], "false");
+            assert_eq!(settings["VendorSetting"], "keep");
+        }
+    }
 }
 
 #[test]
@@ -644,6 +737,129 @@ fn lwjgl_respects_saved_requirements_even_with_cached_metadata() {
 }
 
 #[test]
+fn failed_runtime_refresh_preserves_manual_choices_and_settings_until_retry() {
+    const RUNTIME: &str = "org.lwjgl3";
+    const MAPPING: &str = "net.fabricmc.intermediary";
+    for automatic in [false, true] {
+        let f = Fixture::new();
+        f.seed_minecraft_change();
+        let config = f.root.join("instance.cfg");
+        f.catalog(
+            RUNTIME,
+            json!([{"version":"3.3.3","releaseTime":"2024-01-01T00:00:00Z"}]),
+        );
+        f.catalog(
+            MAPPING,
+            json!([{"version":"1.21.1","releaseTime":"2024-01-01T00:00:00Z"}]),
+        );
+        f.metadata(MC, "1.20.1", json!([{"uid":RUNTIME,"suggests":"3.3.1"}]));
+        f.metadata(RUNTIME, "3.3.2", json!([]));
+        f.metadata(MAPPING, "1.20.1-custom", json!([]));
+        f.metadata(FABRIC, "1", json!([{"uid":MAPPING}]));
+        let pack = f.root.join("mmc-pack.json");
+        let mut manifest = f.profile();
+        manifest["components"] = json!([
+            {"uid":RUNTIME,"version":"3.3.2","dependencyOnly":true},
+            {"uid":MC,"version":"1.20.1","important":true},
+            {"uid":MAPPING,"version":"1.20.1-custom","dependencyOnly":true},
+            {"uid":FABRIC,"version":"1"}
+        ]);
+        fs::write(&pack, manifest.to_string()).unwrap();
+        assert!(f.reload().unwrap().warning.is_none());
+        let original = fs::read(&pack).unwrap();
+        let original_config = fs::read(&config).unwrap();
+        let change = || f.change_minecraft(automatic);
+        let expect_failure = || {
+            let error = change().unwrap_err();
+            assert_eq!(fs::read(&pack).unwrap(), original);
+            assert_eq!(fs::read(&config).unwrap(), original_config);
+            assert_eq!(f.open().unwrap().components[1].version, "1.20.1");
+            error
+        };
+        // The catalog offers the target but its version file is unavailable.
+        expect_failure();
+        f.metadata(MC, "1.21.1", json!([{"uid":RUNTIME,"suggests":"3.3.3"}]));
+        expect_failure();
+        f.metadata(RUNTIME, "3.3.3", json!([]));
+        expect_failure();
+        f.metadata(
+            MAPPING,
+            "1.21.1",
+            json!([{"uid":"qa.missing","equals":"1"}]),
+        );
+        expect_failure();
+        f.metadata(MAPPING, "1.21.1", json!([]));
+        let patches = f.root.join("patches");
+        fs::create_dir_all(&patches).unwrap();
+        let patch = |uid: &str, requires: Value| {
+            fs::write(
+                patches.join(format!("{uid}.json")),
+                json!({"uid":uid,"version":"1.0","requires":requires}).to_string(),
+            )
+            .unwrap();
+        };
+        patch("qa.alder", json!([]));
+        patch("qa.birch", json!([{"uid":"qa.alder","equals":"9.0"}]));
+        let mut conflicting = f.profile();
+        conflicting["components"].as_array_mut().unwrap().extend([
+            json!({"uid":"qa.alder","version":"1.0"}),
+            json!({"uid":"qa.birch","version":"1.0"}),
+        ]);
+        fs::write(&pack, conflicting.to_string()).unwrap();
+        let before = fs::read(&pack).unwrap();
+        let error = change().unwrap_err();
+        assert_eq!(
+            error,
+            if automatic {
+                "qa.birch requires qa.alder 9.0."
+            } else {
+                "Could not change the version. qa.birch requires qa.alder 9.0."
+            }
+        );
+        assert_eq!(fs::read(&pack).unwrap(), before);
+        assert_eq!(fs::read(&config).unwrap(), original_config);
+        patch("qa.birch", json!([{"uid":"qa.alder","equals":"1.0"}]));
+        change().unwrap();
+        let updated = f.profile();
+        assert_eq!(updated["vendorData"]["keep"], true);
+        assert_eq!(updated["components"][0]["version"], "3.3.3");
+        assert_eq!(updated["components"][1]["version"], "1.21.1");
+        assert_eq!(updated["components"][2]["version"], "1.21.1");
+        assert_eq!(f.engine.resolve_profile(&f.root, true).unwrap(), updated);
+        if automatic {
+            assert_eq!(fs::read(&config).unwrap(), original_config);
+        } else {
+            let saved = crate::read_config(&config).unwrap();
+            assert_eq!(saved["UseLatestMinecraftVersion"], "false");
+            assert_eq!(saved["OverrideJavaLocation"], "false");
+            assert_eq!(saved["JavaPath"], "");
+            assert_eq!(saved["VendorSetting"], "keep");
+        }
+    }
+}
+
+#[test]
+fn duplicate_components_are_rejected_before_snapshot_or_edit() {
+    let f = Fixture::new();
+    let revision = f.open().unwrap().revision;
+    let pack = f.root.join("mmc-pack.json");
+    let mut manifest = f.profile();
+    manifest["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uid":MC,"version":"1.21.1","important":true}));
+    let original = manifest.to_string();
+    fs::write(&pack, &original).unwrap();
+    assert_eq!(f.open().unwrap_err(), BAD_PROFILE);
+    assert_eq!(
+        f.apply(revision, Remove(FORGE.into())).unwrap_err(),
+        BAD_PROFILE
+    );
+    assert_eq!(f.reload().unwrap_err(), BAD_PROFILE);
+    assert_eq!(fs::read_to_string(&pack).unwrap(), original);
+}
+
+#[test]
 fn saved_lwjgl_choice_survives_reload_until_minecraft_changes() {
     let f = Fixture::new();
     let runtime = "org.lwjgl3";
@@ -719,6 +935,11 @@ fn saved_lwjgl_choice_survives_reload_until_minecraft_changes() {
     assert_eq!(f.profile(), manual);
     assert!(f.set(runtime, "missing").is_err());
     assert_eq!(f.profile(), manual);
+    // A listed but invalid replacement must not overwrite the working choice.
+    f.metadata(runtime, "3.3.3", json!([{"uid":MC,"equals":false}]));
+    assert!(f.set(runtime, "3.3.3").is_err());
+    assert_eq!(f.profile(), manual);
+    f.metadata(runtime, "3.3.3", json!([]));
     let updated = f.set(MC, "1.21.1").unwrap();
     assert!(updated.warning.is_none());
     assert_eq!(f.profile()["components"][0]["version"], "3.3.3");

@@ -8,6 +8,7 @@ use std::{
 use url::Url;
 
 pub(crate) const MAX_METADATA: u64 = 32 * 1024 * 1024;
+const OFFLINE_METADATA_ERROR: &str = "Minecraft component metadata is missing or invalid. Launch online first, then try offline again.";
 
 pub(crate) mod files;
 mod profile;
@@ -409,9 +410,14 @@ impl Engine {
         }
         let relative = format!("{uid}/{version}.json");
         let path = files::child(&self.data.join("meta"), &relative)?;
-        let index = self.data.join("meta").join(uid).join("index.json");
+        let index = files::child(&self.data.join("meta"), &format!("{uid}/index.json"))?;
         let mut list = if index.is_file() {
-            document(&index)?
+            let bytes = fs::read(&index).map_err(|e| e.to_string())?;
+            match serde_json::from_slice(&bytes) {
+                Ok(list) => list,
+                Err(_) if offline => return Err(OFFLINE_METADATA_ERROR.into()),
+                Err(_) => self.metadata_list_cancellable(uid, true, cancelled)?,
+            }
         } else {
             Value::Null
         };
@@ -440,9 +446,7 @@ impl Engine {
             return Ok(data);
         }
         if offline {
-            return Err(format!(
-                "Missing or invalid offline metadata for {uid} {version}."
-            ));
+            return Err(OFFLINE_METADATA_ERROR.into());
         }
         if item.is_none() {
             return Err(format!("Unknown component version {uid} {version}."));
@@ -588,6 +592,45 @@ mod tests {
             }
         }
         assert!(loader_supported("net.minecraftforge", "1.7.10"));
+    }
+
+    #[test]
+    fn invalid_offline_metadata_gives_recovery_instructions_without_fetching() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+        let uid = "net.minecraft";
+        let folder = engine.data.join("meta").join(uid);
+        fs::create_dir_all(&folder).unwrap();
+        let entry = folder.join("1.20.1.json");
+        let lookup = || {
+            engine.load_version(uid, "1.20.1", true, false, &|| false, |_, _, _, _| {
+                panic!("Offline launch attempted a download")
+            })
+        };
+        let advice = "Minecraft component metadata is missing or invalid. Launch online first, then try offline again.";
+        assert_eq!(lookup().unwrap_err(), advice);
+        assert!(!entry.exists());
+        for invalid in [
+            "{",
+            r#"{"uid":"net.minecraft","version":"1.20.2","formatVersion":1}"#,
+        ] {
+            fs::write(&entry, invalid).unwrap();
+            assert_eq!(lookup().unwrap_err(), advice);
+            assert_eq!(fs::read_to_string(&entry).unwrap(), invalid);
+        }
+        let valid = json!({"uid": uid, "version": "1.20.1", "formatVersion": 1});
+        fs::write(&entry, valid.to_string()).unwrap();
+        assert_eq!(lookup().unwrap(), valid);
+        fs::write(folder.join("index.json"), "{").unwrap();
+        assert_eq!(lookup().unwrap_err(), advice);
+        assert_eq!(fs::read_to_string(entry).unwrap(), valid.to_string());
+        assert_eq!(
+            engine
+                .metadata_version_cancellable(uid, "1.20.1", true, &|| true)
+                .unwrap_err(),
+            "Aborted"
+        );
     }
 
     #[test]
