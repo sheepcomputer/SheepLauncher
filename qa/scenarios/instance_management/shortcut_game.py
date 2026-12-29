@@ -445,6 +445,116 @@ def leave_world(ui, base):
         "The selected save remained locked after leaving it.", 30)
 
 
+def _quit_shortcut_title(ui, base):
+    """Return whether the tagged vanilla client stopped after a visual press."""
+    from ..modpacks.import_launch import guest, labels, menu, request_client_quit
+    from ..workspace import pointer_scale
+
+    # Keep process and window identifiers inside Tart. Recheck ownership,
+    # ordering and focus after the pointer moves, before sending a press.
+    probe = r'''
+        [[ -f "WoolSource/$tag" && ! -L "WoolSource/$tag" && ! -L WoolSource &&
+           ! -L "$game" && ! -L "$game/logs" && -f "$log" && ! -L "$log" ]] || exit 80
+        if grep -q 'Stopping!' "$log"; then echo stopping; exit; fi
+        pid=$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 81
+        test "$pid" = "$(/usr/sbin/lsof -a -c java -d cwd -t "$game" | sort -u)" || exit 82
+        bounds="$HOME/SheepQA/runtime/window-bounds"
+        order=$("$bounds" "$pid" order)
+        if [[ "$order" != above ]]; then echo "$order"; exit; fi
+        if [[ $("$bounds" frontmost) != "$pid" ]]; then
+            /usr/bin/osascript -l JavaScript - "$pid" >/dev/null <<'JS'
+ObjC.import('AppKit')
+function run(args) {
+    const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(args[0]))
+    if (!app || ObjC.unwrap(app.executableURL.lastPathComponent) !== 'java')
+        throw new Error('Unexpected fixture process')
+    app.activateWithOptions(2)
+}
+JS
+            echo inactive
+            exit
+        fi
+        "$bounds" "$pid" frame
+    '''
+    pointer = r'''
+        /usr/bin/osascript -l JavaScript - "$pid" "$scale" "$x" "$y" <<'JS'
+ObjC.import('AppKit')
+ObjC.import('CoreGraphics')
+function run(args) {
+    const point = $.NSEvent.mouseLocation
+    const frame = $.NSScreen.mainScreen.frame
+    const scale = Number(args[1])
+    const dx = point.x * scale - Number(args[2])
+    const dy = (frame.origin.y + frame.size.height - point.y) * scale - Number(args[3])
+    if (Math.max(Math.abs(dx), Math.abs(dy)) > scale) return 'off target'
+    const number = $.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber(point, 0)
+    const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0))
+    const hit = windows.find(window => window.kCGWindowNumber === number)
+    if (!hit) return 'unresolved'
+    return hit.kCGWindowOwnerPID === Number(args[0]) ? 'game' : 'covered'
+}
+JS
+    '''
+    scale = pointer_scale(ui)
+    deadline = time.monotonic() + 30
+    presses = 0
+    stage = "waiting for active game"
+    while time.monotonic() < deadline and presses < 2:
+        frame = guest(ui, base, probe, "Could not verify the shortcut game's owner and frame.")
+        if frame == "stopping":
+            return presses > 0
+        if frame in ("hidden", "below", "inactive"):
+            stage = "game " + frame
+            time.sleep(.3)
+            continue
+        if not re.fullmatch(r"-?\d+ -?\d+ [1-9]\d* [1-9]\d*", frame):
+            raise AssertionError("The shortcut game did not report a valid native frame.")
+        left, top, width, height = (int(value) * scale for value in frame.split())
+        words = labels(ui)
+        point = menu([(word, x, y) for word, x, y in words
+                      if left <= x < left + width and top <= y < top + height])
+        if not point or point[0] - 4 * scale < left:
+            stage = "title missing inside the active frame"
+            time.sleep(.3)
+            continue
+        x, y = point
+        ui.screen.mouseMove(x - 4 * scale, y)
+        time.sleep(.12)
+        ui.screen.mouseMove(x, y)
+        time.sleep(.2)
+        hit = guest(ui, base, f"scale={scale} x={x} y={y}\n" + probe + pointer,
+                    "Could not verify the shortcut game's pointer target.")
+        if hit == "stopping":
+            return presses > 0
+        if hit != frame + "\ngame":
+            stage = "frame or focus changed"
+            for status in ("off target", "covered", "unresolved"):
+                if hit == frame + "\n" + status:
+                    stage = "pointer " + status
+            time.sleep(.3)
+            continue
+        print(f"Active shortcut game, {width}×{height} pixels at {scale}x, pointer on Quit Game.", flush=True)
+        try:
+            ui.screen.mouseDown(1)
+            time.sleep(.18)
+        finally:
+            ui.screen.mouseUp(1)
+        presses += 1
+        stage = f"no shutdown after visual press {presses}"
+        try:
+            wait_for(ui, base, "grep -q 'Stopping!' \"$log\"", stage, 8)
+            return True
+        except TimeoutError:
+            pass
+    if guest(ui, base, "if ! grep -q 'Stopping!' \"$log\"; then echo playing; fi",
+             "Could not verify the shortcut game's shutdown state.") == "playing":
+        print(f"Shortcut title check stopped at {stage}. Requesting macOS Quit for cleanup.", flush=True)
+        request_client_quit(ui, base)
+        return False
+    return presses > 0
+
+
 def run_game(ui, app, base, mode):
     from ..instance_settings.window_layout_guards import quit_game
 
@@ -480,7 +590,16 @@ def run_game(ui, app, base, mode):
             /usr/sbin/lsof -t "$world/session.lock" 2>/dev/null | grep -q .''',
                  "The client did not enter and lock the selected disposable world.", 240)
         leave_world(ui, base)
-    quit_game(ui, base)
-    wait_for(ui, base, r'''grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1''',
-             "Minecraft did not finish a clean shutdown.", 60)
+    clean_exit = r'''grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1'''
+    visual = None
+    if mode == "launch":
+        visual = _quit_shortcut_title(ui, base)
+        clean_exit += r''' && ! /usr/sbin/lsof -a -c java -d cwd -t "$game" >/dev/null 2>&1'''
+    else:
+        quit_game(ui, base)
+    wait_for(ui, base, clean_exit, "Minecraft did not finish a clean shutdown.", 60)
     ui.stop(app, menu=False)
+    if visual is not None:
+        if not visual:
+            raise AssertionError("The shortcut client exited without a verified visual Quit Game.")
+        print("Visual Quit Game recorded normal shutdown and released the shortcut client.", flush=True)

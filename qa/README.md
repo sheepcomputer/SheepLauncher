@@ -938,6 +938,9 @@ up to ten minutes per client for first startup. The world case launches twice.
 The runner compares the player from a fresh game log inside the guest. It
 never returns player names, identifiers or log contents. The runner invokes
 the saved Run.command with QA runtime paths. Finder activation is unverified.
+For the default shortcut, locate Quit Game inside the tagged Java window.
+Check that the game records shutdown and releases its log after the click.
+A macOS Quit request can clean up the client but cannot verify the button.
 Only remove tagged fixtures and matching bundles.
 
 The stock Minecraft client can stop at GLFW error 65545 when Tart offers
