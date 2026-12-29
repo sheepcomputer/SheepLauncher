@@ -104,7 +104,7 @@ def check_launch_info(ax):
     for text in (
         "Launcher: standard", "Main class: fixture.Main", "Traits:", "FirstThreadOnMacOS",
         "client.jar", "Native libraries:", "Natives path:", "natives/",
-        "Minecraft arguments:", "Window size:",
+        "Minecraft arguments:", "Window size: 740 x 420",
         "--username ${auth_player_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} "
         "[redacted] [redacted] [redacted]",
     ):
@@ -237,6 +237,9 @@ def exercise(ui, app):
                 grep -Fxq 'PostExitCommand=/bin/sh qa-post.sh' instance.cfg
                 grep -Fxq OverrideGameTime=true instance.cfg
                 grep -Fxq RecordGameTime=true instance.cfg
+                grep -Fxq MinecraftWinWidth=740 instance.cfg
+                grep -Fxq MinecraftWinHeight=420 instance.cfg
+                grep -Fxq LaunchMaximized=false instance.cfg
                 grep -Fxq totalTimePlayed=123 instance.cfg
                 ! grep -Ei '^(lastLaunchTime|lastTimePlayed)=' instance.cfg >/dev/null || exit 65
                 quit=true

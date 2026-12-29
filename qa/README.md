@@ -320,7 +320,9 @@ Run `launching.wrapper_exit`, `launching.profiler_wrapper_exit`,
 cases. Use a local wrapper that closes stdin before it reads the large
 launch script. Verify the exit code, the post-exit marker, unchanged playtime
 and the absence of a game process. Check that both split libraries retain
-their selections when the client never starts. Repeat with a wrapper that
+their selections when the client never starts. Check the exact configured
+window size in both the single and split console reports. Java receives the
+embedded pane dimensions independently. Repeat with a wrapper that
 closes stdin and starts the selected Java executable itself. Verify its PID,
 elapsed playtime and single post-exit marker. With VisualVM selected, test
 an immediate exit and a delayed exit after the wrapper closes stdin. Verify

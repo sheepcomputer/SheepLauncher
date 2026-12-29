@@ -292,9 +292,12 @@ impl Job {
         }
         self.log("LAUNCHER", &format!("  {}", args.join(" ")));
         self.log("LAUNCHER", "");
-        let size = match self.window_dimensions(artifacts) {
-            Some([width, height]) => format!("{width} x {height}"),
-            None => "max (if available)".into(),
+        let size = if flag(&self.settings, "LaunchMaximized") {
+            "max (if available)".to_owned()
+        } else {
+            let width = crate::settings::number(&self.settings, "MinecraftWinWidth");
+            let height = crate::settings::number(&self.settings, "MinecraftWinHeight");
+            format!("{width} x {height}")
         };
         self.log("LAUNCHER", &format!("Window size: {size}"));
         self.log("LAUNCHER", "");
@@ -414,7 +417,7 @@ mod tests {
             "Natives path:\n  natives/",
             "Minecraft arguments:\n  --username ${auth_player_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --gameDir ${game_directory}",
             "--tweakClass ${auth_session} --tweakClass [redacted] --quickPlayMultiplayer [redacted]",
-            "Window size: 960 x 480",
+            "Window size: max (if available)",
         ] {
             assert!(output.contains(expected), "Missing {expected}");
         }
@@ -449,6 +452,42 @@ mod tests {
             job.diagnostic_file(&artifacts.libraries[0]),
             "libraries/qa/lib/1/lib-1.jar"
         );
+    }
+
+    #[test]
+    fn console_describes_settings_while_java_uses_the_embedded_pane() {
+        let (_temp, mut job, events) = super::super::tests::fixture();
+        let profile = profile(vec![json!({
+            "uid":"net.minecraft","version":"1.0","mainClass":"example.Client",
+            "mainJar":{"name":"qa:client:1","MMC-hint":"local"}
+        })]);
+        let mut artifacts = artifacts(&job, &profile);
+        job.settings
+            .insert("MinecraftWinWidth".into(), "740".into());
+        job.settings
+            .insert("MinecraftWinHeight".into(), "420".into());
+        job.params.window_size = Some([360, 410]);
+        for legacy in [false, true] {
+            if legacy {
+                artifacts.traits.insert("legacyLaunch".into());
+            }
+            for (maximized, expected) in [
+                ("false", "Window size: 740 x 420"),
+                ("true", "Window size: max (if available)"),
+            ] {
+                job.settings
+                    .insert("LaunchMaximized".into(), maximized.into());
+                job.log_launch_info(&profile, &artifacts).unwrap();
+                let output = lines(&events);
+                let sizes: Vec<_> = output
+                    .lines()
+                    .filter(|s| s.starts_with("Window size:"))
+                    .collect();
+                assert_eq!(sizes, [expected]);
+                let script = job.launch_script(&profile, &artifacts).unwrap();
+                assert!(script.lines().any(|s| s == "windowParams 360x410"));
+            }
+        }
     }
 
     #[test]
