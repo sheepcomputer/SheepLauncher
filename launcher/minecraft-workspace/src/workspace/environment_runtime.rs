@@ -392,7 +392,7 @@ impl Workspace {
             },
             profiler_wait: None,
             hide_launcher_pending: false,
-            quit_after_game_stop: false,
+            exit: None,
         });
         crate::launch::console::begin(&key, false);
         self.start_sheep_game(

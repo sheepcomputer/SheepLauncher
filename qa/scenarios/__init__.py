@@ -37,7 +37,7 @@ from .java import automatic, automatic_failures, catalog_sources, global_install
 from .java import managed as managed_java
 from .java import pressure
 from .launching import account as launch_identity
-from .launching import jar_mod, prelaunch_profile, restart, signals, stop
+from .launching import jar_mod, prelaunch_profile, profiled_wrapper, restart, signals, stop, wrapper_exit
 from .workspace import bundled_tabs, application_icon, caret_blink, library_actions, clear_metadata, pane_drag, pane_regression, single_instance
 
 
@@ -307,6 +307,12 @@ CASES = (
              prelaunch_profile.nonregular, manages_app=True, game=True),
     Scenario("launching.shutdown_signals", "Interrupt pending commands and quit a wrapped client on a termination signal",
              signals.exercise, manages_app=True, game=True),
+    Scenario("launching.wrapper_exit", "Check closed wrapper input, exit status, post-exit and redacted launch details",
+             wrapper_exit.exercise, manages_app=True, game=True),
+    Scenario("launching.profiler_wrapper_exit", "Require a live Java client before attaching the selected profiler",
+             profiled_wrapper.exercise, manages_app=True, game=True),
+    Scenario("launching.wrapper_spawn_failure", "Check Fatal severity when an executable wrapper cannot start",
+             partial(command_variables.wrapper_missing, spawn_failure=True), manages_app=True, game=True),
     Scenario("launching.asset_index_recovery", "Reject an unsafe index, then retry the transfer and repair only the tagged cache entry",
              partial(runtime_arguments.asset_paths, recovery=True), manages_app=True, game=True),
     Scenario("launching.asset_paths", "Resolve virtual and mapped assets in the pre-launch command, wrapper and post-exit hook",
@@ -812,7 +818,7 @@ CASES = (
     Scenario("instance_settings.pre_load", "Verify saved pre-load variables and stop before later launch phases on failure",
              command_variables.pre_load, manages_app=True, game=True),
     Scenario("instance_settings.pre_load_reload", "Reload command changes made during signed-in launch", command_variables.pre_load_reload, manages_app=True, game=True),
-    Scenario("instance_settings.wrapper_missing", "Report an unavailable wrapper before game startup", command_variables.wrapper_missing, manages_app=True, game=True),
+    Scenario("instance_settings.wrapper_missing", "Report an unavailable wrapper at Fatal severity before game startup", command_variables.wrapper_missing, manages_app=True, game=True),
     Scenario("instance_settings.command_variables", "Read all six static command variables with and without overrides", command_variables.exercise, manages_app=True),
     Scenario("instance_settings.help", "Check the official context Help URL and browser handoff", instance_help.exercise, manages_app=True),
     Scenario("instance_settings.open_global_minecraft", "Open global Minecraft settings and retarget to Java with an unsaved draft", partial(open_global.exercise, page="Minecraft"), manages_app=True),

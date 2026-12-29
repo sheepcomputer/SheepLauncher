@@ -201,6 +201,7 @@ impl Recovery {
             id,
             crate::LaunchState::Exited {
                 exit_code: Some(1),
+                quit_after_game_stop: false,
                 error: Some("Synthetic launch account failure".into()),
                 account_recovery: Some(recovery),
                 download_failures: Vec::new(),

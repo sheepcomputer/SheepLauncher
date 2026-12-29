@@ -41,6 +41,35 @@ jobs. The GUI uses the name `Backend` for this same type.
 | Multiplayer environments | [Definitions](src/environments.rs), [player copies](src/launch/player.rs), [source folders](src/library.rs) | Launch from an available folder even when a secondary folder is offline. Reject duplicate source IDs before creating or reopening a player copy. Keep full folder checks for shortcuts and operations that change other instances. |
 | World and server files | [Worlds](src/content/worlds.rs), [servers](src/content/servers.rs), [NBT](src/nbt.rs) | Preserve unrelated tags and reject edits that would produce an unreadable file. |
 
+## Launch and exit events
+
+`Started` identifies a running client. Its PID lets the workspace arrange
+the game window and route focus. A wrapper can close stdin and exit before
+there is a client to identify. In that case `Exited` carries the outcome
+without a preceding `Started`. Restore the library pane that the launch
+temporarily replaced. A profiler requires a Java process, so an early wrapper
+exit fails a profiled launch. Use the final status and any error together.
+For example, a zero process exit can be followed by a failed post-exit command.
+
+The [workspace](../src/workspace.rs) applies the quit preference from
+`Exited` only after a clean finish and checks for other sessions and pending
+work. [Launch diagnostics](src/launch/diagnostics.rs) use templates for game
+arguments. Keep resolved credentials, environment values and join targets
+out of the summary.
+
+## Library refreshes
+
+[Listing](src/library/listing.rs) reads valid group memberships even when
+other entries are malformed. Keep the stricter [group checks](src/library/groups.rs)
+on writes so a refresh cannot silently replace a damaged document. While
+recording game time, each refresh adds elapsed seconds to the displayed
+total. Only the finishing launch writes those seconds to the instance.
+
+[Saved server checks](src/content/servers.rs) resolve the endpoint locally.
+[Proxy selection](src/proxy.rs) skips loopback. A failed HTTP or SOCKS5
+[tunnel](src/content/servers/tunnel.rs) ends the check without retrying
+the server directly.
+
 ## Editing installed mods
 
 Use the declared mod ID to find dependents. An older disabled copy and a

@@ -5,7 +5,53 @@ use crate::{
     metadata::Profile,
     runtime::{Java, java},
 };
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    process::Command,
+};
+
+pub(super) fn property<'a>(profile: &'a Profile, key: &str) -> &'a str {
+    profile
+        .components
+        .iter()
+        .rev()
+        .map(|component| text(&component[key]))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+pub(super) fn base_arguments(profile: &Profile) -> impl Iterator<Item = &str> {
+    property(profile, "minecraftArguments")
+        .split(' ')
+        .filter(|s| !s.is_empty())
+}
+
+pub(super) fn minecraft_arguments(profile: &Profile) -> impl Iterator<Item = &str> {
+    let mut later = HashSet::new();
+    let mut tweakers = Vec::new();
+    for component in profile.components.iter().rev() {
+        let names = array(&component["+tweakers"])
+            .iter()
+            .filter_map(Value::as_str);
+        tweakers.extend(names.clone().rev().filter(|name| !later.contains(name)));
+        later.extend(names);
+    }
+    base_arguments(profile).chain(
+        tweakers
+            .into_iter()
+            .rev()
+            .flat_map(|name| ["--tweakClass", name]),
+    )
+}
+
+pub(super) fn launcher(artifacts: &Artifacts) -> &'static str {
+    if artifacts.traits.contains("legacyLaunch") || artifacts.traits.contains("alphaLaunch") {
+        "legacy"
+    } else {
+        "standard"
+    }
+}
 
 pub(super) fn target(value: &str) -> (&str, u16) {
     if let Some((host, port)) = value.rsplit_once(':')
@@ -131,15 +177,24 @@ impl Job {
         args
     }
 
-    fn append_platform_args(&self, args: &mut Vec<String>, first_thread: bool) {
-        for (name, library) in [("GLFW", "glfw"), ("OpenAL", "openal"), ("SDL", "sdl")] {
-            if flag(&self.settings, &format!("UseNative{name}")) {
+    pub(super) fn platform_libraries(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, PathBuf)> + '_ {
+        [("GLFW", "glfw"), ("OpenAL", "openal"), ("SDL", "sdl")]
+            .into_iter()
+            .filter_map(|(name, library)| {
+                if !flag(&self.settings, &format!("UseNative{name}")) {
+                    return None;
+                }
                 let path = setting(&self.settings, &format!("Custom{name}Path"));
                 let path = self.engine.data.join(path);
-                if path.is_file() {
-                    args.push(format!("-Dorg.lwjgl.{library}.libname={}", path.display()));
-                }
-            }
+                path.is_file().then_some((name, library, path))
+            })
+    }
+
+    fn append_platform_args(&self, args: &mut Vec<String>, first_thread: bool) {
+        for (_, library, path) in self.platform_libraries() {
+            args.push(format!("-Dorg.lwjgl.{library}.libname={}", path.display()));
         }
         if cfg!(target_os = "macos") {
             args.push("-Xdock:icon=icon.png".into());
@@ -272,6 +327,21 @@ impl Job {
         vars
     }
 
+    pub(super) fn window_dimensions(&self, artifacts: &Artifacts) -> Option<[u64; 2]> {
+        if let Some(size) = self.params.window_size {
+            return Some(size.map(u64::from));
+        }
+        if launcher(artifacts) == "legacy" && flag(&self.settings, "LaunchMaximized") {
+            return None;
+        }
+        Some(["MinecraftWinWidth", "MinecraftWinHeight"].map(|key| {
+            setting(&self.settings, key)
+                .parse::<u64>()
+                .unwrap_or(1)
+                .max(1)
+        }))
+    }
+
     pub(super) fn launch_script(
         &self,
         profile: &Profile,
@@ -289,18 +359,10 @@ impl Job {
             script.push('\n');
             Ok(())
         };
-        let property = |key: &str| {
-            profile
-                .components
-                .iter()
-                .rev()
-                .map(|component| text(&component[key]))
-                .find(|s| !s.is_empty())
-                .unwrap_or_default()
-        };
         for key in ["mainClass", "appletClass"] {
-            if !property(key).is_empty() {
-                line(key, property(key))?;
+            let value = property(profile, key);
+            if !value.is_empty() {
+                line(key, value)?;
             }
         }
         match &self.params.quick_play {
@@ -314,52 +376,18 @@ impl Job {
             }
             None => {}
         }
-        for arg in property("minecraftArguments")
-            .split(' ')
-            .filter(|s| !s.is_empty())
-        {
+        for arg in minecraft_arguments(profile) {
             line("param", &profile_tokens(arg, &variables))?;
-        }
-        let mut tweakers = Vec::new();
-        for component in &profile.components {
-            for name in array(&component["+tweakers"])
-                .iter()
-                .filter_map(Value::as_str)
-            {
-                tweakers.retain(|&prev| prev != name);
-                tweakers.push(name);
-            }
-        }
-        for name in tweakers {
-            line("param", "--tweakClass")?;
-            line("param", name)?;
         }
         if matches!(self.params.mode, LaunchMode::Demo(_)) {
             line("param", "--demo")?;
         }
         let name = setting(&self.settings, "name");
-        let dimension = |key: &str| {
-            setting(&self.settings, key)
-                .parse::<u64>()
-                .unwrap_or(1)
-                .max(1)
-        };
         line("windowTitle", &format!("Sheep Launcher: {name}"))?;
-        let legacy =
-            artifacts.traits.contains("legacyLaunch") || artifacts.traits.contains("alphaLaunch");
-        if let Some([width, height]) = self.params.window_size {
+        if let Some([width, height]) = self.window_dimensions(artifacts) {
             line("windowParams", &format!("{width}x{height}"))?;
-        } else if legacy && flag(&self.settings, "LaunchMaximized") {
-            line("windowParams", "maximized")?;
         } else {
-            line(
-                "windowParams",
-                &format!(
-                    "{}x{}",
-                    dimension("MinecraftWinWidth"),
-                    dimension("MinecraftWinHeight")
-                ),
-            )?;
+            line("windowParams", "maximized")?;
         }
         line("launcherBrand", "SheepLauncher")?;
         line("launcherVersion", env!("CARGO_PKG_VERSION"))?;
@@ -374,7 +402,7 @@ impl Job {
         if artifacts.traits.contains("legacyServices") && flag(&self.settings, "OnlineFixes") {
             line("onlineFixes", "true")?;
         }
-        line("launcher", if legacy { "legacy" } else { "standard" })?;
+        line("launcher", launcher(artifacts))?;
         Ok(script)
     }
 

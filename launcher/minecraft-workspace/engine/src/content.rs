@@ -174,7 +174,7 @@ fn names(path: &Path) -> Result<Vec<String>, String> {
     Ok(entries)
 }
 
-fn allowed(section: &str, name: &str, meta: &Metadata) -> bool {
+pub(crate) fn allowed(section: &str, name: &str, meta: &Metadata) -> bool {
     if !valid_name(name) {
         return false;
     }

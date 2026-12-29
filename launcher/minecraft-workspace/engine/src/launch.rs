@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod diagnostics;
 pub(crate) mod dns;
 mod extract;
 mod linked;
@@ -316,6 +317,7 @@ struct Request {
 #[derive(Default)]
 struct Outcome {
     code: i32,
+    quit_after_game_stop: bool,
     recovery: Option<AccountRecovery>,
     failures: Vec<DownloadFailure>,
 }
@@ -803,6 +805,7 @@ impl Engine {
                     }
                     LaunchState::Exited {
                         exit_code: Some(outcome.code),
+                        quit_after_game_stop: outcome.quit_after_game_stop,
                         error: result.err(),
                         account_recovery: outcome.recovery,
                         download_failures: outcome.failures,
@@ -939,6 +942,7 @@ impl Engine {
             });
         }
         outcome.code = job.exit_code;
+        outcome.quit_after_game_stop = flag(&job.settings, "QuitAfterGameStop");
         if !job.failures.is_empty() && !session.cancelled() {
             outcome.failures = job.failures;
             return Err("Minecraft could not download all required files.".into());

@@ -314,6 +314,25 @@ on, then repeat the missing program with capture off. In every case, check
 the command, phase and failure code. Confirm that neither the script nor
 Minecraft started and the saved settings stayed unchanged.
 
+Run `launching.wrapper_exit`, `launching.profiler_wrapper_exit`,
+`launching.wrapper_spawn_failure` and
+`instance_settings.wrapper_missing` with the live console and custom command
+cases. Use a local wrapper that closes stdin before it reads the large
+launch script. Verify the exit code, the post-exit marker, unchanged playtime
+and the absence of a game process. Check that both split libraries retain
+their selections when the client never starts. Repeat with a wrapper that
+closes stdin and starts the selected Java executable itself. Verify its PID,
+elapsed playtime and single post-exit marker. With VisualVM selected, test
+an immediate exit and a delayed exit after the wrapper closes stdin. Verify
+that Sheep keeps the profiler selection, skips the profiler and post-exit
+commands and stays open. Disable command output capture so the
+post-exit command cannot add a second zero exit line. Check that launch details
+show argument templates and omit private values. With automatic quit enabled,
+check that exit 71 leaves Sheep open and a successful exit waits for the
+post-exit command before quitting. Reopen Sheep. Check both an unavailable
+wrapper and a missing interpreter using distinct Fatal and Error colors.
+Keep frames in memory.
+
 In `launching.stop`, confirm the tagged client recorded its normal shutdown,
 released the game log and showed a zero exit code in the console. In
 `launching.restart`, cancel a replacement command held on a pipe. Confirm

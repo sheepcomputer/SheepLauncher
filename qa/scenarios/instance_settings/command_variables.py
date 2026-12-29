@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify the read-only custom-command variable reference in Sheep."""
 
+from contextlib import contextmanager
 import subprocess
 import time
 
@@ -250,19 +251,49 @@ def pre_load_reload(ui, app):
         print("Launch reloaded the disabled command after authentication and ran pre-launch once.", flush=True)
 
 
-def wrapper_missing(ui, app):
-    """Report the missing executable by name, with no game or wrapper process started."""
+@contextmanager
+def fatal_workspace(ui, app):
+    from ..instance_management.copy import preserve_settings
+    from ..launcher_settings.appearance_packs import guest, packs
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), packs(ui, app, playable=True) as settings:
+        guest(ui, settings + r"""
+            test -f "themes/WoolPack/$tag" && test ! -L themes/WoolPack || exit 75
+            plutil -insert logColors -json '{"Error":"#FF5030","Fatal":"#101010","FatalHighlight":"#00FF55","LauncherHighlight":"#304070"}' themes/WoolPack/theme.json
+            sed -E -i '' '/^(DarkTheme|Theme|ConsoleAsPane|ConsoleColors)=/d' "$localcfg"
+            printf '%s\n' DarkTheme=WoolPack Theme=WoolPack ConsoleAsPane=false ConsoleColors=true >> "$localcfg"
+        """)
+        root = settings + 'cd "$HOME/SheepQA/sheep/instances"\n'
+        with preserve_settings(ui, app, root) as guarded:
+            yield guarded
+
+
+def wrapper_missing(ui, app, *, spawn_failure=False):
+    """Distinguish a missing wrapper from an executable that cannot start."""
     import uuid
+    from ..instance_content.log_controls import _sample
     from ..instance_management import shortcut_game
+    from ..launcher_settings.console_settings import search_console
     from ..launching import expect_console_diagnostic
     from ..launching.restart import command_fixture
 
     name = "qa-missing-wrapper-" + uuid.uuid4().hex
-    setup = f"""
-        if command -v {name} >/dev/null 2>&1; then exit 83; fi
-        printf '%s\\n' 'WrapperCommand={name} argument' >> instance.cfg
+    if spawn_failure:
+        name = "./qa-bad-wrapper"
+        setup = r"""
+            test ! -e /qa-no-such-interpreter && test ! -L /qa-no-such-interpreter || exit 83
+            test ! -L .minecraft && test ! -L .minecraft/qa-bad-wrapper || exit 84
+            printf '%s\n' '#!/qa-no-such-interpreter' 'touch qa-invoked' > .minecraft/qa-bad-wrapper
+            chmod +x .minecraft/qa-bad-wrapper
+            test -x .minecraft/qa-bad-wrapper
+        """
+    else:
+        setup = f"if command -v {name} >/dev/null 2>&1; then exit 83; fi\n"
+    setup += f"""
+        printf '%s\\n' 'WrapperCommand={name} argument' 'PostExitCommand=/usr/bin/touch qa-post' >> instance.cfg
     """
-    with command_fixture(ui, app, "exit 0", extra_setup=setup) as (base, ax):
+    with command_fixture(ui, app, "exit 0", extra_setup=setup, workspace=fatal_workspace) as (base, ax):
         root = base + "\ncd ..\n"
         shortcut_game.mark_launch(ui, root)
         ax.get_by_id("sidebar-launch", name="Launch").click()
@@ -274,14 +305,33 @@ def wrapper_missing(ui, app):
                 raise RuntimeError("The launcher reported a terminal service rate limit.")
             if phase.startswith("failed-"):
                 break
-            if phase in ("phase-spawn", "phase-game") or time.monotonic() >= deadline:
-                raise AssertionError("The missing wrapper did not stop launch before spawning Minecraft")
+            if (phase == "phase-game" or (phase == "phase-spawn" and not spawn_failure)
+                    or time.monotonic() >= deadline):
+                raise AssertionError("The wrapper failure did not stop the launch before Minecraft started")
             time.sleep(.5)
-        expect_console_diagnostic(ax, f"""The wrapper command "{name}" couldn't be found.""")
+        if spawn_failure:
+            if phase != "failed-spawn":
+                raise AssertionError("The executable failed before the spawn attempt")
+            ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
+            ax.get_by_id("sidebar-overview", name="Edit Instance").click()
+            ax.get_by_id("editor-nav-Console", name="Console").click()
+            search_console(ax, "[Launcher] Could not launch Minecraft:", True)
+        else:
+            expect_console_diagnostic(ax, f"""The wrapper command "{name}" couldn't be found.""")
+        search_console(ax, "Minecraft process ID:", False)
+        search_console(ax, "Running Post-Launch command:", False)
+        ax.get_by_id("console-search").fill("")
+
+        def fatal_highlight(image, scale):
+            green = sum(g > 200 and r < 80 and b < 155 for r, g, b in image.getdata())
+            return green > 600 * scale * scale
+
+        _sample(ui, ax, fatal_highlight, "The wrapper error did not use the custom Fatal highlight.")
         ui.stop(app, menu=False, timeout=35)
         guest_check(ui, base + f"""
             grep -Fqx 'WrapperCommand={name} argument' instance.cfg
             test "$(wc -l < .minecraft/qa-attempts)" -eq 1
             test ! -e .minecraft/logs/latest.log
-        """, "A missing wrapper changed the configured command or reached the game")
-        print("The launch console identified the missing wrapper and kept the saved setting.", flush=True)
+            test ! -e .minecraft/qa-post && test ! -e .minecraft/qa-invoked
+        """, "A wrapper error changed the configured command or reached the game or post-exit hook")
+        print("The launch console showed a Fatal wrapper error and kept the saved setting.", flush=True)

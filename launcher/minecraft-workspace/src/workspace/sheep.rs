@@ -19,7 +19,7 @@ use super::{
 use crate::{
     backend::{self, Backend, Event, LaunchEvent, LaunchState, Library},
     client::{Instance, WorkspaceStore, setting},
-    launch::{self, RunningGame},
+    launch::{self, GameExit, RunningGame},
     macos::TabTarget,
 };
 
@@ -1060,17 +1060,11 @@ impl Workspace {
                 }
             }
             LaunchState::Progress(_) => {}
-            LaunchState::Started {
-                pid,
-                hide_launcher,
-                quit_after_game_stop,
-            } if pid > 0 && session.game.is_none() => {
+            LaunchState::Started { pid, hide_launcher } if pid > 0 && session.game.is_none() => {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
-                session.quit_after_game_stop =
-                    quit_after_game_stop && session.preparation.environment.is_none();
                 let key = session.key.clone();
-                self.finish_start(&key, Ok(RunningGame { pid, result: None }), cx);
+                self.finish_start(&key, Ok(RunningGame { pid }), cx);
             }
             LaunchState::ProfilerWait {
                 prompt_id,
@@ -1121,6 +1115,7 @@ impl Workspace {
             }
             LaunchState::Exited {
                 exit_code,
+                quit_after_game_stop,
                 error,
                 download_failures,
                 account_recovery,
@@ -1144,12 +1139,21 @@ impl Workspace {
                     self.dialog = None;
                     self.focus_dialog = true;
                 }
-                if let Some(game) = &mut session.game {
-                    game.game_exited(exit_code, error);
+                let exit = GameExit {
+                    code: exit_code,
+                    error,
+                    quit_after_game_stop,
+                };
+                if session.game.is_some()
+                    || (exit.succeeded()
+                        && account_recovery.is_none()
+                        && download_failures.is_empty())
+                {
+                    session.exit = Some(exit);
                     self.refresh(cx);
                 } else {
                     let key = session.key.clone();
-                    let error = error.unwrap_or_else(|| match exit_code {
+                    let error = exit.error.unwrap_or_else(|| match exit_code {
                         Some(code) => format!(
                             "{} stopped before its game window opened (exit code {code}).",
                             session.name

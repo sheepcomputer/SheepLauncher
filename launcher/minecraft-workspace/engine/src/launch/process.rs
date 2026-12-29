@@ -2,7 +2,7 @@ use super::*;
 use crate::{metadata::Profile, runtime::Java};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawFd,
@@ -185,34 +185,39 @@ impl Running {
         bytes: &[u8],
         cancelled: &dyn Fn() -> bool,
         mut log: impl FnMut(&str, &str),
-    ) -> Result<(), String> {
+    ) -> io::Result<()> {
         let mut pending = bytes;
         while !pending.is_empty() {
             if cancelled() {
-                return Err("Aborted".into());
+                return Err(io::Error::other("Aborted"));
             }
-            self.drain(&mut log)?;
-            if self.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Err("Game crashed.".into());
+            self.drain(&mut log).map_err(io::Error::other)?;
+            if self.0.try_wait()?.is_some() {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Game crashed."));
             }
-            let input = self.0.stdin.as_mut().ok_or("Game input is unavailable.")?;
+            let input = self
+                .0
+                .stdin
+                .as_mut()
+                .ok_or_else(|| io::Error::other("Game input is unavailable."))?;
             match input.write(pending) {
-                Ok(0) => return Err("Game input closed.".into()),
+                Ok(0) => return Err(io::Error::other("Game input closed.")),
                 Ok(count) => pending = &pending[count..],
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => self.poll(true),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.poll(true),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(())
     }
+
     fn game_pid(
         &mut self,
         executable: &Path,
         runtime_home: Option<&Path>,
         wrapped: bool,
         cancelled: &dyn Fn() -> bool,
-        mut log: impl FnMut(&str, &str),
+        log: impl FnMut(&str, &str),
     ) -> Result<u32, String> {
         let direct = self.0.id();
         if !wrapped || !cfg!(target_os = "macos") {
@@ -233,6 +238,15 @@ impl Running {
                 }
             }
         }
+        self.wait_for_wrapper(cancelled, log, || matching_java(direct, &identities))
+    }
+
+    fn wait_for_wrapper(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+        mut log: impl FnMut(&str, &str),
+        java_pid: impl Fn() -> Option<u32>,
+    ) -> Result<u32, String> {
         let start = Instant::now();
         loop {
             if cancelled() {
@@ -240,9 +254,9 @@ impl Running {
             }
             self.drain(&mut log)?;
             if self.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Ok(direct);
+                return Ok(self.0.id());
             }
-            if let Some(pid) = matching_java(direct, &identities) {
+            if let Some(pid) = java_pid() {
                 return Ok(pid);
             }
             if start.elapsed() >= Duration::from_secs(60) {
@@ -837,25 +851,45 @@ Launch anyway?"
             setting(&self.settings, "Profiler"),
             "jvisualvm" | "jprofiler"
         );
+        let wrapper_exit = || {
+            if profiled {
+                Err("The wrapper exited before starting Java for the profiler.".to_owned())
+            } else {
+                Ok(None)
+            }
+        };
         let write = |game: &mut Running, bytes: &[u8]| {
             game.write(bytes, &|| self.cancelled(), |level, message| {
                 self.log(level, message)
             })
         };
-        let release = |game: &mut Running| -> Result<(), String> {
-            self.current_config()?;
-            options::check_world(&self.engine, &self.game, &self.params)?;
+        let release = |game: &mut Running| -> io::Result<()> {
+            self.current_config().map_err(io::Error::other)?;
+            options::check_world(&self.engine, &self.game, &self.params)
+                .map_err(io::Error::other)?;
             write(game, b"launch\n")?;
             drop(game.0.stdin.take());
             Ok(())
         };
         if wrapped {
             if game.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Ok(None);
+                return wrapper_exit();
             }
-            write(game, script.as_bytes())?;
-            if !profiled {
-                release(game)?;
+            let input = write(game, script.as_bytes())
+                .and_then(|()| if profiled { Ok(()) } else { release(game) });
+            if let Err(error) = input {
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    return Err(error.to_string());
+                }
+                drop(game.0.stdin.take());
+                if profiled || !cfg!(target_os = "macos") {
+                    game.wait_for_wrapper(
+                        &|| self.cancelled(),
+                        |level, message| self.log(level, message),
+                        || None,
+                    )?;
+                    return wrapper_exit();
+                }
             }
         }
         let pid = game.game_pid(
@@ -866,18 +900,18 @@ Launch anyway?"
             |level, message| self.log(level, message),
         )?;
         if wrapped && game.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Ok(None);
+            return wrapper_exit();
         }
         self.log("LAUNCHER", &format!("Minecraft process ID: {pid}"));
         if !wrapped {
-            write(game, script.as_bytes())?;
+            write(game, script.as_bytes()).map_err(|e| e.to_string())?;
         }
         let profiler = self.profiler(game, pid)?;
         if self.cancelled() {
             return Err("Aborted".into());
         }
         if !wrapped || profiled {
-            release(game)?;
+            release(game).map_err(|e| e.to_string())?;
         }
         self.start_playtime(Instant::now())?;
         Ok(Some(Client {
@@ -918,8 +952,10 @@ Launch anyway?"
         self.current_config()?;
         options::check_world(&self.engine, &self.game, &self.params)?;
         self.engine.log("Launch phase: spawn");
-        let mut game = Running::spawn(cmd, true, true)
-            .map_err(|e| format!("Could not launch Minecraft: {e}"))?;
+        let mut game = Running::spawn(cmd, true, true).map_err(|e| {
+            self.failure_level = LogLevel::Fatal;
+            format!("Could not launch Minecraft: {e}")
+        })?;
         let client = match self.bootstrap(&mut game, java, script) {
             Ok(Some(client)) => client,
             Ok(None) => {
@@ -940,7 +976,6 @@ Launch anyway?"
         self.event(LaunchState::Started {
             pid: client.pid,
             hide_launcher: flag(&self.settings, "CloseAfterLaunch") && !self.params.show_window,
-            quit_after_game_stop: flag(&self.settings, "QuitAfterGameStop"),
         });
         let status = self.wait(&mut game, true);
         self.finish_playtime()?;
@@ -1034,8 +1069,14 @@ Launch anyway?"
         let _cleanup = artifacts.extract(self, &java, &|| self.cancelled())?;
         let args = self.java_args(&profile, &java, &artifacts);
         let script = self.launch_script(&profile, &artifacts)?;
+        if self.cancelled() {
+            return Err("Aborted".into());
+        }
         self.log("LAUNCHER", "Components:");
         for (index, component) in profile.components.iter().enumerate() {
+            if self.cancelled() {
+                return Err("Aborted".into());
+            }
             self.log(
                 "LAUNCHER",
                 &format!(
@@ -1047,8 +1088,11 @@ Launch anyway?"
                 ),
             );
         }
+        self.log_launch_info(&profile, &artifacts)?;
         self.current_config()?;
-        let cmd = self.game_command(&java, &artifacts, &args)?;
+        let cmd = self
+            .game_command(&java, &artifacts, &args)
+            .inspect_err(|_| self.failure_level = LogLevel::Fatal)?;
         self.run_game(&java, cmd, &args, &script)
     }
 }
@@ -1471,6 +1515,217 @@ mod lifecycle_tests {
         );
     }
 
+    fn wrapper_java() -> Java {
+        Java {
+            path: PathBuf::from("/usr/bin/false"),
+            version: "17".into(),
+            arch: "aarch64".into(),
+            vendor: "Fixture".into(),
+            runtime_home: None,
+            warnings: String::new(),
+        }
+    }
+
+    #[test]
+    fn closed_wrapper_input_keeps_the_exit_status_and_runs_post_exit_only_on_success() {
+        let script = "fixture\n".repeat(131072);
+        for (end, code) in [("exit 0", 0), ("exit 71", 71), ("kill -TERM $$", -1)] {
+            let (_temp, mut job, events) = super::super::tests::fixture();
+            job.settings
+                .insert("WrapperCommand".into(), "/bin/sh".into());
+            job.settings
+                .insert("PostExitCommand".into(), "/bin/sh after.sh".into());
+            fs::write(job.game.join("after.sh"), "echo post >> observed\n").unwrap();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(format!(
+                "exec 0<&-; /bin/sleep 0.1; printf 'wrapper done\\n'; {end}"
+            ));
+            let result = job.run_game(&wrapper_java(), cmd, &[], &script);
+            assert_eq!(job.exit_code, code);
+            let output = messages(&events);
+            assert!(output.iter().any(|(_, line)| line == "wrapper done"));
+            assert!(
+                !output
+                    .iter()
+                    .any(|(_, line)| line.starts_with("Minecraft process ID:"))
+            );
+            let post = job.game.join("observed");
+            if code == 0 {
+                result.unwrap();
+                assert_eq!(fs::read_to_string(&post).unwrap(), "post\n");
+            } else {
+                assert_eq!(result.unwrap_err(), "Game crashed.");
+                assert!(!post.exists());
+            }
+            let cfg = crate::storage::read_config(&job.path.join("instance.cfg")).unwrap();
+            assert!(!cfg.contains_key("lastLaunchTime"));
+        }
+    }
+
+    #[test]
+    fn closed_input_only_allows_an_unprofiled_wrapper_to_finish_and_remains_cancellable() {
+        for (wrapped, profiled, cancel) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let (_temp, mut job, _) = super::super::tests::fixture();
+            if wrapped {
+                job.settings
+                    .insert("WrapperCommand".into(), "/bin/sh".into());
+            }
+            if profiled {
+                job.settings.insert("Profiler".into(), "jprofiler".into());
+            }
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "exec 0<&-; echo closed; exec /bin/sleep \"$1\"",
+                "fixture",
+                if wrapped && !cancel { "0.3" } else { "10" },
+            ]);
+            let mut game = Running::spawn(cmd, true, true).unwrap();
+            let start = Instant::now();
+            let mut ready = false;
+            while !ready {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                game.poll(false);
+                game.drain(|_, message| ready |= message == "closed")
+                    .unwrap();
+            }
+            let stop = cancel.then(|| {
+                let session = job.session.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(90));
+                    session.stop();
+                })
+            });
+            let script = if wrapped && !profiled {
+                ""
+            } else {
+                "fixture\n"
+            };
+            let result = job.bootstrap(&mut game, &wrapper_java(), script);
+            if let Some(stop) = stop {
+                stop.join().unwrap();
+                assert!(matches!(result, Err(ref message) if message == "Aborted"));
+                assert!(start.elapsed() < Duration::from_secs(4));
+            } else if wrapped && !profiled {
+                assert!(matches!(result, Ok(None)));
+                assert_eq!(job.wait(&mut game, true).unwrap(), 0);
+                continue;
+            } else if profiled {
+                assert!(
+                    matches!(result, Err(message) if message == "The wrapper exited before starting Java for the profiler.")
+                );
+                assert_eq!(job.wait(&mut game, true).unwrap(), 0);
+                continue;
+            } else {
+                assert!(result.is_err());
+                assert!(game.0.try_wait().unwrap().is_none());
+            }
+            job.finish_failed_start(&mut game);
+            assert!(game.0.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn closed_wrapper_input_still_discovers_the_selected_executable() {
+        for (command, direct) in [
+            ("exec 0<&-; exec /bin/sleep 1", true),
+            ("exec 0<&-; /bin/sleep 1 & wait", false),
+        ] {
+            let (_temp, mut job, _events) = super::super::tests::fixture();
+            job.settings
+                .insert("WrapperCommand".into(), "/bin/sh".into());
+            let mut java = wrapper_java();
+            java.path = PathBuf::from("/bin/sleep");
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", command]);
+            let mut game = Running::spawn(cmd, true, true).unwrap();
+            let client = job
+                .bootstrap(&mut game, &java, &"fixture\n".repeat(131072))
+                .unwrap()
+                .expect("The selected executable is still running");
+            assert_eq!(client.pid == game.0.id(), direct);
+            assert!(game.0.try_wait().unwrap().is_none());
+            assert_eq!(job.wait(&mut game, true).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn profiled_wrapper_exit_before_java_never_runs_a_post_command() {
+        for script_fits in [false, true] {
+            if script_fits && !cfg!(target_os = "macos") {
+                continue;
+            }
+            let (_temp, mut job, events) = super::super::tests::fixture();
+            job.settings.insert("Profiler".into(), "jvisualvm".into());
+            job.settings
+                .insert("WrapperCommand".into(), "/bin/sh".into());
+            job.settings
+                .insert("PostExitCommand".into(), "/usr/bin/touch post".into());
+            let mut cmd = Command::new("/bin/sh");
+            let script = if script_fits {
+                cmd.args(["-c", "read -r word && test \"$word\" = fixture"]);
+                "fixture\n".to_owned()
+            } else {
+                cmd.args(["-c", "exec 0<&-; /bin/sleep 0.1; exit 0"]);
+                "fixture\n".repeat(131072)
+            };
+            let error = job
+                .run_game(&wrapper_java(), cmd, &[], &script)
+                .unwrap_err();
+            assert_eq!(
+                error,
+                "The wrapper exited before starting Java for the profiler."
+            );
+            assert_eq!(job.exit_code, 0);
+            assert!(!job.game.join("post").exists());
+            assert!(!job.session.process_started.load(Ordering::Acquire));
+            let output = messages(&events);
+            assert!(
+                !output
+                    .iter()
+                    .any(|(_, line)| line.starts_with("Minecraft process ID:"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_reaped_wrapper_cannot_satisfy_a_profiled_launch() {
+        for profiler in ["jvisualvm", "jprofiler"] {
+            let (_temp, mut job, _) = super::super::tests::fixture();
+            job.settings
+                .insert("WrapperCommand".into(), "/bin/sh".into());
+            job.settings.insert("Profiler".into(), profiler.into());
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            let mut game = Running::spawn(cmd, true, true).unwrap();
+            assert!(game.0.wait().unwrap().success());
+            let result = job.bootstrap(&mut game, &wrapper_java(), "fixture\n");
+            assert!(
+                matches!(result, Err(message) if message == "The wrapper exited before starting Java for the profiler.")
+            );
+        }
+    }
+
+    #[test]
+    fn failed_game_spawn_is_fatal_and_never_runs_post_exit() {
+        let (_temp, mut job, _) = super::super::tests::fixture();
+        job.settings
+            .insert("PostExitCommand".into(), "/usr/bin/touch post".into());
+        let cmd = Command::new(job.game.join("absent-client"));
+        let error = job.run_game(&wrapper_java(), cmd, &[], "").unwrap_err();
+        assert!(error.starts_with("Could not launch Minecraft: "));
+        assert_eq!(job.failure_level, LogLevel::Fatal);
+        assert_eq!(job.exit_code, -1);
+        assert!(!job.game.join("post").exists());
+    }
+
     #[test]
     fn failed_bootstrap_keeps_the_last_output_and_exit_code_before_reporting_failure() {
         let (_temp, mut job, events) = super::super::tests::fixture();
@@ -1584,7 +1839,7 @@ mod lifecycle_tests {
                 }
             },
         );
-        assert_eq!(result.unwrap_err(), "Aborted");
+        assert_eq!(result.unwrap_err().to_string(), "Aborted");
         assert!(stop.get());
         drop(game);
         assert!(start.elapsed() < Duration::from_secs(2));

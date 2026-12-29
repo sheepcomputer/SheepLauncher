@@ -81,7 +81,7 @@ use gpui::{
 use crate::{
     client::{Instance, LauncherSettings, QuickPlay, WorkspaceStore},
     keybindings::{TabBinding, TabCommand, TabKeybindings},
-    launch::{self, RunningGame},
+    launch::{self, GameExit, RunningGame},
     macos::{self, TabSelection, TabTarget},
 };
 
@@ -137,7 +137,7 @@ struct Session {
     console: ConsoleBehavior,
     profiler_wait: Option<profiler::ProfilerWait>,
     hide_launcher_pending: bool,
-    quit_after_game_stop: bool,
+    exit: Option<GameExit>,
 }
 
 impl Session {
@@ -883,9 +883,6 @@ impl Workspace {
         let mut quit_after_game_stop = false;
         let restart_blocked = self.restart_blocked();
         self.sessions.retain_mut(|session| {
-            let Some(game) = &mut session.game else {
-                return true;
-            };
             if matches!(session.restart, Restart::Requesting) {
                 return true;
             }
@@ -896,25 +893,13 @@ impl Workspace {
             {
                 return true;
             }
-            let (message, failed) = match game.result.take() {
-                None => return true,
-                Some(Ok(0)) => (format!("{} closed.", session.name), false),
-                Some(Ok(code)) if code < 0 => (
-                    format!(
-                        "{} stopped by signal {}. Check its logs.",
-                        session.name,
-                        code.unsigned_abs()
-                    ),
-                    true,
-                ),
-                Some(Ok(code)) => (
-                    format!("{} exited with code {code}. Check its logs.", session.name),
-                    true,
-                ),
-                Some(Err(error)) => (format!("{} stopped. {error}", session.name), true),
+            let Some(exit) = session.exit.take() else {
+                return true;
             };
+            let message = exit.message(&session.name);
+            let failed = !exit.succeeded();
             launch::console::report(&session.key, &message);
-            if let Ok(selection) = &self.selection {
+            if let (Some(game), Ok(selection)) = (&session.game, &self.selection) {
                 selection.forget_game(game.id());
             }
             if let Restart::Accepted {
@@ -930,10 +915,10 @@ impl Workspace {
                 ));
             } else {
                 consoles.push((session.id.clone(), session.console, failed));
-                quit_after_game_stop = session.quit_after_game_stop && !failed;
+                quit_after_game_stop = exit.should_quit();
             }
             if matches!(session.restart, Restart::None) {
-                exited.push(Tab::Game(session.key.clone()));
+                exited.push((Tab::Game(session.key.clone()), session.replaced_tab.take()));
             }
             false
         });
@@ -953,9 +938,9 @@ impl Workspace {
         let previous = self.tabs.selected().clone();
         let visible_exit = exited
             .iter()
-            .any(|tab| self.tabs.tab_id(tab) == self.tabs.tab_id(&previous));
-        for tab in exited {
-            self.tabs.remove(&tab);
+            .any(|(tab, _)| self.tabs.tab_id(tab) == self.tabs.tab_id(&previous));
+        for (tab, replaced) in exited {
+            self.tabs.finish_game(&tab, replaced);
         }
         if visible_exit {
             self.cancel_pane_resize();
@@ -1068,7 +1053,7 @@ impl Workspace {
             );
         }
         if self.session_for(&restart.id).is_none() {
-            self.tabs.launch_failed(&tab, restart.replaced_tab);
+            self.tabs.finish_game(&tab, restart.replaced_tab);
             self.publish_selection();
         }
     }
@@ -1698,7 +1683,7 @@ impl Workspace {
             console,
             profiler_wait: None,
             hide_launcher_pending: false,
-            quit_after_game_stop: false,
+            exit: None,
         });
         self.tab_selected(cx);
         let editor_open = self
@@ -1771,7 +1756,7 @@ impl Workspace {
                 if self.tabs.tab_id(&game_tab) == self.tabs.tab_id(self.tabs.selected()) {
                     self.cancel_pane_resize();
                 }
-                self.tabs.launch_failed(&game_tab, session.replaced_tab);
+                self.tabs.finish_game(&game_tab, session.replaced_tab);
                 if let Some(client) = &session.preparation.environment {
                     self.environment_exit(
                         client,

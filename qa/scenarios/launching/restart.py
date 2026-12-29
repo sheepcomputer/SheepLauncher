@@ -29,11 +29,11 @@ def release_command(ui, base):
 
 
 @contextmanager
-def command_fixture(ui, app, script, *, extra_setup=""):
+def command_fixture(ui, app, script, *, extra_setup="", workspace=None):
     from .stop import preserve_workspace
 
     game.wait_before_launch(ui)
-    with preserve_workspace(ui, app) as root:
+    with (workspace or preserve_workspace)(ui, app) as root:
         base = root + '''
             test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource

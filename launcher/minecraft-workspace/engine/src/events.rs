@@ -68,7 +68,6 @@ pub enum LaunchState {
     Started {
         pid: u32,
         hide_launcher: bool,
-        quit_after_game_stop: bool,
     },
     ProfilerWait {
         prompt_id: String,
@@ -84,6 +83,7 @@ pub enum LaunchState {
         failures: Vec<DownloadFailure>,
     },
     Exited {
+        quit_after_game_stop: bool,
         exit_code: Option<i32>,
         account_recovery: Option<AccountRecovery>,
         error: Option<String>,
@@ -137,6 +137,7 @@ impl From<&str> for LogLevel {
 impl LaunchState {
     pub(crate) fn aborted() -> Self {
         Self::Exited {
+            quit_after_game_stop: false,
             exit_code: Some(-1),
             error: Some("Aborted".into()),
             account_recovery: None,

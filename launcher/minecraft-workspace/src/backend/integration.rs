@@ -1245,6 +1245,7 @@ fn launcher_manages_accounts_and_fails_closed_on_launch() {
                 error: Some(error),
                 account_recovery: Some(AccountRecovery::Reauthenticate { account_id }),
                 download_failures,
+                quit_after_game_stop: false,
             } if error.contains("signed in again") && account_id == OWNER && download_failures.is_empty()
         ));
     }

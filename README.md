@@ -60,11 +60,29 @@ the original, Sheep builds the temporary JAR in a private directory under
 the game folder. Launch wrappers should read its path from the classpath.
 Sheep removes the generated JAR and extracted natives after post-exit.
 
+If your instances appear without their usual groups, check `instgroups.json`
+in the Sheep data directory. Sheep still lists the instances it can read.
+It leaves unreadable group data in place. Quit Sheep before restoring a
+backup of that file.
+
 Two names for the same instance folder appear once in the library. If Sheep reports an overlap between saved roots, correct the folder entries in `sheeplauncher.cfg` and choose **Retry**.
 
 If two folders contain an instance with the same directory name, Sheep uses the first folder in the list. A broken or unsupported instance there can hide a valid copy in another folder. Quit Sheep before moving either copy. To make an independent copy with its own shortcut, use **Copy Instance** in Sheep. Duplicating its files in Finder can give two instances the same ID, which blocks creating or opening a shortcut and removing an instance that owns one.
 
 Shortcuts keep the original launcher path. If you move the app, recreate the shortcuts from the instance menu.
+
+## Launch commands and logs
+
+If a wrapper closes its input and exits before starting Minecraft, Sheep
+returns to the library without adding playtime. A successful wrapper exit
+still runs the post-exit command for an ordinary launch. If you selected
+a profiler, Sheep needs a running Java client to attach to. An early exit
+then stops the launch and leaves the profiler selected for your next try.
+
+The console shows the launch method, main class, libraries, game argument
+templates and requested window size. Sheep omits custom environment values
+from this summary. Review JVM arguments and output from games, mods and
+custom commands before sharing a log.
 
 ## Opening Sheep from the command line
 
