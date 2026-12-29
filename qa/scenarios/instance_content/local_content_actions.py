@@ -167,6 +167,89 @@ def server(ui, app, act):
             ui.stop(app, menu=False)
 
 
+def check_read_only_screenshot_removal(ui, ax, base):
+    folder = base + """
+        test -d screenshots && test ! -L screenshots || exit 71
+    """
+    guest_check(ui, folder + """
+        stat -f '%d:%i' screenshots > folder-id
+        stat -f '%Lp' screenshots > folder-mode
+        stat -f '%d:%i' screenshots/Aster.png > image-id
+    """, "Could not record the screenshot fixture identity and permissions")
+    folder += "stat -f '%d:%i' screenshots | cmp -s - folder-id\n"
+    try:
+        guest_check(ui, folder + "chmod a-w screenshots && test ! -w screenshots",
+                    "Could not make the tagged screenshot folder read-only")
+        for choice in ("Cancel", "Move to Trash"):
+            ax.get_by_role("AXButton", name="Delete Aster.png").click()
+            confirm_prompt(ui, ax, choice)
+            if choice == "Move to Trash":
+                ax.get_by_id(
+                    "instance-screenshots-error", name="Could not remove the selected content."
+                ).wait_until_visible(20)
+            ax.get_by_name("Aster.png").wait_until_visible()
+            guest_check(ui, folder + """
+                test ! -w screenshots
+                stat -f '%d:%i' screenshots/Aster.png | cmp -s - image-id
+                cmp -s original.png screenshots/Aster.png
+                test -f screenshots/check
+            """, "Cancellation or failed removal changed the read-only screenshot fixture")
+    finally:
+        guest_check(ui, folder + """
+            chmod "$(cat folder-mode)" screenshots
+            stat -f '%Lp' screenshots | cmp -s - folder-mode
+        """, "Could not restore the tagged screenshot folder permissions")
+
+
+def check_screenshot_clipboard(ui, base, *, multiple):
+    expected = ' "$PWD/screenshots/Birch.png"' if multiple else ""
+    guest_check(ui, base + """
+        /usr/bin/osascript -l JavaScript -e '
+            ObjC.import("AppKit")
+            function run(expected) {
+                const items = $.NSPasteboard.generalPasteboard.pasteboardItems
+                if (items.count !== expected.length) throw Error("Wrong clipboard item count")
+                const paths = []
+                for (let i = 0; i < items.count; i++) {
+                    const value = items.objectAtIndex(i).stringForType("public.file-url")
+                    const url = $.NSURL.URLWithString(value)
+                    if (!url.isFileURL) throw Error("Expected a file URL")
+                    paths.push(ObjC.unwrap(url.path))
+                }
+                if (JSON.stringify(paths.sort()) !== JSON.stringify(expected.sort()))
+                    throw Error("Wrong clipboard files")
+            }
+        ' "$PWD/screenshots/Aster.png" """ + expected + " >/dev/null\n",
+                "Clipboard did not contain exactly the selected screenshot files")
+
+
+def check_multiple_screenshot_files(ui, ax, base, row):
+    import time
+    from ..workspace import pointer_scale
+
+    # Only a pointer click carries the Shift modifier to the screenshot row.
+    second = ax.get_by_id("screenshot-row/1", name="Birch.png").wait_until_visible()
+    scale = pointer_scale(ui)
+    x, y, width, height = second.frame()
+    ui.screen.mouseMove((x + width // 2) * scale, (y + height // 2) * scale)
+    ui.screen.keyDown("shift")
+    try:
+        time.sleep(.25)
+        ui.screen.mousePress(1)
+        time.sleep(.25)
+    finally:
+        ui.screen.keyUp("shift")
+    row.expect_selected()
+    second.expect_selected()
+    row.focus()
+    ui.key("shift-f10")
+    ax.get_by_id("screenshot-row-menu").wait_until_visible()
+    ax.get_by_id("screenshot-copy-image").expect_disabled()
+    ax.get_by_id("screenshot-copy-files").click()
+    check_screenshot_clipboard(ui, base, multiple=True)
+    print("Used Shift-click at the AX row center to select both screenshots.", flush=True)
+
+
 def shot(ui, app, act):
     with content_fixture(ui, app, "focused_images") as base:
         guest_check(
@@ -175,6 +258,14 @@ def shot(ui, app, act):
             + f"printf '%s' {icon_data()} | base64 -D > original.png\ncp original.png screenshots/Aster.png\n",
             "Cannot seed synthetic screenshot",
         )
+        if act == "files":
+            guest_check(ui, base + """
+                cp original.png screenshots/Birch.png
+                cp original.png screenshots/Cedar.png
+                touch -t 202501010102 screenshots/Aster.png
+                touch -t 202501010101 screenshots/Birch.png
+                touch -t 202501010100 screenshots/Cedar.png
+            """, "Cannot seed adjacent screenshots and an unselected file")
         ax = open_section(ui, app, "Screenshots", browse=False)
         row = ax.get_by_name("Aster.png")
         row.wait_until_visible()
@@ -266,6 +357,7 @@ def shot(ui, app, act):
                 "Rename failed to preserve bytes",
             )
         if act == "remove":
+            check_read_only_screenshot_removal(ui, ax, base)
             for choice in ("Cancel", "Move to Trash"):
                 ax.get_by_role("AXButton", name="Delete Aster.png").click()
                 confirm_prompt(ui, ax, choice)
@@ -297,12 +389,8 @@ def shot(ui, app, act):
                     "Image clipboard dimensions differ",
                 )
             elif act == "files":
-                guest_check(
-                    ui,
-                    base
-                    + '''test "$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var u=$.NSPasteboard.generalPasteboard.stringForType("public.file-url"); ObjC.unwrap($.NSURL.URLWithString(u).path)')" = "$PWD/screenshots/Aster.png"''',
-                    "Copied URL did not equal tagged screenshot",
-                )
+                check_screenshot_clipboard(ui, base, multiple=False)
+                check_multiple_screenshot_files(ui, ax, base, row)
             else:
                 # Inspect the window through the same in-memory guest display path as other native views.
                 # Checking NSWorkspace uses no Apple Events or Automation permission.
@@ -460,24 +548,38 @@ def imported_file(ui, app, *, world):
                             + "cd saves/Input && zip -q ../../Cedar.zip level.dat", "Cannot prepare world ZIP")
             else:
                 guest_check(ui, base + f"printf %s {icon_data()} | base64 -D > {source}/{file}", "Cannot prepare input image")
+                from io import BytesIO
+                from PIL import Image
+
+                jpeg = BytesIO()
+                Image.new("RGB", (64, 64), (20, 140, 95)).save(jpeg, format="JPEG")
+                encoded = base64.b64encode(jpeg.getvalue()).decode("ascii")
+                guest_check(ui, base + f"""
+                    printf %s {encoded} | base64 -D > original.jpeg
+                    cp original.jpeg {source}/Birch.jpeg
+                """, "Cannot prepare synthetic JPEG")
             section = "Worlds" if world else "Screenshots"
             ax = open_section(ui, app, section, browse=False)
             add = ax.get_by_id("instance-worlds-import" if world else "instance-screenshots-add")
-            for cancel in (True, False):
+
+            def pick(filename, *, cancel=False):
                 add.click()
                 ui.wait("Cancel", exact=True)
                 if cancel:
                     ui.key("esc")
                     add.wait_until_actionable()
                     guest_check(ui, base + "test ! -e saves/Cedar && test ! -e screenshots/Cedar.png", "Canceled picker imported content")
-                    continue
+                    return
                 ui.command_key("shift-g")
                 ui.command_key("a")
-                ui.type(source + "/" + file)
+                ui.type(source + "/" + filename)
                 time.sleep(.8)
                 ui.key("enter")
                 time.sleep(.8)
                 ui.key("enter")
+
+            pick(file, cancel=True)
+            pick(file)
             ax.get_by_name("Cedar" if world else file).wait_until_visible(20)
             if world:
                 guest_check(ui, base + f"cmp -s {source}/saves/Input/level.dat saves/Cedar/level.dat && test -f saves/Example/check",
@@ -485,6 +587,21 @@ def imported_file(ui, app, *, world):
             else:
                 guest_check(ui, base + f"cmp -s {source}/{file} screenshots/{file} && test -f screenshots/check",
                             "Imported image bytes differed or unrelated file changed")
+                add.wait_until_actionable()
+                pick("Birch.jpeg")
+                ax.get_by_name("Birch.jpeg").wait_until_visible(20)
+                verify_images = base + f"""
+                    cmp -s original.jpeg {source}/Birch.jpeg
+                    cmp -s original.jpeg screenshots/Birch.jpeg
+                    cmp -s {source}/Cedar.png screenshots/Cedar.png
+                    test -f screenshots/check
+                """
+                guest_check(ui, verify_images, "JPEG import changed the source or either screenshot")
+                ui.stop(app, menu=False)
+                ax = open_section(ui, app, "Screenshots", browse=False)
+                ax.get_by_name("Cedar.png").wait_until_visible(20)
+                ax.get_by_name("Birch.jpeg").wait_until_visible(20)
+                guest_check(ui, verify_images, "Imported PNG or JPEG changed after restart")
             ui.stop(app, menu=False)
         finally:
             guest_check(ui, base + f'test -f {source}/"$tag" && test ! -L {source} && rm -rf -- {source}', "Cannot remove tagged picker source")

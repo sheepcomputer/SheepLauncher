@@ -1,5 +1,5 @@
 use super::*;
-use crate::Event;
+use crate::{Event, LogLevel};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -119,7 +119,10 @@ impl Engine {
             .as_mut()
             .is_none_or(|w| w.update(&self.data, roots).is_err())
         {
-            self.log("Could not watch every instance folder for changes.");
+            self.log_at(
+                LogLevel::Warning,
+                "Could not watch every instance folder for changes.",
+            );
         }
     }
 }

@@ -541,7 +541,7 @@ impl Engine {
                     )
                 });
                 if result.is_err() {
-                    engine.log("Launch rejected");
+                    engine.log_at(LogLevel::Error, "Launch rejected");
                 }
                 let mut queued = engine.launches.queued.lock().unwrap();
                 if queued
@@ -796,11 +796,11 @@ impl Engine {
                     engine.log("Launch cancelled");
                     LaunchState::aborted()
                 } else {
-                    engine.log(if result.is_err() {
-                        "Launch failed"
+                    if result.is_err() {
+                        engine.log_at(LogLevel::Error, "Launch failed");
                     } else {
-                        "Launch finished"
-                    });
+                        engine.log("Launch finished");
+                    }
                     LaunchState::Exited {
                         exit_code: Some(outcome.code),
                         error: result.err(),

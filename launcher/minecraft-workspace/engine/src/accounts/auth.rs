@@ -1,6 +1,6 @@
 use super::store::{Account, Cape, Entitlement, Profile, Skin, Token};
 use super::{valid_id, valid_name};
-use crate::{Engine, skins::download::texture_url};
+use crate::{Engine, LogLevel, skins::download::texture_url};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -221,7 +221,7 @@ impl Flow<'_> {
         mut send: impl FnMut(Duration) -> Result<Response<Body>, ureq::Error>,
     ) -> Result<Response<Body>, Failure> {
         crate::retry::send(
-            |message| self.engine.log(message),
+            |message| self.engine.log_at(LogLevel::Warning, message),
             || self.remaining(),
             |timeout| send(timeout).map_err(network_error),
         )
@@ -241,7 +241,8 @@ impl Flow<'_> {
             ("refresh_token", previous),
         ]);
         if refreshed.as_ref().is_ok_and(|r| r.status().as_u16() == 429) {
-            self.engine.log("Request Rate Limited for this request.");
+            self.engine
+                .log_at(LogLevel::Warning, "Request Rate Limited for this request.");
         }
         let (status, reply) = response(refreshed)?;
         let msa = oauth_token(status, &reply, previous)?;

@@ -840,6 +840,26 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32, parts: u32) -> u32 {
 #[cfg(test)]
 mod log_tests {
     use super::infer_log_level;
+
+    #[test]
+    fn launcher_log_colors_follow_emitted_severity() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = sheep_engine::Engine::open(home.join("data"), home).unwrap();
+        std::fs::create_dir(engine.data_directory().join("live.check")).unwrap();
+        engine.record_startup();
+        engine.record_cancelled_requests();
+
+        let log = engine
+            .read_log((
+                sheep_engine::LogSource::Launcher,
+                "SheepLauncher-0.log".into(),
+            ))
+            .unwrap();
+        let levels: Vec<_> = log.text.lines().map(infer_log_level).collect();
+        assert_eq!(levels, ["Message", "Warning", "Error"]);
+    }
+
     #[test]
     fn launcher_and_game_severities() {
         for (line, expected) in [

@@ -1418,6 +1418,16 @@ fn queued_cancel_precedes_worker_and_releases_launch_id() {
         .unwrap();
     assert!(rejected.recv_blocking().unwrap().is_err());
     assert!(!job.engine.any_running());
+    let log = job
+        .engine
+        .read_log((crate::LogSource::Launcher, "SheepLauncher-0.log".into()))
+        .unwrap();
+    assert!(
+        log.text
+            .lines()
+            .any(|line| line.ends_with("] [ERROR] Launch rejected"))
+    );
+    assert_eq!(log.text.matches("[ERROR]").count(), 1);
 }
 
 #[test]

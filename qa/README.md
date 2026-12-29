@@ -553,6 +553,13 @@ files and the original save. For server refresh, keep a wrapped PNG in the
 unreachable row. Verify its accessible image after reordering, the live
 icon on the reachable row, and unchanged `servers.dat` bytes.
 
+Run `workspace.launcher_log_severity` with the launcher log reader and
+console color scenarios. The guest blocks the startup marker and rejects
+a forwarded editor request while the test library root is invalid. Check
+the exact warning and error tags in the guest and in Find. Measure the
+colors in the accessible console region in memory, then repeat after log
+rotation. Do not export the application log or copy it to the clipboard.
+
 Run the screenshot, console and archived log upload scenarios with their
 related selection and log checks. The QA build sends synthetic content only
 to guest loopback services. Check cancellation, changed selections, rejected

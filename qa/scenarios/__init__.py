@@ -1028,6 +1028,8 @@ CASES = (
     Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
     Scenario("workspace.launcher_log", "Filter and view launcher logs, follow updates, cancel upload and trash a synthetic archive", launcher_logs.exercise, manages_app=True),
+    Scenario("workspace.launcher_log_severity", "Check warning and error colors on emitted launcher lines before and after rotation",
+             log_controls.launcher_log_severity, manages_app=True),
     Scenario("workspace.launcher_log_upload", "Confirm a synthetic launcher archive against a loopback-only paste service", launcher_logs.upload, manages_app=True),
     Scenario("workspace.launcher_logs_folder", "Open the launcher log directory from Launcher Settings in Finder", launcher_logs.folder, manages_app=True),
     Scenario("workspace.window_geometry", "Restore the moved and resized launcher across close and quit with workspace restoration off",

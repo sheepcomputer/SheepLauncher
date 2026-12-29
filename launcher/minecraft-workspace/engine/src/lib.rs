@@ -279,7 +279,10 @@ impl Engine {
                 .add_missing(&engine.data, &engine.home, &settings)
                 .is_err()
         {
-            engine.log("Could not save new folder bookmarks. Using the existing folder paths.");
+            engine.log_at(
+                LogLevel::Warning,
+                "Could not save new folder bookmarks. Using the existing folder paths.",
+            );
         }
         engine.log("SheepLauncher started");
         Ok((engine, receiver))
@@ -290,7 +293,10 @@ impl Engine {
     }
 
     pub fn record_cancelled_requests(&self) {
-        self.log("Cancelled pending instance requests after library load failed.");
+        self.log_at(
+            LogLevel::Error,
+            "Cancelled pending instance requests after library load failed.",
+        );
     }
 
     pub fn record_startup(&self) {
@@ -300,7 +306,7 @@ impl Engine {
         id.update(concat!("-", env!("CARGO_PKG_VERSION")));
         let content = format!("pl{}", hex::encode(&id.finalize()[..6]));
         if write_atomic(&self.data.join("live.check"), content.as_bytes()).is_err() {
-            self.log("Could not write the startup marker.");
+            self.log_at(LogLevel::Warning, "Could not write the startup marker.");
         }
     }
 
@@ -565,8 +571,17 @@ impl Engine {
     }
 
     fn log(&self, text: &str) {
+        self.log_at(LogLevel::Message, text);
+    }
+
+    fn log_at(&self, level: LogLevel, text: &str) {
+        let tag = match level {
+            LogLevel::Warning => "[WARN] ",
+            LogLevel::Error => "[ERROR] ",
+            _ => "",
+        };
         if let Ok(mut log) = self.log.lock() {
-            let _ = writeln!(log, "[{}] {text}", time::OffsetDateTime::now_utc());
+            let _ = writeln!(log, "[{}] {tag}{text}", time::OffsetDateTime::now_utc());
         }
     }
 }

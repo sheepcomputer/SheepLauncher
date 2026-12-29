@@ -1,5 +1,5 @@
 use crate::{
-    Config, Engine, Reply,
+    Config, Engine, LogLevel, Reply,
     metadata::{array, files, text},
     read_config, safe_name, write_atomic, write_config,
 };
@@ -509,7 +509,7 @@ impl Engine {
             };
             let response = if rpc {
                 crate::retry::send(
-                    |message| self.log(message),
+                    |message| self.log_at(LogLevel::Warning, message),
                     || {
                         if stop() {
                             Err(CANCELLED.into())

@@ -341,6 +341,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn screenshot_fallback_needs_confirmation_and_unchanged_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("screenshots");
+        fs::create_dir(&folder).unwrap();
+        let unavailable_to_system_trash = folder.join("..").join("screenshots");
+        assert_eq!(unavailable_to_system_trash.canonicalize().unwrap(), folder);
+        assert_ne!(unavailable_to_system_trash, folder);
+        let first = folder.join("First.png");
+        let second = folder.join("Second.jpeg");
+        let other = folder.join("Other.png");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        fs::write(&other, b"other").unwrap();
+        let selected = |path: &Path| revision(&path.symlink_metadata().unwrap());
+        let a = selected(&first);
+        let b = selected(&second);
+        let remove = |second_revision: &str, confirmed| {
+            trash(
+                &unavailable_to_system_trash,
+                "screenshots",
+                [("First.png", a.as_str()), ("Second.jpeg", second_revision)].into_iter(),
+                confirmed,
+            )
+        };
+        assert_eq!(
+            remove(&b, false).unwrap_err(),
+            "Could not move the selected content to the Trash."
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        fs::rename(&second, temp.path().join("original.jpeg")).unwrap();
+        fs::write(&second, b"replacement").unwrap();
+        assert_eq!(remove(&b, true).unwrap_err(), CHANGED);
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"replacement");
+        remove(&selected(&second), true).unwrap();
+        assert!(!first.exists() && !second.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"other");
+        assert_eq!(
+            fs::read(temp.path().join("original.jpeg")).unwrap(),
+            b"second"
+        );
+    }
+
+    #[test]
     fn world_copy_fails_instead_of_omitting_unrepresentable_names() {
         use std::os::unix::ffi::OsStrExt;
         let folder = tempfile::tempdir().unwrap();

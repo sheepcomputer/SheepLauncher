@@ -560,7 +560,7 @@ impl Job {
 
     fn component_failure(&self, error: String) -> String {
         let detail = error.to_ascii_lowercase();
-        self.engine.log(if self.account.network_offline {
+        let category = if self.account.network_offline {
             "Component failure: offline"
         } else if detail.contains("certificate") || detail.contains("tls") {
             "Component failure: tls"
@@ -578,7 +578,8 @@ impl Job {
             "Component failure: format"
         } else {
             "Component failure: resolution"
-        });
+        };
+        self.engine.log_at(LogLevel::Error, category);
         if let Some(reason) =
             error.strip_prefix("Could not read the instance’s component profile. ")
         {
@@ -988,7 +989,8 @@ Launch anyway?"
         fs::create_dir_all(self.engine.game_path(&self.game, "server-resource-packs")?)
             .map_err(|e| e.to_string())?;
         if self.save_game_icon().is_err() {
-            self.engine.log("Could not save the game icon");
+            self.engine
+                .log_at(LogLevel::Warning, "Could not save the game icon");
         }
         self.resolve_server()?;
         let configured = self

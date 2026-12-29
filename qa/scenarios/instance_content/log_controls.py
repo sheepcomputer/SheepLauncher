@@ -398,6 +398,73 @@ def archived_log_colors(ui, app):
     _display(ui, app, COLORS, archived=True)
 
 
+def launcher_log_severity(ui, app):
+    from ..launcher_settings import open_page
+    from ..launcher_settings.engine_preferences import ROOT_ERROR
+    from ..modpacks.archives import dismiss_launcher_error
+    from ..workspace.single_instance import invalidate_instance_root, primary, send
+
+    warning = "[WARN] Could not write the startup marker."
+    error = "[ERROR] Cancelled pending instance requests after library load failed."
+
+    def colors(image, scale):
+        return min(_severity(image, scale)) > 24
+
+    with single_pane(ui, app), _preferences(ui, app), fixture(ui, app, "log_levels", unique=True) as root:
+        base = root + r'''
+            marker=../live.check
+            test ! -L WoolSource && test -f "WoolSource/$tag" || exit 71
+            test -d ../logs && test ! -L ../logs || exit 72
+        '''
+        guest_check(ui, base + r'''
+            test ! -e "$marker" && test ! -L "$marker" || exit 73
+            mkdir -m 700 "$marker"
+            set -C
+            : > "$marker/$tag"
+        ''', "Could not isolate the synthetic startup marker")
+        try:
+            ax = primary(ui, app, base, "--alive")
+            ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+            release = invalidate_instance_root(ui, base)
+            try:
+                send(ui, base, "--show WoolSource")
+                wait_for_marker(ui, base, 'grep -Fq ' + shlex.quote(error) + ' ../logs/SheepLauncher-0.log',
+                                "Missing error severity for the rejected editor request", timeout=30)
+                dismiss_launcher_error(ax, ROOT_ERROR)
+            finally:
+                guest_check(ui, release, "Could not restore the library root")
+        finally:
+            guest_check(ui, base + r'''
+                test -d "$marker" && test ! -L "$marker" || exit 74
+                test -f "$marker/$tag" && test ! -L "$marker/$tag" || exit 75
+                unlink "$marker/$tag"
+                rmdir "$marker"
+            ''', "Could not remove the tagged startup marker")
+
+        for index in (0, 1):
+            if index:
+                ui.launch(app)
+                ax = ui.ax(app)
+                ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+            name = f"SheepLauncher-{index}.log"
+            guest_check(ui, base + f'''
+                log=../logs/{name}
+                test -f "$log" && test ! -L "$log" || exit 76
+                test "$(grep -Fc {shlex.quote('] ' + warning)} "$log")" -eq 1
+                test "$(grep -Fc {shlex.quote('] ' + error)} "$log")" -eq 1
+            ''', "Expected one timestamped warning and one error before and after rotation")
+            ax.get_by_id("editor-nav-Notes").expect_absent()
+            open_page(ui, app, "Launcher Logs")
+            ax.get_by_role("AXButton", name="View " + name).click()
+            _loaded(ax)
+            _sample(ui, ax, colors, "The launcher warning and error did not have distinct severity colors")
+            _find(ax, warning, "Match 1 of 1")
+            _find(ax, "missing synthetic entry", "No matching log lines.")
+            _find(ax, error, "Match 1 of 1")
+            ui.stop(app, menu=False)
+        print("Real startup and library diagnostics retained their colors and exact tags after rotation.", flush=True)
+
+
 def archived_log_follow(ui, app):
     with single_pane(ui, app), _preferences(ui, app), _archive(ui, app) as base:
         ax = _view(ui, app)
