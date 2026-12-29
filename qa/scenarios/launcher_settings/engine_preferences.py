@@ -168,7 +168,13 @@ def _pick(ui, ax, control, path=None):
     ui.command_key("a")
     if path.startswith("~"):
         ui.key("shift-`")
-    ui.type(path.removeprefix("~"))
+    # VNC sends a bare key without Shift for uppercase letters. A case-insensitive
+    # volume can resolve the file yet return the wrong spelling for its path.
+    for char in path.removeprefix("~"):
+        if "A" <= char <= "Z":
+            ui.key("shift-" + char.lower())
+        else:
+            ui.type(char)
     time.sleep(.8)
     ui.key("enter")
     time.sleep(.8)
@@ -861,22 +867,34 @@ def _check_browsed_tool(ui, base):
     # Only the result of the comparison leaves the guest.
     guest_check(ui, base + r"""
         tool="$PWD/$roots/qa-primary/qa-editor"
-        test -x "$tool" && test ! -L "$tool" || exit 1
+        test -f "$tool" && test -x "$tool" && test ! -L "$tool" || exit 80
         command="$tool \${WORLD_PATH}"
-        status=$(mktemp)
+        status=$(mktemp) || exit 81
         trap 'rm -f "$status"' EXIT
         query=$(/usr/bin/perl -MJSON::PP -e '
             print encode_json({app=>"sheep",operation=>"value",timeout=>5,
                 role=>"AXTextField",id=>"world-tool-command/0",name=>"Command",value=>$ARGV[0]})
-        ' "$command")
-        /usr/bin/open -n -g -W --stdout "$status" "$HOME/SheepQA/runtime/SheepAX.app" --args "$query" >/dev/null 2>&1
-        grep -Fxq ok "$status"
+        ' "$command") || exit 82
+        /usr/bin/open -n -g -W --stdout "$status" "$HOME/SheepQA/runtime/SheepAX.app" --args "$query" >/dev/null 2>&1 ||
+            test -s "$status" || exit 83
+        case "$(cat "$status")" in
+            ok) ;;
+            different) exit 85 ;;
+            missing) exit 86 ;;
+            limit) exit 87 ;;
+            *) exit 88 ;;
+        esac
+    """, "The selected executable and world path placeholder did not match the command field")
+    guest_check(ui, base + r"""
+        command="$PWD/$roots/qa-primary/qa-editor \${WORLD_PATH}"
+        expected="WorldTools={\\\"qa-editor\\\":\\\"$command\\\"}"
         for retry in {1..40}; do
-            if grep -Fxq "WorldTools={\\\"qa-editor\\\":\\\"$command\\\"}" "$cfg"; then exit 0; fi
+            if grep -Fxq "$expected" "$cfg"; then exit 0; fi
             sleep .2
         done
+        if grep -Fixq "$expected" "$cfg"; then exit 89; fi
         exit 84
-    """, "The selected executable or its world path placeholder did not persist")
+    """, "The selected executable and world path placeholder did not persist on disk")
 
 
 def workspace_folder(ui, app):
@@ -932,11 +950,12 @@ def text_editor(ui, app):
         dismiss_error(ax, "The selected file must be executable.")
         field.run("value", value="/usr/bin/true")
         _saved(ui, base, JsonEditor="/usr/bin/true")
-        _pick(ui, ax, browse, "/usr/bin/false")
-        field.run("value", value="/usr/bin/false")
-        _saved(ui, base, JsonEditor="/usr/bin/false")
+        # The next native picker can reopen this directory. Keep its AX tree small.
+        _pick(ui, ax, browse, "/bin/echo")
+        field.run("value", value="/bin/echo")
+        _saved(ui, base, JsonEditor="/bin/echo")
         ax = _restart(ui, app, page, section)
-        _field(ax, "JsonEditor", "Text Editor", "/usr/bin/false").fill("")
+        _field(ax, "JsonEditor", "Text Editor", "/bin/echo").fill("")
         _saved(ui, base, JsonEditor="")
         ax = _restart(ui, app, page, section)
         _field(ax, "JsonEditor", "Text Editor", "")
