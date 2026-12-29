@@ -624,6 +624,11 @@ and their titles and content keep their contrast through focus changes. The
 nested library case checks the native Sheep window frame. A signed-in
 session and two playable synthetic Java clients are required.
 
+Measure the client's GUI scale from the spacing of its menu buttons.
+The guest display scale still applies to window bounds and pointer input.
+Require two samples of the title above Sheep with the same handle position
+and sufficient contrast before each gesture and after cancellation.
+
 During each floating move and resize, hold the mouse button through three
 checkpoints. Sample at 100 ms and require a match within 300 ms at each
 checkpoint. Compare the title against both its original position and the

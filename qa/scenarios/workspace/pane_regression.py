@@ -861,6 +861,39 @@ def guest_pixels(ui):
     return Image.open(buffer).convert("RGB")
 
 
+def floating_menu_scale(ui, rect, scale):
+    # The 1.20.1 client chooses its own GUI scale from the framebuffer.
+    # In particular the narrow float can use 1x on a 2x guest display.
+    x, y, width, height = rect
+    bounds = pixels((x, y, x+width, y+height), scale)
+    left, top, right, bottom = bounds
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        words = ui.words()
+        for attempt in range(2):
+            labels = {"".join(c for c in name.casefold() if c.isalpha()): (px, py)
+                      for name, px, py in words if left <= px < right and top <= py < bottom}
+            if "quitgame" in labels:
+                qx, qy = labels["quitgame"]
+                for name, dx, dy in (("singleplayer", 51, 84), ("multiplayer", 51, 60), ("options", 102, 0)):
+                    if name not in labels:
+                        continue
+                    px, py = labels[name]
+                    unit = round((qy-py) / dy) if dy else round((qx-px) / dx)
+                    if (unit > 0 and 164*unit <= right-left and 81*unit <= bottom-top
+                            and abs(qx-px-dx*unit) <= 14*unit and abs(qy-py-dy*unit) <= 14*unit):
+                        print("Floating game width height display and GUI scales", width, height, scale, unit, flush=True)
+                        return unit
+            if not attempt:
+                words += ui.enlarged_words(bounds)
+        time.sleep(.25)
+    raise AssertionError("Could not measure the menu in the floating game frame")
+
+
+def game_title_box(width, unit):
+    return width//2 - 82*unit, 25*unit, width//2 + 82*unit, 81*unit
+
+
 def sample_held_frame(ui, step, expected, previous, original, match):
     # The game agent can prewarm a floating capture for 100 ms. A VNC frame
     # sampled at that boundary may still show the previous pointer position.
@@ -886,7 +919,7 @@ def sample_held_frame(ui, step, expected, previous, original, match):
         time.sleep(.025)
 
 
-def wait_float_restored(ui, owners, back, front, grip, initial_grip, match):
+def wait_float_restored(ui, owners, back, front, grip, initial_grip, match, contrast):
     # The native window can regain its frame before the live layer gives
     # way to the game. Do not use that transition as the next reference.
     deadline = time.monotonic() + 5
@@ -895,19 +928,24 @@ def wait_float_restored(ui, owners, back, front, grip, initial_grip, match):
         frames = live_frames(ui, owners)
         ordered = frame_order(ui, owners[1]) == "above"
         handle = grip.frame()
-        error = min(match(guest_pixels(ui), front))
-        ready = frames == (back, front) and ordered and handle == initial_grip and error <= 5
+        image = guest_pixels(ui)
+        error = min(match(image, front))
+        deviation = contrast(image)
+        ready = (frames == (back, front) and ordered and handle == initial_grip
+                 and error <= 5 and deviation >= 25)
         stable = stable + 1 if ready else 0
         if stable >= 2:
             print("Restored game frame, grip and title error", round(error, 1), flush=True)
+            print("Restored title deviation", round(deviation, 1), flush=True)
             return
         time.sleep(.15)
+    print("Unsettled title deviation", round(deviation, 1), flush=True)
     print("Game restoration check", frames == (back, front), ordered, handle == initial_grip,
           round(error, 1), flush=True)
     raise AssertionError("Cancelled game gesture did not restore the frame, grip, order and title")
 
 
-def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
+def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale, unit):
     """Match the foreground client's title artwork while the mouse remains down."""
     back, front = wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     x, y, w, h = front
@@ -916,21 +954,40 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
     start = center(initial_grip)
     ui.screen.mouseMove(*pixels(start, scale))
     time.sleep(.3)
-    reference = guest_pixels(ui).crop(pixels((x, y, x+w, y+h), scale)).convert("L")
-    source = pixels((w//2-82, 25, w//2+82, 81), scale)
-    if ImageStat.Stat(reference.crop(source)).stddev[0] < 25:
-        raise AssertionError("The floating game did not show the expected title artwork")
+    bounds = pixels((x, y, x+w, y+h), scale)
+    source = game_title_box(bounds[2]-bounds[0], unit)
+    title = (bounds[0]+source[0], bounds[1]+source[1], bounds[0]+source[2], bounds[1]+source[3])
+
+    def contrast(image):
+        return ImageStat.Stat(image.crop(title).convert("L")).stddev[0]
+
+    stable = 0
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        image = guest_pixels(ui)
+        deviation = contrast(image)
+        ready = (deviation >= 25 and grip.frame() == initial_grip
+                 and frame_order(ui, owners[1]) == "above")
+        stable = stable + 1 if ready else 0
+        if stable >= 2:
+            break
+        time.sleep(.15)
+    else:
+        print("Unsettled title deviation", round(deviation, 1), flush=True)
+        raise AssertionError("The floating game did not show stable title artwork above Sheep")
+    print("Floating title deviation", round(deviation, 1), flush=True)
+    reference = image.crop(bounds).convert("L")
+    expected_title = reference.crop(source).resize((41, 14))
 
     def match(image, rect):
         # The host live layer scales the window; a native redraw keeps the logo centered.
         left, top, width, height = rect
         rendered = image.crop(pixels((left, top, left+width, top+height), scale)).convert("L")
-        native = rendered.crop(pixels((width//2-82, 25, width//2+82, 81), scale))
+        native = rendered.crop(game_title_box(rendered.width, unit))
         scaled = rendered.resize(reference.size).crop(source)
         candidates = (native, scaled)
-        expected = reference.crop(source).resize((41, 14))
         return tuple(ImageStat.Stat(ImageChops.difference(
-            actual.resize(expected.size), expected)).mean[0] for actual in candidates)
+            actual.resize(expected_title.size), expected_title)).mean[0] for actual in candidates)
 
     scores = []
     previous = front
@@ -971,7 +1028,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
     finally:
         ui.screen.mouseUp(1)
     if cancel:
-        wait_float_restored(ui, owners, back, front, grip, initial_grip, match)
+        wait_float_restored(ui, owners, back, front, grip, initial_grip, match, contrast)
     else:
         wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], expected))
     print("Held game resize" if resize else "Held game move", "elapsed ms and expected/stale image errors", scores,
@@ -1008,9 +1065,10 @@ def verify_game_float(ui, ax, owners, initial, scale):
                 and right(front) <= right(back) + 3 and bottom(front) <= bottom(back) + 3)
 
     back, front = wait_frames(ui, owners, overlap, stage="floating layout")
-    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=True, scale=scale)
-    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=True, scale=scale)
-    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=False, scale=scale)
+    unit = floating_menu_scale(ui, front, scale)
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=True, scale=scale, unit=unit)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=True, scale=scale, unit=unit)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=False, scale=scale, unit=unit)
     resize_float(ui, ax, 1, "bottom-right", 60, 48, scale=scale)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     # Move the native front surface's lower corner without disturbing its sibling.
@@ -1027,7 +1085,7 @@ def verify_game_float(ui, ax, owners, initial, scale):
     resize_float(ui, ax, 1, "right", 30, 0, dwell=.065, scale=scale)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     print("Native right edge responded after 65 ms of pointer dwell", flush=True)
-    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=False, scale=scale)
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=False, scale=scale, unit=unit)
     # Drag the front game down and left, then check the overlapping native
     # regions receive clicks in the correct process, even after focus changes.
     title = ax.get_by_id("pane-drag-handle/1").frame()
