@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check maximized launch, persistence, and Prism's version-dependent warning."""
 
+import json
+import shlex
+
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
 from .window_layout_guards import fixture_paths, launch, quit_game, screen_bounds, set_dimensions, wait_display_fit
@@ -89,22 +92,26 @@ def exercise(ui, app):
 
 
 def legacy_dimensions(ui, app):
-    from ..launching.runtime_arguments import fixture, run_probe
+    from ..launching.runtime_arguments import empty_asset_index, fixture, run_probe
 
-    with preserve_workspace(ui, app) as base:
+    with preserve_workspace(ui, app) as base, empty_asset_index(ui, app, base) as index:
         set_dimensions(ui, fixture_paths(base), 700, 440)
         fixture(ui, base)
+        metadata = {
+            "formatVersion": 1, "uid": "net.minecraft", "name": "Synthetic legacy client",
+            "version": "1.20.1", "compatibleJavaMajors": [17], "mainClass": "fixture.Client",
+            "mainJar": {"name": "qa:client:1", "MMC-hint": "local"}, "+traits": ["legacyLaunch"],
+            "assetIndex": index,
+        }
         # Read only the synthetic prefix of the bootstrap, stopping before any
         # game arguments or session fields. Never start the placeholder JAR.
-        guest_check(ui, base + r'''
+        guest_check(ui, base + f"metadata={shlex.quote(json.dumps(metadata))}\n" + r'''
             cd WoolSource
             sed -i '' 's/^LaunchMaximized=false$/LaunchMaximized=true/' instance.cfg
             grep -qx LaunchMaximized=true instance.cfg
             mkdir patches libraries
             printf 'fixture' > libraries/client-1.jar
-            cat > patches/net.minecraft.json <<'JSON'
-{"formatVersion":1,"uid":"net.minecraft","name":"Synthetic legacy client","version":"1.20.1","compatibleJavaMajors":[17],"mainClass":"fixture.Client","mainJar":{"name":"qa:client:1","MMC-hint":"local"},"+traits":["legacyLaunch"]}
-JSON
+            printf '%s\n' "$metadata" > patches/net.minecraft.json
             cat > qa-wrapper.sh <<'PROBE'
 set -eu
 cd "$1"

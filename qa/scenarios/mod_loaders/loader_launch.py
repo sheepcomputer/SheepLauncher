@@ -12,11 +12,11 @@ from ..instance_management.creation_flow import FABRIC, FORGE, MINECRAFT, catalo
 from ..launching import expect_console_diagnostic, expect_quiet_abort
 
 
-def documents(prefix):
+def documents(prefix, asset_index):
     old = "1.20.1-" + prefix
     new = "1.21.1-" + prefix
     game_data = {
-        "compatibleJavaMajors": [17], "mainClass": "qa.Unused",
+        "compatibleJavaMajors": [17], "mainClass": "qa.Unused", "assetIndex": asset_index,
         "mainJar": {"name": "qa:client:1", "MMC-hint": "local"},
     }
     rows = []
@@ -182,8 +182,11 @@ def change_while_resolving(ui, root, case, old):
 
 
 def exercise(ui, app, *, case="upgrade"):
-    with catalogs.fixture(ui, app, refresh=True) as (base, prefix), fixture(ui, app, "shortcut_game") as root:
-        rows = documents(prefix)
+    from ..launching.runtime_arguments import empty_asset_index
+
+    with (catalogs.fixture(ui, app, refresh=True) as (base, prefix),
+          fixture(ui, app, "shortcut_game") as root, empty_asset_index(ui, app, root) as index):
+        rows = documents(prefix, index)
         old, new, fabric, current, upgrade, snapshot = rows
         with metadata(ui, app, base, rows):
             prepare(ui, root, old["version"], fabric["version"])

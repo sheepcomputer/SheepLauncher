@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check Prism-compatible launch arguments without running a game or retaining raw argv."""
+from contextlib import contextmanager
+import hashlib
 import shlex
 import time
+import uuid
 
 from .stop import preserve_workspace
 from ..instance_management import shortcut_game as game
@@ -78,6 +81,43 @@ WRAPPER
         case "$PWD" in *[!A-Za-z0-9_./-]*) exit 69 ;; esac
         printf 'WrapperCommand=/bin/sh %s %s -- %s\n' "$PWD/WoolSource/qa-wrapper.sh" "$PWD/WoolSource" "$tag" >> "$cfg"
     ''', "Could not configure the synthetic wrapper")
+
+
+@contextmanager
+def empty_asset_index(ui, app, root):
+    from ..fixture_files import cleanup_guard
+
+    # A missing asset index requests Minecraft's entire legacy collection.
+    # Give local Java probes a real, cached index that needs no asset files.
+    uid = "wool-index-" + uuid.uuid4().hex
+    contents = '{"objects":{}}'
+    data = (contents + "\n").encode()
+    base = root + f"id={uid}\nexpected={shlex.quote(contents)}\n" + r'''
+        test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 61
+        test -d ../assets/indexes && test ! -L ../assets && test ! -L ../assets/indexes || exit 62
+        index="../assets/indexes/$id.json"
+        copy="WoolSource/$id.json"
+    '''
+    guest_check(ui, base + r'''
+        test ! -e "$index" && test ! -L "$index" || exit 63
+        set -C
+        printf '%s\n' "$expected" > "$copy"
+        ln "$copy" "$index"
+    ''', "Could not prepare the synthetic asset index")
+    try:
+        yield {"id": uid, "sha1": hashlib.sha1(data).hexdigest(), "size": len(data),
+               "url": f"https://example.invalid/{uid}.json"}
+    finally:
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            guest_check(ui, base + r'''
+                test -f "$copy" && test ! -L "$copy" && test -f "$index" && test ! -L "$index" || exit 64
+                test "$copy" -ef "$index" || exit 65
+                printf '%s\n' "$expected" | cmp -s - "$index"
+                unlink "$index"
+                test ! -e "$index" && test ! -L "$index" || exit 66
+            ''', "The synthetic asset index changed or could not be removed")
 
 
 def asset_paths(ui, app, *, recovery=False):

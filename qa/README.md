@@ -227,6 +227,12 @@ record intact. Force a cleanup failure on a tagged folder and check that
 the warning names the remaining files. Restart before removing the fixture
 to verify the retired runtime stays out of the list.
 
+Use a dedicated local asset index for the synthetic loader and legacy window
+checks. Verify its identity and contents before removing it. Omitting the
+index selects the legacy asset collection, which these probes do not use.
+Check asset reconstruction and repair separately with `launching.asset_paths`
+and `launching.asset_index_recovery`.
+
 Run `mod_loaders.keep_conflict_launch` and `launching.latest_loader` together
 with `launching.latest_loader_unavailable`, `launching.latest_loader_replaced`,
 `launching.latest_loader_override` and `launching.latest_loader_cancel`.
