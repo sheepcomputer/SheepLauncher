@@ -9,21 +9,25 @@ from ..accounts.instance_profile import select_instance
 from . import enable_sidebar_actions
 from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
-from ..instance_settings.window_layout_guards import quit_game
+from ..instance_settings.window_layout_guards import fixture_paths, quit_game, wait_game
 from ..launching import expect_console_diagnostic
 from ..launching.account import check_saved as check_temporary_name
+from ..launching.real_game import PROCESS
 from ..launching.stop import preserve_workspace
 from ..modpacks import archives
 
 
-ENV = r'''
+INSTALLED = r'''
     set -eu
     test -f "$HOME/SheepQA/.guest-only"
     rt="$HOME/SheepQA/runtime"
     exe="$rt/SheepLauncher.app/Contents/MacOS/SheepLauncher"
+    test -x "$exe"
+'''
+
+ENV = INSTALLED + r'''
     export DYLD_FRAMEWORK_PATH="$rt/lib" DYLD_LIBRARY_PATH="$rt/lib"
     export SHEEP_DATA_DIR="$HOME/SheepQA/sheep"
-    test -x "$exe"
 '''
 
 
@@ -216,15 +220,46 @@ def information(ui, app, *, help_text):
         ''', "CLI information did not exit cleanly before opening a launcher")
 
 
+MOVED_LAYOUT = INSTALLED + r"""
+    unset DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+    moved="$PWD/WoolSource/Moved Launcher $tag"
+    bundle="$moved/SheepLauncher.app/Contents"
+    standalone="$moved/Standalone Launcher"
+    jars="$rt/SheepLauncher.app/Contents/Resources/jars"
+    [[ -f "WoolSource/$tag" && ! -L "WoolSource/$tag" && ! -L WoolSource && ! -L "$moved" ]] || exit 64
+    copy_bundle() {
+        cp -RP "$rt/SheepLauncher.app" "$moved/SheepLauncher.app"
+    }
+    copy_standalone() {
+        mkdir "$standalone"
+        cp -p "$exe" "$standalone/SheepLauncher"
+        cp -RP "$jars" "$standalone/jars"
+    }
+    check_copy() {
+        executable="$1"
+        [[ -x "$executable" && ! -L "$executable" && ! -L "$exe" && ! -L "$rt" ]] || exit 65
+        [[ ! -L "$moved/SheepLauncher.app" && ! -L "$bundle" && ! -L "$bundle/MacOS" &&
+           ! -L "$standalone" && ! -L "$jars" ]] || exit 65
+        [[ ! "$exe" -ef "$executable" ]] || exit 65
+        cmp -s "$exe" "$executable"
+        [[ ! -e "${executable%/*}/sheep-backend" && ! -L "${executable%/*}/sheep-backend" ]] || exit 66
+        helpers=$(cd "${executable%/*}/jars" && pwd -P)
+        case "$helpers" in
+            "$bundle/Resources/jars"|"$standalone/jars") ;;
+            *) exit 66 ;;
+        esac
+        for name in JavaCheck NewLaunch NewLaunchLegacy; do
+            [[ -s "$helpers/$name.jar" && ! -L "$helpers/$name.jar" && ! -L "$jars/$name.jar" ]] || exit 67
+            [[ ! "$jars/$name.jar" -ef "$helpers/$name.jar" ]] || exit 67
+            cmp -s "$jars/$name.jar" "$helpers/$name.jar"
+        done
+    }
+"""
+
+
 def package_relocation(ui, app):
     with archives.single_pane(ui, app), fixture(ui, app, "shortcut", unique=True) as base:
-        layout = base + ENV + r"""
-            unset DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
-            moved="$PWD/WoolSource/Moved Launcher"
-            bundle="$moved/SheepLauncher.app/Contents"
-            standalone="$moved/Standalone Launcher"
-            test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L "$moved" || exit 64
-        """
+        layout = base + MOVED_LAYOUT + 'export SHEEP_DATA_DIR="$HOME/SheepQA/sheep"\n'
         # First discovery assigns a missing UUID. Seed one before taking the
         # byte-for-byte baseline so only the relocation workflow is measured.
         unchanged = layout + r"""
@@ -236,28 +271,15 @@ def package_relocation(ui, app):
             printf 'uuid=%s\n' "${tag#copy-check-}" >> WoolSource/instance.cfg
             cp WoolSource/instance.cfg WoolSource/before-relocation
             mkdir "$moved"
-            cp -RP "$rt/SheepLauncher.app" "$moved/SheepLauncher.app"
-            mkdir "$standalone"
-            cp -p "$exe" "$standalone/SheepLauncher"
-            cp -RP "$rt/SheepLauncher.app/Contents/Resources/jars" "$standalone/jars"
-            test ! -e "$bundle/MacOS/sheep-backend" && test ! -e "$standalone/sheep-backend" || exit 1
+            copy_bundle
+            copy_standalone
             test -x "$rt/java17/bin/java"
             version=$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")
             help=$("$exe" --help)
             for executable in "$bundle/MacOS/SheepLauncher" "$standalone/SheepLauncher"; do
-                cmp -s "$exe" "$executable"
-                test -x "$executable" && test ! -L "$executable" || exit 65
+                check_copy "$executable"
                 test "$("$executable" --version)" = "SheepLauncher $version"
                 test "$("$executable" -h)" = "$help"
-                helpers=$(cd "$(dirname "$executable")/jars" && pwd -P)
-                case "$helpers" in
-                    "$bundle/Resources/jars"|"$standalone/jars") ;;
-                    *) exit 66 ;;
-                esac
-                for name in JavaCheck NewLaunch NewLaunchLegacy; do
-                    test -s "$helpers/$name.jar" && test ! -L "$helpers/$name.jar" || exit 67
-                    cmp -s "$rt/SheepLauncher.app/Contents/Resources/jars/$name.jar" "$helpers/$name.jar"
-                done
                 probe=$("$rt/java17/bin/java" -jar "$helpers/JavaCheck.jar")
                 printf '%s\n' "$probe" | grep -Eq '^java.version=17([.+-]|$)'
                 printf '%s\n' "$probe" | grep -Eq '^os.arch=.+'
@@ -291,6 +313,137 @@ def package_relocation(ui, app):
         ui.stop(app, menu=False)
         archives.check(ui, unchanged, "Closing after relocation changed the instance or started a game")
         print("Both relocated layouts preserved the CLI, Java helpers, original launcher and selection.", flush=True)
+
+
+MOVED_OWNER = r"""
+    owner="WoolSource/primary-$tag"
+    lock=../.sheep-frontend.lock
+    verify_owner() {
+        check_copy "$target"
+        [[ -f "$owner" && ! -L "$owner" && -f "$lock" && ! -L "$lock" ]] || exit 70
+        launcher=$(cat "$owner")
+        [[ "$launcher" =~ ^[1-9][0-9]*$ ]] || exit 71
+        test "$(/usr/bin/pgrep -x SheepLauncher)" = "$launcher"
+        ! /usr/bin/pgrep -x sheep-backend >/dev/null || exit 72
+        test "$(/usr/sbin/lsof -a -p "$launcher" -d txt -t "$target")" = "$launcher"
+        test "$(/usr/sbin/lsof -t "$lock" | sort -u)" = "$launcher"
+        /usr/bin/perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e '
+            open my $lock, "<", $ARGV[0] or die;
+            die if flock($lock, LOCK_EX | LOCK_NB) || $! != EWOULDBLOCK;
+        ' "$lock"
+    }
+"""
+
+
+def finish_moved(ui, base):
+    # The installed app's quit helper cannot target either relocated executable.
+    # A cleanup signal is never a successful automatic exit.
+    process = ui.process
+    if process.poll() is None:
+        try:
+            archives.check(ui, base + 'verify_owner\nkill -TERM "$launcher"\n',
+                           "Could not safely stop the tagged relocated launcher")
+            process.wait(timeout=35)
+        except (AssertionError, OSError, subprocess.SubprocessError):
+            # Keep the registered app's quit helper out of this failure path.
+            # The fixture guards independently wait for lock release before restoring.
+            ui.process = None
+            ui.qa_fixture_blocked = True
+            raise RuntimeError("Relocated launcher shutdown is unconfirmed. Preserve guest backups.") from None
+    ui.process = None
+    archives.check(ui, base + r"""
+        ! /usr/bin/pgrep -x SheepLauncher >/dev/null || exit 73
+        [[ -f "$lock" && ! -L "$lock" ]] || exit 74
+        /usr/bin/perl -MFcntl=:flock -e '
+            open my $lock, "<", $ARGV[0] or die;
+            flock($lock, LOCK_EX | LOCK_NB) or die;
+        ' "$lock"
+        ! /usr/sbin/lsof -t +D WoolSource >/dev/null 2>&1 || exit 75
+    """, "Relocated launcher or game still owns the fixture or its lock")
+
+
+def package_launch(ui, app, *, standalone):
+    if app != "sheep" or ui.process is not None:
+        raise AssertionError("Expected a stopped Sheep launcher")
+    game.wait_before_launch(ui)
+    with archives.single_pane(ui, app), preserve_workspace(ui, app) as root:
+        target = "$standalone/SheepLauncher" if standalone else "$bundle/MacOS/SheepLauncher"
+        base = fixture_paths(root) + MOVED_LAYOUT + f'target="{target}"\n' + MOVED_OWNER + PROCESS
+        copy = "copy_standalone" if standalone else "copy_bundle"
+        archives.check(ui, base + f'mkdir "$moved"\n{copy}\n' + r"""
+            check_copy "$target"
+            ! /usr/bin/pgrep -x SheepLauncher >/dev/null || exit 76
+            ! /usr/bin/pgrep -x sheep-backend >/dev/null || exit 77
+            ! /usr/sbin/lsof -t "$lock" >/dev/null 2>&1 || exit 78
+            [[ ! -e "$log" && ! -L "$log" && ! -e "$owner" && ! -L "$owner" ]] || exit 79
+            printf '%s\n' "uuid=${tag#copy-check-}" 'OverrideMiscellaneous=true' 'CloseAfterLaunch=false' \
+                'QuitAfterGameStop=true' 'OverrideConsole=true' 'ShowConsole=false' \
+                'ShowConsoleOnError=false' >> "$cfg"
+            cp WoolSource/mmc-pack.json "$moved/pack.before"
+            cp "$cfg" "$moved/settings.before"
+        """, "Could not prepare a fresh signed-in game and verified relocated package")
+        game.mark_launch(ui, base)
+        command = base + r"""
+            umask 077
+            unset SHEEP_DATA_DIR
+            for variable in ${!DYLD_@}; do unset "$variable"; done
+            check_copy "$target"
+            set -C
+            printf '%s\n' "$$" > "$owner"
+            cd "$moved"
+            exec "$target" --dir "$HOME/SheepQA/sheep" --launch WoolSource
+        """
+        ui.app = app
+        ui.process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            # Only the installed executable is trusted by the AX helper. Check
+            # the moved app through its owned processes and in-memory title screen.
+            wait_game(ui, base)
+            archives.check(ui, base + r"""
+                verify_owner
+                game_owner
+                test "$(ps -p "$pid" -o ppid= | awk '{print $1}')" = "$launcher"
+                test "$(/usr/sbin/lsof -a -p "$pid" -t "$helpers/NewLaunch.jar" | sort -u)" = "$pid"
+                ! /usr/sbin/lsof -a -p "$pid" -t "$jars/NewLaunch.jar" >/dev/null 2>&1 || exit 80
+            """, "The moved launcher did not own the signed-in client and its relocated NewLaunch.jar")
+            quit_game(ui, base)
+            try:
+                result = ui.process.wait(timeout=40)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("The relocated launcher did not quit automatically.") from None
+            if result:
+                raise AssertionError("The relocated launcher exited abnormally.")
+        finally:
+            finish_moved(ui, base)
+
+        persisted = base + r"""
+            check_copy "$target"
+            cmp -s WoolSource/mmc-pack.json "$moved/pack.before"
+            grep -Fxq 'QuitAfterGameStop=true' "$cfg"
+            grep -q 'Stopping!' "$log"
+        """
+        archives.check(ui, persisted + r"""
+            grep -q '] SheepLauncher stopped$' ../logs/SheepLauncher-0.log
+            # A game can reorder the INI and add its header and playtime fields.
+            stable_settings() {
+                LC_ALL=C sort "$1" |
+                    sed -E '/^(lastLaunchTime|lastTimePlayed|totalTimePlayed|ConfigVersion)=|^\[General\]$/d'
+            }
+            stable_settings "$cfg" | cmp -s - <(stable_settings "$moved/settings.before")
+            cp "$cfg" "$moved/settings.after"
+        """, "Game shutdown changed the fixture or the original package")
+        ax = select_instance(ui, app)
+        ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(40)
+        reopened = persisted + 'cmp -s "$cfg" "$moved/settings.after"\n'
+        archives.check(ui, reopened + r"""
+            installed=$(/usr/bin/pgrep -x SheepLauncher)
+            test "$(/usr/sbin/lsof -a -p "$installed" -d txt -t "$exe")" = "$installed"
+            test "$(/usr/sbin/lsof -t "$lock" | sort -u)" = "$installed"
+        """, "The installed launcher did not reopen the same instance and settings")
+        ui.stop(app, menu=False)
+        archives.check(ui, reopened, "Reopening changed the saved instance or package")
+        print("Verified the moved primary, signed-in game, relocated JAR, automatic quit and installed reopening.",
+              flush=True)
 
 
 def startup_marker(ui, app):
@@ -408,7 +561,6 @@ def show_instance(ui, app):
 
 
 def visible_launch(ui, app):
-    from ..instance_settings.window_layout_guards import wait_game
     with archives.single_pane(ui, app), preserve_workspace(ui, app) as base:
         base += r'''
             cfg=WoolSource/instance.cfg

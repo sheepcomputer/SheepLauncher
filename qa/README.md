@@ -204,6 +204,18 @@ shortcuts in place. Give the test instance a UUID before taking its first
 snapshot. Compare the entire configuration and check that no Minecraft log
 appears after startup, after each activation and after launcher shutdown.
 
+Run `workspace.package_launch_bundle` and `workspace.package_launch_standalone`
+with that relocation check. Start each verified copy directly as the sole
+primary with `--dir` pointing to the enrolled Sheep data and `--launch WoolSource`.
+Use a fresh vanilla 1.20.1 instance, a tagged path containing spaces and no
+DYLD overrides. Confirm the moved executable owns the data lock and the game
+JVM opens its NewLaunch.jar. The guest AX helper trusts the installed app only.
+Check the signed-in player inside Tart and use the in-memory title screen to
+quit the client. Report any macOS Quit fallback. Verify automatic launcher
+exit and lock release, then reopen the same instance through the installed
+app and check the saved overrides and original package bytes. A cleanup signal
+cannot count as automatic quit. Preserve backups if shutdown is uncertain.
+
 Run `java.managed_alias` with the managed installation checks. After adding
 a sibling symlink to the synthetic runtime, refresh the list and verify
 that a single row shows and copies the installation's own executable path.

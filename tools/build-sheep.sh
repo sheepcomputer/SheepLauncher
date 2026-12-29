@@ -11,7 +11,13 @@ mkdir -p "$build"
 build=$(cd "$build" && pwd)
 target="${CARGO_TARGET_DIR:-$PWD/build/sheep/cargo}"
 export JAVA_HOME="${SHEEP_BUILD_JDK:-$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home}"
-cmake -S tools/java -B "$build/helpers" -G Ninja
+for tool in java javac jar; do
+    if [[ ! -f "$JAVA_HOME/bin/$tool" || ! -x "$JAVA_HOME/bin/$tool" ]]; then
+        echo "Missing $tool. Set SHEEP_BUILD_JDK to the home directory of a JDK." >&2
+        exit 1
+    fi
+done
+cmake -S tools/java -B "$build/helpers" -G Ninja -U 'Java_*_EXECUTABLE'
 cmake --build "$build/helpers" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-5}"
 mkdir -p "$build/jars"
 for jar in JavaCheck NewLaunch NewLaunchLegacy; do
