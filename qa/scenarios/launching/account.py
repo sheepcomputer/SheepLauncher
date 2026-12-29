@@ -366,18 +366,90 @@ def has_demo_button(image, words, anchor, threshold=205):
     return False
 
 
+def caption_digests(ui):
+    # Only the widths and digests of the two fixed captions leave the guest.
+    result = ui.shell(r"""
+    set -euo pipefail
+    cd "$HOME/SheepQA/sheep"
+    jar=libraries/com/mojang/minecraft/1.20.1/minecraft-1.20.1-client.jar
+    test -f ../.guest-only && test -f "$jar" && test ! -L "$jar" || exit 71
+    captions=$(/usr/bin/unzip -p "$jar" assets/minecraft/textures/font/ascii.png | /usr/bin/osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const atlas = $.NSBitmapImageRep.imageRepWithData(input);
+        if (Number(atlas.pixelsWide) !== 128 || Number(atlas.pixelsHigh) !== 128) throw Error("Unexpected font size");
+        function render(label) {
+            const lines = Array(8).fill("");
+            for (const c of label) {
+                const ch = c.charCodeAt(0);
+                const left = 8 * (ch % 16);
+                const top = 8 * Math.floor(ch / 16);
+                let advance = c === " " ? 4 : 0;
+                const rows = [];
+                for (let y = 0; y < 8; y++) {
+                    let row = "";
+                    for (let x = 0; x < 8; x++) {
+                        const lit = c !== " " && atlas.colorAtXY(left + x, top + y).alphaComponent > 0;
+                        if (lit) advance = Math.max(advance, x + 2);
+                        row += lit ? "1" : "0";
+                    }
+                    rows.push(row + "0");
+                }
+                if (!advance) throw Error("Missing character");
+                for (let y = 0; y < 8; y++) lines[y] += rows[y].slice(0, advance);
+            }
+            return lines.map(row => row.slice(0, -1)).join("");
+        }
+        render("Play Demo World") + ":" + render("Quit Game");
+    ')
+    for pixels in "${captions%:*}" "${captions#*:}"; do
+        [[ "$pixels" =~ ^[01]+$ ]] || exit 72
+        printf '%d ' "$(( ${#pixels} / 8 ))"
+        printf '%s' "$pixels" | /usr/bin/shasum -a 256 | cut -d' ' -f1
+    done
+    """)
+    demo_width, demo, quit_width, quit_game = result.split()
+    if not (40 <= int(demo_width) <= 120 and 24 <= int(quit_width) <= 72 and len(demo) == len(quit_game) == 64):
+        raise ValueError("Invalid demo caption reference")
+    return (int(demo_width), demo), (int(quit_width), quit_game)
+
+
+def matches_caption(image, center, scale, reference):
+    import hashlib
+
+    width, digest = reference
+    x, y = center
+    left, top = x - (width // 2 + 9) * scale, y - 9 * scale
+    stride = (width + 18) * scale
+    line = image.crop((left, top, left + stride, top + 18 * scale))
+    # Sample the complete eight-row label at GUI resolution. Try each
+    # possible pixel alignment around the center reported by Vision.
+    for cutoff in (219, 188, 240):
+        bits = line.point(lambda p: 49 if p > cutoff else 48).tobytes()
+        for dy in range(10 * scale + 1):
+            rows = [bits[row * stride:(row + 1) * stride] for row in range(dy, dy + 8 * scale, scale)]
+            for dx in range(18 * scale + 1):
+                label = b"".join(row[dx:dx + width * scale:scale] for row in rows)
+                if hashlib.sha256(label).hexdigest() == digest:
+                    return True
+    return False
+
+
 def verify_demo_menu(ui):
     from io import BytesIO
     from PIL import Image
 
     anchor = ui.wait("Quit Game", timeout=180, exact=True)
     saw_reset = False
-    for _ in range(3):
+    reference = None
+    found_anchor = in_bounds = False
+    for attempt in range(3):
         words = ui.words()
         anchor = next(((x, y) for label, x, y in words if demo_menu_label(label) == "quitgame"), anchor)
         qx, qy = anchor
         image = Image.open(BytesIO(ui.frame)).convert("L")
         if has_demo_button(image, words, anchor):
+            print("Demo action identified in the full frame", flush=True)
             return
         if any(demo_menu_label(label) == "singleplayer" and y < qy for label, _, y in words):
             raise AssertionError("The client started in normal mode instead of demo mode")
@@ -387,12 +459,24 @@ def verify_demo_menu(ui):
         measured = [round((qx - x) / 102) for label, x, y in words
                     if demo_menu_label(label) == "options" and x < qx and abs(y - qy) < 14]
         scales.update(s for s in measured if 1 <= s <= 12)
+        if not attempt:
+            try:
+                reference = caption_digests(ui)
+            except (subprocess.SubprocessError, ValueError):
+                print("Client font reference unavailable, checking enlarged labels", flush=True)
         for scale in sorted(scales, key=lambda s: (s not in measured, -s)):
             x, y = qx - 51 * scale, qy - 84 * scale
+            if reference:
+                demo, quit_game = reference
+                found_anchor |= matches_caption(image, anchor, scale, quit_game)
+                if matches_caption(image, (x, y), scale, demo):
+                    print("Verified all demo caption pixels against the guest client font", flush=True)
+                    return
             left, top = max(0, x - 77 * scale), max(0, y - 9 * scale)
             right, bottom = min(image.width, x + 77 * scale), min(image.height, y + 9 * scale)
             if left >= right or top >= bottom:
                 continue
+            in_bounds = True
             region = (left, top, right, bottom)
             original = ui.frame
             try:
@@ -408,11 +492,14 @@ def verify_demo_menu(ui):
                     if len(parts) > 1:
                         labels.append((" ".join(word for _, word in parts), x, y))
                     if has_demo_button(image, labels, anchor, cutoff):
+                        print("Demo action identified in the enlarged caption", flush=True)
                         return
             finally:
                 ui.frame = original
         saw_reset |= any(demo_menu_label(label) == "resetdemoworld" for label, _, _ in words)
         time.sleep(.3)
+    print(f"Demo caption check. Font available {bool(reference)}, exit caption matched {found_anchor}, "
+          f"crop in bounds {in_bounds}, scale measured {bool(measured)}", flush=True)
     if saw_reset:
         raise AssertionError("Reset Demo World was visible but Play Demo World could not be confirmed")
     raise AssertionError("Play Demo World was not visible above Quit Game in the live client")
