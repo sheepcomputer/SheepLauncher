@@ -26,11 +26,131 @@ ACTIONS = {
 
 
 def cases(scenario):
+    yield scenario("instance_management.group_migration", "Migrate primary legacy groups once and preserve edits",
+                   migration, manages_app=True)
     yield scenario("instance_management.group_recovery", "Load valid members and preserve damaged group files on edit",
                    recovery, manages_app=True)
     for key, description in ACTIONS.items():
         yield scenario("instance_management.group_" + key, description,
                        partial(exercise, action=key), manages_app=True)
+
+
+def reject_new_group(ax):
+    library_menu(ax, "new-group", "New Group")
+    dialog = ax.within("new-group-dialog")
+    dialog.get_by_id("new-group-name").fill("WoolAttempt")
+    submit = dialog.get_by_id("new-group-submit").wait_until_actionable()
+    submit.click()
+    dialog.get_by_id("new-group-error", name="Invalid instance group file.").wait_until_visible()
+    submit.wait_until_actionable()
+    dialog.get_by_id("new-group-cancel", name="Cancel").click()
+    ax.get_by_id("new-group-dialog").expect_absent()
+    ax.get_by_id("pane/0/group/WoolAttempt").expect_absent()
+
+
+def migration(ui, app):
+    from ..instance_content.world_refresh import guest_check
+    from .creation_root import isolated_roots
+
+    with isolated_roots(ui, app, empty_groups=True) as (base, _):
+        base += r'''
+            current=instgroups.json
+            legacy="$first/$current"
+            second="$other/$current"
+            for folder in "$first" "$other"; do
+                [[ -d "$folder" && ! -L "$folder" ]] || exit 85
+            done
+            unchanged() {
+                [[ -f "$1" && ! -L "$1" ]] || return 86
+                stat -f '%d:%i' "$1" | cmp -s - "$label/$2-id" || return 87
+                cmp -s "$1" "$label/$2"
+            }
+            remember() {
+                cp -p "$1" "$label/$2"
+                stat -f '%d:%i' "$1" > "$label/$2-id"
+            }
+        '''
+        absent = '[[ ! -e "$current" && ! -L "$current" ]] || exit 88\n'
+        guest_check(ui, base + absent + r'''
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolSecondary":{"instances":["Shared"]}}}' > "$second"
+            remember "$second" other-file
+        ''', "Could not isolate the secondary group file")
+        base += 'unchanged "$second" other-file\n'
+
+        def open_library(*, grouped):
+            ui.launch(app)
+            ax = ui.ax(app)
+            home = ax.get_by_id("instance/Home", name="Home").wait_until_actionable(45)
+            shared = ax.get_by_id("instance/Shared", name="First").wait_until_actionable()
+            ax.get_by_id("pane/0/group/WoolSecondary").expect_absent()
+            ax.get_by_id("pane/0/group/WoolBroken").expect_absent()
+            group = ax.get_by_id("pane/0/group/WoolLegacy", name="WoolLegacy")
+            if grouped:
+                group.click()
+                home.expect_absent()
+                shared.wait_until_visible()
+                group.click()
+                home.wait_until_visible()
+            else:
+                group.expect_absent()
+            return ax
+
+        def add_group(ax):
+            library_menu(ax, "new-group", "New Group")
+            ax.get_by_id("new-group-name").fill("WoolAdded")
+            submit_group(ui, ax, "new-group")
+            ax.get_by_id("pane/0/group/WoolAdded", name="WoolAdded").wait_until_visible()
+
+        ax = open_library(grouped=False)
+        guest_check(ui, base + absent + r'''
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolLate":{"instances":["Home"]}}}' > "$legacy"
+            remember "$legacy" late
+        ''', "A secondary root supplied groups or the late fixture failed")
+        add_group(ax)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            unchanged "$legacy" late
+            [[ -f "$current" && ! -L "$current" && ! "$current" -ef "$legacy" ]] || exit 89
+            test "$(plutil -extract groups.WoolLate.instances.0 raw "$current")" = Home
+            test "$(plutil -extract groups.WoolAdded.instances json -o - "$current")" = '[]'
+            mv -n "$current" "$label/late-result"
+            mv -n "$legacy" "$label/late-source"
+            [[ ! -e "$current" && ! -L "$current" ]] || exit 88
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolLegacy":{"instances":["Home"]},"WoolBroken":{}}}' > "$legacy"
+            remember "$legacy" mixed
+        ''', "The first group edit lost a legacy source added after startup")
+        reject_new_group(open_library(grouped=True))
+        ui.stop(app, menu=False)
+        guest_check(ui, base + absent + r'''
+            unchanged "$legacy" mixed
+            printf '%s\n' '{"formatVersion":"1","groups":{"WoolLegacy":{"instances":["Home"],"icon":"grass","hidden":false,"extra":19}},"ungrouped":{"hidden":false}}' > "$legacy"
+            remember "$legacy" original
+        ''', "An edit replaced damaged legacy groups or wrote a new file")
+        base += 'unchanged "$legacy" original\n'
+        ax = open_library(grouped=True)
+        guest_check(ui, base + r'''
+            [[ -f "$current" && ! -L "$current" && ! "$current" -ef "$legacy" ]] || exit 89
+            cmp -s "$current" "$legacy"
+        ''', "Migration did not create a separate identical group file")
+        add_group(ax)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            [[ -f "$current" && ! -L "$current" ]] || exit 90
+            test "$(plutil -extract groups.WoolLegacy.instances.0 raw "$current")" = Home
+            test "$(plutil -extract groups.WoolLegacy.icon raw "$current")" = grass
+            test "$(plutil -extract groups.WoolLegacy.extra raw "$current")" = 19
+            test "$(plutil -extract groups.WoolAdded.instances json -o - "$current")" = '[]'
+            remember "$current" edited
+        ''', "The group edit lost legacy membership or metadata")
+        ax = open_library(grouped=True)
+        ax.get_by_id("pane/0/group/WoolAdded", name="WoolAdded").wait_until_visible()
+        ui.stop(app, menu=False)
+        guest_check(ui, base + 'unchanged "$current" edited',
+                    "Restart replaced the edited groups or changed a legacy source")
+        print("Verified late and startup group migration, damage protection and restart precedence.", flush=True)
 
 
 def recovery(ui, app):
@@ -66,16 +186,7 @@ def recovery(ui, app):
 
         ax = open_cards()
         check_membership(ax)
-        library_menu(ax, "new-group", "New Group")
-        dialog = ax.within("new-group-dialog")
-        dialog.get_by_id("new-group-name").fill("WoolAttempt")
-        submit = dialog.get_by_id("new-group-submit").wait_until_actionable()
-        submit.click()
-        dialog.get_by_id("new-group-error", name="Invalid instance group file.").wait_until_visible()
-        submit.wait_until_actionable()
-        dialog.get_by_id("new-group-cancel", name="Cancel").click()
-        ax.get_by_id("new-group-dialog").expect_absent()
-        ax.get_by_id("pane/0/group/WoolAttempt").expect_absent()
+        reject_new_group(ax)
         ui.stop(app, menu=False)
         guest_check(ui, saved + r'''
             cmp -s "$groups" "$guard/mixed-groups"

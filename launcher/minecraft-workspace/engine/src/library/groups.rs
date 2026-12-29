@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const GROUPS: &str = "instgroups.json";
 const STALE: &str = "The groups changed on disk. Try again.";
@@ -14,10 +14,237 @@ fn group_directory(root: &Path) -> Reply<Directory> {
     Directory::open(root, STALE, "Invalid instance group file.")
 }
 
+fn publish_legacy_groups(
+    target: &Directory,
+    source: &Directory,
+    original: &Revision,
+) -> Reply<Revision> {
+    Engine::parse_groups(Some(&original.bytes))?;
+    let staged = target.stage(original.bytes.clone())?;
+    source.check(GROUPS, Some(original))?;
+    staged.publish(GROUPS, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::identity;
+
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    const LEGACY: &[u8] = br#"{
+        "formatVersion":"1", "extra":42,
+        "groups":{"Hill":{"icon":"grass","hidden":true,"instances":["Seed"],"extra":true}},
+        "ungrouped":{"hidden":true}
+    }"#;
+
+    #[test]
+    fn legacy_groups_migrate_only_from_the_configured_primary_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let primary = data.join("library/primary");
+        let secondary = data.join("library/secondary");
+        fs::create_dir_all(primary.join("Seed")).unwrap();
+        fs::create_dir_all(&secondary).unwrap();
+        fs::write(primary.join("Seed/instance.cfg"), "InstanceType=OneSix\n").unwrap();
+        fs::write(
+            data.join("sheeplauncher.cfg"),
+            "InstanceDir=library/primary\nAdditionalInstanceDirs=[\"library/secondary\"]\n",
+        )
+        .unwrap();
+        let open = || Engine::open(data.clone(), root.clone()).unwrap().0;
+        let target = data.join(GROUPS);
+        fs::write(secondary.join(GROUPS), LEGACY).unwrap();
+        assert!(open().load_library().unwrap().groups.is_empty());
+        assert!(!target.exists());
+
+        let source = primary.join(GROUPS);
+        fs::write(&source, LEGACY).unwrap();
+        let original = identity(&source.metadata().unwrap());
+        let engine = open();
+        assert_eq!(fs::read(&target).unwrap(), LEGACY);
+        assert_eq!(fs::read(&source).unwrap(), LEGACY);
+        assert_eq!(identity(&source.metadata().unwrap()), original);
+        let library = engine.load_library().unwrap();
+        assert_eq!(library.instances[0].group.as_deref(), Some("Hill"));
+        assert_eq!(library.group_icons["Hill"], "grass");
+        engine
+            .edit_group(GroupChange::Create("New".into()))
+            .unwrap();
+        let saved = fs::read(&target).unwrap();
+        let edited = identity(&target.metadata().unwrap());
+        assert_eq!(fs::read(&source).unwrap(), LEGACY);
+        fs::write(&source, br#"{"formatVersion":1,"groups":{}}"#).unwrap();
+        let library = open().load_library().unwrap();
+        assert_eq!(library.groups, ["Hill", "New"]);
+        assert_eq!(identity(&target.metadata().unwrap()), edited);
+        assert_eq!(fs::read(&target).unwrap(), saved);
+    }
+
+    #[test]
+    fn legacy_groups_keep_partial_discovery_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let primary = data.join("instances");
+        fs::create_dir_all(&primary).unwrap();
+        let source = primary.join(GROUPS);
+        let damaged = br#"{"formatVersion":1,"groups":{"Hill":{"instances":["Seed"]},"Bad":null}}"#;
+        fs::write(&source, damaged).unwrap();
+        let (engine, _) = Engine::open(data.clone(), root).unwrap();
+        assert_eq!(engine.listing_groups().group_of("Seed"), "Hill");
+        assert_eq!(
+            engine
+                .edit_group(GroupChange::Create("New".into()))
+                .unwrap_err(),
+            "Invalid instance group file."
+        );
+        assert!(!data.join(GROUPS).exists());
+        assert_eq!(fs::read(source).unwrap(), damaged);
+    }
+
+    #[test]
+    fn legacy_groups_reject_links_oversized_inputs_and_existing_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let primary = data.join("instances");
+        fs::create_dir_all(&primary).unwrap();
+        let source = primary.join(GROUPS);
+        let target = data.join(GROUPS);
+        let outside = root.join("outside");
+        fs::write(&outside, LEGACY).unwrap();
+        let open = || Engine::open(data.clone(), root.clone()).unwrap().0;
+        let check = || {
+            let engine = open();
+            assert!(engine.load_library().unwrap().groups.is_empty());
+            assert!(
+                engine
+                    .edit_group(GroupChange::Create("New".into()))
+                    .is_err()
+            );
+        };
+        symlink(&outside, &source).unwrap();
+        check();
+        fs::remove_file(&source).unwrap();
+        fs::hard_link(&outside, &source).unwrap();
+        check();
+        fs::remove_file(&source).unwrap();
+        fs::File::create(&source)
+            .unwrap()
+            .set_len(16 * 1024 * 1024 + 1)
+            .unwrap();
+        check();
+        fs::write(&source, b"{").unwrap();
+        check();
+        assert!(!target.exists());
+
+        fs::write(&source, LEGACY).unwrap();
+        fs::write(&target, b"{").unwrap();
+        check();
+        assert_eq!(fs::read(&target).unwrap(), b"{");
+        fs::remove_file(&target).unwrap();
+        for link in [&outside, &root.join("missing")] {
+            symlink(link, &target).unwrap();
+            check();
+            assert_eq!(fs::read_link(&target).unwrap(), *link);
+            fs::remove_file(&target).unwrap();
+        }
+        assert_eq!(fs::read(&outside).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn legacy_groups_preserve_concurrent_source_replacement_and_target_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let primary = root.join("instances");
+        fs::create_dir(&primary).unwrap();
+        let source = group_directory(&primary).unwrap();
+        let target = group_directory(&root).unwrap();
+        let path = primary.join(GROUPS);
+        fs::write(&path, LEGACY).unwrap();
+        let original = source.read(GROUPS).unwrap().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, LEGACY).unwrap();
+        assert!(publish_legacy_groups(&target, &source, &original).is_err());
+        assert!(!root.join(GROUPS).exists());
+
+        let original = source.read(GROUPS).unwrap().unwrap();
+        let current = root.join(GROUPS);
+        fs::write(&current, b"newer").unwrap();
+        let replacement = identity(&current.metadata().unwrap());
+        assert!(publish_legacy_groups(&target, &source, &original).is_err());
+        assert_eq!(identity(&current.metadata().unwrap()), replacement);
+        assert_eq!(fs::read(current).unwrap(), b"newer");
+        assert_eq!(fs::read(path).unwrap(), LEGACY);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn legacy_groups_leave_a_hard_linked_current_file_visible_and_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let primary = data.join("instances");
+        fs::create_dir_all(&primary).unwrap();
+        let source = primary.join(GROUPS);
+        fs::write(&source, LEGACY).unwrap();
+        let current = br#"{"formatVersion":1,"groups":{"Current":{"instances":["Seed"]}}}"#;
+        let peer = root.join("peer");
+        let target = data.join(GROUPS);
+        fs::write(&peer, current).unwrap();
+        fs::hard_link(&peer, &target).unwrap();
+        let existing = identity(&target.metadata().unwrap());
+        let (engine, _) = Engine::open(data, root).unwrap();
+        assert_eq!(engine.listing_groups().group_of("Seed"), "Current");
+        assert_eq!(engine.read_groups().unwrap().group_of("Seed"), "Current");
+        assert!(
+            engine
+                .edit_group(GroupChange::Create("New".into()))
+                .is_err()
+        );
+        assert_eq!(identity(&target.metadata().unwrap()), existing);
+        assert_eq!(identity(&peer.metadata().unwrap()), existing);
+        assert_eq!(fs::read(target).unwrap(), current);
+        assert_eq!(fs::read(source).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn legacy_groups_added_after_startup_migrate_before_edit_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let open = || Engine::open(data.clone(), root.clone()).unwrap().0;
+        let target = data.join(GROUPS);
+        let source = data.join("instances").join(GROUPS);
+        let engine = open();
+        assert!(!target.exists());
+        engine
+            .edit_group(GroupChange::Create("First".into()))
+            .unwrap();
+        assert_eq!(engine.listing_groups().names(), ["First"]);
+        fs::remove_file(&target).unwrap();
+        fs::write(&source, LEGACY).unwrap();
+        assert_eq!(engine.listing_groups().group_of("Seed"), "Hill");
+        let save = |_: &GroupChange| {
+            assert_eq!(engine.listing_groups().names(), ["Hill", "New"]);
+            Err("preferences failed".into())
+        };
+        assert_eq!(
+            engine
+                .edit_group_and_save((GroupChange::Create("New".into()), save))
+                .unwrap_err(),
+            "preferences failed"
+        );
+        assert_eq!(fs::read(&target).unwrap(), LEGACY);
+        engine
+            .edit_group(GroupChange::Create("New".into()))
+            .unwrap();
+        assert_eq!(open().listing_groups().names(), ["Hill", "New"]);
+        assert_eq!(fs::read(source).unwrap(), LEGACY);
+    }
 
     #[test]
     fn group_assignment_rejects_a_newer_file_before_running_followup_writes() {
@@ -222,15 +449,47 @@ impl GroupUpdate<'_> {
 }
 
 impl Engine {
-    fn group_snapshot(&self) -> Reply<Option<Vec<u8>>> {
-        let file = self.data.join(GROUPS);
-        if file
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        {
+    fn legacy_groups(&self) -> Reply<Option<(Directory, Revision)>> {
+        let primary = self
+            .roots()?
+            .into_iter()
+            .next()
+            .ok_or(crate::storage::ROOT_ERROR)?;
+        let source = group_directory(&primary)?;
+        let Some(original) = source.read(GROUPS)? else {
             return Ok(None);
+        };
+        Ok(Some((source, original)))
+    }
+
+    fn current_group_file(&self) -> Reply<Option<PathBuf>> {
+        let file = self.data.join(GROUPS);
+        match file.symlink_metadata() {
+            Ok(_) => Ok(Some(file)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
         }
-        config_snapshot(&file).map(Some)
+    }
+
+    fn migrate_groups_to(&self, target: &Directory) -> Reply<Option<Revision>> {
+        let Some((source, original)) = self.legacy_groups()? else {
+            return Ok(None);
+        };
+        publish_legacy_groups(target, &source, &original).map(Some)
+    }
+
+    pub(crate) fn migrate_legacy_groups(&self) -> Reply<()> {
+        if self.current_group_file()?.is_none() {
+            self.migrate_groups_to(&group_directory(&self.data)?)?;
+        }
+        Ok(())
+    }
+
+    fn group_snapshot(&self) -> Reply<Option<Vec<u8>>> {
+        if let Some(file) = self.current_group_file()? {
+            return config_snapshot(&file).map(Some);
+        }
+        Ok(self.legacy_groups()?.map(|(_, original)| original.bytes))
     }
 
     pub(super) fn read_groups(&self) -> Reply<Groups> {
@@ -285,7 +544,10 @@ impl Engine {
 
     pub(super) fn group_update(&self) -> Reply<GroupUpdate<'_>> {
         let file = group_directory(&self.data)?;
-        let original = file.read(GROUPS)?;
+        let original = match file.read(GROUPS)? {
+            Some(current) => Some(current),
+            None => self.migrate_groups_to(&file)?,
+        };
         let groups =
             Self::parse_groups(original.as_ref().map(|revision| revision.bytes.as_slice()))?;
         Ok(GroupUpdate {

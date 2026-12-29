@@ -124,7 +124,7 @@ WAIT_FOR_EXIT = r"""
 
 
 @contextmanager
-def preserve_workspace(ui, app, *, session=False, config=False):
+def preserve_workspace(ui, app, *, session=False, config=False, empty_groups=False):
     tag = ("WoolWorkspace" if session else "WoolArchive") + uuid.uuid4().hex[:12]
     base = f"tag={tag}\nconfig={int(config)}\nsession={int(session)}\n" + r"""
         set -euo pipefail
@@ -155,7 +155,17 @@ def preserve_workspace(ui, app, *, session=False, config=False):
             raise RuntimeError("Could not verify the guest workspace backup or restoration.") from None
 
     with cleanup_guard(ui):
-        checked("reserve_backup\nsync")
+        if empty_groups:
+            checked(r"""
+                original=$(destination_state instgroups.json)
+                reserve_backup
+                sync
+                check_backup
+                test "$original" = "$(destination_state instgroups.json)"
+                if [[ "$original" != absent ]]; then unlink instgroups.json; fi
+            """)
+        else:
+            checked("reserve_backup\nsync")
     try:
         yield
     finally:

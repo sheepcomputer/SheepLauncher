@@ -222,11 +222,11 @@ def exercise(ui, app):
 
 
 @contextmanager
-def isolated_roots(ui, app):
+def isolated_roots(ui, app, *, empty_groups=False):
     from ..fixture_files import cleanup_guard, preserve_workspace
     from ..modpacks.archives import single_pane
 
-    with single_pane(ui, app), preserve_workspace(ui, app, config=True):
+    with single_pane(ui, app), preserve_workspace(ui, app, config=True, empty_groups=empty_groups):
         label = "woolroots" + uuid.uuid4().hex[:12]
         base = f"label={label}\n" + r"""
             set -euo pipefail

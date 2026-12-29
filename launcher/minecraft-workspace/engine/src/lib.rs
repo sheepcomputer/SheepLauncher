@@ -284,6 +284,9 @@ impl Engine {
                 "Could not save new folder bookmarks. Using the existing folder paths.",
             );
         }
+        if engine.migrate_legacy_groups().is_err() {
+            engine.log_at(LogLevel::Warning, "Could not migrate instance groups.");
+        }
         engine.log("SheepLauncher started");
         Ok((engine, receiver))
     }

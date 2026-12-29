@@ -129,6 +129,14 @@ preserves these backups. A leftover directory blocks the next protected test.
 
 Use `instance_management.group_recovery` to check discovery and rejected
 edits with damaged and oversized synthetic group files.
+
+Run `instance_management.group_migration` with the group checks. Use isolated
+instance folders to verify that only the primary folder supplies legacy groups.
+Check that a group file added after launch survives the first edit. Verify
+valid memberships in a damaged file and reject edits to it. After repair,
+compare the new file with the original, add a group, then restart. Verify
+that the edit survives and both original files remain unchanged.
+
 The `instance_management.active_playtime`
 scenario starts a bounded Java client through the normal signed-in launch
 path. It checks live sorting and the title tooltip while the saved times
