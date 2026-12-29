@@ -86,17 +86,18 @@ CATALOG_BACKUPS = r"""
         paths+=(instgroups.json)
         backups+=("$guard/groups")
     fi
+    uids=(net.minecraft net.minecraftforge net.fabricmc.fabric-loader)
     if [[ "$refresh_case" == 1 ]]; then
+        uids+=(net.neoforged)
         paths+=(meta/index.json metacache)
         backups+=("$guard/index" "$guard/metacache")
     fi
-    uids=(net.minecraft net.minecraftforge net.fabricmc.fabric-loader)
     for uid in "${uids[@]}"; do
+        [[ ! -L "meta/$uid" && ( ! -e "meta/$uid" || -d "meta/$uid" ) ]] || exit 65
         paths+=("meta/$uid/index.json")
         backups+=("$guard/$uid.json")
     done
-    for dir in ../runtime "$HOME/Library/Application Support/SheepLauncher" "${settings%/*}" meta \
-               meta/net.minecraft meta/net.minecraftforge meta/net.fabricmc.fabric-loader; do
+    for dir in ../runtime "$HOME/Library/Application Support/SheepLauncher" "${settings%/*}" meta; do
         [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || exit 65
     done
 """ + CHECKED_FILES
@@ -131,6 +132,9 @@ def creation_data(ui, app, *, group, refresh):
     ''', cleanup=True)
     try:
         catalogs = ((MINECRAFT, MINECRAFT_CATALOG), (FORGE, FORGE_CATALOG), (FABRIC, FABRIC_CATALOG))
+        if refresh:
+            # Opening Install Loader requests the first page before the Forge selection.
+            catalogs += (("net.neoforged", catalog("net.neoforged", [])),)
         guest(ui, base + "\n".join(
             f"mkdir -p meta/{uid} && printf '%s\\n' {shlex.quote(data)} > meta/{uid}/index.json"
             for uid, data in catalogs

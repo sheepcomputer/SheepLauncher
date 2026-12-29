@@ -86,6 +86,7 @@ def prepare(ui, root, old, fabric):
         cat > .minecraft/qa-wrapper.sh <<'SCRIPT'
 set -eu
 test -f "../$1"
+printf '%s\n' "$1" >> qa-attempted
 shift
 java=$1
 test "$java" -ef "$HOME/SheepQA/runtime/java17/bin/java"
@@ -136,6 +137,7 @@ def review(ui, app, current):
 
 def check_profile(ui, root, expected):
     checks = []
+    checks.append(f'if plutil -extract components.{len(expected)} xml1 -o - "$file" >/dev/null 2>&1; then exit 88; fi')
     for index, row in enumerate(expected):
         for key in ("uid", "version"):
             checks.append(f'test "$(plutil -extract components.{index}.{key} raw -o - "$file")" = {row[key]}')
@@ -271,7 +273,11 @@ def exercise(ui, app, *, case="upgrade"):
             ui.stop(app, menu=False)
             check_profile(ui, root, expected)
             if not successful:
-                guest(ui, root + f"test ! -e {marker}\ncmp -s WoolSource/initial.json WoolSource/mmc-pack.json")
+                guest(ui, root + f"""
+                    test ! -e WoolSource/.minecraft/qa-attempted
+                    test ! -e {marker}
+                    cmp -s WoolSource/initial.json WoolSource/mmc-pack.json
+                """)
                 if case == "cancel":
                     guest(ui, base + 'cmp -s "$guard/before-forge" meta/net.minecraftforge/index.json')
                 elif held:
@@ -284,7 +290,10 @@ def exercise(ui, app, *, case="upgrade"):
                         ! find . -name '.sheep-document-*' | grep -q . || exit 87
                     """)
             else:
-                guest(ui, root + f"printf '%s\\n' -Dqa.forge={expected[2]['version']} | cmp -s - {marker}")
+                guest(ui, root + f"""
+                    printf '%s\\n' "$tag" | cmp -s - WoolSource/.minecraft/qa-attempted
+                    printf '%s\\n' -Dqa.forge={expected[2]['version']} | cmp -s - {marker}
+                """)
                 if repair:
                     guest(ui, root + r'''
                         cmp -s WoolSource/initial.json WoolSource/mmc-pack.json

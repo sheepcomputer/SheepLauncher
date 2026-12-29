@@ -109,12 +109,7 @@ JSON
         enabled.wait_until_visible(90)
         enabled.expect_selected()
         ui.stop(app, menu=False)
-        ui.shell(_loader_fields(source, uid) + f"""
-            test "$(plutil -extract components.$loader_index.version raw -o - mmc-pack.json)" = {shlex.quote(version)}
-            if disabled=$(plutil -extract components.$loader_index.disabled raw -o - mmc-pack.json 2>/dev/null); then
-                test "$disabled" = false
-            fi
-        """)
+        _check_loader(ui, source, uid, version)
     _disabled_with_conflict(ui, app)
 
 
@@ -225,6 +220,36 @@ JSON
         ui.shell(source + "cmp -s before.json mmc-pack.json")
 
 
+def _initial_loader_version(ui, source, uid, minecraft):
+    return ui.shell(source + f"""
+        cd ../../meta
+        test ! -L {uid} && test -f {uid}/index.json && test ! -L {uid}/index.json || exit 72
+        /usr/bin/osascript -l JavaScript -e '
+            ObjC.import("Foundation");
+            const root = ObjC.unwrap($.NSFileManager.defaultManager.currentDirectoryPath);
+            const path = root + "/{uid}/index.json";
+            const index = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(
+                path, $.NSUTF8StringEncoding, null)));
+            const compatible = index.versions.filter(item => item.version && (item.requires || []).every(
+                req => req.uid !== "net.minecraft" || !req.equals || req.equals === "{minecraft}"));
+            compatible.sort((a, b) => Date.parse(b.releaseTime) - Date.parse(a.releaseTime));
+            const choice = compatible.find(item => item.recommended) || compatible[0];
+            if (index.uid !== "{uid}" || !choice || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(choice.version))
+                throw Error("Missing default loader version");
+            choice.version;
+        '
+    """).strip()
+
+
+def _check_loader(ui, source, uid, version):
+    ui.shell(_loader_fields(source, uid) + f"""
+        test "$(plutil -extract components.$loader_index.version raw -o - mmc-pack.json)" = {shlex.quote(version)}
+        if disabled=$(plutil -extract components.$loader_index.disabled raw -o - mmc-pack.json 2>/dev/null); then
+            test "$disabled" = false
+        fi
+    """)
+
+
 def install_loader(ui, app, uid, minecraft, *, change_version=False):
     if change_version:
         _saved_loader_catalog(ui, app)
@@ -249,13 +274,14 @@ def install_loader(ui, app, uid, minecraft, *, change_version=False):
                 raise
             loader.click(45)
         loader.expect_selected()
-        ax.get_by_id("apply-component-version", name="Install").click(60)
+        install = ax.get_by_id("apply-component-version", name="Install").wait_until_actionable(60)
+        original = _initial_loader_version(ui, source, uid, minecraft)
+        ax.get_by_id(f"instance-version-catalog-choice/{original}").expect_selected()
+        install.click()
         row = f"instance-version-component/{uid}"
         ax.get_by_id(row).wait_until_visible(90)
         ax.get_by_id(row).expect_selected()
-        original = ui.shell(_loader_fields(source, uid) + """
-            plutil -extract components.$loader_index.version raw -o - mmc-pack.json
-        """).strip()
+        _check_loader(ui, source, uid, original)
         if change_version:
             replacement = "0.16.14" if original != "0.16.14" else "0.15.11"
             ax.get_by_id(f"instance-version-component-actions/{uid}").wait_until_actionable(90).click()
@@ -268,6 +294,4 @@ def install_loader(ui, app, uid, minecraft, *, change_version=False):
             ax.get_by_id(row).expect_selected()
             original = replacement
         ui.stop(app, menu=False)
-        ui.shell(_loader_fields(source, uid) + f"""
-            test "$(plutil -extract components.$loader_index.version raw -o - mmc-pack.json)" = {shlex.quote(original)}
-        """)
+        _check_loader(ui, source, uid, original)

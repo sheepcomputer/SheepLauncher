@@ -9,6 +9,7 @@ import shlex
 from . import open_page
 from ..instance_content.server_refresh import servers_dat
 from ..instance_content.world_refresh import guest_check
+from ..instance_management import shortcut_game as game
 from ..launching.download_failures import synthetic_version
 from ..launching.stop import preserve_workspace
 
@@ -276,6 +277,7 @@ def task_probe(ui, app, base, limit):
 
 
 def download_probe(ui, app, base, mode, value):
+    game.wait_before_launch(ui)
     delay = 3 if mode == "network_timeout" else 1.25 if mode == "concurrent_downloads" else 0.01
     with server(ui, base, "http", value, delay) as (port, script):
         tag = ui.shell(base + 'printf %s "$tag"')
@@ -303,6 +305,7 @@ def download_probe(ui, app, base, mode, value):
         ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("instance/WoolSource").click(45)
+        game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch", name="Launch").click()
         dialog = ax.within("launch-download-failure-dialog")
         try:
