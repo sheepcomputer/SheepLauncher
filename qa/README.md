@@ -624,6 +624,12 @@ and their titles and content keep their contrast through focus changes. The
 nested library case checks the native Sheep window frame. A signed-in
 session and two playable synthetic Java clients are required.
 
+During each floating move and resize, hold the mouse button through three
+checkpoints. Sample at 100 ms and require a match within 300 ms at each
+checkpoint. Compare the title against both its original position and the
+previous checkpoint. Record timing and image error values only. Confirm
+the panorama still moves while held before cancelling or releasing.
+
 ### Local FTB App imports
 
 Run `build/qa/venv/bin/python -B qa/run.py --record --scenario modpacks.ftb_app_import`

@@ -861,6 +861,29 @@ def guest_pixels(ui):
     return Image.open(buffer).convert("RGB")
 
 
+def sample_held_frame(ui, step, expected, previous, original, match):
+    # The game agent can prewarm a floating capture for 100 ms. A VNC frame
+    # sampled at that boundary may still show the previous pointer position.
+    # Keep the button down at this checkpoint until the title catches up.
+    started = time.monotonic()
+    time.sleep(.1)
+    while True:
+        image = guest_pixels(ui)
+        elapsed = time.monotonic() - started
+        score = match(image, expected)
+        stale = match(image, original)
+        prior = stale if previous == original else match(image, previous)
+        print("Held title step ms expected stale previous", step, round(elapsed * 1000),
+              round(score, 1), round(stale, 1), round(prior, 1), flush=True)
+        if elapsed <= .3 and score <= 30 and score + 3 < min(stale, prior):
+            return image, score, stale
+        if min(score, prior, stale) > 30:
+            raise AssertionError(f"Game title disappeared during held step {step}")
+        if time.monotonic() - started >= .3:
+            raise AssertionError(f"Game pixels did not track held step {step} within 300 ms")
+        time.sleep(.025)
+
+
 def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
     """Match the foreground client's title artwork while the mouse remains down."""
     x, y, w, h = front
@@ -885,6 +908,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
             actual.resize(expected.size), expected)).mean[0] for actual in candidates)
 
     scores = []
+    previous = front
     started = time.monotonic()
     ui.screen.mouseDown(1)
     try:
@@ -895,13 +919,9 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
             if step % 4:
                 continue
             expected = (x, y, w+dx, h+dy) if resize else (x+dx, y+dy, w, h)
-            time.sleep(.1)
-            image = guest_pixels(ui)
-            score = match(image, expected)
-            stale = match(image, front)
+            image, score, stale = sample_held_frame(ui, step, expected, previous, front, match)
             scores.append((round((time.monotonic()-started)*1000), round(score, 1), round(stale, 1)))
-            if score > 30 or score + 3 >= stale:
-                raise AssertionError(f"Game pixels did not track held {resize=}, expected/stale errors {scores}")
+            previous = expected
         # A second held sample detects a frozen panorama independently of geometry.
         left, top, width, height = expected
         panorama = pixels((left+15, top+height-85, left+width-15, top+height-35), scale)
