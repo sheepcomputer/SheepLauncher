@@ -6,6 +6,8 @@ from contextlib import nullcontext
 import subprocess
 import uuid
 
+from ax import AXError
+
 from .instance_memory_notice import open_java
 from ..instance_settings.window_size import wait_for_saved_settings
 from ..instance_management.copy import fixture
@@ -201,13 +203,27 @@ EOF
 
 def _prerelease_order(picker, fake_path):
     positions = []
+    index = 0
     for build, version in ((9, "1.8.0_432-ea9"), (10, "1.8.0_432-ea10"), ("Unknown", "-unknown")):
         path = fake_path.replace("/Wool32-", f"/WoolEarly{build}-")
         label = f"Java {version} · aarch64 · {path}"
-        row = picker.get_by_name(label).wait_until_actionable()
-        if not {"id", "AXPress"}.issubset(row.inspect()):
-            raise AssertionError("The prerelease Java result is not an identified action.")
-        positions.append(row.frame()[1])
+        print("Checking detected Java probe", build, flush=True)
+        picker.get_by_name(label).wait_until_actionable()
+        while True:
+            identifier = f"java-detected/{index}"
+            index += 1
+            picker.get_by_id(identifier).wait_until_visible(0)
+            row = picker.get_by_id(identifier, name=label)
+            try:
+                info = row.inspect()
+            except AXError as error:
+                if error.reason != "missing":
+                    raise
+                continue
+            if not {"id", "AXPress"}.issubset(info):
+                raise AssertionError("The prerelease Java result is not an identified action.")
+            positions.append(row.frame()[1])
+            break
     if not positions[0] < positions[1] < positions[2]:
         raise AssertionError("Expected ea9 before ea10, followed by the unrecognized Java version.")
 
@@ -234,7 +250,10 @@ def check_global(ui, app, mode, config, real_details, real_path, fake_path):
         fake_choice.expect_selected()
         warning.wait_until_visible()
         select.wait_until_actionable()
+        print("Global Java 32-bit selection and warning verified.", flush=True)
         refresh.click()
+        picker.get_by_id("java-detect-loading").wait_until_visible()
+        refresh.expect_disabled()
         refresh.wait_until_actionable(30)
         select.expect_disabled()
         warning.expect_absent()

@@ -2,40 +2,21 @@
 """Verify full-size instance notes, checked persistence, and stale writes."""
 
 import shlex
-from ax import AXError
+import time
 
+from ..java.instance_download import editor_close_position
 from .world_refresh import guest_check
 from ..instance_management.copy import fixture
 
 
-def discard(ui, ax, field, previous):
-    from io import BytesIO
-    from PIL import Image
-    import time
-    x,y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" editor-close').split())
-    ui.words()
-    image = Image.open(BytesIO(ui.frame)).convert("RGB")
-    candidates = []
-    for i in range(x-9,x+18):
-        for j in range(y-7,y+19):
-            r,g,b = image.getpixel((i,j))
-            if r > 175 and r > g+60 and r > b+60:
-                candidates.append((i,j))
-    if len(candidates) >= 12:
-        ui.screen.mouseMove(*(round(sum(a)/len(a)) for a in zip(*candidates)))
-        time.sleep(.2)
-        ui.screen.mousePress(1)
-        print("Notes requested close via native red button.", flush=True)
-        ax.get_by_role("AXButton", name="Discard Changes").click()
-        field.expect_absent()
-        print("Notes confirmed discard.", flush=True)
-        return True
-    print("Notes native control not visible.", flush=True)
-    field.fill(previous)
-    ax.get_by_id("instance-notes-save").expect_disabled()
-    ax.get_by_id("instance-notes-refresh").click()
-    print("Notes discarded by reverting draft and refreshing.", flush=True)
-    return False
+def discard(ui, ax, field):
+    ui.screen.mouseMove(*editor_close_position(ui))
+    time.sleep(.2)
+    ui.screen.mousePress(1)
+    print("Notes requested close via native red button.", flush=True)
+    ax.get_by_role("AXButton", name="Discard Changes").click()
+    field.expect_absent()
+    print("Notes confirmed discard.", flush=True)
 
 
 def exercise(ui, app, view=False):
@@ -79,8 +60,17 @@ def exercise(ui, app, view=False):
         field.run("value", value=original)
         print("Notes original verified.", flush=True)
         ax.get_by_id("instance-notes-copy", name="Copy Notes").click()
-        guest_check(ui, base + "/usr/bin/pbpaste | cmp -s original-notes -",
-                    "Copy Notes lost part of the original text")
+        guest_check(ui, base + r'''
+            for attempt in {1..30}; do
+                if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s original-notes -; then
+                    printf '' | /usr/bin/pbcopy
+                    exit 0
+                fi
+                sleep 0.1
+            done
+            exit 72
+        ''', "Copy Notes lost part of the original text")
+        print("Notes clipboard matched the original UTF-8 bytes.", flush=True)
         save = ax.get_by_id("instance-notes-save", name="Save Notes")
         save.expect_disabled()
         guest_check(ui, base + "cmp -s prior-version instance.cfg",
@@ -143,8 +133,7 @@ def exercise(ui, app, view=False):
         guest_check(ui, base + "cmp -s external-cfg instance.cfg",
                     "Saving a stale draft overwrote the external notes")
         ax.get_by_id("instance-notes-save").wait_until_actionable()
-        if not discard(ui, ax, field, changed):
-            field.run("value", value="External synthetic revision")
+        discard(ui, ax, field)
         ui.stop(app, menu=False)
 
         ax, field = open_notes()
@@ -159,8 +148,8 @@ def exercise(ui, app, view=False):
         alert.wait_until_visible()
         print("Notes missing key rejected.", flush=True)
         ax.get_by_id("instance-notes-save").wait_until_actionable()
-        if discard(ui, ax, field, "External synthetic revision"):
-            ax, field = open_notes(reopen=True)
+        discard(ui, ax, field)
+        ax, field = open_notes(reopen=True)
         field.run("value", value="")
         ax.get_by_id("instance-notes-save").expect_disabled()
         guest_check(ui, base + "cmp -s removed-cfg instance.cfg", "Removed notes unexpectedly changed")
