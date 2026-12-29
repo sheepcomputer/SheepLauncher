@@ -485,6 +485,20 @@ pub(super) fn display_url(input: &str) -> String {
     url.to_string()
 }
 
+fn download_error_code(reason: &str) -> &str {
+    if let Some(code) = reason
+        .strip_prefix("HTTP ")
+        .and_then(|s| s.split_once(' '))
+        .map(|v| v.0)
+    {
+        code
+    } else if reason.starts_with("timeout: ") || reason.contains("timed out") {
+        "TimeoutError"
+    } else {
+        "UnknownNetworkError"
+    }
+}
+
 enum Progress<'a> {
     Launch(&'a mut Job),
     Download(&'a Download, &'a File, GameDirectory),
@@ -662,18 +676,7 @@ impl Progress<'_> {
                     }
                     if let Some(Err(reason)) = result {
                         failed.push(file);
-                        let code = if let Some(code) = reason
-                            .strip_prefix("HTTP ")
-                            .and_then(|s| s.split_once(' '))
-                            .map(|v| v.0)
-                        {
-                            code
-                        } else if reason.contains("timed out") {
-                            "TimeoutError"
-                        } else {
-                            "UnknownNetworkError"
-                        };
-                        let error_code = code.to_owned();
+                        let error_code = download_error_code(&reason).to_owned();
                         let reason = reason.replace(&file.url, &clean);
                         details.push(DownloadFailure {
                             file: name.to_owned(),
@@ -1064,6 +1067,31 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_error_codes_distinguish_timeouts_from_http_and_file_errors() {
+        for phase in [
+            ureq::Timeout::PerRead,
+            ureq::Timeout::PerWrite,
+            ureq::Timeout::Connect,
+            ureq::Timeout::Resolve,
+        ] {
+            let reason = ureq::Error::Timeout(phase).to_string();
+            assert_eq!(download_error_code(&reason), "TimeoutError", "{reason}");
+        }
+        assert_eq!(
+            download_error_code("io: Operation timed out (os error 60)"),
+            "TimeoutError"
+        );
+        assert_eq!(download_error_code("HTTP 504 Gateway Timeout"), "504");
+        assert_eq!(download_error_code("HTTP 408 Request Timeout"), "408");
+        for reason in [
+            "Invalid download URL: https://example.invalid/timeout.jar",
+            "Missing required file timeout: per read.jar",
+        ] {
+            assert_eq!(download_error_code(reason), "UnknownNetworkError");
+        }
+    }
 
     fn java() -> Java {
         Java {

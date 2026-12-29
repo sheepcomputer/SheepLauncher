@@ -276,6 +276,22 @@ def task_probe(ui, app, base, limit):
         print(f"Server status checked both loopback entries and observed a peak of {limit} active requests.", flush=True)
 
 
+def check_download_failures(dialog, port, mode, value):
+    # The table sorts by filename. With a one-second limit neither delayed
+    # response has sent headers, so even the missing JAR has no HTTP status.
+    rows = [("missing", "404")]
+    if mode == "network_timeout" and value:
+        rows = [("accepted", "TimeoutError"), ("missing", "TimeoutError")]
+    elif mode == "network_retry_limit":
+        rows.insert(0, ("blocked", "403"))
+    for index, (name, code) in enumerate(rows):
+        url = f"http://127.0.0.1:{port}/{name}.jar"
+        dialog.get_by_id(f"launch-download-url-{index}", name=url).wait_until_visible()
+        dialog.get_by_id(f"launch-download-reason-{index}", name=code).wait_until_visible()
+    dialog.get_by_id(f"launch-download-row-{len(rows)}").expect_absent(0)
+    print("Verified failed download URLs and codes", [code for _, code in rows], flush=True)
+
+
 def download_probe(ui, app, base, mode, value):
     game.wait_before_launch(ui)
     delay = 3 if mode == "network_timeout" else 1.25 if mode == "concurrent_downloads" else 0.01
@@ -309,7 +325,9 @@ def download_probe(ui, app, base, mode, value):
         ax.get_by_id("sidebar-launch", name="Launch").click()
         dialog = ax.within("launch-download-failure-dialog")
         try:
-            dialog.get_by_id("launch-download-failure-close", name="Abort").wait_until_visible(60).click()
+            abort = dialog.get_by_id("launch-download-failure-close", name="Abort").wait_until_visible(60)
+            check_download_failures(dialog, port, mode, value)
+            abort.click()
         except Exception:
             requests = Counter(name for _, kind, name, _ in records(ui, script) if kind == "start")
             print(f"Loopback request counts before the failure dialog: {dict(requests)}", flush=True)
