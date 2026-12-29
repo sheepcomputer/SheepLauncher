@@ -335,6 +335,51 @@ MOVED_OWNER = r"""
 """
 
 
+# The fresh fixture pins only Minecraft. A normal online launch resolves its
+# runtime and caches metadata before the title appears. Compare the entire
+# resolved profile with the requested version and the two metadata files.
+MOVED_PROFILE = r"""
+    manifest=WoolSource/mmc-pack.json
+    [[ -f "$manifest" && ! -L "$manifest" ]] || exit 81
+    set -C
+    cat "$manifest" > "$moved/pack.resolved"
+    [[ ! -L ../meta && ! -L ../meta/net.minecraft && ! -L ../meta/org.lwjgl3 ]] || exit 81
+    /usr/bin/perl -Mstrict -MJSON::PP -e '
+        sub document {
+            my ($path) = @_;
+            die unless -f $path && !-l $path;
+            open my $input, "<", $path or die;
+            local $/;
+            return decode_json(<$input>);
+        }
+        sub resolve {
+            my ($entry) = @_;
+            my $data = document("../meta/$entry->{uid}/$entry->{version}.json");
+            die unless $data->{uid} eq $entry->{uid} && $data->{version} eq $entry->{version};
+            for my $key (qw(name version requires conflicts volatile)) {
+                my $value = $data->{$key};
+                next unless $value;
+                next if ref($value) eq "ARRAY" && !@$value;
+                $entry->{"cached" . ucfirst($key)} = $value;
+            }
+        }
+        my $json = JSON::PP->new->canonical;
+        my $expected = document($ARGV[0]);
+        my $mc = $expected->{components}[0];
+        die unless $mc->{uid} eq "net.minecraft" && $mc->{version} eq "1.20.1";
+        resolve($mc);
+        my ($dependency) = grep { $_->{uid} eq "org.lwjgl3" } @{$mc->{cachedRequires}};
+        my $version = $dependency->{equals} || $dependency->{suggests};
+        die unless $version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/;
+        my $runtime = {uid => "org.lwjgl3", version => $version, dependencyOnly => JSON::PP::true};
+        resolve($runtime);
+        unshift @{$expected->{components}}, $runtime;
+        die unless $json->encode(document($ARGV[1])) eq $json->encode($expected);
+    ' "$moved/pack.before" "$moved/pack.resolved" 2>/dev/null || exit 82
+    cmp -s "$manifest" "$moved/pack.resolved" || exit 83
+"""
+
+
 def finish_moved(ui, base):
     # The installed app's quit helper cannot target either relocated executable.
     # A cleanup signal is never a successful automatic exit.
@@ -406,6 +451,7 @@ def package_launch(ui, app, *, standalone):
                 test "$(/usr/sbin/lsof -a -p "$pid" -t "$helpers/NewLaunch.jar" | sort -u)" = "$pid"
                 ! /usr/sbin/lsof -a -p "$pid" -t "$jars/NewLaunch.jar" >/dev/null 2>&1 || exit 80
             """, "The moved launcher did not own the signed-in client and its relocated NewLaunch.jar")
+            archives.check(ui, base + MOVED_PROFILE, "Unexpected Minecraft or runtime component after launch")
             quit_game(ui, base)
             try:
                 result = ui.process.wait(timeout=40)
@@ -418,23 +464,23 @@ def package_launch(ui, app, *, standalone):
 
         persisted = base + r"""
             check_copy "$target"
-            cmp -s WoolSource/mmc-pack.json "$moved/pack.before"
-            grep -Fxq 'QuitAfterGameStop=true' "$cfg"
-            grep -q 'Stopping!' "$log"
+            cmp -s WoolSource/mmc-pack.json "$moved/pack.resolved" || exit 83
+            grep -Fxq 'QuitAfterGameStop=true' "$cfg" || exit 84
+            grep -q 'Stopping!' "$log" || exit 85
         """
         archives.check(ui, persisted + r"""
-            grep -q '] SheepLauncher stopped$' ../logs/SheepLauncher-0.log
+            grep -q '] SheepLauncher stopped$' ../logs/SheepLauncher-0.log || exit 86
             # A game can reorder the INI and add its header and playtime fields.
             stable_settings() {
                 LC_ALL=C sort "$1" |
                     sed -E '/^(lastLaunchTime|lastTimePlayed|totalTimePlayed|ConfigVersion)=|^\[General\]$/d'
             }
-            stable_settings "$cfg" | cmp -s - <(stable_settings "$moved/settings.before")
+            stable_settings "$cfg" | cmp -s - <(stable_settings "$moved/settings.before") || exit 87
             cp "$cfg" "$moved/settings.after"
         """, "Game shutdown changed the fixture or the original package")
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(40)
-        reopened = persisted + 'cmp -s "$cfg" "$moved/settings.after"\n'
+        reopened = persisted + 'cmp -s "$cfg" "$moved/settings.after" || exit 88\n'
         archives.check(ui, reopened + r"""
             installed=$(/usr/bin/pgrep -x SheepLauncher)
             test "$(/usr/sbin/lsof -a -p "$installed" -d txt -t "$exe")" = "$installed"
