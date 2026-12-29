@@ -353,6 +353,12 @@ player folder before quitting. Check for staging files or partial players
 and verify all 24,000 source files by name and contents. After restart,
 select the original source in the saved split and repeat the file checks.
 
+For `launching.environment_definitions`, check that the pointer hits the
+name field in the frontmost editor. Use the guest's detected Command
+modifier, send Command-W once and verify that the window closes. Test the
+native close button separately. Check the final edit on disk, then block
+a save and confirm the editor stays open until the retry succeeds.
+
 In `launching.environment_players`, check that each player's
 instance has a distinct ID. Restarting the clients should preserve the IDs
 and the separate save markers. Open Add Player from the palette and verify

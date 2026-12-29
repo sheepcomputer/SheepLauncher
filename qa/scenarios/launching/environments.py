@@ -796,14 +796,34 @@ def close_editor(ui, name, *, keyboard, value="Wool QA Renamed"):
 
     scale = pointer_scale(ui)
     if keyboard:
-        x, y, _, h = name.frame()
-        ui.screen.mouseMove((x + 18) * scale, (y + h//2) * scale)
+        from ..launcher_settings.environment_routing import windows
+
+        name.wait_until_visible()
+        name.run("value", value="Wool QA")
+        x, y, w, h = name.frame()
+        bounds = windows(ui)
+        editor = next(iter(bounds), None)
+        if editor is None or not launcher_active(ui):
+            raise AssertionError("Sheep must be active before closing the environment editor")
+        left, top, width, height = bounds[editor]
+        if width != 900 or not (left <= x < x+w <= left+width and top <= y < y+h <= top+height):
+            raise AssertionError("The environment name is outside the frontmost settings window")
+        a, b = x + w//2, y + h//2
+        ui.screen.mouseMove(a * scale, b * scale)
         time.sleep(.25)
+        px, py, pressed, hit, _, _ = ui.shell(
+            '"$HOME/SheepQA/runtime/window-bounds" sheep-pointer'
+        ).split()
+        if pressed != "0" or int(hit) != editor or max(abs(int(px)-a), abs(int(py)-b)) > 2:
+            raise AssertionError("The pointer missed the environment name before keyboard close")
         ui.screen.mousePress(1)
         time.sleep(.3)
-        # Tart VNC maps Alt to Command.
-        ui.key("alt-w")
-        name.expect_absent()
+        if not launcher_active(ui) or next(iter(windows(ui)), None) != editor:
+            raise AssertionError("The environment editor lost focus before keyboard close")
+        ui.command_key("w")
+        name.expect_absent(15)
+        if editor in windows(ui):
+            raise AssertionError("Command-W left the environment editor open")
         return
 
     x, y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" editor-close').split())
@@ -824,7 +844,7 @@ def close_editor(ui, name, *, keyboard, value="Wool QA Renamed"):
         x, y, w, h = name.frame()
         ui.screen.mouseMove((x+w-18)*scale, (y+h//2)*scale)
         ui.screen.mousePress(1)
-        ui.key("alt-right")
+        ui.command_key("right")
         name.run("value", value=value[:-1])
         time.sleep(.15)
     else:
@@ -852,7 +872,7 @@ def close_checks(ui, ax, base, valid):
         page(ax, "General")
         if mode == "shortcut":
             name.fill("")
-            ui.key("alt-w")
+            ui.command_key("w")
         elif mode == "native":
             close_editor(ui, name, keyboard=False, value="")
         else:
@@ -868,13 +888,13 @@ def close_checks(ui, ax, base, valid):
                 name.fill("Wool QA Recovered")
                 time.sleep(.6)
                 popup(ax, None, dismiss=True)
-                ui.key("alt-w")
+                ui.command_key("w")
                 popup(ax, None, dismiss=True)
                 name.run("value", value="Wool QA Recovered")
                 ui.shell(unchanged)
             finally:
                 ui.shell(lock + 'chflags nouchg "$doc"')
-            ui.key("alt-w")
+            ui.command_key("w")
         name.expect_absent()
         ax.get_by_id("pane/0/library").wait_until_visible()
         if mode == "write failure":
