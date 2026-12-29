@@ -191,15 +191,29 @@ def exercise(ui, app, *, case="upgrade"):
             review(ui, app, current["version"])
             previous = (old, fabric, current)
             check_profile(ui, root, previous)
-            guest(ui, root + r'''
+            repair = case == "repair"
+            successful = case in {"upgrade", "repair"}
+            latest = "false" if repair else "true"
+            guest(ui, root + rf'''
                 cp WoolSource/mmc-pack.json WoolSource/initial.json
-                printf '%s\n' UseLatestMinecraftVersion=true UseLatestMinecraftVersionType=release >> WoolSource/instance.cfg
+                printf '%s\n' UseLatestMinecraftVersion={latest} UseLatestMinecraftVersionType=release >> WoolSource/instance.cfg
             ''')
             choices = [current] if case == "unavailable" else [current, snapshot, upgrade]
             catalogs.serve_catalogs(ui, base, catalog(MINECRAFT, [old, new]), catalog(FORGE, choices))
-            guest(ui, base + "touch -t 202001010000 meta/net.minecraft/index.json meta/net.minecraftforge/index.json")
+            if not repair:
+                guest(ui, base + "touch -t 202001010000 meta/net.minecraft/index.json meta/net.minecraftforge/index.json")
             ax = select_instance(ui, app)
             game.mark_launch(ui, root)
+            if repair:
+                guest(ui, base + r'''
+                    test -f "$guard/minecraft.json" && test -f "$guard/override" || exit 88
+                    test -f meta/net.minecraft/index.json && test ! -L meta/net.minecraft/index.json || exit 89
+                    cp -p meta/net.minecraftforge/index.json "$guard/before-forge"
+                    printf '{' > "$guard/damaged"
+                    cp "$guard/damaged" "$guard/damaged-next"
+                    mv "$guard/damaged-next" meta/net.minecraft/index.json
+                    cmp -s "$guard/damaged" meta/net.minecraft/index.json
+                ''')
             held = case in {"replaced", "override", "cancel"}
             if held:
                 guest(ui, base + r"""
@@ -225,7 +239,7 @@ def exercise(ui, app, *, case="upgrade"):
             if case == "cancel":
                 expect_console_diagnostic(ax, "Aborted")
                 expected = previous
-            elif case != "upgrade":
+            elif not successful:
                 deadline = time.monotonic() + 120
                 while True:
                     state = game.rate_limit(ui, root)
@@ -244,9 +258,9 @@ def exercise(ui, app, *, case="upgrade"):
             else:
                 game.wait_for(ui, root + f"log={marker}\n", "test -s \"$log\"",
                               "The selected pair never reached the Java checker", 120, starting=True)
-                expected = (new, fabric, upgrade)
+                expected = previous if repair else (new, fabric, upgrade)
             ui.stop(app, menu=False)
-            forge_index = "before-forge" if case == "cancel" else "forge.json"
+            forge_index = "before-forge" if case in {"cancel", "repair"} else "forge.json"
             guest(ui, base + 'cmp -s "$guard/minecraft.json" meta/net.minecraft/index.json\n'
                             f'cmp -s "$guard/{forge_index}" meta/net.minecraftforge/index.json')
             check_profile(ui, root, expected)
@@ -256,7 +270,7 @@ def exercise(ui, app, *, case="upgrade"):
             verify_warning(ax, expected[2]["version"])
             ui.stop(app, menu=False)
             check_profile(ui, root, expected)
-            if case != "upgrade":
+            if not successful:
                 guest(ui, root + f"test ! -e {marker}\ncmp -s WoolSource/initial.json WoolSource/mmc-pack.json")
                 if case == "cancel":
                     guest(ui, base + 'cmp -s "$guard/before-forge" meta/net.minecraftforge/index.json')
@@ -270,9 +284,16 @@ def exercise(ui, app, *, case="upgrade"):
                         ! find . -name '.sheep-document-*' | grep -q . || exit 87
                     """)
             else:
-                guest(ui, root + f"printf '%s\\n' -Dqa.forge={upgrade['version']} | cmp -s - {marker}")
+                guest(ui, root + f"printf '%s\\n' -Dqa.forge={expected[2]['version']} | cmp -s - {marker}")
+                if repair:
+                    guest(ui, root + r'''
+                        cmp -s WoolSource/initial.json WoolSource/mmc-pack.json
+                        grep -Fqx UseLatestMinecraftVersion=false WoolSource/instance.cfg
+                    ''')
+                    guest(ui, base + 'cmp -s "$guard/minecraft.json" meta/net.minecraft/index.json')
         print({
             "upgrade": "Loader review, latest compatible release, Java handoff and restart verified",
+            "repair": "Online launch repaired the index and kept the selected versions through Java handoff and restart",
             "unavailable": "An unsupported upgrade kept the original component list through restart",
             "replaced": "An identical external profile replacement survived a held upgrade and restart",
             "override": "An added Minecraft override survived a held upgrade and restart",

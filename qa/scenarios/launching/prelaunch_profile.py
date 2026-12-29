@@ -142,7 +142,7 @@ touch qa-replaced
     print("Sheep rejected a named pipe, released the instance and quit.", flush=True)
 
 
-def latest(ui, app):
+def latest(ui, app, *, conflict=False):
     """Reapply the saved release channel to the profile written by the pre-launch command."""
     import time
     from ax import AXError
@@ -186,18 +186,36 @@ JSON
                 IgnoreJavaCompatibility=false OverrideConsole=true ShowConsole=false ShowConsoleOnError=false \
                 OverrideCommands=true 'PreLaunchCommand=/bin/sh qa-change.sh' "WrapperCommand=qa-missing-$tag" >> instance.cfg
             grep -Fqx 'AutomaticJava=true' instance.cfg
+            printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"qa-outdated","important":true}]}' > qa-replacement
             cat > .minecraft/qa-change.sh <<'SCRIPT'
 set -eu
 echo once >> qa-attempts
 test "$(wc -l < qa-attempts)" -eq 1
 test "$(plutil -extract components.0.version raw -o - ../mmc-pack.json)" = 1.20.1
 mv ../patches/net.minecraft.json ../qa-initial-patch
-printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"qa-outdated","important":true}]}' > ../mmc-pack.next
+cp ../qa-replacement ../mmc-pack.next
 mv ../mmc-pack.next ../mmc-pack.json
 touch qa-replaced
 SCRIPT
         """, "Could not prepare a tagged release and snapshot")
         try:
+            if conflict:
+                guest_check(ui, base + r"""
+                    cd WoolSource
+                    cat > qa-replacement <<'JSON'
+{"formatVersion":1,"components":[
+{"uid":"net.minecraft","version":"qa-outdated","important":true},
+{"uid":"org.lwjgl3","version":"3.3.2","dependencyOnly":true},
+{"uid":"qa.alder","version":"1.0"},{"uid":"qa.birch","version":"2.0"},
+{"uid":"net.minecraft","version":"qa-later","important":true}]}
+JSON
+                    printf '%s\n' '{"formatVersion":1,"uid":"qa.alder","version":"1.0","name":"Alder"}' > patches/qa.alder.json
+                    cat > patches/qa.birch.json <<'JSON'
+{"formatVersion":1,"uid":"qa.birch","version":"2.0","name":"Birch","requires":[{"uid":"qa.alder","equals":"9.0"}]}
+JSON
+                    cp patches/qa.alder.json before-alder
+                    cp patches/qa.birch.json before-birch
+                """, "Could not prepare a conflict for the replacement profile")
             guest_check(ui, base + r"""
                 if test -e "$index"; then
                     cmp -s "$index" "$saved/before"
@@ -228,11 +246,24 @@ SCRIPT
                 """)
                 print("Release selection before returning to the library", flags.split(), flush=True)
                 raise
-            expect_console_diagnostic(ax, "Incompatible Java major version")
+            expected = ("Instance update failed because: qa.birch requires qa.alder 9.0."
+                        if conflict else "Incompatible Java major version")
+            expect_console_diagnostic(ax, expected)
             ui.stop(app, menu=False, timeout=35)
+            if conflict:
+                guest_check(ui, base + r"""
+                    cd WoolSource
+                    cmp -s qa-replacement mmc-pack.json
+                    cmp -s patches/qa.alder.json before-alder
+                    cmp -s patches/qa.birch.json before-birch
+                """, "Use Latest overwrote an unresolved profile or one of its local patches")
+            else:
+                guest_check(ui, base + r"""
+                    cd WoolSource
+                    test "$(plutil -extract components.0.version raw -o - mmc-pack.json)" = "$tag-release"
+                """, "Use Latest did not select the requested release")
             guest_check(ui, base + r"""
                 cd WoolSource
-                test "$(plutil -extract components.0.version raw -o - mmc-pack.json)" = "$tag-release"
                 printf 'once\n' | cmp -s - .minecraft/qa-attempts
                 grep -Fqx "JavaPath=$HOME/SheepQA/runtime/java17/bin/java" instance.cfg
                 for entry in OverrideJavaLocation=true AutomaticJava=true UseLatestMinecraftVersion=true UseLatestMinecraftVersionType=release; do
@@ -266,4 +297,5 @@ SCRIPT
                 unlink "$saved/$tag"
                 rmdir "$saved"
             """, "Could not restore the original Minecraft catalog")
-    print("The command ran once, reselected the latest release, preserved Java and restored the original catalog.", flush=True)
+    result = "preserved the conflicting profile" if conflict else "reselected the latest release"
+    print(f"The command ran once, {result}, preserved Java and restored the original catalog.", flush=True)

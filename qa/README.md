@@ -243,6 +243,24 @@ server is still waiting and verify that the previous loader catalog survives.
 Check the diagnostic, compare the file identities and bytes after restart
 and confirm that the wrapper never reached the checker on any failed update.
 
+Include `launching.catalog_recovery` with these checks. Leave Use Latest
+off and damage only the fixture’s Minecraft index. Check the replacement
+against the local server’s response. The original game and loader versions
+must reach the Java checker and remain selected after restart.
+
+Run `mod_loaders.dependency_recovery` and `mod_loaders.saved_duplicates` with
+the Version page checks. Compare the profile and initialized settings before
+and after a rejected change, repair the local requirement and retry. Confirm
+that the first Minecraft entry controls demo availability and the editor
+selection. Cancel the demo prompt without starting a client. Opening or
+canceling an edit must preserve repeated entries on disk.
+
+Run `launching.latest_dependency_recovery` with
+`launching.prelaunch_profile_latest`. After a conflicting pre-launch change,
+verify the exact console error, the command’s profile and both local patches.
+Confirm that the command ran once, Java settings survived and the original
+catalog was restored.
+
 Run `launching.console_command_output` and `launching.console_log4j`
 with the live console cases. The pre-launch command checks its expanded
 instance ID and waits for a release before exiting with code 72. With
