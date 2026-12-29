@@ -26,16 +26,11 @@ def check_exit_log(ax, *, killed):
     search_console(ax, "Process crashed.", False)
 
 
-def expect_console_diagnostic(ax, message, *, wool_source_ui=None):
+def expect_console_diagnostic(ax, message):
     ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
     expect_quiet_abort(ax)
-    if wool_source_ui is None:
-        ax.get_by_id("sidebar-overview", name="Edit Instance").click()
-        ax.get_by_id("editor-nav-Console", name="Console").click()
-    else:
-        from .account import open_menu
-        open_menu(wool_source_ui, ax)
-        ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", name="View Logs").click()
+    ax.get_by_id("sidebar-overview", name="Edit Instance").click()
+    ax.get_by_id("editor-nav-Console", name="Console").click()
     copy = ax.get_by_id("console-copy").wait_until_actionable(20)
     query = "[Launcher] " + message
     search = ax.get_by_id("console-search")

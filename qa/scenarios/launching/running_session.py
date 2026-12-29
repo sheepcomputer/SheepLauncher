@@ -51,8 +51,10 @@ def check_lock_refresh(ui, ax, base):
         exit 73
     """, "Could not hold the disposable instance directory")
     try:
+        print("Checking external library addition under lock", flush=True)
         add_external(ui, root)
         card.wait_until_visible(15)
+        print("Checking selection and disabled Launch under lock", flush=True)
         selected(ax, "WoolSource", "WoolSource")
         launch = ax.get_by_id("sidebar-launch", name="Launch")
         launch.wait_until_visible().expect_disabled()
@@ -68,6 +70,7 @@ def check_lock_refresh(ui, ax, base):
             done
             exit 74
         """, "Could not release the disposable instance directory")
+    print("Checking Launch after lock release and library removal", flush=True)
     remove_external(ui, root)
     card.expect_absent(15)
     selected(ax, "WoolSource", "WoolSource")
@@ -81,7 +84,10 @@ def check_lock_refresh(ui, ax, base):
 
 
 def availability(ui, app):
-    with archives.single_pane(ui, app), preserve_workspace(ui, app, playable=False) as base:
+    from .environments import library_groups
+
+    with (archives.single_pane(ui, app), preserve_workspace(ui, app, playable=False) as base,
+          library_groups(ui, app, base)):
         with isolated_settings(ui, app, ("InstanceDir", "AdditionalInstanceDirs")) as settings:
             archives.check(ui, base + r'''
                 test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource/instance.cfg || exit 1
@@ -89,11 +95,14 @@ def availability(ui, app):
                 mv WoolSource/instance.cfg WoolSource/unlisted
             ''', "Could not isolate an empty library")
             seed(ui, settings, "InstanceDir=instances/WoolSource/empty\n")
+            print("Checking Launch with an empty library", flush=True)
             ui.launch(app)
             ax = ui.ax(app)
             ax.get_by_id("pane/0/library", name="Installed instances").wait_until_visible(45)
             ax.get_by_id("instance-sidebar", name="Instance Sidebar").wait_until_visible()
+            print("Checking the visible empty sidebar message", flush=True)
             ui.wait("No instance selected", sidebar=True)
+            print("Checking for absent launch and stop controls", flush=True)
             for identifier in ("instance/Seed", "instance/WoolSource", "sidebar-launch", "sidebar-stop"):
                 ax.get_by_id(identifier).expect_absent()
             expect_quiet_abort(ax)
@@ -102,6 +111,7 @@ def availability(ui, app):
             test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -e WoolSource/instance.cfg || exit 1
             mv WoolSource/unlisted WoolSource/instance.cfg
         ''', "Could not restore the synthetic instance")
+        print("Checking Launch for the eligible selection", flush=True)
         ax = select_instance(ui, app)
         button(ax, "sidebar-launch", "Launch")
         ax.get_by_id("sidebar-stop").expect_absent()
