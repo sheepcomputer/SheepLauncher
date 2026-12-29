@@ -652,6 +652,11 @@ def trash(ui, app):
         item.wait_until_visible(25)
         ui.stop(app, menu=False)
         ui.shell(check)
+        ui.launch(app)
+        item.click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + display).wait_until_visible()
+        ui.stop(app, menu=False)
+        ui.shell(check)
 
 
 def protect_running(ui, app):
