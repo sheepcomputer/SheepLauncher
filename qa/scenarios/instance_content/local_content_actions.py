@@ -204,23 +204,32 @@ def check_read_only_screenshot_removal(ui, ax, base):
 def check_screenshot_clipboard(ui, base, *, multiple):
     expected = ' "$PWD/screenshots/Birch.png"' if multiple else ""
     guest_check(ui, base + """
-        /usr/bin/osascript -l JavaScript -e '
+        result=$(/usr/bin/osascript -l JavaScript -e '
             ObjC.import("AppKit")
             function run(expected) {
                 const items = $.NSPasteboard.generalPasteboard.pasteboardItems
-                if (items.count !== expected.length) throw Error("Wrong clipboard item count")
+                // JavaScript for Automation can bridge NSUInteger as a string.
+                const count = Number(items.count)
+                if (count !== expected.length) return "count"
                 const paths = []
-                for (let i = 0; i < items.count; i++) {
+                for (let i = 0; i < count; i++) {
                     const value = items.objectAtIndex(i).stringForType("public.file-url")
                     const url = $.NSURL.URLWithString(value)
-                    if (!url.isFileURL) throw Error("Expected a file URL")
+                    if (!url.isFileURL) return "type"
                     paths.push(ObjC.unwrap(url.path))
                 }
-                if (JSON.stringify(paths.sort()) !== JSON.stringify(expected.sort()))
-                    throw Error("Wrong clipboard files")
+                return JSON.stringify(paths.sort()) === JSON.stringify(expected.sort()) ? "match" : "paths"
             }
-        ' "$PWD/screenshots/Aster.png" """ + expected + " >/dev/null\n",
-                "Clipboard did not contain exactly the selected screenshot files")
+        ' "$PWD/screenshots/Aster.png" """ + expected + """) || exit 75
+        case "$result" in
+            match) ;;
+            count) exit 72 ;;
+            type) exit 73 ;;
+            paths) exit 74 ;;
+            *) exit 75 ;;
+        esac
+    """, "Unexpected screenshot clipboard for " + ("two files" if multiple else "one file"))
+    print("Verified exact clipboard file URLs for", 2 if multiple else 1, "screenshots", flush=True)
 
 
 def check_multiple_screenshot_files(ui, ax, base, row):
@@ -266,14 +275,17 @@ def shot(ui, app, act):
                 touch -t 202501010101 screenshots/Birch.png
                 touch -t 202501010100 screenshots/Cedar.png
             """, "Cannot seed adjacent screenshots and an unselected file")
-        ax = open_section(ui, app, "Screenshots", browse=False)
-        row = ax.get_by_name("Aster.png")
-        row.wait_until_visible()
-        ax.get_by_id("screenshots-layout").click()
-        ax.get_by_id("screenshots-layout/rows").click()
-        ax.get_by_id(
-            "screenshots-layout", name="Screenshot layout: Rows"
-        ).wait_until_visible()
+
+        def open_rows():
+            # Each new editor starts in Grid. Only Rows exposes the Delete button.
+            ax = open_section(ui, app, "Screenshots", browse=False)
+            ax.get_by_name("Aster.png").wait_until_visible()
+            ax.get_by_id("screenshots-layout").click()
+            ax.get_by_id("screenshots-layout/rows").click()
+            ax.get_by_id("screenshots-layout", name="Screenshot layout: Rows").wait_until_visible()
+            return ax, ax.get_by_id("screenshot-row/0", name="Aster.png").wait_until_visible()
+
+        ax, row = open_rows()
 
         def item():
             row.click()
@@ -282,10 +294,9 @@ def shot(ui, app, act):
             ax.get_by_id("screenshot-row-menu").wait_until_visible()
 
         if act == "replacement":
-            failure = ax.get_by_id("instance-screenshots-error", name=(
-                "The selected screenshot changed. Refresh Screenshots and try again."
-            ))
+            message = "The selected screenshot changed. Refresh Screenshots and try again."
             for operation in ("rename", "remove"):
+                print("Checking stale screenshot", operation, flush=True)
                 if operation == "rename":
                     item()
                     ax.get_by_id("screenshot-rename").click()
@@ -306,7 +317,7 @@ def shot(ui, app, act):
                     ui.key("enter")
                 else:
                     confirm_prompt(ui, ax, "Move to Trash")
-                failure.wait_until_visible(20)
+                ax.get_by_id("instance-screenshots-error", name=message).wait_until_visible(20)
                 if operation == "rename":
                     field.focus()
                     ui.key("esc")
@@ -318,9 +329,8 @@ def shot(ui, app, act):
                     cmp -s original.png screenshots/Aster.png
                     stat -f '%d:%i' screenshots/Aster.png | cmp -s - expected-owner
                 """, "A stale screenshot edit changed the replacement")
-                ax = open_section(ui, app, "Screenshots", browse=False)
-                row.wait_until_visible(25)
-                failure.expect_absent()
+                ax, row = open_rows()
+                ax.get_by_id("instance-screenshots-error", name=message).expect_absent()
             print("Stale screenshot rename and deletion preserved both replacements after restart.", flush=True)
         if act == "gallery":
             guest_check(

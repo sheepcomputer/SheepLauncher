@@ -12,6 +12,7 @@ from ..workspace import pointer_scale
 
 
 def artwork(ui, status, kind, *, pane=None):
+    print("Checking empty log artwork", kind, flush=True)
     status.wait_until_visible()
     info = status.inspect()
     if info != ["AXGroup", "id"]:
@@ -35,7 +36,7 @@ def artwork(ui, status, kind, *, pane=None):
         raise AssertionError(f"Unexpected empty-state area {width}x{height}")
     cx, cy = (x + width/2)*scale, (y + height/2)*scale
     # Measure actual ink, excluding the SVG viewport's transparent padding.
-    for _ in range(4):
+    for attempt in range(4):
         time.sleep(.2)
         ui.words()
         with Image.open(BytesIO(ui.frame)) as raw:
@@ -47,6 +48,8 @@ def artwork(ui, status, kind, *, pane=None):
         icon = mask.crop((0, 0, mask.width, split)).getbbox()
         label = mask.crop((0, split, mask.width, mask.height)).getbbox()
         if not icon or not label:
+            if attempt == 3:
+                print("Missing empty log ink", kind, bool(icon), bool(label), width, height, scale, flush=True)
             continue
         left, top, right, bottom = icon
         a, b, c, d = label
@@ -58,6 +61,8 @@ def artwork(ui, status, kind, *, pane=None):
                 and c-a >= 38*scale and offset <= 4):
             print(f"{kind}: {info[0]}, ink {w}x{h}pt, text gap {gap}pt, center error {offset}pt", flush=True)
             return
+        if attempt == 3:
+            print("Unexpected empty log ink", kind, "width height gap offset scale", w, h, gap, offset, scale, flush=True)
     raise AssertionError(f"{kind} expected centered 29pt artwork and label, got ink {icon}, {label} at {scale}x")
 
 
@@ -80,12 +85,14 @@ def exercise(ui, app):
         ax.get_by_id("editor-nav-Console", name="Console").click()
         console = ax.get_by_id("console-empty", name="No console output available.")
         artwork(ui, console, "Console")
+        print("Checking disabled Copy and Find Next on the empty console", flush=True)
         ax.get_by_id("console-copy").expect_disabled()
         ax.get_by_id("console-next").expect_disabled()
         other = ax.get_by_id("editor-nav-Other Logs", name="Other Logs")
         other.click()
         empty = ax.get_by_id("archived-logs-status", name="No logs found.")
         artwork(ui, empty, "Empty Other Logs")
+        print("Checking disabled Select All and Delete on empty logs", flush=True)
         ax.get_by_id("logs-select-all").expect_disabled()
         ax.get_by_id("archived-logs-delete-selected").expect_disabled()
         query = ax.get_by_id("instance-content-filter", name="Filter items")
