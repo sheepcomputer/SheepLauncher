@@ -894,10 +894,12 @@ def game_title_box(width, unit):
     return width//2 - 82*unit, 25*unit, width//2 + 82*unit, 81*unit
 
 
-def sample_held_frame(ui, step, expected, previous, original, match):
+def sample_held_frame(ui, step, positions, previous, original, match):
     # The game agent can prewarm a floating capture for 100 ms. A VNC frame
     # sampled at that boundary may still show the previous pointer position.
     # Keep the button down at this checkpoint until the title catches up.
+    expected = positions[-1]
+    missing = False
     started = time.monotonic()
     time.sleep(.1)
     while True:
@@ -910,12 +912,20 @@ def sample_held_frame(ui, step, expected, previous, original, match):
         print("Held title native scaled", round(native, 1), round(scaled, 1), flush=True)
         print("Held title step ms expected stale previous", step, round(elapsed * 1000),
               round(score, 1), round(stale, 1), round(prior, 1), flush=True)
-        if elapsed <= .3 and score <= 30 and score + 3 < min(stale, prior):
-            return image, score, stale
         if min(score, prior, stale) > 30:
-            raise AssertionError(f"Game title disappeared during held step {step}")
-        if time.monotonic() - started >= .3:
-            raise AssertionError(f"Game pixels did not track held step {step} within 300 ms")
+            # An in-flight frame must show the title at an actual pointer
+            # position. Intermediate positions never satisfy the checkpoint.
+            errors = [min(match(image, rect)) for rect in positions[:-1]]
+            print("Held intermediate title errors", *(round(value, 1) for value in errors), flush=True)
+            if min(errors) > 30:
+                missing = True
+        reached = elapsed <= .3 and score <= 30 and score + 3 < min(stale, prior)
+        if reached or time.monotonic() - started >= .3:
+            if missing:
+                raise AssertionError(f"Game title disappeared during held step {step}")
+            if not reached:
+                raise AssertionError(f"Game pixels did not track held step {step} within 300 ms")
+            return image, score, stale
         time.sleep(.025)
 
 
@@ -990,6 +1000,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale, unit)
             actual.resize(expected_title.size), expected_title)).mean[0] for actual in candidates)
 
     scores = []
+    positions = []
     previous = front
     started = time.monotonic()
     ui.screen.mouseDown(1)
@@ -998,11 +1009,12 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale, unit)
             dx, dy = (-5*step, -4*step) if resize else (-14*step, 2*step)
             ui.screen.mouseMove(*pixels((start[0]+dx, start[1]+dy), scale))
             time.sleep(.025)
+            expected = (x, y, w+dx, h+dy) if resize else (x+dx, y+dy, w, h)
+            positions.append(expected)
             if step % 4:
                 continue
-            expected = (x, y, w+dx, h+dy) if resize else (x+dx, y+dy, w, h)
             try:
-                image, score, stale = sample_held_frame(ui, step, expected, previous, front, match)
+                image, score, stale = sample_held_frame(ui, step, positions, previous, front, match)
             except AssertionError:
                 try:
                     gx, gy = center(grip.frame())
@@ -1012,6 +1024,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale, unit)
                 raise
             scores.append((round((time.monotonic()-started)*1000), round(score, 1), round(stale, 1)))
             previous = expected
+            positions.clear()
         # A second held sample detects a frozen panorama independently of geometry.
         left, top, width, height = expected
         panorama = pixels((left+15, top+height-85, left+width-15, top+height-35), scale)
