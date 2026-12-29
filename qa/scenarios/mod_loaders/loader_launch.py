@@ -5,6 +5,8 @@ import json
 import shlex
 import time
 
+from ax import AXError
+
 from ..accounts.instance_profile import select_instance
 from ..instance_management import creation_flow as catalogs, shortcut_game as game
 from ..instance_management.copy import fixture
@@ -159,6 +161,34 @@ def wait_for_loader(ui, base, root):
         time.sleep(.5)
 
 
+def verify_cancel_message(ax):
+    from ..launcher_settings.console_settings import search_console
+
+    ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
+    expect_quiet_abort(ax)
+    ax.get_by_id("sidebar-overview", name="Edit Instance").click()
+    ax.get_by_id("editor-nav-Console", name="Console").click()
+    ax.get_by_id("console-copy").wait_until_actionable(20)
+    query = "[Launcher] Aborted"
+    try:
+        # An arriving line can clear a miss. Repeat only Find, still requiring one hit.
+        search_console(ax, query, True)
+    except AXError as error:
+        if error.reason != "missing":
+            raise
+        ax.get_by_id("console-search").run("value", value=query)
+        # Report only fixed search states. Do not read or copy console contents.
+        for label in ("No matching log lines.", "Match 1 of 2", "Match 2 of 2"):
+            try:
+                ax.get_by_id("console-search-status", name=label).wait_until_visible(0)
+            except AXError as probe:
+                if probe.reason != "missing":
+                    raise
+            else:
+                raise AssertionError("Expected one cancellation diagnostic. " + label) from None
+        raise
+
+
 def change_while_resolving(ui, root, case, old):
     change = (f"""
         test ! -L patches
@@ -242,7 +272,7 @@ def exercise(ui, app, *, case="upgrade"):
                     guest(ui, base + 'unlink "$guard/hold"', cleanup=True)
             marker = "WoolSource/.minecraft/qa-checked"
             if case == "cancel":
-                expect_console_diagnostic(ax, "Aborted")
+                verify_cancel_message(ax)
                 expected = previous
             elif not successful:
                 deadline = time.monotonic() + 120
