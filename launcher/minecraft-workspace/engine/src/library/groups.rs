@@ -118,6 +118,10 @@ impl GroupChange {
 pub(super) struct Groups(Value);
 
 impl Groups {
+    fn empty() -> Self {
+        Self(json!({"formatVersion":"1","groups":{}}))
+    }
+
     fn entries(&self) -> &Map<String, Value> {
         self.0["groups"].as_object().unwrap()
     }
@@ -233,25 +237,50 @@ impl Engine {
         Self::parse_groups(self.group_snapshot()?.as_deref())
     }
 
+    pub(super) fn listing_groups(&self) -> Groups {
+        let Ok(Some(snapshot)) = self.group_snapshot() else {
+            return Groups::empty();
+        };
+        let Some(mut groups) = Self::group_document(&snapshot) else {
+            return Groups::empty();
+        };
+        groups.entries_mut().retain(|name, group| {
+            if name.is_empty() {
+                return false;
+            }
+            let Some(ids) = group.get_mut("instances").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            ids.retain(Value::is_string);
+            true
+        });
+        groups
+    }
+
+    fn group_document(input: &[u8]) -> Option<Groups> {
+        let document: Value = serde_json::from_slice(input).ok()?;
+        if !(document["formatVersion"] == "1" || document["formatVersion"] == 1)
+            || !document["groups"].is_object()
+        {
+            return None;
+        }
+        Some(Groups(document))
+    }
+
     fn parse_groups(input: Option<&[u8]>) -> Reply<Groups> {
         let Some(input) = input else {
-            return Ok(Groups(json!({"formatVersion":"1","groups":{}})));
+            return Ok(Groups::empty());
         };
-        let document: Value =
-            serde_json::from_slice(input).map_err(|_| "Invalid instance group file.")?;
-        if !(document["formatVersion"] == "1" || document["formatVersion"] == 1)
-            || !document["groups"].as_object().is_some_and(|groups| {
-                groups.iter().all(|(name, group)| {
-                    !name.is_empty()
-                        && group["instances"]
-                            .as_array()
-                            .is_some_and(|ids| ids.iter().all(Value::is_string))
-                })
-            })
-        {
+        let groups = Self::group_document(input).ok_or("Invalid instance group file.")?;
+        if !groups.entries().iter().all(|(name, group)| {
+            !name.is_empty()
+                && group["instances"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().all(Value::is_string))
+        }) {
             return Err("Invalid instance group file.".into());
         }
-        Ok(Groups(document))
+        Ok(groups)
     }
 
     pub(super) fn group_update(&self) -> Reply<GroupUpdate<'_>> {

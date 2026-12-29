@@ -1,6 +1,6 @@
 use super::{Instance, Library, QuickPlay, config_snapshot, safe_game};
 use crate::{
-    Engine, Reply, read_config, safe_name,
+    Engine, Reply, safe_name,
     settings::{flag, number, system_memory},
 };
 use serde_json::Value;
@@ -125,6 +125,10 @@ impl Engine {
     }
 }
 
+fn total_playtime(config: &crate::Config, elapsed: Option<u64>) -> u64 {
+    number(config, "totalTimePlayed").saturating_add(elapsed.unwrap_or_default())
+}
+
 fn duration(seconds: u64, without_days: bool) -> String {
     let minutes = seconds / 60 % 60;
     let hours = seconds / 3600;
@@ -137,6 +141,31 @@ fn duration(seconds: u64, without_days: bool) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn compare_names(a: &str, b: &str) -> Ordering {
+    use core_foundation::{base::TCFType, string::CFString};
+    use core_foundation_sys::string::{
+        CFStringCompare, kCFCompareCaseInsensitive, kCFCompareLocalized, kCFCompareNonliteral,
+        kCFCompareNumerically,
+    };
+
+    let left = CFString::new(a);
+    let right = CFString::new(b);
+    let options = kCFCompareLocalized
+        | kCFCompareCaseInsensitive
+        | kCFCompareNumerically
+        | kCFCompareNonliteral;
+    unsafe {
+        CFStringCompare(
+            left.as_concrete_TypeRef(),
+            right.as_concrete_TypeRef(),
+            options,
+        )
+    }
+    .into()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn compare_names(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
     let mut left = a.as_str();
@@ -253,7 +282,7 @@ impl Engine {
         let name = name.trim();
         let group = group.trim();
         let mode = &self.effective_global()?["InstSortMode"];
-        let groups = self.read_groups()?;
+        let groups = self.listing_groups();
         let mut index = 0;
         let proposed = SortKey {
             name,
@@ -264,14 +293,14 @@ impl Engine {
             if groups.group_of(&id) != group {
                 continue;
             }
-            let config = read_config(&path.join("instance.cfg"))?;
+            let (config, elapsed) = self.config_with_playtime(&id, &path)?;
             let existing = SortKey {
                 name: config
                     .get("name")
                     .map(String::as_str)
                     .unwrap_or("Unnamed Instance"),
                 last_launch: number(&config, "lastLaunchTime"),
-                play_time: number(&config, "totalTimePlayed"),
+                play_time: total_playtime(&config, elapsed),
             };
             if proposed.compare(&existing, mode) != Ordering::Less {
                 index += 1;
@@ -288,7 +317,7 @@ impl Engine {
         let _guard = self.library_mutation()?;
 
         let global = self.effective_global()?;
-        let groups = self.read_groups()?;
+        let groups = self.listing_groups();
         let roots = self.roots()?;
         self.watch_instances(&roots);
         let target = &roots[0];
@@ -301,7 +330,7 @@ impl Engine {
         for (id, path) in folders.entries {
             let directory_identity =
                 super::identity(&path.symlink_metadata().map_err(|e| e.to_string())?);
-            let mut config = super::instance_config(&path)?;
+            let (mut config, elapsed) = self.config_with_playtime(&id, &path)?;
             let _ = self.ensure_uuid(&id, &path, directory_identity, &mut config);
             let profile = self.profile_for_listing(&path, &mut shared_traits);
             let values = Self::effective_for_profile(&config, global.clone(), &profile);
@@ -320,7 +349,7 @@ impl Engine {
                 _ => None,
             };
             let memory = |key| flag(&values, "OverrideMemory").then(|| number(&values, key));
-            let playtime = number(&values, "totalTimePlayed");
+            let playtime = total_playtime(&values, elapsed);
             let count_game_time = flag(&values, "CountGameTime");
             if count_game_time {
                 total = total.saturating_add(playtime);
@@ -372,7 +401,7 @@ impl Engine {
                 count_game_time,
                 play_time: playtime,
                 play_time_label: duration(playtime, without_days),
-                last_play_time: number(&values, "lastTimePlayed"),
+                last_play_time: elapsed.unwrap_or_else(|| number(&values, "lastTimePlayed")),
                 max_mib: memory("MaxMemAlloc"),
                 min_mib: memory("MinMemAlloc"),
                 window_size,

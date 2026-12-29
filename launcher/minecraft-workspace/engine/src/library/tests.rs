@@ -388,6 +388,189 @@ fn groups_use_qstring_order_independently_of_json_key_order() {
 }
 
 #[test]
+fn library_salvages_valid_groups_but_rejects_corrupt_edits() {
+    let (_temp, engine) = fixture();
+    let file = engine.data.join("instgroups.json");
+    let mixed = br#"{"formatVersion":1,"groups":{
+        "":{"instances":["Seed"]},"Array":[],"Null":null,"Number":4,
+        "Missing":{},"Wrong":{"instances":"Seed"},"Empty":{"instances":[]},
+        "Hill":{"icon":"grass","instances":[null,3,"Seed",false,{}]}
+    }}"#;
+    let hill = ["Hill"];
+    for (bytes, expected) in [
+        (mixed.as_slice(), &["Empty", "Hill"][..]),
+        (
+            br#"{"formatVersion":"1","groups":{"Hill":{"instances":["Seed",17]}}}"#,
+            &hill,
+        ),
+        (
+            br#"{"formatVersion":1,"groups":{"Hill":{"instances":["Seed"]},"Broken":null}}"#,
+            &hill,
+        ),
+        (
+            br#"{"formatVersion":2,"groups":{"Hill":{"instances":["Seed"]}}}"#,
+            &[],
+        ),
+        (br#"{"formatVersion":1,"groups":[]}"#, &[]),
+        (b"[]", &[]),
+        (b"{", &[]),
+    ] {
+        fs::write(&file, bytes).unwrap();
+        for _ in 0..2 {
+            let library = list(&engine);
+            assert_eq!(library.instances.len(), 1);
+            assert_eq!(library.groups, expected);
+            assert_eq!(
+                library.instances[0].group.as_deref(),
+                expected.last().copied()
+            );
+            if bytes == mixed {
+                assert_eq!(library.group_icons["Hill"], "grass");
+            }
+            let position = engine
+                .instances_creation_position(("Zulu".into(), "Hill".into()))
+                .unwrap();
+            assert_eq!(position, usize::from(!expected.is_empty()));
+        }
+        assert!(engine.read_groups().is_err());
+        assert!(
+            engine
+                .edit_group(GroupChange::Create("New".into()))
+                .is_err()
+        );
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn library_rejects_unsafe_group_snapshots() {
+    let (_temp, engine) = fixture();
+    let file = engine.data.join("instgroups.json");
+    let outside = engine.home.join("groups.json");
+    let groups = br#"{"formatVersion":1,"groups":{"Untrusted":{"instances":["Seed"]}}}"#;
+    fs::write(&outside, groups).unwrap();
+    let check = || {
+        let library = list(&engine);
+        assert_eq!(library.instances.len(), 1);
+        assert_eq!(library.instances[0].id, "Seed");
+        assert!(library.instances[0].group.is_none());
+        assert!(library.groups.is_empty());
+        assert_eq!(
+            engine
+                .instances_creation_position(("Zulu".into(), String::new()))
+                .unwrap(),
+            1
+        );
+        assert!(engine.read_groups().is_err());
+        assert!(
+            engine
+                .edit_group(GroupChange::Create("New".into()))
+                .is_err()
+        );
+    };
+    symlink(&outside, &file).unwrap();
+    check();
+    assert_eq!(fs::read_link(&file).unwrap(), outside);
+    assert_eq!(fs::read(&outside).unwrap(), groups);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    check();
+    fs::remove_dir(&file).unwrap();
+    let size = 16 * 1024 * 1024 + 1;
+    fs::File::create(&file).unwrap().set_len(size).unwrap();
+    check();
+    assert_eq!(fs::metadata(&file).unwrap().len(), size);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn localized_names_order_cards_and_creation_positions() {
+    let (_temp, engine) = fixture();
+    let root = engine.data.join("instances");
+    for (id, name) in [
+        ("Seed", "Pack 10"),
+        ("Twin", "pack 2"),
+        ("Third", "Éclair"),
+        ("Fourth", "e\u{301}CLAIR"),
+    ] {
+        let folder = root.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("instance.cfg"), format!("name={name}\n")).unwrap();
+    }
+    for mode in ["Name", "Playtime"] {
+        engine
+            .settings_update(Config::from([("InstSortMode".into(), mode.into())]))
+            .unwrap();
+        let rows = list(&engine).instances;
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows[..2]
+                .iter()
+                .all(|row| matches!(row.id.as_str(), "Third" | "Fourth"))
+        );
+        assert_eq!(rows[2].name, "pack 2");
+        assert_eq!(rows[3].name, "Pack 10");
+        for (name, expected) in [("ÉCLAIR", 2), ("Pack 2", 3), ("pack 9", 3), ("pack 10", 4)] {
+            assert_eq!(
+                engine
+                    .instances_creation_position((name.into(), String::new()))
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn tied_launches_preserve_directory_order_and_first_root_precedence() {
+    let (_temp, engine) = fixture();
+    engine
+        .settings_update(Config::from([
+            ("InstSortMode".into(), "LastLaunch".into()),
+            ("AdditionalInstanceDirs".into(), r#"["extra"]"#.into()),
+        ]))
+        .unwrap();
+    let root = engine.data.join("instances");
+    for id in ["Zulu", "Alpha", "Middle", "Beta", "Omega"] {
+        let folder = root.join(id);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("instance.cfg"),
+            "name=Same\nlastLaunchTime=1700000000123\n",
+        )
+        .unwrap();
+    }
+    let duplicate = engine.data.join("extra/Seed");
+    fs::create_dir_all(&duplicate).unwrap();
+    fs::write(duplicate.join("instance.cfg"), "name=Second\n").unwrap();
+    let expected: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|id| root.join(id).join("instance.cfg").is_file())
+        .collect();
+    let rows = list(&engine).instances;
+    assert_eq!(
+        rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        rows.iter().find(|row| row.id == "Seed").unwrap().path,
+        root.join("Seed")
+    );
+    let mut sorted = expected;
+    sorted.sort();
+    assert_eq!(
+        engine
+            .instance_folders()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        sorted
+    );
+}
+
+#[test]
 fn library_changes_persist_with_distinct_copy_identity_and_order() {
     let (_temp, engine) = fixture();
     let view = list(&engine);

@@ -376,7 +376,9 @@ impl Engine {
             let mut children = reader
                 .collect::<std::io::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
-            children.sort_by_key(|entry| entry.file_name());
+            if !matches!(scan, RootScan::Available) {
+                children.sort_by_key(|entry| entry.file_name());
+            }
             for entry in children {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;

@@ -26,9 +26,88 @@ ACTIONS = {
 
 
 def cases(scenario):
+    yield scenario("instance_management.group_recovery", "Load valid members and preserve damaged group files on edit",
+                   recovery, manages_app=True)
     for key, description in ACTIONS.items():
         yield scenario("instance_management.group_" + key, description,
                        partial(exercise, action=key), manages_app=True)
+
+
+def recovery(ui, app):
+    from ..instance_content.world_refresh import guest_check
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), group_icon.groups(ui, app) as (base, _):
+        saved = base + r'''
+            test -f "$groups" && test ! -L "$groups" && test -f "$guard/image" || exit 81
+        '''
+        guest_check(ui, saved + r'''
+            cp -p "$groups" "$guard/valid-groups"
+            printf '%s\n' '{"formatVersion":"1","groups":{"WoolBroken":{"hidden":false},"WoolGroup":{"instances":["WoolSource"]},"WoolPeer":{"instances":[17,"Seed"]}}}' > "$groups"
+            cp -p "$groups" "$guard/mixed-groups"
+        ''', "Could not prepare mixed group data")
+
+        def open_cards():
+            ui.launch(app)
+            ax = ui.ax(app)
+            for instance in ("WoolSource", "Seed"):
+                ax.get_by_id("instance/" + instance).wait_until_actionable(45)
+            ax.get_by_id("pane/0/group/WoolBroken").expect_absent()
+            return ax
+
+        def check_membership(ax):
+            for group, member, other in (("WoolGroup", "WoolSource", "Seed"), ("WoolPeer", "Seed", "WoolSource")):
+                header = ax.get_by_id("pane/0/group/" + group, name=group).wait_until_actionable()
+                header.click()
+                ax.get_by_id("instance/" + member).expect_absent()
+                ax.get_by_id("instance/" + other).wait_until_visible()
+                header.click()
+                ax.get_by_id("instance/" + member).wait_until_visible()
+
+        ax = open_cards()
+        check_membership(ax)
+        library_menu(ax, "new-group", "New Group")
+        dialog = ax.within("new-group-dialog")
+        dialog.get_by_id("new-group-name").fill("WoolAttempt")
+        submit = dialog.get_by_id("new-group-submit").wait_until_actionable()
+        submit.click()
+        dialog.get_by_id("new-group-error", name="Invalid instance group file.").wait_until_visible()
+        submit.wait_until_actionable()
+        dialog.get_by_id("new-group-cancel", name="Cancel").click()
+        ax.get_by_id("new-group-dialog").expect_absent()
+        ax.get_by_id("pane/0/group/WoolAttempt").expect_absent()
+        ui.stop(app, menu=False)
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/mixed-groups"
+            printf '%s' '{"formatVersion":"1","groups":' > "$groups"
+            cp -p "$groups" "$guard/incomplete-groups"
+        ''', "A rejected group edit changed the original file")
+
+        def check_flat():
+            ax = open_cards()
+            for group in ("WoolGroup", "WoolPeer"):
+                ax.get_by_id("pane/0/group/" + group).expect_absent()
+            ui.stop(app, menu=False)
+
+        check_flat()
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/incomplete-groups"
+            cp -p "$guard/valid-groups" "$groups"
+            set -o pipefail
+            dd if=/dev/zero bs=1m count=16 2>/dev/null | tr '\000' ' ' >> "$groups"
+            test "$(stat -f %z "$groups")" -gt 16777216
+            cp -p "$groups" "$guard/oversized-groups"
+        ''', "Opening the damaged group file rewrote its contents or the size fixture failed")
+        check_flat()
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/oversized-groups"
+            cp -p "$guard/valid-groups" "$groups"
+        ''', "Opening the oversized group file rewrote its contents")
+        check_membership(open_cards())
+        ui.stop(app, menu=False)
+        guest_check(ui, saved + 'cmp -s "$groups" "$guard/valid-groups"',
+                    "Reopening the repaired groups changed them")
+        print("Valid memberships survived a malformed group. Rejected edits and discovery preserved all files.", flush=True)
 
 
 def menu(ui, ax, label):

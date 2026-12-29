@@ -760,29 +760,41 @@ Launch anyway?"
         Ok(Some(child))
     }
 
-    pub(super) fn playtime(&self, start: Option<Instant>) -> Result<(), String> {
+    pub(super) fn start_playtime(&self, started: Instant) -> Result<(), String> {
         if !flag(&self.settings, "RecordGameTime") {
             return Ok(());
         }
-        let path = self.path.join("instance.cfg");
+        let mut playtime = self.session.playtime.lock().unwrap();
+        let directory = self.lock.metadata().map_err(|e| e.to_string())?;
         let mut cfg = self.current_config()?;
-        if let Some(start) = start {
-            let elapsed = start.elapsed().as_secs();
-            let played = setting(&cfg, "totalTimePlayed")
-                .parse::<u64>()
-                .unwrap_or_default();
-            cfg.insert(
-                "totalTimePlayed".into(),
-                played.saturating_add(elapsed).to_string(),
-            );
-            cfg.insert("lastTimePlayed".into(), elapsed.to_string());
-        } else {
-            cfg.insert(
-                "lastLaunchTime".into(),
-                (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).to_string(),
-            );
-        }
-        crate::write_config(&path, &cfg)?;
+        cfg.insert(
+            "lastLaunchTime".into(),
+            (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).to_string(),
+        );
+        crate::write_config(&self.path.join("instance.cfg"), &cfg)?;
+        *playtime = Some(ActivePlaytime {
+            started,
+            directory_identity: crate::library::identity(&directory),
+            game: self.game.clone(),
+        });
+        self.engine.changed();
+        Ok(())
+    }
+
+    pub(super) fn finish_playtime(&self) -> Result<(), String> {
+        let mut playtime = self.session.playtime.lock().unwrap();
+        let Some(active) = playtime.take() else {
+            return Ok(());
+        };
+        let elapsed = active.started.elapsed().as_secs();
+        let mut cfg = self.current_config()?;
+        let played = crate::settings::number(&cfg, "totalTimePlayed");
+        cfg.insert(
+            "totalTimePlayed".into(),
+            played.saturating_add(elapsed).to_string(),
+        );
+        cfg.insert("lastTimePlayed".into(), elapsed.to_string());
+        crate::write_config(&self.path.join("instance.cfg"), &cfg)?;
         self.engine.changed();
         Ok(())
     }
@@ -866,7 +878,7 @@ Launch anyway?"
         if !wrapped || profiled {
             release(game)?;
         }
-        self.playtime(None)?;
+        self.start_playtime(Instant::now())?;
         Ok(Some(Client {
             pid,
             _profiler: profiler,
@@ -922,7 +934,6 @@ Launch anyway?"
                 return Err(error);
             }
         };
-        let start = Instant::now();
         self.session.process_started.store(true, Ordering::Release);
         self.engine.log("Launch phase: game");
         self.event(LaunchState::Started {
@@ -931,7 +942,7 @@ Launch anyway?"
             quit_after_game_stop: flag(&self.settings, "QuitAfterGameStop"),
         });
         let status = self.wait(&mut game, true);
-        self.playtime(Some(start))?;
+        self.finish_playtime()?;
         self.exit_code = status?;
         if self.exit_code != 0 {
             return Err("Game crashed.".into());
@@ -1581,7 +1592,7 @@ mod lifecycle_tests {
     #[test]
     fn replacing_the_running_instance_does_not_redirect_playtime_settings_or_post_commands() {
         for directory in [false, true] {
-            let (_temp, mut job, _) = super::super::tests::fixture();
+            let (_temp, mut job) = super::super::tests::playtime_fixture();
             let config = job.path.join("instance.cfg");
             let options = job.game.join("options.txt");
             fs::write(&options, "fullscreen:true\n").unwrap();
@@ -1589,20 +1600,22 @@ mod lifecycle_tests {
             job.settings.insert("RecordGameTime".into(), "true".into());
             job.settings
                 .insert("PostExitCommand".into(), "/usr/bin/touch unexpected".into());
-            job.playtime(None).unwrap();
+            job.start_playtime(Instant::now() - Duration::from_secs(5))
+                .unwrap();
             if directory {
+                let saved = fs::read(&config).unwrap();
                 fs::rename(&job.path, job.path.with_file_name("Moved")).unwrap();
                 fs::create_dir_all(&job.game).unwrap();
-                fs::write(&config, "name=New\nInstanceType=OneSix\n").unwrap();
+                fs::write(&config, saved).unwrap();
                 fs::write(&options, "fullscreen:false\n").unwrap();
             } else {
                 fs::write(&config, "name=New\nInstanceType=OneSix\nuuid=replacement\n").unwrap();
             }
             let original = fs::read(&config).unwrap();
-            assert!(
-                job.playtime(Some(Instant::now() - Duration::from_secs(5)))
-                    .is_err()
-            );
+            let library = job.engine.load_library().unwrap();
+            assert!(library.instances.iter().all(|row| row.play_time == 0));
+            assert!(library.global_playtime.is_none());
+            assert!(job.finish_playtime().is_err());
             assert!(
                 job.custom(
                     "PostExitCommand",
@@ -1649,7 +1662,7 @@ mod lifecycle_tests {
     #[test]
     fn post_exit_sees_windowed_settings_until_launch_finalization() {
         for (game_exit, post_exit) in [(0, 0), (0, 7), (9, 0)] {
-            let (_temp, mut job, _) = super::super::tests::fixture();
+            let (_temp, mut job) = super::super::tests::playtime_fixture();
             let options = job.game.join("options.txt");
             let fix = job.game.join("config/fullscreenfix.properties");
             fs::create_dir(job.game.join("config")).unwrap();
@@ -1683,6 +1696,12 @@ exit "$1"
                 .arg("client")
                 .arg(game_exit.to_string());
             let result = job.run_game(&java, cmd, &[], "");
+            assert!(job.session.playtime.lock().unwrap().is_none());
+            let recorded = crate::read_config(&job.path.join("instance.cfg")).unwrap();
+            assert_eq!(recorded["lastTimePlayed"], recorded["totalTimePlayed"]);
+            let row = &job.engine.load_library().unwrap().instances[0];
+            assert_eq!(row.play_time.to_string(), recorded["totalTimePlayed"]);
+            assert_eq!(row.last_play_time, row.play_time);
             if game_exit != 0 {
                 assert_eq!(result.unwrap_err(), "Game crashed.");
                 assert!(!job.game.join("observed").exists());

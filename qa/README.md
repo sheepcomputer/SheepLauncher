@@ -127,6 +127,14 @@ or `WoolArchive` directory next to the guest runtime. Tests that require one
 pane preserve the session separately in `WoolPane`. Reinstalling the app
 preserves these backups. A leftover directory blocks the next protected test.
 
+Use `instance_management.group_recovery` to check discovery and rejected
+edits with damaged and oversized synthetic group files.
+The `instance_management.active_playtime`
+scenario starts a bounded Java client through the normal signed-in launch
+path. It checks live sorting and the title tooltip while the saved times
+remain unchanged, then compares the elapsed and cumulative times after exit
+and restart.
+
 Select explicit IDs with repeated `--scenario` or a matching feature group.
 The shortcuts group selects nine cases. accounts.instance_profile selects
 four. Run all existing and new cases for the changed behavior on the current
@@ -167,6 +175,11 @@ guest opens a real editor on startup and through a second invocation, then
 closes a local client before the GUI accepts its next request. Check that the
 original window stays active and no extra editor appears. The Rust tests also
 close the primary with a pending request and check that the sender sees an error.
+
+For `workspace.forward_failed_recovery`, temporarily put a tagged
+`instance.cfg` directory in the running library root. Confirm the
+rejection before removing it. The original request must stay cancelled
+after refresh and the next one must reach pre-load exactly once.
 
 For `workspace.forward_startup_recovery`, check launch, editor, shortcut and
 import requests both after engine failure and during a held Retry. Activation

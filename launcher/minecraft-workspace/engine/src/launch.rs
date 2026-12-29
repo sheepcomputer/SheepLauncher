@@ -180,6 +180,7 @@ struct Session {
     ready: Option<PathBuf>,
     resource_settings: Option<PathBuf>,
     started: OnceLock<Instant>,
+    playtime: Mutex<Option<ActivePlaytime>>,
     finished: AtomicBool,
     cancel: Arc<AtomicBool>,
     prompt: Mutex<Option<Prompt>>,
@@ -217,6 +218,25 @@ struct Prompt {
     response: mpsc::Sender<LaunchChoice>,
 }
 
+struct ActivePlaytime {
+    started: Instant,
+    directory_identity: (u64, u64),
+    game: GameDirectory,
+}
+
+impl ActivePlaytime {
+    fn elapsed(&self, path: &Path, config: &Config) -> Option<u64> {
+        if setting(config, "uuid") != self.game.uuid
+            || crate::library::directory_identity(path).ok() != Some(self.directory_identity)
+            || !self.game.matches(path).ok()?
+        {
+            return None;
+        }
+        Some(self.started.elapsed().as_secs())
+    }
+}
+
+#[derive(Clone)]
 struct GameDirectory {
     path: PathBuf,
     identity: Option<(u64, u64)>,
@@ -264,11 +284,13 @@ impl GameDirectory {
         Ok(())
     }
 
+    fn matches(&self, root: &Path) -> Result<bool, String> {
+        Ok(crate::library::safe_game(root)? == self.path
+            && Self::identity(&self.path)? == self.identity)
+    }
+
     fn verify(&self, lock: &File, root: &Path, changed: &str) -> Result<Config, String> {
-        if !crate::library::matches_path(lock, root)
-            || crate::library::safe_game(root)? != self.path
-            || Self::identity(&self.path)? != self.identity
-        {
+        if !crate::library::matches_path(lock, root) || !self.matches(root)? {
             return Err(changed.into());
         }
         let path = root.join("instance.cfg");
@@ -388,6 +410,22 @@ impl Engine {
             .find(|s| s.instance == id && s.player.is_none())
             .cloned()
     }
+
+    pub(crate) fn config_with_playtime(
+        &self,
+        id: &str,
+        path: &Path,
+    ) -> Reply<(Config, Option<u64>)> {
+        let session = self.instance_session(id);
+        let playtime = session.as_ref().map(|s| s.playtime.lock().unwrap());
+        let config = crate::library::instance_config(path)?;
+        let elapsed = playtime
+            .as_deref()
+            .and_then(Option::as_ref)
+            .and_then(|active| active.elapsed(path, &config));
+        Ok((config, elapsed))
+    }
+
     pub(crate) fn account_in_use(&self, id: &str) -> bool {
         self.launches
             .active
@@ -626,6 +664,7 @@ impl Engine {
             ready,
             resource_settings,
             started: OnceLock::new(),
+            playtime: Mutex::default(),
             finished: AtomicBool::new(false),
             cancel: queued_cancel.clone().unwrap_or_default(),
             prompt: Mutex::new(None),

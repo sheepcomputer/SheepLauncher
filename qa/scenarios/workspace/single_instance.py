@@ -648,6 +648,26 @@ def forward_launch_validation(ui, app):
         print("Missing save rejected and logged in the original process", flush=True)
 
 
+def invalidate_instance_root(ui, base):
+    # A folder containing instance.cfg cannot be the library root. This is
+    # independent of group metadata, which is optional during discovery.
+    guard = base + '\nblocker=./instance.cfg\n'
+    archives.check(ui, guard + r"""
+        test ! -e "$blocker" && test ! -L "$blocker" || exit 73
+        mkdir -m 700 "$blocker"
+        set -C
+        : > "$blocker/$tag"
+    """, "Could not isolate the synthetic library failure")
+    return guard + r"""
+        test ! -L "$blocker" || exit 75
+        if test -e "$blocker"; then
+            test -d "$blocker" && test -f "$blocker/$tag" && test ! -L "$blocker/$tag" || exit 75
+            unlink "$blocker/$tag"
+            rmdir "$blocker"
+        fi
+    """
+
+
 def failed_startup_recovery(ui, app):
     from ..engine import held_engine
     from ..launcher_settings.engine_preferences import ROOT_ERROR
@@ -655,7 +675,6 @@ def failed_startup_recovery(ui, app):
     with archives.single_pane(ui, app), fixture(ui, app, "failed_startup", unique=True) as base:
         guard = base + ENV + r"""
             marker=../live.check
-            blocker=./instance.cfg
             version=$("$exe" --version)
             expected=pl$(printf %s "$SHEEP_DATA_DIR-${version#SheepLauncher }" | shasum -a 1 | cut -c1-12)
         """
@@ -664,22 +683,13 @@ def failed_startup_recovery(ui, app):
         archives.check(ui, guard + r"""
             if pgrep -x SheepLauncher >/dev/null; then exit 71; fi
             test ! -e "$marker" && test ! -L "$marker" || exit 72
-            test ! -e "$blocker" && test ! -L "$blocker" || exit 73
             set -C
             printf '%s\n' 'touch attempted' 'exit 74' > WoolSource/.minecraft/qa-replay.sh
             printf '%s\n' "uuid=${tag#copy-check-}" OverrideCommands=true \
                 'PreLoadCommand=/bin/sh qa-replay.sh' >> WoolSource/instance.cfg
             (cd WoolSource && zip -q unopened.zip instance.cfg)
-            mkdir -m 700 "$blocker"
-            touch "$blocker/$tag"
         """, "Could not isolate the startup failure fixture")
-        release = guard + r"""
-            if test -d "$blocker"; then
-                test ! -L "$blocker" && test -f "$blocker/$tag" && test ! -L "$blocker/$tag" || exit 75
-                unlink "$blocker/$tag"
-                rmdir "$blocker"
-            fi
-        """
+        release = invalidate_instance_root(ui, guard)
         try:
             ax = primary(ui, app, base, "--alive --launch WoolSource")
             panel = ax.within("launcher-error-dialog")
@@ -740,6 +750,7 @@ def failed_startup_recovery(ui, app):
 
 
 def failed_launch_recovery(ui, app):
+    from ..launcher_settings.engine_preferences import ROOT_ERROR
     from ..instance_management.group_icon import groups
     from ..launching.restart import wait_for_marker
 
@@ -763,20 +774,23 @@ SCRIPT
         ''', "Could not prepare the forwarded launch recovery fixture")
         ax = select_instance(ui, app)
         remember(ui, base)
-        archives.check(ui, base + r'''printf '{' > "$groups"''', "Could not invalidate synthetic groups")
-        send(ui, base, "--launch WoolSource")
-        wait_for_marker(ui, base, (
-            "grep -Fq 'Cancelled pending instance requests after library load failed.' "
-            "../logs/SheepLauncher-0.log"
-        ), "The original launcher did not reject the pending launch request", timeout=30)
-        archives.dismiss_launcher_error(ax, "Invalid instance group file.")
-        same_process(ui, base)
-        archives.check(ui, base + r'''
-            cmp -s <(printf '{') "$groups"
-            test ! -e "$game/attempts"
-            sed -i '' 's/^name=WoolSource$/name=Recovered orchard/' "$cfg"
-            cp "WoolSource/groups-$tag" "$groups"
-        ''', "The failed request ran or changed the group fixture")
+        release = invalidate_instance_root(ui, base)
+        try:
+            send(ui, base, "--launch WoolSource")
+            wait_for_marker(ui, base, (
+                "grep -Fq 'Cancelled pending instance requests after library load failed.' "
+                "../logs/SheepLauncher-0.log"
+            ), "The original launcher did not reject the pending launch request", timeout=30)
+            archives.dismiss_launcher_error(ax, ROOT_ERROR)
+            same_process(ui, base)
+            archives.check(ui, base + r'''
+                test -f "./instance.cfg/$tag" && test ! -L ./instance.cfg || exit 75
+                cmp -s "WoolSource/groups-$tag" "$groups"
+                test ! -e "$game/attempts"
+                sed -i '' 's/^name=WoolSource$/name=Recovered orchard/' "$cfg"
+            ''', "The rejected launch ran or changed the fixture")
+        finally:
+            archives.check(ui, release, "Could not restore the tagged library folder")
         ax.get_by_id("new-tab").click()
         card = ax.get_by_id("instance/WoolSource", name="Recovered orchard")
         card.wait_until_actionable(30).click()

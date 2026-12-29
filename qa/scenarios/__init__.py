@@ -17,7 +17,7 @@ from .instance_management import copy_options, groups, library, creation_flow, s
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
 from . import settings_scroll
-from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, theme_archives, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
+from .launcher_settings import active_playtime, interface, profilers, playtime, sorting, appearance_packs, theme_controls, theme_archives, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
 from .launcher_settings import engine_preferences, environment_routing
 from .launching import environments, environment_menus, environment_sharing
@@ -201,7 +201,7 @@ CASES = (
              single_instance.failed_startup_recovery, manages_app=True),
     Scenario("workspace.forward_final_exit", "Honor an accepted editor request when the last game exits with auto-quit enabled",
              partial(stop.quit_after_game, forwarded=True), manages_app=True, game=True),
-    Scenario("workspace.forward_failed_recovery", "Repair malformed groups without replaying a rejected launch",
+    Scenario("workspace.forward_failed_recovery", "Repair an invalid library root without replaying a rejected launch",
              single_instance.failed_launch_recovery, manages_app=True),
     *grouped_checks(single_instance.forward_launch, (
         ("workspace.forward_launch", "Forward signed-in profile, world and loopback server launches to one running Sheep"),
@@ -476,6 +476,8 @@ CASES = (
       for mode, description in (("path", "preserves typed paths after restart"),
                                 ("check", "validates synthetic installs without rewriting the path"),
                                 ("browse", "can cancel, reject or accept a native selection"))),
+    Scenario("instance_management.active_playtime", "Refresh the running total and sort order, then save elapsed seconds once",
+             active_playtime.exercise, manages_app=True, game=True),
     Scenario("instance_management.total_playtime", "Count hidden instances, exclude opted-out time and hide zero", playtime.aggregate, manages_app=True),
     Scenario("launcher_settings.minecraft_show_total_playtime", "Toggle and persist visibility of total time", partial(playtime.aggregate, visibility=True), manages_app=True),
     Scenario("instance_management.playtime", "Check duration formatting in Overview and confirm the sidebar and card tooltip omit playtime", playtime.formatting, manages_app=True),

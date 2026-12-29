@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Synthetic playtime fixtures. No game is launched or existing instance changed."""
+"""Isolate temporary libraries and restore the playtime settings after each check."""
 
 from contextlib import contextmanager
 import os
@@ -20,8 +20,8 @@ def guest(ui, command):
 
 
 @contextmanager
-def timed_instances(ui, app):
-    with fixture(ui, app, "playtime", unique=True) as root:
+def timed_instances(ui, app, *, playable=False):
+    with fixture(ui, app, "shortcut_game" if playable else "playtime", unique=True) as root:
         base = root + r"""
             test -f "WoolSource/$tag"
             cfg=../sheeplauncher.cfg
@@ -106,11 +106,17 @@ def library(ui, app, duration):
     print("Playtime waiting for three tagged instances", flush=True)
     for x in ("WoolSource", "WoolHidden", "WoolExcluded"):
         ax.get_by_id("instance/" + x).wait_until_visible(45)
-    from ..workspace import window_controls
+    title_time(ui, ax, duration)
+    return ax
+
+
+def title_time(ui, ax, duration):
+    from ..workspace import pointer_scale, window_controls
+    scale = pointer_scale(ui)
     ui.screen.mouseMove(3, 3)
     ax.get_by_id("library-total-playtime").expect_absent()
     x, y = window_controls(ui)
-    ui.screen.mouseMove(x + 20, y + 42)
+    ui.screen.mouseMove((x + 20) * scale, (y + 42) * scale)
     time.sleep(1.1)
     if duration is None:
         ax.get_by_id("library-total-playtime").expect_absent()
@@ -118,7 +124,6 @@ def library(ui, app, duration):
         status(ax, "library-total-playtime", "Total play time · " + duration)
     ui.screen.mouseMove(3, 3)
     print("Playtime title tooltip checked", flush=True)
-    return ax
 
 
 def toggle(ui, app, ax, *, hours=False, enable=False):
