@@ -95,6 +95,16 @@ def retry_engine(ui, app):
         ui.shell(restore)
 
 
+def reject_clear(ax):
+    library_menu(ax, "clear-metadata", "Clear Metadata Cache")
+    ax.get_by_id("launcher-error", name="Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions.").wait_until_visible()
+    close = ax.within("launcher-error-dialog").get_by_id("launcher-error-close", name="Done")
+    if not {"AXButton", "id", "AXPress"}.issubset(close.wait_until_actionable().inspect()):
+        raise AssertionError("The launcher error must be dismissible by accessibility")
+    close.click()
+    ax.get_by_id("launcher-error-dialog").expect_absent()
+
+
 def exercise(ui, app):
     retry_engine(ui, app)
     base = r'''
@@ -123,6 +133,20 @@ INDEX
         ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("instance/Seed").wait_until_visible(45)
+        ui.shell(base + r'''
+            test -f metacache && test ! -L metacache || exit 78
+            mv metacache "$backup/valid"
+            printf '[]\n' > metacache
+            stat -f '%d:%i' metacache meta/example/index.json > "$backup/before"
+        ''')
+        reject_clear(ax)
+        ui.shell(base + r'''
+            test ! -L metacache && test ! -L meta && test -L meta/link || exit 79
+            stat -f '%d:%i' metacache meta/example/index.json | cmp -s - "$backup/before"
+            printf '[]\n' | cmp -s - metacache
+            printf 'fixture\n' | cmp -s - meta/example/index.json
+            mv "$backup/valid" metacache
+        ''')
         library_menu(ax, "clear-metadata", "Clear Metadata Cache")
         ax.get_by_id("pane/0/library").wait_until_actionable()
         ax.get_by_id("library-status").expect_absent()
@@ -142,13 +166,7 @@ INDEX
             mv meta "$backup/empty"
             ln -s "$PWD/$backup/target" meta
         ''')
-        library_menu(ax, "clear-metadata", "Clear Metadata Cache")
-        ax.get_by_id("launcher-error", name="Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions.").wait_until_visible()
-        close = ax.within("launcher-error-dialog").get_by_id("launcher-error-close", name="Done")
-        if not {"AXButton", "id", "AXPress"}.issubset(close.wait_until_actionable().inspect()):
-            raise AssertionError("The launcher error must be dismissible by accessibility")
-        close.click()
-        ax.get_by_id("launcher-error-dialog").expect_absent()
+        reject_clear(ax)
         ui.shell(base + 'test -L meta && test "$(cat "$backup/target/keep")" = keep')
     finally:
         try:

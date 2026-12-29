@@ -482,8 +482,9 @@ impl Engine {
         } else {
             json!({"version":"1","entries":[]})
         };
-        index["entries"]
-            .as_array_mut()
+        index
+            .get_mut("entries")
+            .and_then(Value::as_array_mut)
             .ok_or(ERROR)?
             .retain(|entry| entry["base"] != "meta");
         if dir.is_dir() {

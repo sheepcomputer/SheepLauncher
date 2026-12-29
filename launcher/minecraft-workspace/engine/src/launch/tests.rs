@@ -735,6 +735,50 @@ fn metadata_clear_keeps_unrelated_cache_entries_and_never_follows_links() {
 }
 
 #[test]
+fn metadata_clear_rejects_invalid_index_without_writes_and_retries() {
+    let (_temp, job, _) = fixture();
+    let root = &job.engine.data;
+    let meta = root.join("meta");
+    let file = meta.join("example/index.json");
+    let cache = root.join("metacache");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "fixture").unwrap();
+
+    for invalid in [
+        "null",
+        "true",
+        "42",
+        r#""invalid""#,
+        "[]",
+        "{}",
+        r#"{"entries":null}"#,
+        r#"{"entries":{}}"#,
+        r#"{"entries":"invalid"}"#,
+    ] {
+        fs::write(&cache, invalid).unwrap();
+        assert_eq!(
+            job.engine.metadata_clear(()).unwrap_err(),
+            "Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions."
+        );
+        assert_eq!(fs::read_to_string(&cache).unwrap(), invalid);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "fixture");
+    }
+
+    let mut repaired = json!({
+        "version": "1",
+        "entries": [
+            {"base": "meta", "path": "example/index.json"},
+            {"base": "libraries", "path": "keep.jar", "etag": "keep"}
+        ]
+    });
+    fs::write(&cache, repaired.to_string()).unwrap();
+    job.engine.metadata_clear(()).unwrap();
+    assert!(meta.is_dir() && fs::read_dir(&meta).unwrap().next().is_none());
+    repaired["entries"].as_array_mut().unwrap().remove(0);
+    assert_eq!(crate::metadata::document(&cache).unwrap(), repaired);
+}
+
+#[test]
 fn automatic_minecraft_selection_respects_release_filter_and_local_patch() {
     let (_temp, mut job, _) = fixture();
     let folder = job.engine.data.join("meta/net.minecraft");
