@@ -2,7 +2,7 @@
 """Cancel and confirm a force stop at the disposable game's title screen."""
 import time
 from contextlib import contextmanager
-from . import expect_process_exit, expect_quiet_abort
+from . import check_exit_log, expect_process_exit, expect_quiet_abort
 from .restart import show_sidebar
 from ..workspace import enable_sidebar_actions
 from ..instance_management.copy import fixture, preserve_settings
@@ -21,16 +21,69 @@ def restart_running(ui, app):
     exercise(ui, app, restart=True)
 
 
+def check_attempts(ui, base, expected):
+    guest_check(ui, base + f"expected={expected}\n" + r"""
+        test -f "$attempts" && test ! -L "$attempts" || exit 1
+        test "$(wc -l < "$attempts")" -eq "$expected" || exit 1
+        while read -r pid; do
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$pid" 2>/dev/null || exit 1
+        done < "$attempts"
+    """, "Unexpected number of launch attempts or a pre-launch command was still running")
+
+
+def check_restart_console(ui, ax, base, *, opened=False):
+    from ax import AXError
+    from .console_lifecycle import editor_window_state
+    from ..instance_settings.window_size import guest_check as guest_state
+    from ..launcher_settings.console_settings import search_console
+
+    # The AX driver sees only the focused window. Also check the native
+    # editor list so an unexpected background Logs window cannot pass.
+    state = editor_window_state(base)
+    failure = "Could not inspect the tagged instance editor"
+    console = ax.get_by_id("console-search")
+    if not opened:
+        console.expect_absent(0)
+        if guest_state(ui, state, failure) != "closed":
+            raise AssertionError("The Logs editor opened during a running restart")
+        return
+
+    try:
+        console.wait_until_visible(8)
+    except AXError as error:
+        if error.reason != "missing" or guest_state(ui, state, failure) != "open":
+            raise
+        ui.command_key("`")
+        console.wait_until_visible(15)
+    if guest_state(ui, state, failure) != "open":
+        raise AssertionError("Stopping the replacement did not open the Logs editor")
+    check_exit_log(ax, killed=False)
+    search_console(ax, "[Launcher] WoolSource stopped. Aborted", True)
+    ui.command_key("`")
+
+
 def exercise(ui, app, *, restart=False):
     with preserve_workspace(ui, app) as root:
         base = root + r'''
-            test -f "WoolSource/$tag"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             log=WoolSource/.minecraft/logs/latest.log
             owner="WoolSource/owner-$tag"
+            attempts=WoolSource/.minecraft/qa-restart-attempts
         '''
-        ui.shell(base + r'''
-            printf 'OverrideConsole=true\nShowConsole=false\nShowConsoleOnError=false\n' >> WoolSource/instance.cfg
-        ''')
+        guest_check(ui, base + f"restart={str(restart).lower()}\n" + r"""
+            test ! -L WoolSource/instance.cfg && test ! -L WoolSource/.minecraft || exit 1
+            printf '%s\n' 'OverrideConsole=true' 'ShowConsole=false' "ShowConsoleOnError=$restart" >> WoolSource/instance.cfg
+            if [[ "$restart" == true ]]; then
+                test ! -e "$attempts" && test ! -L "$attempts" || exit 1
+                set -C
+                cat > WoolSource/.minecraft/qa-restart.sh <<'SCRIPT'
+#!/bin/sh
+set -eu
+printf '%s\n' "$$" >> qa-restart-attempts
+SCRIPT
+                printf '%s\n' 'OverrideCommands=true' 'LogPrePostOutput=false' 'PreLaunchCommand=/bin/sh qa-restart.sh' >> WoolSource/instance.cfg
+            fi
+        """, "Could not set up the tagged stop and restart fixture")
         ui.launch(app)
         print("Sheep opening tagged launch fixture", flush=True)
         ax = ui.ax(app)
@@ -57,13 +110,18 @@ def exercise(ui, app, *, restart=False):
             stop.wait_until_actionable(20)
             print("Sheep stop button actionable", flush=True)
             if restart:
+                check_attempts(ui, base, 1)
+                check_restart_console(ui, ax, base)
                 again = ax.get_by_id("sidebar-restart", name="Restart Game")
                 confirm = ax.within("restart-game-dialog")
                 again.click()
                 confirm.get_by_id("restart-game-cancel").click()
                 ax.get_by_id("restart-game-dialog").expect_absent()
                 ui.shell(base + r'''test "$(cat "$owner")" = "$(/usr/sbin/lsof -a -c java -t "$log")"''')
+                check_attempts(ui, base, 1)
+                check_restart_console(ui, ax, base)
                 again.click()
+                game.mark_launch(ui, base)
                 confirm.get_by_id("restart-game-confirm").click()
                 game.wait_for(ui, base, r'''! kill -0 "$(cat "$owner")" 2>/dev/null &&
                     grep -q 'Setting user: ' "$log" &&
@@ -76,6 +134,8 @@ def exercise(ui, app, *, restart=False):
                     test "$(echo "$replacement" | wc -l)" -eq 1 || exit 1
                     echo "$replacement" > "$owner"
                 ''')
+                check_attempts(ui, base, 2)
+                check_restart_console(ui, ax, base)
                 print("Restart cancellation retained the owner and confirmation replaced it once", flush=True)
                 show_sidebar(ax)
                 stop.wait_until_actionable(20)
@@ -94,20 +154,29 @@ def exercise(ui, app, *, restart=False):
             ax.get_by_id("stop-game-dialog").expect_absent()
             stop.wait_until_actionable()
             ui.shell(base + r'''test "$(cat "$owner")" = "$(/usr/sbin/lsof -a -c java -t "$log")"''')
+            if restart:
+                check_attempts(ui, base, 2)
+                check_restart_console(ui, ax, base)
             print("Cancellation retained the same running client", flush=True)
             request_stop()
             dialog.get_by_id("stop-game-confirm").click()
             game.wait_for(ui, base, r'''! /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1 &&
                 ! kill -0 "$(head -1 "$owner")" 2>/dev/null''',
                           "The confirmed client was still running", 60)
+            guest_check(ui, base + """grep -q 'Stopping!' "$log" """,
+                        "The client did not record a normal Minecraft shutdown.")
+            if restart:
+                check_attempts(ui, base, 2)
+                # A confirmed Stop cancels the launch even when the game exits
+                # normally. The launcher's console-on-error policy still applies.
+                check_restart_console(ui, ax, base, opened=True)
             ax.get_by_id("instance/WoolSource").wait_until_visible(30)
             ax.get_by_id("stop-game-dialog").expect_absent()
             ax.get_by_id("sidebar-stop").expect_absent()
             if restart:
+                ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
                 expect_quiet_abort(ax)
             else:
-                guest_check(ui, base + """grep -q 'Stopping!' "$log" """,
-                            "The client did not record a normal Minecraft shutdown.")
                 expect_process_exit(ax, killed=False)
             print("Sheep confirmed stop released Java process and control", flush=True)
         except Exception:
@@ -116,6 +185,8 @@ def exercise(ui, app, *, restart=False):
                 ui.click("Quit Game", timeout=15)
             raise
         ui.stop(app, menu=False)
+        if restart:
+            check_attempts(ui, base, 2)
 
 
 def post_exit(ui, app, *, signal_shutdown=False):

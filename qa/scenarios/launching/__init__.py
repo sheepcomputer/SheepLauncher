@@ -10,12 +10,16 @@ def expect_quiet_abort(ax):
 
 
 def expect_process_exit(ax, *, killed):
-    from ..launcher_settings.console_settings import search_console
-
     ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(60)
     expect_quiet_abort(ax)
     ax.get_by_id("sidebar-overview", name="Edit Instance").click()
     ax.get_by_id("editor-nav-Console", name="Console").click()
+    check_exit_log(ax, killed=killed)
+
+
+def check_exit_log(ax, *, killed):
+    from ..launcher_settings.console_settings import search_console
+
     ax.get_by_id("console-copy").wait_until_actionable(20)
     search_console(ax, "Process was killed by user.", killed)
     search_console(ax, "Process exited with code 0.", not killed)

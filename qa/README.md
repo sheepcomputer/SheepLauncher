@@ -265,6 +265,14 @@ released the game log and showed a zero exit code in the console. In
 the process ended and only the forced stop produced a kill message.
 Both cases must return to idle without a launch failure prompt.
 
+In `launching.restart_running`, check the tagged pre-launch counter and
+the Java owner before and after cancelling, then confirming Restart.
+Require exactly one replacement. The console must stay closed during
+restart and when cancelling Stop. With `ShowConsoleOnError` enabled,
+confirming Stop opens the console because it cancels the launch. Check
+that the replacement game still shuts down normally and exits with code
+zero.
+
 Run `launching.console_fatal_color` alongside the console and custom
 theme cases. The stock colors can look identical for Error and Fatal.
 Use the tagged theme to distinguish a failed pre-load command from its
