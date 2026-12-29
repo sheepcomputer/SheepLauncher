@@ -92,7 +92,8 @@ int main(int argc, const char **argv) {
             puts("outside");
             return 0;
         }
-        if (argc != 2 && !fullFrame && !order && !opacity) return 1;
+        BOOL gamePointer = argc == 3 && !strcmp(argv[2], "game-pointer");
+        if (argc != 2 && !fullFrame && !order && !opacity && !gamePointer) return 1;
         if (!strcmp(argv[1], "activate-sheep") && argc == 2) {
             NSString *guest = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/.guest-only"];
             if (![NSFileManager.defaultManager fileExistsAtPath:guest]) return 8;
@@ -130,10 +131,14 @@ int main(int argc, const char **argv) {
             return 0;
         }
         BOOL grid = !strcmp(argv[1], "sheep-grid-pointer");
-        if ((grid || !strcmp(argv[1], "sheep-pointer")) && argc == 2) {
-            pid_t pid = sheepPID();
+        if (gamePointer || ((grid || !strcmp(argv[1], "sheep-pointer")) && argc == 2)) {
+            pid_t pid = gamePointer ? atoi(argv[1]) : sheepPID();
             NSScreen *screen = NSScreen.mainScreen;
             if (!screen || pid <= 0 || pid != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return 11;
+            if (gamePointer) {
+                NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+                if (sheepPID() <= 0 || ![app.executableURL.lastPathComponent isEqualToString:@"java"]) return 12;
+            }
             NSPoint point = NSEvent.mouseLocation;
             NSInteger number = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
             CGPoint display = CGPointMake(point.x, NSMaxY(screen.frame) - point.y);
@@ -155,7 +160,7 @@ int main(int argc, const char **argv) {
                     rect.size.width <= 256 && rect.size.height <= 256) continue;
                 // In Tart a display-sized Dock layer can cover every normal window.
                 // The caller must also verify that the intended control received the input.
-                if (grid && !ours && !covered && !fullDockLayer &&
+                if ((grid || gamePointer) && !ours && !covered && !fullDockLayer &&
                     layer == CGWindowLevelForKey(kCGDockWindowLevelKey) &&
                     CGRectEqualToRect(rect, CGDisplayBounds(CGMainDisplayID())) &&
                     NSPointInRect(point, screen.visibleFrame) &&
@@ -175,7 +180,7 @@ int main(int argc, const char **argv) {
                                  layer, rect.size.width, rect.size.height);
                         visible = overlay;
                     }
-                    if (ours && !elevated) top = [window[(id)kCGWindowNumber] integerValue];
+                    if (ours && (!elevated || gamePointer)) top = [window[(id)kCGWindowNumber] integerValue];
                     covered = YES;
                 }
                 if (number > 0 && [window[(id)kCGWindowNumber] integerValue] == number) {
@@ -183,6 +188,21 @@ int main(int argc, const char **argv) {
                     if (ours) hit = number;
                     break;
                 }
+            }
+            if (gamePointer) {
+                CGRect frame;
+                NSUInteger index = largestWindow(windows, pid, &frame);
+                if (index == NSNotFound || !CGRectContainsPoint(frame, display)) return 13;
+                NSInteger game = [windows[index][(id)kCGWindowNumber] integerValue];
+                const char *target = "covered";
+                if (hit == game && game > 0) {
+                    target = "game";
+                } else if (number <= 0 && top == game && game > 0) {
+                    // AppKit can return no hit for a window in another process.
+                    target = fullDockLayer ? "game-under-dock" : "game-bounds";
+                }
+                printf("%.2f %.2f %d %s\n", display.x, display.y, (NSEvent.pressedMouseButtons & 1) != 0, target);
+                return 0;
             }
             // AppKit may not resolve a window in another process. Only accept
             // the frontmost visible rectangle when it belongs to Sheep.

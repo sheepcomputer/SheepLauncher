@@ -447,6 +447,7 @@ def leave_world(ui, base):
 
 def _quit_shortcut_title(ui, base):
     """Return whether the tagged vanilla client stopped after a visual press."""
+    from ..instance_settings.window_size import guest_check
     from ..modpacks.import_launch import guest, labels, menu, request_client_quit
     from ..workspace import pointer_scale
 
@@ -460,10 +461,11 @@ def _quit_shortcut_title(ui, base):
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 81
         test "$pid" = "$(/usr/sbin/lsof -a -c java -d cwd -t "$game" | sort -u)" || exit 82
         bounds="$HOME/SheepQA/runtime/window-bounds"
-        order=$("$bounds" "$pid" order)
+        order=$("$bounds" "$pid" order) || exit 83
         if [[ "$order" != above ]]; then echo "$order"; exit; fi
-        if [[ $("$bounds" frontmost) != "$pid" ]]; then
-            /usr/bin/osascript -l JavaScript - "$pid" >/dev/null <<'JS'
+        active=$("$bounds" frontmost) || exit 84
+        if [[ "$active" != "$pid" ]]; then
+            /usr/bin/osascript -l JavaScript - "$pid" >/dev/null <<'JS' || exit 85
 ObjC.import('AppKit')
 function run(args) {
     const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(args[0]))
@@ -475,33 +477,15 @@ JS
             echo inactive
             exit
         fi
-        "$bounds" "$pid" frame
+        "$bounds" "$pid" frame || exit 86
     '''
-    pointer = r'''
-        /usr/bin/osascript -l JavaScript - "$pid" "$scale" "$x" "$y" <<'JS'
-ObjC.import('AppKit')
-ObjC.import('CoreGraphics')
-function run(args) {
-    const point = $.NSEvent.mouseLocation
-    const frame = $.NSScreen.mainScreen.frame
-    const scale = Number(args[1])
-    const dx = point.x * scale - Number(args[2])
-    const dy = (frame.origin.y + frame.size.height - point.y) * scale - Number(args[3])
-    if (Math.max(Math.abs(dx), Math.abs(dy)) > scale) return 'off target'
-    const number = $.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber(point, 0)
-    const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0))
-    const hit = windows.find(window => window.kCGWindowNumber === number)
-    if (!hit) return 'unresolved'
-    return hit.kCGWindowOwnerPID === Number(args[0]) ? 'game' : 'covered'
-}
-JS
-    '''
+    pointer = '''"$bounds" "$pid" game-pointer || exit 87'''
     scale = pointer_scale(ui)
     deadline = time.monotonic() + 30
     presses = 0
     stage = "waiting for active game"
     while time.monotonic() < deadline and presses < 2:
-        frame = guest(ui, base, probe, "Could not verify the shortcut game's owner and frame.")
+        frame = guest_check(ui, base + probe, "Could not verify the shortcut game's owner and frame")
         if frame == "stopping":
             return presses > 0
         if frame in ("hidden", "below", "inactive"):
@@ -523,18 +507,24 @@ JS
         time.sleep(.12)
         ui.screen.mouseMove(x, y)
         time.sleep(.2)
-        hit = guest(ui, base, f"scale={scale} x={x} y={y}\n" + probe + pointer,
-                    "Could not verify the shortcut game's pointer target.")
+        hit = guest_check(ui, base + probe + pointer, "Could not verify the shortcut game's pointer target")
         if hit == "stopping":
             return presses > 0
-        if hit != frame + "\ngame":
+        observed, _, pointer_state = hit.partition("\n")
+        if observed != frame:
             stage = "frame or focus changed"
-            for status in ("off target", "covered", "unresolved"):
-                if hit == frame + "\n" + status:
-                    stage = "pointer " + status
             time.sleep(.3)
             continue
-        print(f"Active shortcut game, {width}×{height} pixels at {scale}x, pointer on Quit Game.", flush=True)
+        px, py, down, target = pointer_state.split()
+        if max(abs(float(px) * scale - x), abs(float(py) * scale - y)) > scale or down != "0":
+            stage = "pointer off target or already pressed"
+            time.sleep(.3)
+            continue
+        if target not in ("game", "game-bounds", "game-under-dock"):
+            stage = "game covered at pointer"
+            time.sleep(.3)
+            continue
+        print(f"Active shortcut game, {width}×{height} pixels at {scale}x, Quit Game target {target}.", flush=True)
         try:
             ui.screen.mouseDown(1)
             time.sleep(.18)
