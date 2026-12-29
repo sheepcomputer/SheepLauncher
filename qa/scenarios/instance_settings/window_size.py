@@ -3,6 +3,7 @@
 
 import subprocess
 import time
+from contextlib import contextmanager
 
 from ax import AXError
 
@@ -100,8 +101,73 @@ def launcher_bounds(ui, base):
     return result
 
 
+@contextmanager
+def window_fixture(ui, app, *, playable=True):
+    from ..fixture_files import WAIT_FOR_EXIT, cleanup_guard
+    from ..modpacks.archives import single_pane
+
+    # AppKit remembers the outer frame separately from the workspace session.
+    # A previously zoomed window must not be used to test automatic resizing.
+    with single_pane(ui, app), preserve_workspace(ui, app, playable=playable) as root:
+        base = root + "(cd ..\n" + WAIT_FOR_EXIT + ")\n" + r'''
+            domain=local.sheeplauncher.SheepLauncher
+            key=Sheep.OverviewFrame
+            frame="$saved/overview-frame"
+            test ! -L "$frame" && test ! -L "$frame.revision" || exit 71
+        '''
+        with cleanup_guard(ui):
+            guest_check(ui, base + r'''
+                set -C
+                if defaults read "$domain" "$key" > "$frame" 2>/dev/null; then
+                    test -s "$frame"
+                else
+                    test ! -s "$frame"
+                fi
+                /usr/bin/shasum -a 256 < "$frame" > "$frame.revision"
+            ''', "Could not preserve the original launcher frame")
+        try:
+            guest_check(ui, base + r'''
+                initial='{{32, 72}, {960, 580}}'
+                defaults write "$domain" "$key" -string "$initial"
+                test "$(defaults read "$domain" "$key")" = "$initial"
+            ''', "Could not prepare a windowed launch")
+            yield root
+        finally:
+            with cleanup_guard(ui):
+                if ui.process and ui.process.poll() is None:
+                    ui.stop(app, menu=False)
+                guest_check(ui, base + r'''
+                    set -o pipefail
+                    test -f "$frame" && test -f "$frame.revision" || exit 72
+                    /usr/bin/shasum -a 256 < "$frame" | cmp -s - "$frame.revision"
+                    if test -s "$frame"; then
+                        defaults write "$domain" "$key" -string "$(cat "$frame")"
+                        defaults read "$domain" "$key" | cmp -s - "$frame"
+                    elif defaults read "$domain" "$key" >/dev/null 2>&1; then
+                        defaults delete "$domain" "$key"
+                        ! defaults read "$domain" "$key" >/dev/null 2>&1 || exit 73
+                    fi
+                    unlink "$frame.revision"
+                    unlink "$frame"
+                ''', "Could not restore the original launcher frame")
+
+
+def initial_bounds(ui, base):
+    from ..workspace import tab_count
+    from .window_layout_guards import screen_bounds
+
+    tab_count(ui, 1)
+    before = launcher_bounds(ui, base)
+    visible = screen_bounds(ui, base)
+    print("Synthetic host dimensions initial", before, "available", visible, flush=True)
+    if any(int(size) >= int(limit) for size, limit in zip(before.split(), visible.split(), strict=True)):
+        raise AssertionError("The resize fixture must start with one non-maximized window.")
+    return visible
+
+
 def play(ui, app, base, *, split=False):
     ax = select_instance(ui, app)
+    initial_bounds(ui, base)
     if split:
         ax.get_by_id("split_pane_right", name="Split Right").click()
         print("Split control activated.", flush=True)
@@ -128,16 +194,20 @@ def play(ui, app, base, *, split=False):
             ax.get_by_id("pane/0/instance/WoolSource").wait_until_visible()
             print("Split workspace retained its outer dimensions during play.", flush=True)
         else:
+            print("Synthetic host dimensions during play", launcher_bounds(ui, base), flush=True)
             verify_live_size(ui, base)
             print("The real embedded Minecraft window used both saved dimensions.", flush=True)
     finally:
         from .window_layout_guards import quit_game
         quit_game(ui, base)
+    if split:
+        ax.get_by_id("instance/WoolSource").wait_until_visible(20)
+        initial_bounds(ui, base)
     ui.stop(app, menu=False)
 
 
 def exercise(ui, app):
-    with preserve_workspace(ui, app) as root:
+    with window_fixture(ui, app) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
             log=WoolSource/.minecraft/logs/latest.log

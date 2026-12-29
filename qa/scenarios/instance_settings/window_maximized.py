@@ -6,8 +6,8 @@ import shlex
 
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
-from .window_layout_guards import fixture_paths, launch, quit_game, screen_bounds, set_dimensions, wait_display_fit
-from .window_size import guest_check, launcher_bounds, open_settings, wait_for_saved_settings
+from .window_layout_guards import fixture_paths, launch, quit_game, set_dimensions, wait_display_fit
+from .window_size import guest_check, initial_bounds, open_settings, wait_for_saved_settings, window_fixture
 
 
 WARNING = "This Minecraft version approximates maximized mode using the available screen size."
@@ -22,7 +22,7 @@ def maximized(ax):
 
 
 def exercise(ui, app):
-    with preserve_workspace(ui, app) as root:
+    with window_fixture(ui, app) as root:
         base = fixture_paths(root)
         set_dimensions(ui, base, 700, 440)
         ax = select_instance(ui, app)
@@ -58,9 +58,7 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
         ax = select_instance(ui, app)
-        expected = screen_bounds(ui, base)
-        if launcher_bounds(ui, base) == expected:
-            raise AssertionError("The maximized fixture could not observe a resize.")
+        expected = initial_bounds(ui, base)
         launch(ui, ax, base)
         try:
             if not wait_display_fit(ui, base, expected):

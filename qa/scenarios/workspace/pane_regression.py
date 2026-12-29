@@ -9,9 +9,10 @@ from PIL import Image, ImageChops, ImageStat
 
 from ax import AXError
 
+from . import pointer_scale
 from ..instance_management import shortcut_game as game
 from ..instance_settings.window_layout_guards import fixture_paths, set_dimensions, wait_game
-from ..instance_settings.window_size import guest_check
+from ..instance_settings.window_size import guest_check, window_fixture
 from ..java.instance_download import editor_close_position
 from ..launcher_settings import open_page
 from ..launcher_settings.interface import saved
@@ -73,23 +74,30 @@ def bottom(rect):
     return rect[1] + rect[3]
 
 
-def drag(ui, start, end):
-    ui.screen.mouseMove(*start)
+def pixels(coordinates, scale):
+    return tuple(value * scale for value in coordinates)
+
+
+def drag(ui, start, end, *, scale=1):
+    # Existing callers supply framebuffer pixels. For point inputs, convert
+    # each move after interpolation to preserve the gesture timing.
+    ui.screen.mouseMove(*pixels(start, scale))
     ui.screen.mouseDown(1)
     try:
         # vncdotool mouseDrag calls doPoll, unavailable on macOS SelectReactor.
         steps = max(1, max(abs(a - b) for a, b in zip(start, end)) // 5)
         for step in range(1, steps + 1):
-            ui.screen.mouseMove(*(a + (b - a) * step // steps for a, b in zip(start, end)))
+            point = (a + (b - a) * step // steps for a, b in zip(start, end))
+            ui.screen.mouseMove(*pixels(point, scale))
             time.sleep(.015)
     finally:
         ui.screen.mouseUp(1)
     time.sleep(.45)
 
 
-def resize(ui, handle, *, x=None, y=None):
+def resize(ui, handle, *, x=None, y=None, scale=1):
     at = center(handle.frame())
-    drag(ui, at, (at[0] if x is None else x, at[1] if y is None else y))
+    drag(ui, at, (at[0] if x is None else x, at[1] if y is None else y), scale=scale)
 
 
 def native_frame(ui, owner="sheep"):
@@ -97,7 +105,7 @@ def native_frame(ui, owner="sheep"):
 
 
 def window_geometry(ui, app):
-    from . import native_control_position, pointer_scale
+    from . import native_control_position
 
     scale = pointer_scale(ui)
 
@@ -257,8 +265,8 @@ def window_drag(ui, app):
             raise AssertionError("A lower pane header moved the launcher")
 
 
-def click_at(ui, rect):
-    ui.screen.mouseMove(*center(rect))
+def click_at(ui, rect, *, scale=1):
+    ui.screen.mouseMove(*pixels(center(rect), scale))
     time.sleep(.25)
     ui.screen.mousePress(1)
 
@@ -309,18 +317,18 @@ def button_frames(ax, index, expected, bounds):
     return frames
 
 
-def title_state(ui, library_x, first_button):
+def title_state(ui, library_x, first_button, scale):
     # Vision handles the full label. Compare a leading glyph and the first
     # letters in memory where the abbreviated label can be too short for OCR.
     _, cy = center(first_button)
     ui.words()
-    full = any("sheep launcher" in text.casefold() for text, _, _ in ui.enlarged_words(
-        (library_x, cy - 11, first_button[0], cy + 11)))
+    region = pixels((library_x, cy - 11, first_button[0], cy + 11), scale)
+    full = any("sheep launcher" in text.casefold() for text, _, _ in ui.enlarged_words(region))
     frame = Image.open(BytesIO(ui.frame)).convert("RGB")
     return (
         full,
-        frame.crop((library_x + 6, cy - 8, library_x + 23, cy + 8)),
-        frame.crop((library_x + 31, cy - 6, library_x + 43, cy + 6)),
+        frame.crop(pixels((library_x + 6, cy - 8, library_x + 23, cy + 8), scale)),
+        frame.crop(pixels((library_x + 31, cy - 6, library_x + 43, cy + 6), scale)),
     )
 
 
@@ -329,7 +337,7 @@ def pixel_difference(first, second):
 
 
 def header_width(ui, app):
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    with window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         for style in ("comfortable", "compact"):
             configure(ui, base, style, "always")
             ui.shell(base + r"""
@@ -341,17 +349,18 @@ def header_width(ui, app):
             library(ax, 1).wait_until_visible()
             left = library(ax, 0).frame()[0]
             handle = divider(ax, 0)
+            scale = pointer_scale(ui)
             title_states = []
             for width, count in ((300, 5), (210, 5), (170, 5), (110, 3 if style == "comfortable" else 4)):
-                resize(ui, handle, x=left + width)
+                resize(ui, handle, x=left + width, scale=scale)
                 pane = library(ax, 0).frame()
                 native = native_frame(ui)
                 span = (native[0], native[1], center(handle.frame())[0] - native[0], native[3])
-                ui.screen.mouseMove(*center(pane))
+                ui.screen.mouseMove(*pixels(center(pane), scale))
                 time.sleep(.2)
                 frames = button_frames(ax, 0, count, span)
                 if count == 5:
-                    title_states.append(title_state(ui, left, frames[0]))
+                    title_states.append(title_state(ui, left, frames[0], scale))
             full, truncated, icon = title_states
             if (not full[0] or truncated[0] or icon[0]
                     or pixel_difference(full[1], icon[1]) > 8
@@ -361,12 +370,12 @@ def header_width(ui, app):
 
             header_y = center(frames[0])[1]
             change_appearance(ui, app, ax, base, header="hover")
-            resize(ui, handle, x=left + 88)
+            resize(ui, handle, x=left + 88, scale=scale)
             pane = library(ax, 0).frame()
-            ui.screen.mouseMove(pane[0] + 25, header_y)
+            ui.screen.mouseMove(*pixels((pane[0] + 25, header_y), scale))
             time.sleep(.5)
             frames = button_frames(ax, 0, 5, native_frame(ui))
-            click_at(ui, overhang(frames[3], center(handle.frame())[0]))
+            click_at(ui, overhang(frames[3], center(handle.frame())[0]), scale=scale)
             library(ax, 1).expect_absent()
             library(ax, 0).wait_until_visible()
             button(ax, 0, "zoom_pane", "Restore Pane Layout").click()
@@ -423,14 +432,14 @@ def float_grip(ax, pane, side):
     return ax.get_by_id(f"float-resize-{pane}-{side}", name="Resize floating pane " + side.replace("-", " "))
 
 
-def resize_float(ui, ax, pane, side, dx, dy, *, dwell=.3):
+def resize_float(ui, ax, pane, side, dx, dy, *, dwell=.3, scale=1):
     grip = float_grip(ax, pane, side)
     grip.run("visible", role="AXSlider")
     x, y = center(grip.frame())
     # Let the native game window observe pointer entry before mouse-down.
-    ui.screen.mouseMove(x, y)
+    ui.screen.mouseMove(*pixels((x, y), scale))
     time.sleep(dwell)
-    drag(ui, (x, y), (x + dx, y + dy))
+    drag(ui, (x, y), (x + dx, y + dy), scale=scale)
 
 
 def check_float_resize(ui, ax, baseline):
@@ -695,8 +704,25 @@ def toolbar_drop(ui, app, base, layout):
     ui.stop(app, menu=False)
 
 
+def verify_focus(ui, pane, scale):
+    # The two 2-point horizontal edges occupy four rows at 1x and eight at 2x.
+    from ..launcher_settings.interface import frame
+
+    red, green, blue = frame(ui).split()
+    mask = ImageChops.subtract(red, ImageChops.lighter(green, blue)).point(
+        lambda channel: 255 if channel > 105 else 0)
+    raw = mask.tobytes()
+    rows = [y for y in range(mask.height)
+            if raw.count(b"\xff", y * mask.width, (y + 1) * mask.width) > 125 * scale]
+    if len(rows) != 4 * scale:
+        raise AssertionError(f"Expected two 2-point horizontal edges, got {len(rows)} red rows")
+    left = raw.index(b"\xff", rows[0] * mask.width) % mask.width
+    if abs(left - pane[0] * scale) > 18 * scale or abs(rows[-1] - bottom(pane) * scale) > 6 * scale:
+        raise AssertionError("The lower right pane lost focus after resize and style changes")
+
+
 def layout_recovery(ui, app):
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    with window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
         ui.shell(base + r"""
             sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity)=/d' "$localcfg"
@@ -708,8 +734,9 @@ def layout_recovery(ui, app):
         library(ax, 2).wait_until_visible()
         columns, rows = divider(ax, 0), divider(ax, 1, rows=True)
         start_col, start_row = center(columns.frame())[0], center(rows.frame())[1]
-        resize(ui, columns, x=start_col + 110)
-        resize(ui, rows, y=start_row - 80)
+        scale = pointer_scale(ui)
+        resize(ui, columns, x=start_col + 110, scale=scale)
+        resize(ui, rows, y=start_row - 80, scale=scale)
         if (abs(center(columns.frame())[0] - start_col) < 65
                 or abs(center(rows.frame())[1] - start_row) < 45):
             raise AssertionError("Both nested split dividers must move during the baseline drags")
@@ -733,16 +760,16 @@ def layout_recovery(ui, app):
         if not near(native_frame(ui), native):
             raise AssertionError("Changing pane style resized the native window")
         width, height = 425, 325
-        drag(ui, (right(native) - 2, center(native)[1]), (native[0] + width, center(native)[1]))
+        drag(ui, (right(native) - 2, center(native)[1]), (native[0] + width, center(native)[1]), scale=scale)
         narrower = native_frame(ui)
-        drag(ui, (center(narrower)[0], bottom(narrower) - 2), (center(narrower)[0], native[1] + height))
+        drag(ui, (center(narrower)[0], bottom(narrower) - 2), (center(narrower)[0], native[1] + height), scale=scale)
         smaller = native_frame(ui)
         if smaller[2] >= native[2] - 150 or smaller[3] >= native[3] - 100:
             raise AssertionError("Could not constrain both dimensions of the native launcher")
         layout()
-        drag(ui, (right(smaller) - 2, center(smaller)[1]), (right(native) - 2, center(smaller)[1]))
+        drag(ui, (right(smaller) - 2, center(smaller)[1]), (right(native) - 2, center(smaller)[1]), scale=scale)
         wider = native_frame(ui)
-        drag(ui, (center(wider)[0], bottom(wider) - 2), (center(wider)[0], bottom(native) - 2))
+        drag(ui, (center(wider)[0], bottom(wider) - 2), (center(wider)[0], bottom(native) - 2), scale=scale)
         if not near(native_frame(ui), native) or not all(near(a, b) for a, b in zip(compact, layout())):
             raise AssertionError("Expanding the native window failed to restore the Compact layout")
 
@@ -750,11 +777,7 @@ def layout_recovery(ui, app):
         if not all(near(a, b) for a, b in zip(original, layout())):
             raise AssertionError("Returning to Comfortable changed the original layout")
         # Check focus before invoking the pane-specific action, which can itself focus a pane.
-        from ..launcher_settings.interface import red_edge_rows
-        _, strokes = red_edge_rows(ui, min_width=125)
-        x, y, width, height = original[2]
-        if abs(strokes[min(strokes)][0] - x) > 18 or abs(max(strokes) - (y + height)) > 6:
-            raise AssertionError("The lower right pane lost focus after resize and style changes")
+        verify_focus(ui, original[2], scale)
         button(ax, 2, *CONTROLS[3]).click()
         library(ax, 0).expect_absent()
         library(ax, 1).expect_absent()
@@ -781,14 +804,14 @@ def frame_order(ui, owner):
     return ui.shell(f"{WINDOW_BOUNDS} {owner} order")
 
 
-def wait_frames(ui, owners, predicate):
+def wait_frames(ui, owners, predicate, *, stage="presentation"):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         frames = live_frames(ui, owners)
         if predicate(frames):
             return frames
         time.sleep(.3)
-    raise AssertionError(f"Native game frames did not reach the expected two-pane presentation: {frames}")
+    raise AssertionError(f"Native game frames did not reach the expected two-pane {stage}: {frames}")
 
 
 def launch_game(ui, ax, base, tile, *, second=False):
@@ -810,24 +833,24 @@ def guest_pixels(ui):
     return Image.open(buffer).convert("RGB")
 
 
-def live_float_drag(ui, ax, owners, back, front, *, resize, cancel):
+def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
     """Match the foreground client's title artwork while the mouse remains down."""
     x, y, w, h = front
     grip = float_grip(ax, 1, "bottom-right") if resize else ax.get_by_id("pane-drag-handle/1")
     start = center(grip.frame())
-    ui.screen.mouseMove(*start)
+    ui.screen.mouseMove(*pixels(start, scale))
     time.sleep(.3)
-    reference = guest_pixels(ui).crop((x, y, x+w, y+h)).convert("L")
-    source = (w//2-82, 25, w//2+82, 81)
+    reference = guest_pixels(ui).crop(pixels((x, y, x+w, y+h), scale)).convert("L")
+    source = pixels((w//2-82, 25, w//2+82, 81), scale)
     if ImageStat.Stat(reference.crop(source)).stddev[0] < 25:
         raise AssertionError("The floating game did not show the expected title artwork")
 
     def match(image, rect):
         # The host live layer scales the window; a native redraw keeps the logo centered.
         left, top, width, height = rect
-        rendered = image.crop((left, top, left+width, top+height)).convert("L")
-        native = rendered.crop((width//2-82, 25, width//2+82, 81))
-        scaled = rendered.resize((w, h)).crop(source)
+        rendered = image.crop(pixels((left, top, left+width, top+height), scale)).convert("L")
+        native = rendered.crop(pixels((width//2-82, 25, width//2+82, 81), scale))
+        scaled = rendered.resize(reference.size).crop(source)
         candidates = (native, scaled)
         expected = reference.crop(source).resize((41, 14))
         return min(ImageStat.Stat(ImageChops.difference(
@@ -839,7 +862,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel):
     try:
         for step in range(1, 13):
             dx, dy = (-5*step, -4*step) if resize else (-14*step, 2*step)
-            ui.screen.mouseMove(start[0]+dx, start[1]+dy)
+            ui.screen.mouseMove(*pixels((start[0]+dx, start[1]+dy), scale))
             time.sleep(.025)
             if step % 4:
                 continue
@@ -853,7 +876,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel):
                 raise AssertionError(f"Game pixels did not track held {resize=}, expected/stale errors {scores}")
         # A second held sample detects a frozen panorama independently of geometry.
         left, top, width, height = expected
-        panorama = (left+15, top+height-85, left+width-15, top+height-35)
+        panorama = pixels((left+15, top+height-85, left+width-15, top+height-35), scale)
         time.sleep(.45)
         latest = guest_pixels(ui)
         motion = ImageStat.Stat(ImageChops.difference(image.crop(panorama), latest.crop(panorama)))
@@ -872,7 +895,7 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel):
           "cancelled" if cancel else "released", flush=True)
 
 
-def verify_game_float(ui, ax, owners, initial):
+def verify_game_float(ui, ax, owners, initial, scale):
     toggle_float(ax, 1)
 
     def overlap(frames):
@@ -881,31 +904,31 @@ def verify_game_float(ui, ax, owners, initial):
                 and back[0] <= front[0] + 3 and back[1] <= front[1] + 3
                 and right(front) <= right(back) + 3 and bottom(front) <= bottom(back) + 3)
 
-    back, front = wait_frames(ui, owners, overlap)
-    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=True)
-    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=True)
-    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=False)
-    resize_float(ui, ax, 1, "bottom-right", 60, 48)
+    back, front = wait_frames(ui, owners, overlap, stage="floating layout")
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=True, scale=scale)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=True, scale=scale)
+    live_float_drag(ui, ax, owners, back, front, resize=True, cancel=False, scale=scale)
+    resize_float(ui, ax, 1, "bottom-right", 60, 48, scale=scale)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     # Move the native front surface's lower corner without disturbing its sibling.
     print("Native float before resize", back, front, float_grip(ax, 1, "bottom-right").frame(), flush=True)
-    resize_float(ui, ax, 1, "bottom-right", -45, -35)
+    resize_float(ui, ax, 1, "bottom-right", -45, -35, scale=scale)
     reduced = (*front[:2], front[2]-45, front[3]-35)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], reduced))
-    resize_float(ui, ax, 1, "bottom-right", 45, 35)
+    resize_float(ui, ax, 1, "bottom-right", 45, 35, scale=scale)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     print("Floating native game shrank and recovered with sibling frame unchanged", flush=True)
-    resize_float(ui, ax, 1, "right", -30, 0, dwell=.065)
+    resize_float(ui, ax, 1, "right", -30, 0, dwell=.065, scale=scale)
     narrower = (*front[:2], front[2]-30, front[3])
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], narrower))
-    resize_float(ui, ax, 1, "right", 30, 0, dwell=.065)
+    resize_float(ui, ax, 1, "right", 30, 0, dwell=.065, scale=scale)
     wait_frames(ui, owners, lambda frames: near(frames[0], back) and near(frames[1], front))
     print("Native right edge responded after 65 ms of pointer dwell", flush=True)
-    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=False)
+    live_float_drag(ui, ax, owners, back, front, resize=False, cancel=False, scale=scale)
     # Drag the front game down and left, then check the overlapping native
     # regions receive clicks in the correct process, even after focus changes.
     title = ax.get_by_id("pane-drag-handle/1").frame()
-    drag(ui, center(title), (back[0], bottom(back)))
+    drag(ui, center(title), (back[0], bottom(back)), scale=scale)
     back, moved = wait_frames(ui, owners, lambda frames: overlap(frames)
                               and abs(frames[1][0] - frames[0][0]) < 5
                               and abs(bottom(frames[1]) - bottom(frames[0])) < 5)
@@ -914,7 +937,7 @@ def verify_game_float(ui, ax, owners, initial):
     for owner, rect in ((owners[0], back), (owners[1], moved)):
         if not all(near(a, b) for a, b in zip(live_frames(ui, owners), (back, moved))):
             raise AssertionError("A game surface disappeared or changed before the overlap click")
-        click_at(ui, (right(rect) - 30, bottom(rect) - 45, 2, 2))
+        click_at(ui, (right(rect) - 30, bottom(rect) - 45, 2, 2), scale=scale)
         time.sleep(.5)
         if ui.shell(f"{WINDOW_BOUNDS} frontmost") != owner:
             if not all(near(a, b) for a, b in zip(live_frames(ui, owners), (back, moved))):
@@ -929,12 +952,13 @@ def surface_games(ui, app):
     overlay_games(ui, app, check_surface=True)
 
 
-def verify_game_content(ui, owners, frames):
+def verify_game_content(ui, owners, frames, scale):
     contrasts = []
     for active in (1, 0):
         x, y, width, height = frames[active]
-        click_at(ui, (x + width // 10, y + height // 3, 2, 2))
+        click_at(ui, (x + width // 10, y + height // 3, 2, 2), scale=scale)
         deadline = time.monotonic() + 12
+        headers, games = [], []
         while time.monotonic() < deadline:
             time.sleep(.5)
             if ui.shell(f"{WINDOW_BOUNDS} frontmost") != owners[active]:
@@ -943,15 +967,17 @@ def verify_game_content(ui, owners, frames):
             image = Image.open(BytesIO(ui.frame)).convert("L")
             headers, games = [], []
             for x, y, w, h in frames:
-                lo, hi = image.crop((x + 8, y - 28, x + 120, y - 6)).getextrema()
+                lo, hi = image.crop(pixels((x + 8, y - 28, x + 120, y - 6), scale)).getextrema()
                 headers.append(hi - lo)
-                lo, hi = image.crop((x + 15, y + 15, x + w - 15, y + h - 15)).getextrema()
+                lo, hi = image.crop(pixels((x + 15, y + 15, x + w - 15, y + h - 15), scale)).getextrema()
                 games.append(hi - lo)
             if min(headers) > 50 and min(games) > 60:
                 contrasts.append(games)
                 break
         else:
-            raise AssertionError("Expected two visible game titles and game images")
+            if not games:
+                raise AssertionError(f"Game pane {active} did not receive focus")
+            raise AssertionError(f"Expected two visible titles and images, contrast was {headers} and {games}")
     for index in (0, 1):
         if contrasts[index][index] < .9 * contrasts[1 - index][index]:
             raise AssertionError("Surface opacity faded the inactive game")
@@ -960,7 +986,7 @@ def verify_game_content(ui, owners, frames):
 
 
 def overlay_games(ui, app, *, check_surface=False):
-    with preserve_workspace(ui, app) as root, preferences(ui, app, root) as base:
+    with window_fixture(ui, app) as root, preferences(ui, app, root) as base:
         configure(ui, base, "comfortable", "always")
         if check_surface:
             guest_check(ui, base + r"""
@@ -996,19 +1022,22 @@ def overlay_games(ui, app, *, check_surface=False):
             right_owner = launch_game(ui, ax, right_base, ax.get_by_id(f"pane/1/instance/{follower}"))
             left_owner = launch_game(ui, ax, left_base, ax.get_by_id("pane/0/instance/WoolSource"), second=True)
             owners = (left_owner, right_owner)
-            initial = wait_frames(ui, owners, lambda frames: all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0])
+            initial = wait_frames(ui, owners, lambda frames: (
+                all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0]
+            ), stage="initial split")
+            scale = pointer_scale(ui)
             if check_surface:
-                verify_game_content(ui, owners, initial)
+                verify_game_content(ui, owners, initial, scale)
                 return
-            verify_game_float(ui, ax, owners, initial)
+            verify_game_float(ui, ax, owners, initial, scale)
             # Drag the inactive title without letting the game take mouse capture.
             from .pane_drag import dragging
-            click_at(ui, initial[0])
+            click_at(ui, initial[0], scale=scale)
             time.sleep(.6)
             if ui.shell(f"{WINDOW_BOUNDS} frontmost") != left_owner:
                 raise AssertionError("Left game did not receive focus before title drag")
             x, y, _, _ = initial[1]
-            with dragging(ui, (x + 35, y - 17), (x + 50, y + 60)):
+            with dragging(ui, pixels((x + 35, y - 17), scale), pixels((x + 50, y + 60), scale)):
                 if tuple(frame_order(ui, owner) for owner in owners) != ("below", "below"):
                     raise AssertionError("Inactive game title drag did not raise the workspace")
             wait_frames(ui, owners, lambda frames: all(near(a, b) for a, b in zip(frames, initial))
@@ -1018,10 +1047,12 @@ def overlay_games(ui, app, *, check_surface=False):
             change_appearance(ui, app, ax, base, header="hover")
             host = native_frame(ui)
             handle = divider(ax, 0)
-            resize(ui, handle, x=host[0] + 88)
-            settled = wait_frames(ui, owners, lambda frames: 70 < frames[0][2] < 115 and frames[1][2] > 200)
+            resize(ui, handle, x=host[0] + 88, scale=scale)
+            settled = wait_frames(ui, owners, lambda frames: (
+                70 < frames[0][2] < 115 and frames[1][2] > 200
+            ), stage="narrow split")
             left, right_game = settled
-            click_at(ui, right_game)
+            click_at(ui, right_game, scale=scale)
             time.sleep(.5)
             original_order = tuple(frame_order(ui, owner) for owner in owners)
             if original_order != ("above", "above"):
@@ -1030,11 +1061,11 @@ def overlay_games(ui, app, *, check_surface=False):
             if focused != right_owner:
                 raise AssertionError("The right Java game did not receive focus before hover")
 
-            ui.screen.mouseMove(left[0] + 25, left[1] + 19)
+            ui.screen.mouseMove(*pixels((left[0] + 25, left[1] + 19), scale))
             time.sleep(.65)
             controls = button_frames(ax, 0, 5, host)
             zoom = overhang(controls[3], right_game[0])
-            ui.screen.mouseMove(*center(zoom))
+            ui.screen.mouseMove(*pixels(center(zoom), scale))
             time.sleep(.5)
             if ui.shell(f"{WINDOW_BOUNDS} frontmost") != focused:
                 raise AssertionError("Hovering across the game divider changed native game focus")
@@ -1045,14 +1076,14 @@ def overlay_games(ui, app, *, check_surface=False):
                 return (all(near(a, b) for a, b in zip(frames, settled))
                         and tuple(frame_order(ui, owner) for owner in owners) == original_order)
 
-            ui.screen.mouseMove(*center(right_game))
+            ui.screen.mouseMove(*pixels(center(right_game), scale))
             wait_frames(ui, owners, restored)
-            ui.screen.mouseMove(left[0] + 25, left[1] + 19)
+            ui.screen.mouseMove(*pixels((left[0] + 25, left[1] + 19), scale))
             time.sleep(.5)
-            click_at(ui, zoom)
+            click_at(ui, zoom, scale=scale)
             wait_frames(ui, owners, lambda frames: frames[0][2] > host[2] // 2 and frames[1][2:] == (0, 0))
             button(ax, 0, "zoom_pane", "Restore Pane Layout").click()
-            ui.screen.mouseMove(*center(right_game))
+            ui.screen.mouseMove(*pixels(center(right_game), scale))
             wait_frames(ui, owners, restored)
             if (live_owner(ui, left_base), live_owner(ui, right_base)) != owners:
                 raise AssertionError("The original game processes did not survive the overlay and restore")

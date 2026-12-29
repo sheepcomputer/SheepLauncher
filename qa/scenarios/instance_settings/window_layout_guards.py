@@ -5,9 +5,8 @@ import time
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
-from ..launching.stop import preserve_workspace
 from ..workspace import tab_count
-from .window_size import guest_check, launcher_bounds
+from .window_size import guest_check, initial_bounds, launcher_bounds, window_fixture
 
 
 def fixture_paths(root):
@@ -106,13 +105,13 @@ def quit_game(ui, base):
 def exercise(ui, app, mode):
     if mode not in {"fullscreen", "clamp", "multiple_tabs"}:
         raise ValueError("Unknown window-layout scenario")
-    with preserve_workspace(ui, app) as root:
+    with window_fixture(ui, app) as root:
         base = fixture_paths(root)
         dimensions = (1600, 1000) if mode == "clamp" else (700, 440)
         set_dimensions(ui, base, *dimensions)
         print(f"Selecting the synthetic instance for {mode}.", flush=True)
         ax = select_instance(ui, app)
-        print("The instance is selected.", flush=True)
+        available = initial_bounds(ui, base)
         if mode == "fullscreen":
             previous = launcher_bounds(ui, base)
             from ..workspace import native_control_position, pointer_scale
@@ -145,9 +144,9 @@ def exercise(ui, app, mode):
             ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
             expected = launcher_bounds(ui, base)
         else:
-            expected = screen_bounds(ui, base)
-            if launcher_bounds(ui, base) == expected:
-                raise AssertionError("The clamp fixture could not observe a resize.")
+            expected = available
+            if any(request <= int(limit) for request, limit in zip(dimensions, available.split(), strict=True)):
+                raise AssertionError("Clamp requires a request larger than the available display.")
 
         print("The window is ready for game launch.", flush=True)
         launch(ui, ax, base)
