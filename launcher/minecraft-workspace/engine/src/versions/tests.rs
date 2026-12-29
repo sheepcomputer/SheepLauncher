@@ -836,25 +836,180 @@ fn failed_runtime_refresh_preserves_manual_choices_and_settings_until_retry() {
     }
 }
 
+fn duplicate_profile(disabled: bool) -> Fixture {
+    let f = Fixture::new();
+    let pack = f.root.join("mmc-pack.json");
+    let mut manifest = f.profile();
+    manifest["components"][0]["vendor"] = json!("first");
+    manifest["components"][1]["disabled"] = json!(disabled);
+    fs::write(&pack, manifest.to_string()).unwrap();
+    f.metadata(MC, "1.20.1", json!([]));
+    f.metadata(FORGE, "47.2.0", json!([{"uid":MC,"equals":"1.20.1"}]));
+    assert!(f.reload().unwrap().warning.is_none());
+    let mut cached = f.profile();
+    let rows = cached["components"].as_array_mut().unwrap();
+    rows.insert(1, json!({"uid":MC,"version":"1.21.1","disabled":true}));
+    rows.push(json!({"uid":FORGE,"version":"52.0.0","disabled":!disabled}));
+    fs::write(pack, cached.to_string()).unwrap();
+    f
+}
+
 #[test]
-fn duplicate_components_are_rejected_before_snapshot_or_edit() {
+fn duplicate_components_use_first_rows_without_rewriting_clean_profiles() {
+    for disabled in [false, true] {
+        let f = duplicate_profile(disabled);
+        let pack = f.root.join("mmc-pack.json");
+        let original = fs::read(&pack).unwrap();
+        let snapshot = f.open().unwrap();
+        assert_eq!(snapshot.components.len(), 2);
+        assert_eq!(snapshot.components[0].version, "1.20.1");
+        assert_eq!(snapshot.components[1].version, "47.2.0");
+        assert_eq!(snapshot.components[1].enabled, !disabled);
+        assert_eq!(f.engine.minecraft_version(&f.root).unwrap(), "1.20.1");
+        assert_eq!(f.reload().unwrap(), snapshot);
+        for offline in [false, true] {
+            let launch = f.engine.profile(&f.root, offline).unwrap();
+            assert_eq!(launch.minecraft["version"], "1.20.1");
+            assert_eq!(launch.components.len(), if disabled { 1 } else { 2 });
+            if !disabled {
+                assert_eq!(launch.components[1]["version"], "47.2.0");
+            }
+        }
+        f.catalog(
+            MC,
+            json!([{"version":"1.20.1","type":"release","releaseTime":"2023-01-01T00:00:00Z"}]),
+        );
+        assert!(!f.engine.update_latest_minecraft(&f.root, true).unwrap());
+        assert_eq!(fs::read(&pack).unwrap(), original);
+        let mut external = f.profile();
+        external["components"][1]["version"] = json!("1.21.2");
+        let bytes = external.to_string();
+        fs::write(&pack, &bytes).unwrap();
+        assert_eq!(
+            f.apply(snapshot.revision, Remove(FORGE.into()))
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(fs::read_to_string(&pack).unwrap(), bytes);
+        let edit = if disabled {
+            Enable(FORGE.into())
+        } else {
+            Disable(FORGE.into())
+        };
+        f.update(edit).unwrap();
+        let saved = f.profile();
+        assert_eq!(array(&saved["components"]).len(), 2);
+        assert_eq!(saved["components"][0]["vendor"], "first");
+        assert_eq!(saved["components"][1]["version"], "47.2.0");
+        assert_eq!(saved["vendorData"]["keep"], true);
+        assert_eq!(f.open().unwrap().components[1].enabled, disabled);
+    }
+}
+
+#[test]
+fn duplicate_components_preserve_first_order_on_migration_and_restart() {
+    for automatic in [false, true] {
+        let f = duplicate_profile(true);
+        f.seed_minecraft_change();
+        f.metadata(MC, "1.21.1", json!([]));
+        f.catalog(
+            FORGE,
+            json!([{
+                "version":"52.0.0","releaseTime":"2024-01-01T00:00:00Z",
+                "requires":[{"uid":MC,"equals":"1.21.1"}]
+            }]),
+        );
+        f.metadata(FORGE, "52.0.0", json!([{"uid":MC,"equals":"1.21.1"}]));
+        f.change_minecraft(automatic).unwrap();
+        let saved = f.profile();
+        let rows = array(&saved["components"]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["uid"], MC);
+        assert_eq!(rows[0]["version"], "1.21.1");
+        assert_eq!(rows[0]["vendor"], "first");
+        assert_eq!(rows[1]["uid"], FORGE);
+        assert_eq!(rows[1]["version"], "52.0.0");
+        assert_eq!(rows[1]["disabled"], true);
+        let (restarted, _) = Engine::open(f.engine.data.clone(), f.engine.home.clone()).unwrap();
+        assert_eq!(restarted.resolve_profile(&f.root, true).unwrap(), saved);
+        assert_eq!(f.profile(), saved);
+    }
+}
+
+#[test]
+fn malformed_later_components_fail_before_snapshot_or_edit() {
     let f = Fixture::new();
     let revision = f.open().unwrap().revision;
     let pack = f.root.join("mmc-pack.json");
-    let mut manifest = f.profile();
-    manifest["components"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"uid":MC,"version":"1.21.1","important":true}));
-    let original = manifest.to_string();
+    let manifest = f.profile();
+    for row in [
+        json!({"uid":MC,"version":false}),
+        json!({"uid":MC,"disabled":"true"}),
+        json!({"uid":MC,"cachedRequires":[{"uid":FORGE,"equals":false}]}),
+        json!({"uid":MC,"cachedConflicts":{}}),
+        json!({"uid":false}),
+        json!({"uid":"../invalid"}),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid["components"].as_array_mut().unwrap().push(row);
+        let original = invalid.to_string();
+        fs::write(&pack, &original).unwrap();
+        assert_eq!(f.open().unwrap_err(), BAD_PROFILE);
+        assert_eq!(
+            f.apply(revision.clone(), Remove(FORGE.into())).unwrap_err(),
+            BAD_PROFILE
+        );
+        assert_eq!(f.reload().unwrap_err(), BAD_PROFILE);
+        assert_eq!(
+            f.engine.resolve_profile(&f.root, true).unwrap_err(),
+            BAD_PROFILE
+        );
+        assert_eq!(
+            f.engine.update_latest_minecraft(&f.root, true).unwrap_err(),
+            BAD_PROFILE
+        );
+        assert_eq!(fs::read_to_string(&pack).unwrap(), original);
+    }
+}
+
+#[test]
+fn duplicate_profiles_preserve_original_bytes_on_failed_or_cancelled_resolution() {
+    let f = duplicate_profile(true);
+    f.seed_minecraft_change();
+    let pack = f.root.join("mmc-pack.json");
+    let mut dirty = f.profile();
+    dirty["components"][0]["cachedName"] = json!("Stale");
+    let original = dirty.to_string();
     fs::write(&pack, &original).unwrap();
-    assert_eq!(f.open().unwrap_err(), BAD_PROFILE);
-    assert_eq!(
-        f.apply(revision, Remove(FORGE.into())).unwrap_err(),
-        BAD_PROFILE
-    );
-    assert_eq!(f.reload().unwrap_err(), BAD_PROFILE);
+    let staged = || {
+        fs::read_dir(&f.root).unwrap().any(|item| {
+            item.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".sheep-document-")
+        })
+    };
+    let result = f.engine.profile_cancellable(&f.root, true, &staged);
+    assert!(matches!(result, Err(reason) if reason == "Aborted"));
+    assert!(!staged());
     assert_eq!(fs::read_to_string(&pack).unwrap(), original);
+    let result = f.engine.update_latest_minecraft_cancellable(
+        &f.root,
+        true,
+        &|| true,
+        std::convert::identity,
+    );
+    assert_eq!(result.unwrap_err(), "Aborted");
+    assert_eq!(fs::read_to_string(&pack).unwrap(), original);
+    f.metadata(FORGE, "47.2.0", json!([{"uid":MC,"equals":false}]));
+    assert!(f.engine.profile(&f.root, true).is_err());
+    assert!(f.reload().unwrap().warning.is_some());
+    assert_eq!(fs::read_to_string(&pack).unwrap(), original);
+    f.metadata(FORGE, "47.2.0", json!([{"uid":MC,"equals":"1.20.1"}]));
+    let updated = f.engine.resolve_profile(&f.root, true).unwrap();
+    assert_eq!(array(&updated["components"]).len(), 2);
+    assert_eq!(updated["components"][0]["vendor"], "first");
+    assert_eq!(f.profile(), updated);
 }
 
 #[test]

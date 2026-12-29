@@ -302,6 +302,57 @@ fn library_refresh_shares_only_unpatched_metadata_for_one_scan() {
 }
 
 #[test]
+fn library_and_local_profile_use_first_component_versions_loaders_and_traits() {
+    let (_temp, engine) = fixture();
+    let path = engine.instance("Seed").unwrap();
+    let pack = path.join("mmc-pack.json");
+    let original = json!({"formatVersion":1,"components":[
+        {"uid":false},
+        {"uid":"../invalid"},
+        {"uid":"net.minecraft","version":"1.20.1","cachedVersion":"1.21.1","important":true},
+        {"uid":"net.minecraftforge","version":"47.2.0","disabled":true},
+        {"uid":"net.fabricmc.fabric-loader","version":"0.16.0"},
+        {"uid":"net.minecraft","version":"1.19.4"},
+        {"uid":"net.minecraftforge","version":"47.3.0"},
+        {"uid":"net.fabricmc.fabric-loader","version":"0.16.1"},
+        {"uid":"net.fabricmc.fabric-loader","version":"0.16.2","disabled":true}
+    ]})
+    .to_string();
+    fs::write(&pack, &original).unwrap();
+    for (uid, version, trait_name) in [
+        (
+            "net.minecraft",
+            "1.21.1",
+            "feature:is_quick_play_singleplayer",
+        ),
+        ("net.minecraft", "1.19.4", "texturepacks"),
+        ("net.minecraftforge", "47.3.0", "no-texturepacks"),
+        ("net.fabricmc.fabric-loader", "0.16.0", "fabric-first"),
+        ("net.fabricmc.fabric-loader", "0.16.1", "fabric-later"),
+    ] {
+        let folder = engine.data.join("meta").join(uid);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("{version}.json")),
+            json!({"+traits":[trait_name]}).to_string(),
+        )
+        .unwrap();
+    }
+    let record = list(&engine).instances.remove(0);
+    assert_eq!(record.version.as_deref(), Some("1.21.1"));
+    assert_eq!(record.loaders, ["fabric"]);
+    assert!(record.supports_resource_packs);
+    assert!(!record.supports_texture_packs);
+    let profile = engine.local_profile(&path);
+    assert_eq!(profile.version, "1.21.1");
+    assert_eq!(profile.supported_loaders(), ["fabric"]);
+    assert!(profile.quick_play());
+    assert!(profile.traits.contains("fabric-first"));
+    assert_eq!(profile.traits.len(), 2);
+    assert_eq!(fs::read_to_string(pack).unwrap(), original);
+}
+
+#[test]
 fn required_components_keep_quick_play_and_loader_capabilities() {
     let (_temp, engine) = fixture();
     let path = engine.instance("Seed").unwrap();

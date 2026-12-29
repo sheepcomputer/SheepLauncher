@@ -2,7 +2,7 @@ use super::{array, document, enabled, text, uid_ok};
 use crate::{
     Engine, Reply,
     storage::documents::{Directory, Revision},
-    versions::{OverrideRevisions, stored_version},
+    versions::{OverrideRevisions, effective_components, stored_version},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -139,16 +139,6 @@ fn version(entry: &Value) -> &str {
         .unwrap_or_default()
 }
 
-fn valid_component(entry: &Value) -> bool {
-    uid_ok(text(&entry["uid"]))
-        && ["version", "cachedVersion", "cachedName"]
-            .iter()
-            .all(|k| entry.get(k).is_none_or(Value::is_string))
-        && ["disabled", "dependencyOnly", "important"]
-            .iter()
-            .all(|k| entry.get(k).is_none_or(Value::is_boolean))
-}
-
 fn minecraft_component(manifest: &Value) -> Option<&Value> {
     array(&manifest["components"])
         .iter()
@@ -191,16 +181,15 @@ fn profile_snapshot(path: &Path) -> Reply<(ProfileRevision, Value)> {
     let directory =
         Directory::open(path, CHANGED, INVALID).map_err(|e| format!("{INVALID} {e}"))?;
     let file = directory.read(MANIFEST)?.ok_or(INVALID)?;
-    let value: Value = serde_json::from_slice(&file.bytes).map_err(|e| format!("{INVALID} {e}"))?;
+    let mut value: Value =
+        serde_json::from_slice(&file.bytes).map_err(|e| format!("{INVALID} {e}"))?;
     if array(&value["components"]).len() > MAX_COMPONENTS {
         return Err("Could not resolve the instance components.".into());
     }
-    let mut ids = BTreeSet::new();
     if value["formatVersion"] != 1
-        || !value["components"].is_array()
-        || !array(&value["components"])
-            .iter()
-            .all(|v| valid_component(v) && ids.insert(text(&v["uid"])))
+        || !value["components"]
+            .as_array_mut()
+            .is_some_and(effective_components)
     {
         return Err("Could not reload the instance’s component profile.".into());
     }
@@ -737,7 +726,7 @@ impl Engine {
         let id = self.editor_id()?;
         let path = self.instance(id)?;
         let uid = uid.as_str();
-        let manifest = read_profile(&path)?;
+        let (revision, manifest) = profile_snapshot(&path)?;
         let mc = minecraft_component(&manifest)
             .filter(|mc| !stored_version(mc).is_empty())
             .ok_or("The instance has no Minecraft version.")?;
@@ -774,7 +763,7 @@ impl Engine {
                 }
             }
         }
-        if self.instance(id)? != path || read_profile(&path)? != manifest {
+        if self.instance(id)? != path || revision.check().is_err() {
             return Err("The instance changed while loading versions.".into());
         }
         Ok(result)

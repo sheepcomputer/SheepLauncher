@@ -402,6 +402,24 @@ impl Relations {
     }
 }
 
+pub(crate) fn effective_components(rows: &mut Vec<Value>) -> bool {
+    if !rows.iter().all(|row| {
+        uid_ok(text(&row["uid"]))
+            && ["cachedName", "cachedVersion", "version"]
+                .iter()
+                .all(|k| row.get(k).is_none_or(Value::is_string))
+            && ["important", "disabled", "dependencyOnly"]
+                .iter()
+                .all(|k| row.get(k).is_none_or(Value::is_boolean))
+            && valid_relationships(row, ["cachedRequires", "cachedConflicts"])
+    }) {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    rows.retain(|row| seen.insert(text(&row["uid"]).to_owned()));
+    true
+}
+
 impl Profile {
     fn load(engine: &Engine, root: &Path, expected: Option<&str>) -> Result<Self, String> {
         let (pack_digest, bytes) = digest(root)?;
@@ -414,26 +432,14 @@ impl Profile {
             BAD_PROFILE
         };
         let mut doc: Value = serde_json::from_slice(&bytes).map_err(|_| malformed)?;
-        if doc["formatVersion"] != 1 || !doc["components"].is_array() {
+        if doc["formatVersion"] != 1 {
             return Err(malformed.into());
         }
-        let mut seen = HashSet::new();
-        let mut rows = vec![];
-        for row in doc["components"].take().as_array().unwrap() {
-            let uid = text(&row["uid"]);
-            if uid.is_empty()
-                || !seen.insert(uid.to_owned())
-                || ["cachedName", "cachedVersion", "version"]
-                    .iter()
-                    .any(|k| row.get(k).is_some_and(|v| !v.is_string()))
-                || ["important", "disabled", "dependencyOnly"]
-                    .iter()
-                    .any(|k| row.get(k).is_some_and(|v| !v.is_boolean()))
-                || !valid_relationships(row, ["cachedRequires", "cachedConflicts"])
-            {
-                return Err(malformed.into());
-            }
-            rows.push(row.clone());
+        let Value::Array(mut rows) = doc["components"].take() else {
+            return Err(malformed.into());
+        };
+        if !effective_components(&mut rows) {
+            return Err(malformed.into());
         }
         let meta = engine.data.join("meta");
         let index: Value = if meta.is_symlink() {

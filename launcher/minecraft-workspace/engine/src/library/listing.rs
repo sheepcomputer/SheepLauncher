@@ -83,10 +83,14 @@ impl Engine {
         let manifest = document(&path.join("mmc-pack.json"));
         let mut profile = Profile::default();
         let mut installed = HashSet::new();
+        let mut seen = HashSet::new();
         for component in manifest["components"].as_array().into_iter().flatten() {
             let Some(uid) = component["uid"].as_str().filter(|s| safe_name(s)) else {
                 continue;
             };
+            if !seen.insert(uid) {
+                continue;
+            }
             let requested = component["version"].as_str().unwrap_or_default();
             let version = component["cachedVersion"]
                 .as_str()
