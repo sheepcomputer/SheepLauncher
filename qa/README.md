@@ -613,8 +613,11 @@ image crops to framebuffer pixels on Retina displays. The runner checks
 named AX buttons and measures their bounds. It uses
 in-memory image crops for library titles and pointer input for divider,
 header and native window interactions. The live case starts two tagged
-Minecraft instances, checks the frontmost process and WindowServer ordering,
-and verifies that the original game windows recover their frames. The
+Minecraft instances. Verify an independent title menu inside each native
+game frame before testing focus or floating a pane. Check WindowServer
+ordering, the frontmost process and both restored frames. With inactive
+surface opacity set to zero, check that both native games remain opaque
+and their titles and content keep their contrast through focus changes. The
 nested library case checks the native Sheep window frame. A signed-in
 session and two playable synthetic Java clients are required.
 

@@ -74,6 +74,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         BOOL fullFrame = argc == 3 && !strcmp(argv[2], "frame");
         BOOL order = argc == 3 && !strcmp(argv[2], "order");
+        BOOL opacity = argc == 3 && !strcmp(argv[2], "opacity");
         if (argc == 4 && !strcmp(argv[1], "drop-owner")) {
             pid_t pid = sheepPID();
             if (pid <= 0) return 9;
@@ -91,7 +92,7 @@ int main(int argc, const char **argv) {
             puts("outside");
             return 0;
         }
-        if (argc != 2 && !fullFrame && !order) return 1;
+        if (argc != 2 && !fullFrame && !order && !opacity) return 1;
         if (!strcmp(argv[1], "activate-sheep") && argc == 2) {
             NSString *guest = [NSHomeDirectory() stringByAppendingPathComponent:@"SheepQA/.guest-only"];
             if (![NSFileManager.defaultManager fileExistsAtPath:guest]) return 8;
@@ -221,6 +222,15 @@ int main(int argc, const char **argv) {
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
         CGRect largest, editor = CGRectZero, prefs = CGRectZero;
         NSUInteger index = largestWindow(windows, pid, &largest);
+        if (opacity) {
+            if (index == NSNotFound) {
+                puts("hidden");
+            } else {
+                NSDictionary *window = windows[index];
+                puts([window[(id)kCGWindowAlpha] doubleValue] == 1.0 ? "opaque" : "translucent");
+            }
+            return 0;
+        }
         if (order) {
             CGRect host;
             NSUInteger hostIndex = largestWindow(windows, sheepPID(), &host);

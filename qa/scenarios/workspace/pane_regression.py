@@ -826,6 +826,34 @@ def launch_game(ui, ax, base, tile, *, second=False):
     return live_owner(ui, base)
 
 
+def wait_for_both_titles(ui, owners, frames, scale):
+    # A global title search can find the first game while the second is loading.
+    def title(words, bounds):
+        left, top, right, bottom = bounds
+        labels = ["".join(word.casefold().split()) for word, x, y in words
+                  if left <= x < right and top <= y < bottom]
+        return (any("quitgame" in word for word in labels)
+                and any("singleplayer" in word or "multiplayer" in word for word in labels))
+
+    regions = [pixels((x, y, x + w, y + h), scale) for x, y, w, h in frames]
+    settled = 0
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        words = ui.words()
+        ready = [title(words, area) or title(ui.enlarged_words(area), area) for area in regions]
+        if all(ready) and all(frame_order(ui, owner) == "above" for owner in owners):
+            settled += 1
+            if settled == 2:
+                if not all(near(a, b) for a, b in zip(frames, live_frames(ui, owners))):
+                    raise AssertionError("Game frames changed while both title screens were loading")
+                print("Verified a separate title menu in each game frame.", flush=True)
+                return
+        else:
+            settled = 0
+        time.sleep(.5)
+    raise AssertionError(f"Both game title screens must be visible and above Sheep, menu checks {ready}")
+
+
 def guest_pixels(ui):
     buffer = BytesIO()
     buffer.name = "frame.bmp"
@@ -896,7 +924,27 @@ def live_float_drag(ui, ax, owners, back, front, *, resize, cancel, scale):
 
 
 def verify_game_float(ui, ax, owners, initial, scale):
-    toggle_float(ax, 1)
+    x, y, width, height = initial[1]
+    click_at(ui, (x + width // 10, y + height // 3, 2, 2), scale=scale)
+    deadline = time.monotonic() + 10
+    while ui.shell(f"{WINDOW_BOUNDS} frontmost") != owners[1]:
+        if time.monotonic() >= deadline:
+            raise AssertionError("The second game did not receive focus before floating")
+        time.sleep(.3)
+    try:
+        toggle_float(ax, 1)
+    except AXError:
+        for control, label in ((button(ax, 1, *CONTROLS[2]), "Float"),
+                               (button(ax, 1, CONTROLS[2][0], "Dock Pane"), "Dock"),
+                               (float_grip(ax, 1, "bottom-right"), "resize grip")):
+            try:
+                control.wait_until_visible(0)
+            except AXError:
+                print("Missing game pane control", label, flush=True)
+            else:
+                print("Visible game pane control", label, flush=True)
+        print("Native frames after Float", live_frames(ui, owners), flush=True)
+        raise
 
     def overlap(frames):
         back, front = frames
@@ -958,11 +1006,18 @@ def verify_game_content(ui, owners, frames, scale):
         x, y, width, height = frames[active]
         click_at(ui, (x + width // 10, y + height // 3, 2, 2), scale=scale)
         deadline = time.monotonic() + 12
-        headers, games = [], []
+        headers, games, samples = [], [], []
         while time.monotonic() < deadline:
             time.sleep(.5)
             if ui.shell(f"{WINDOW_BOUNDS} frontmost") != owners[active]:
+                samples.clear()
                 continue
+            if any(frame_order(ui, owner) != "above" for owner in owners):
+                samples.clear()
+                continue
+            for index, owner in enumerate(owners):
+                if ui.shell(f"{WINDOW_BOUNDS} {owner} opacity") != "opaque":
+                    raise AssertionError(f"Game {index} lost full opacity after focusing game {active}")
             ui.words()
             image = Image.open(BytesIO(ui.frame)).convert("L")
             headers, games = [], []
@@ -972,15 +1027,21 @@ def verify_game_content(ui, owners, frames, scale):
                 lo, hi = image.crop(pixels((x + 15, y + 15, x + w - 15, y + h - 15), scale)).getextrema()
                 games.append(hi - lo)
             if min(headers) > 50 and min(games) > 60:
-                contrasts.append(games)
-                break
+                samples.append(games)
+                if len(samples) == 3:
+                    contrasts.append(samples)
+                    break
+            else:
+                samples.clear()
         else:
             if not games:
-                raise AssertionError(f"Game pane {active} did not receive focus")
+                raise AssertionError(f"Game pane {active} did not receive focus above Sheep")
             raise AssertionError(f"Expected two visible titles and images, contrast was {headers} and {games}")
     for index in (0, 1):
-        if contrasts[index][index] < .9 * contrasts[1 - index][index]:
-            raise AssertionError("Surface opacity faded the inactive game")
+        inactive = min(sample[index] for sample in contrasts[index])
+        active = max(sample[index] for sample in contrasts[1 - index])
+        if inactive < .9 * active:
+            raise AssertionError(f"Surface opacity faded game {index}, contrast {inactive} against {active}")
     if not all(near(a, b) for a, b in zip(frames, live_frames(ui, owners))):
         raise AssertionError("Surface opacity changed native game placement")
 
@@ -1026,6 +1087,7 @@ def overlay_games(ui, app, *, check_surface=False):
                 all(f[2] > 150 for f in frames) and right(frames[0]) <= frames[1][0]
             ), stage="initial split")
             scale = pointer_scale(ui)
+            wait_for_both_titles(ui, owners, initial, scale)
             if check_surface:
                 verify_game_content(ui, owners, initial, scale)
                 return
