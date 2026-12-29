@@ -19,12 +19,17 @@ def picker(ui, app):
 
 
 def choose(ui, control, source, *, button="instance-icon-add", before_accept=None):
-    control(button).click()
-    time.sleep(3 if button == "creation-icon-import" else 1)
+    trigger = control(button)
+    trigger.click()
+    # The native chooser is outside the GPUI icon dialog. Wait for it to own focus.
+    window = trigger.ax.within(None)
+    window.get_by_role("AXButton", name="Open").wait_until_visible(20)
+    cancel = window.get_by_role("AXButton", name="Cancel").wait_until_actionable(20)
+    print("Native icon chooser ready", flush=True)
     if source is None:
-        ui.key("esc")
+        cancel.click()
         picker = "instance-icon-add" if button == "instance-icon-replace" else button
-        control(picker).wait_until_actionable()
+        control(picker).wait_until_actionable(20)
         return
     ui.command_key("shift-g")
     time.sleep(.4)

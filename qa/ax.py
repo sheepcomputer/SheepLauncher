@@ -29,7 +29,7 @@ def build_ax(build, destination):
     shutil.copytree(bundle, destination / bundle.name)
 
 
-def invoke(ui, request, timeout=10):
+def invoke(ui, request, timeout=10, *, extended_scan=False):
     # LaunchServices keeps the grant scoped to the QA app instead of the VM shell.
     command = r'''
         set -eu
@@ -47,15 +47,19 @@ def invoke(ui, request, timeout=10):
     # Retry only observation requests. A dispatched action is never repeated.
     operation = request if request in ("trust", "authorize") else json.loads(request)["operation"]
     read_only = operation in {"inspect", "tree", "checked", "selected", "visible", "value", "actionable", "frame"}
-    # A zero-wait inspection still traverses the full window once to reject duplicates.
-    transport_timeout = 25 if operation == "inspect" and timeout == 0 else timeout + 10
-    for attempt in range(4):
+    # A zero-wait query still traverses the full window once to reject duplicates.
+    # A longer transport allowance must not turn the check into a wait for enablement.
+    if extended_scan and (operation != "actionable" or timeout != 0):
+        raise ValueError("Extended scans require a single read-only actionability check")
+    transport_timeout = 25 if extended_scan or (operation == "inspect" and timeout == 0) else timeout + 10
+    attempts = 2 if extended_scan else 4
+    for attempt in range(attempts):
         try:
             return ui.shell(command, timeout=transport_timeout)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             kind = "timeout" if isinstance(error, subprocess.TimeoutExpired) else f"exit {error.returncode}"
             print(f"Guest AX helper {operation}: {kind}", flush=True)
-            if attempt == 3 or not read_only:
+            if attempt + 1 == attempts or not read_only:
                 raise RuntimeError("Guest accessibility helper failed or timed out") from None
             import time
             time.sleep(1.2)
@@ -82,9 +86,9 @@ class AX:
     def tree(self):
         return self.request("tree", timeout=0).removeprefix("tree:").split(";")
 
-    def request(self, operation, timeout=10, **fields):
+    def request(self, operation, timeout=10, *, extended_scan=False, **fields):
         request = dict(app=self.app, scope=self.scope, operation=operation, timeout=timeout, **fields)
-        reply = invoke(self.ui, json.dumps(request), timeout)
+        reply = invoke(self.ui, json.dumps(request), timeout, extended_scan=extended_scan)
         if reply == "denied":
             raise RuntimeError("SheepAX needs guest Accessibility permission. Run qa/run.py --authorize-ax.")
         if reply == "ok" or (operation == "tree" and reply.startswith("tree:")) or (
@@ -124,9 +128,9 @@ class Locator:
         self.run("actionable", timeout)
         return self
 
-    def expect_disabled(self):
+    def expect_disabled(self, *, extended_scan=False):
         try:
-            self.run("actionable", 0)
+            self.run("actionable", 0, extended_scan=extended_scan)
         except AXError as error:
             if error.reason == "disabled":
                 return

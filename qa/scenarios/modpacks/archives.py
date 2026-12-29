@@ -234,12 +234,16 @@ def expect_error(form, message, *, input_error=False):
 
 
 def busy(ax, message):
+    start = time.monotonic()
     ax.get_by_id("creation-dialog").expect_absent(30)
-    pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup", timeout=60)
-    if "AXPress" in pending.inspect():
-        raise AssertionError("Pending instance can be activated")
+    pending = ax.get_by_id("pane/0/creating-instance").wait_until_visible(60).inspect()
+    if not {"AXGroup", "id"}.issubset(pending) or "AXPress" in pending:
+        raise AssertionError("Expected a non-interactive pending instance group with an ID")
     identified(ax.get_by_id("creation-import-status", name=message), "AXGroup", timeout=60)
-    ax.get_by_id("creation-import-cancel").expect_disabled()
+    before = time.monotonic()
+    print(f"Pending archive card and status checked in {before - start:.1f}s. Checking Cancel.", flush=True)
+    ax.get_by_id("creation-import-cancel").expect_disabled(extended_scan=True)
+    print(f"Pending archive Cancel is disabled. Scan took {time.monotonic() - before:.1f}s.", flush=True)
 
 
 @contextmanager
