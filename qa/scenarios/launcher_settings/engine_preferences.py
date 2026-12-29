@@ -666,15 +666,22 @@ def mod_channels(ui, app):
 def double_click_edit(ui, app):
     key, label = "EditInstanceOnDoubleClick", "Open the instance editor on double-click"
     with single_pane(ui, app), global_fixture(ui, app, {key: "false"}, mirrored=True) as base:
-        ax = general_settings(ui, app, label)
-        _toggle(ax, key, label, False).click()
-        _toggle(ax, key, label, True)
-        _saved(ui, base, **{key: "true"})
-        ui.stop(app, menu=False)
-        ax = general_settings(ui, app, label)
-        _toggle(ax, key, label, True).click()
-        _toggle(ax, key, label, False)
-        _saved(ui, base, **{key: "false"})
+        for enabled in (True, False):
+            ax = general_settings(ui, app, label)
+            _toggle(ax, key, label, not enabled).click()
+            _toggle(ax, key, label, enabled)
+            value = "true" if enabled else "false"
+            _saved(ui, base, **{key: value})
+            ui.stop(app, menu=False)
+            guest_check(ui, base + f'expected={value}\n' + r"""
+                local_cfg="${settings%/*}/library/launcher.cfg"
+                for path in "$cfg" "$local_cfg"; do
+                    test -f "$path" && test ! -L "$path" || exit 1
+                    test "$(grep -c '^EditInstanceOnDoubleClick=' "$path")" = 1 || exit 1
+                    grep -Fxq "EditInstanceOnDoubleClick=$expected" "$path" || exit 1
+                done
+            """, "The double-click setting was not saved in both preference files")
+            print("Double-click setting saved and mirrored", value, flush=True)
 
 
 def _dimension(ui, ax, base, key, label, initial, target):

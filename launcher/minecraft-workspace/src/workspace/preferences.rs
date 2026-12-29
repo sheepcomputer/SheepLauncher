@@ -1278,7 +1278,8 @@ impl Preferences {
                 };
                 if matches!(
                     key,
-                    "DownloadsDirWatchRecursive"
+                    "EditInstanceOnDoubleClick"
+                        | "DownloadsDirWatchRecursive"
                         | "MoveModsFromDownloadsDir"
                         | "ModMetadataDisabled"
                         | "ModDependenciesDisabled"
