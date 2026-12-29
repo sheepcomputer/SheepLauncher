@@ -89,26 +89,35 @@ def change(ui, app, base, row, old=None, missing=False):
 
 
 def launch(ui, app, base):
+    from ..instance_settings.window_layout_guards import quit_game
+
     ax = select_instance(ui, app)
     verify(ui, base, True)
+    print("Reopened the pinned instance and verified its saved account choice", flush=True)
     shell_check(ui, base + '''
         test ! -e "$log" && test ! -L "$log" || exit 64
     ''')
     game.mark_launch(ui, base)
     ax.get_by_id("sidebar-launch").click()
-    game.wait_for(ui, base, """grep -q 'Setting user: ' "$log" && /usr/sbin/lsof -t "$log" 2>/dev/null | grep -q .""",
-                  "No fresh Minecraft client startup for the pinned instance.", 180, starting=True)
-    ui.wait("Singleplayer", timeout=120)
-    ui.wait("Quit Game")
+    print("Submitted the pinned launch", flush=True)
+    game.wait_for(ui, base, """grep -q 'Setting user: ' "$log" &&
+        /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .""",
+                  "No fresh Minecraft client startup for the pinned instance.", 600, starting=True)
+    print("The pinned Minecraft client owns its fresh game log", flush=True)
     try:
+        game.wait_title(ui)
+        print("Pinned client title screen visible", flush=True)
         game.check_player(ui, base, True)
-        print(f"{app} pinned player verified at title screen", flush=True)
+        print("Verified the pinned player in the running game", flush=True)
     finally:
-        ui.click("Quit Game")
+        # The first title-screen click may only focus the embedded game.
+        quit_game(ui, base)
         game.wait_for(ui, base, """grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1""",
                       "Pinned game did not quit cleanly", 60)
+        print("The pinned client stopped and released the game log", flush=True)
     ui.stop(app, menu=False)
     verify(ui, base, True)
+    print("Verified the instance pin and unchanged launcher default after exit", flush=True)
 
 
 def missing_profile(ui, app, base):

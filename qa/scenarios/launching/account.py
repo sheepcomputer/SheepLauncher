@@ -12,7 +12,7 @@ from ..instance_management import shortcut_game as game
 from ..instance_management.copy import fixture
 from ..instance_settings.command_variables import guest_check
 from .stop import preserve_workspace
-from ..workspace import enable_sidebar_actions
+from ..workspace import enable_sidebar_actions, pointer_scale
 
 
 def button(scope, identifier, label=None):
@@ -48,27 +48,34 @@ def allow_invalid(scope, mode):
 
 
 def check_username_hint(ui, control):
+    scale = pointer_scale(ui)
     x, y, w, h = control.frame()
+    region = tuple(v * scale for v in (x - 100, y, x + w + 150, y + 180))
 
     def visible():
         ui.words()
-        words = ui.labels + ui.enlarged_words((x - 100, y, x + w + 150, y + 180))
+        words = ui.labels + ui.enlarged_words(region)
         text = " ".join(s.lower() for s, _, _ in words)
         if "english letters" in text or "numbers or underscores" in text:
             raise AssertionError("Username tooltip repeated the input rules")
         return all(term in text for term in ("servers", "singleplayer"))
 
-    ui.screen.mouseMove(x + 12, y + h // 2)
-    time.sleep(1)
-    if not visible():
-        raise AssertionError("Hover did not show the multiplayer/singleplayer warning")
-    ui.screen.mouseMove(x + 12, y - 16)
-    time.sleep(.4)
-    if visible():
-        raise AssertionError("Username tooltip did not clear on pointer exit")
+    def wait_for_hint(expected, message):
+        deadline = time.monotonic() + 5
+        while visible() != expected:
+            if time.monotonic() >= deadline:
+                raise AssertionError(message)
+            time.sleep(.2)
+
+    ui.screen.mouseMove((x + 12) * scale, (y + h // 2) * scale)
+    wait_for_hint(True, "Hover did not show the multiplayer/singleplayer warning")
+    ui.screen.mouseMove((x + 12) * scale, (y - 16) * scale)
+    wait_for_hint(False, "Username tooltip did not clear on pointer exit")
+    print("Verified username warning on hover and pointer exit", flush=True)
 
 
 def check_override(ui, scope, field, mode):
+    print(f"Checking {mode} username validation and hover warning", flush=True)
     control = allow_invalid(scope, mode)
     submit = scope.get_by_id(f"launch-{mode}-submit")
     warning = scope.get_by_id(f"launch-{mode}-invalid-name", name="Invalid username")
@@ -239,6 +246,7 @@ def missing_metadata(ui, app):
         ax = select_instance(ui, app)
         scope, field = offline_dialog(ax)
         field.fill(name)
+        game.mark_launch(ui, base)
         button(scope, "launch-offline-submit", "Launch Offline").click()
         field.expect_absent()
         reason = ("Instance update failed because: Minecraft component metadata is missing or invalid. "
@@ -267,11 +275,13 @@ def open_menu(ui, ax):
         if error.reason != "unsupported":
             raise
         left, top, width, height = ax.get_by_id("pane/0/library").frame()
-        ui.screen.mouseMove(left + width // 2, top + height // 2)
+        print("Card focus unavailable through AX, using its frame before Shift-F10", flush=True)
+        scale = pointer_scale(ui)
+        ui.screen.mouseMove((left + width // 2) * scale, (top + height // 2) * scale)
         for _ in range(20):
             x, y, w, h = card.frame()
             if top + 10 < y + h // 2 < top + height - 10:
-                ui.screen.mouseMove(x + w // 2, y + h // 2)
+                ui.screen.mouseMove((x + w // 2) * scale, (y + h // 2) * scale)
                 ui.screen.mousePress(1)
                 break
             for _ in range(min(40, max(1, abs(y - top) // 45))):
@@ -433,8 +443,7 @@ JSON
             verify_demo_menu(ui)
             print("Verified Play Demo World in the live client", flush=True)
         else:
-            ui.wait("Singleplayer", timeout=180)
-        ui.wait("Quit Game")
+            game.wait_title(ui)
         # Check the real client identity inside Tart. Singleplayer is
         # replaced by Play Demo World on the demo title screen.
         if ui.shell(base + f'''if grep -q 'Setting user: {name}$' "$log"; then echo matched; fi''') != "matched":
