@@ -60,10 +60,15 @@ the original, Sheep builds the temporary JAR in a private directory under
 the game folder. Launch wrappers should read its path from the classpath.
 Sheep removes the generated JAR and extracted natives after post-exit.
 
-If your instances appear without their usual groups, check `instgroups.json`
-in the Sheep data directory. Sheep still lists the instances it can read.
-It leaves unreadable group data in place. Quit Sheep before restoring a
-backup of that file.
+Sheep looks for `instgroups.json` in its data directory first. If the file
+is missing at startup, Sheep checks the primary instances folder and copies
+a valid group file into the data directory. The original stays in place.
+Later edits go to the copy.
+
+If some groups are missing, check the file in the data directory. It takes
+precedence even if damaged. Sheep lists the instances and memberships it
+can read and leaves damaged group data untouched. Quit Sheep before
+restoring a backup.
 
 Two names for the same instance folder appear once in the library. If Sheep reports an overlap between saved roots, correct the folder entries in `sheeplauncher.cfg` and choose **Retry**.
 
@@ -101,6 +106,11 @@ Use separate commands for launching and importing. Sheep forwards requests to th
 ## Launching offline and managing accounts
 
 For one session, select an instance and choose **Launch Offline**. Enter a player name with 3–16 letters (A–Z or a–z), digits or underscores. Sheep uses the selected profile’s UUID and discards the temporary name when the session ends. You need a saved account that owns Minecraft Java Edition and the game files already installed. To play again, quit the game and choose **Launch Offline** again.
+
+The **Launch Offline** and **Launch Demo** dialogs also let you select
+**Allow invalid usernames** for a temporary name outside those limits.
+A nonstandard name can prevent you from opening a world or joining a server.
+Sheep clears the option when you close the dialog.
 
 If Sheep can’t find an eligible account at launch, choose **Sign In**. If the saved session has expired, choose **Reauthenticate** and sign in with the same Microsoft account. Launch the instance again after sign-in. Cancelling the prompt leaves the game closed.
 
