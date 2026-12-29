@@ -13,7 +13,7 @@ from ..engine import check_loading
 from ..instance_management.copy import fixture
 
 
-MOCK = r'''
+MOCK_HELPERS = r'''
 use strict;
 use warnings;
 use IO::Select;
@@ -36,6 +36,9 @@ sub varint {
     return $bytes . chr($value);
 }
 
+'''
+
+MOCK = MOCK_HELPERS + r'''
 my $listener = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0,
                                     Proto => "tcp", Listen => 4) or die;
 open my $port, ">", "status-port.tmp" or die;
@@ -120,11 +123,11 @@ def servers_dat(entries, *, saved_icon_address=None):
 
 
 @contextmanager
-def loopback_server(ui, base):
+def loopback_server(ui, base, *, script=MOCK):
     try:
         guest_check(ui, base + f'''
             cat > status-fixture.pl <<'MOCK'
-{MOCK}
+{script}
 MOCK
             printf 2 > status-players
             printf '%s' {shlex.quote(icon_data())} > status-icon

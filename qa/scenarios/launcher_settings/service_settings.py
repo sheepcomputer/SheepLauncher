@@ -317,6 +317,12 @@ def proxy_edit(ui, app, *, key):
         else:
             fields[key].run("value", value=value)
             guest_check(ui, commands + 'grep -Fxq ProxyPass=canopy "$cfg"')
+        if key == "ProxyAddr":
+            fields[key].fill("::1")
+            expect_saved_value(ui, commands, "::1", key=key)
+            ui.stop(app, menu=False)
+            _, _, fields = proxy_controls(ui, app, "HTTP")
+            fields[key].run("value", value="::1")
         fields["ProxyPass"].run("value", value="")
 
 

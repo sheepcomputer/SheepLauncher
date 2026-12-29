@@ -1,8 +1,11 @@
+mod tunnel;
+
 use super::{digest, folder};
 use crate::{
     Engine, Reply,
     launch::dns,
     nbt::{self, Compound, Tag},
+    proxy,
     settings::number,
 };
 use async_channel::{Receiver, Sender};
@@ -10,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -347,7 +350,7 @@ fn status_request(
     };
     let (endpoint, port) = resolved.unwrap_or_else(|| (host.to_owned(), port));
     let mut handshake = vec![0];
-    put_varint(&mut handshake, 754);
+    put_varint(&mut handshake, 763);
     put_varint(&mut handshake, host.len());
     handshake.extend_from_slice(host.as_bytes());
     handshake.extend(port.to_be_bytes());
@@ -378,27 +381,10 @@ impl Deadline {
             .filter(|d| !d.is_zero())
     }
 
-    fn wait<T>(&self, receiver: &mpsc::Receiver<T>) -> Option<T> {
+    fn retry<T>(&self, mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         loop {
-            match receiver.recv_timeout(self.remaining()?.min(POLL)) {
-                Ok(value) => return Some(value),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            }
-        }
-    }
-}
-
-struct StatusReader<'a, R> {
-    stream: R,
-    deadline: &'a Deadline,
-}
-
-impl<R: Read> Read for StatusReader<'_, R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        loop {
-            self.deadline.remaining().ok_or(io::ErrorKind::TimedOut)?;
-            match self.stream.read(bytes) {
+            self.remaining().ok_or(io::ErrorKind::TimedOut)?;
+            match operation() {
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -411,32 +397,106 @@ impl<R: Read> Read for StatusReader<'_, R> {
             }
         }
     }
+
+    fn wait<T>(&self, receiver: &mpsc::Receiver<T>) -> Option<T> {
+        loop {
+            match receiver.recv_timeout(self.remaining()?.min(POLL)) {
+                Ok(value) => return Some(value),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
 }
 
-fn ping(host: String, port: u16, request: &[u8], deadline: &Deadline) -> Option<ServerStatus> {
+struct StatusStream<'a, R> {
+    stream: R,
+    deadline: &'a Deadline,
+}
+
+impl<R: Read> Read for StatusStream<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.deadline.retry(|| self.stream.read(bytes))
+    }
+}
+
+impl<W: Write> Write for StatusStream<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.deadline.retry(|| self.stream.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.deadline.retry(|| self.stream.flush())
+    }
+}
+
+fn connect(
+    targets: impl Iterator<Item = SocketAddr>,
+    settings: &proxy::Settings,
+    deadline: &Deadline,
+    mut dial: impl FnMut(SocketAddr) -> Option<TcpStream>,
+) -> Option<TcpStream> {
+    for target in targets.take(4) {
+        deadline.remaining()?;
+        let proxy = settings.for_target(target).ok()?;
+        let stream = if let Some(proxy) = &proxy {
+            let address = format!("{}:{}", proxy.host(), proxy.port());
+            address
+                .to_socket_addrs()
+                .ok()?
+                .take(4)
+                .find_map(&mut dial)?
+        } else if let Some(stream) = dial(target) {
+            stream
+        } else {
+            continue;
+        };
+        stream.set_read_timeout(Some(POLL)).ok()?;
+        stream.set_write_timeout(Some(POLL)).ok()?;
+        if let Some(proxy) = proxy {
+            tunnel::open(
+                &mut StatusStream {
+                    stream: &stream,
+                    deadline,
+                },
+                &proxy,
+                target,
+            )?;
+        }
+        return Some(stream);
+    }
+    None
+}
+
+fn ping(
+    host: String,
+    port: u16,
+    request: &[u8],
+    settings: &proxy::Settings,
+    deadline: &Deadline,
+) -> Option<ServerStatus> {
     let (send, receive) = mpsc::channel();
     deadline.remaining()?;
-    let connect = deadline.clone();
+    let limit = deadline.clone();
+    let settings = settings.clone();
     std::thread::Builder::new()
         .name("sheep-server-connect".into())
         .spawn(move || {
             let stream = (host.as_str(), port)
                 .to_socket_addrs()
                 .ok()
-                .and_then(|addresses| {
-                    addresses.take(4).find_map(|addr| {
-                        let remaining = connect.remaining()?;
-                        TcpStream::connect_timeout(&addr, remaining).ok()
+                .and_then(|targets| {
+                    connect(targets, &settings, &limit, |addr| {
+                        TcpStream::connect_timeout(&addr, limit.remaining()?).ok()
                     })
                 });
             let _ = send.send(stream);
         })
         .ok()?;
-    let mut stream = deadline.wait(&receive)??;
-    stream.set_read_timeout(Some(POLL)).ok()?;
-    stream.set_write_timeout(Some(deadline.remaining()?)).ok()?;
+    let stream = deadline.wait(&receive)??;
+    let mut stream = StatusStream { stream, deadline };
     stream.write_all(request).ok()?;
-    let status = parse_status(&mut StatusReader { stream, deadline })?;
+    let status = parse_status(&mut stream)?;
     deadline.remaining()?;
     Some(status)
 }
@@ -478,6 +538,7 @@ fn check_servers(
     cancel: Arc<AtomicBool>,
     items: Vec<SavedServer>,
     concurrency: usize,
+    settings: proxy::Settings,
 ) {
     let queue = std::sync::Mutex::new(items.into_iter());
     std::thread::scope(|scope| {
@@ -498,7 +559,9 @@ fn check_servers(
                     let status = status_request(host, port, |name| {
                         dns::resolve_srv(name, &cancel, || deadline.remaining().is_none())
                     })
-                    .and_then(|(endpoint, port, request)| ping(endpoint, port, &request, &deadline))
+                    .and_then(|(endpoint, port, request)| {
+                        ping(endpoint, port, &request, &settings, &deadline)
+                    })
                     .unwrap_or_default();
                     if !cancel.load(Ordering::Acquire) {
                         let _ = sender.try_send(ServerStatusUpdate {
@@ -516,8 +579,9 @@ impl Engine {
     pub fn server_status(&self, (): ()) -> Reply<Receiver<ServerStatusUpdate>> {
         let id = self.editor_id()?.to_owned();
         let items = self.list_servers(())?.items;
-        let concurrency =
-            number(&self.effective_global()?, "NumberOfConcurrentTasks").clamp(1, 8) as usize;
+        let config = self.effective_global()?;
+        let concurrency = number(&config, "NumberOfConcurrentTasks").clamp(1, 8) as usize;
+        let settings = proxy::Settings::from_config(&config);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut pings = self.content.pings.lock().unwrap();
         if let Some(previous) = pings.insert(id.clone(), cancel.clone()) {
@@ -527,7 +591,7 @@ impl Engine {
         let (send, receive) = async_channel::unbounded();
         let engine = self.clone();
         blocking::unblock(move || {
-            check_servers(send, cancel.clone(), items, concurrency);
+            check_servers(send, cancel.clone(), items, concurrency, settings);
             let mut pings = engine.content.pings.lock().unwrap();
             if pings
                 .get(&id)
@@ -590,7 +654,7 @@ mod tests {
             ..deadline.clone()
         };
         assert!(expired.wait(&receiver).is_none());
-        let mut read = StatusReader {
+        let mut read = StatusStream {
             stream: &b"\x04\0\x02{}"[..],
             deadline: &expired,
         };
@@ -603,7 +667,7 @@ mod tests {
                 Err(io::ErrorKind::WouldBlock.into())
             }
         }
-        let mut read = StatusReader {
+        let mut read = StatusStream {
             stream: Stalled(&cancel),
             deadline: &deadline,
         };
@@ -622,6 +686,65 @@ mod tests {
     }
 
     #[test]
+    fn proxy_refusal_never_retries_another_target_or_dials_directly() {
+        let (sender, _receiver) = async_channel::unbounded();
+        let deadline = Deadline {
+            end: Instant::now() + Duration::from_secs(5),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sender,
+        };
+        let settings = proxy::Settings::from_config(&crate::Config::from([
+            ("ProxyType".into(), "HTTP".into()),
+            ("ProxyAddr".into(), "::1".into()),
+            ("ProxyPort".into(), "8080".into()),
+        ]));
+        let targets = ["192.0.2.1:25565", "127.0.0.1:25565"].map(|s| s.parse().unwrap());
+        let mut attempts = Vec::new();
+        let stream = connect(targets.into_iter(), &settings, &deadline, |addr| {
+            attempts.push(addr);
+            None
+        });
+        assert!(stream.is_none());
+        assert_eq!(attempts, ["[::1]:8080".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn stalled_proxy_handshake_obeys_deadline_and_cancellation() {
+        for cancel in [false, true] {
+            let (sender, _receiver) = async_channel::unbounded();
+            let deadline = Deadline {
+                end: Instant::now()
+                    + if cancel {
+                        Duration::from_secs(5)
+                    } else {
+                        Duration::from_millis(300)
+                    },
+                cancel: Arc::new(AtomicBool::new(false)),
+                sender,
+            };
+            let flag = deadline.cancel.clone();
+            let (port, worker) = crate::proxy::tests::listener(move |mut stream| {
+                let mut greeting = [0; 3];
+                stream.read_exact(&mut greeting).unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                if cancel {
+                    flag.store(true, Ordering::Release);
+                }
+                assert_eq!(stream.read(&mut greeting).unwrap(), 0);
+            });
+            let settings = proxy::Settings::from_config(&crate::Config::from([
+                ("ProxyType".into(), "SOCKS5".into()),
+                ("ProxyAddr".into(), "::1".into()),
+                ("ProxyPort".into(), port.to_string()),
+            ]));
+            let start = Instant::now();
+            assert!(ping("192.0.2.1".into(), 25565, b"status", &settings, &deadline).is_none());
+            assert!(start.elapsed() < Duration::from_secs(2));
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn status_resolves_explicit_port_but_sends_original_domain() {
         let (endpoint, port, request) = status_request("Example.invalid", 25566, |name| {
             assert_eq!(name, "_minecraft._tcp.example.invalid");
@@ -632,7 +755,7 @@ mod tests {
         assert_eq!(port, 25568);
         assert_eq!(
             request,
-            b"\x16\0\xf2\x05\x0fExample.invalid\x63\xe0\x01\x01\0"
+            b"\x16\0\xfb\x05\x0fExample.invalid\x63\xe0\x01\x01\0"
         );
 
         let (endpoint, port, request) =
@@ -641,7 +764,7 @@ mod tests {
         assert_eq!(port, 25566);
         assert_eq!(
             request,
-            b"\x16\0\xf2\x05\x0fExample.invalid\x63\xde\x01\x01\0"
+            b"\x16\0\xfb\x05\x0fExample.invalid\x63\xde\x01\x01\0"
         );
         assert!(status_request("Example.invalid", 25566, |_| Err("Aborted".into())).is_none());
         let (endpoint, port, _) = status_request("127.0.0.1", 25566, |_| panic!()).unwrap();

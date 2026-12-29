@@ -265,7 +265,7 @@ def task_probe(ui, app, base, limit):
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Servers", name="Servers").click()
         for index in range(2):
-            ax.get_by_id(f"instance-server-status/{index}", name="Online · 2/8 players").wait_until_visible(20)
+            ax.get_by_id(f"instance-server-player-count/{index}", name="2/8").wait_until_visible(20)
         guest_check(ui, base + "cd WoolSource/.minecraft; cmp -s servers.dat network-expected",
                     "Refreshing the synthetic status rewrote the saved server list")
         events = records(ui, script)

@@ -505,6 +505,15 @@ directions and stops at the edge while the chooser stays still. Scroll
 outside the list and confirm the chooser moves. After quitting, verify
 Quick Play is off and compare the original `servers.dat` bytes.
 
+Run `instance_content.server_proxy` with the saved server and proxy checks.
+The guest first confirms that connecting to the test port on `0.0.0.0`
+reaches a listener bound to IPv4 loopback. It starts a proxy on IPv6
+loopback and checks the authenticated HTTP and SOCKS5 requests. Each must
+carry the expected Minecraft handshake and return the expected player
+count. Refuse a refresh, check the offline row and recover on the next
+refresh. The IPv4 listener must see no direct retries and `servers.dat`
+must stay byte for byte unchanged. Restore the original proxy settings.
+
 Run `instance_content.server_drag` with the server editor checks. AccessKit
 reports GPUI list options as `AXStaticText` with `AXPress` on macOS.
 Use the guest pointer over the name cell located from each accessibility frame.

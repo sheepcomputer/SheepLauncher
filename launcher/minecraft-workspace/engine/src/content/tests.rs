@@ -1984,7 +1984,7 @@ fn status_stream_reports_online_players_and_preserves_server_file() {
     let data = fs::read(game.join("servers.dat")).unwrap();
     let worker = std::thread::spawn(move || {
         let (mut stream, _) = server.accept().unwrap();
-        let mut expected = b"\x10\0\xf2\x05\x09127.0.0.1".to_vec();
+        let mut expected = b"\x10\0\xfb\x05\x09127.0.0.1".to_vec();
         expected.extend(port.to_be_bytes());
         expected.extend([1, 1, 0]);
         let mut input = vec![0; expected.len()];
@@ -2010,6 +2010,82 @@ fn status_stream_reports_online_players_and_preserves_server_file() {
     assert!(events.recv_blocking().is_err());
     worker.join().unwrap();
     assert_eq!(fs::read(game.join("servers.dat")).unwrap(), data);
+}
+
+#[test]
+fn status_stream_uses_saved_proxy_and_sends_minecraft_only_after_connect() {
+    let (_temp, engine, game) = fixture();
+    let editor = editor(&engine);
+    let list = editor
+        .update_servers(server_save(None, "Synthetic", "192.0.2.1:25566", None))
+        .unwrap();
+    let path = game.join("servers.dat");
+    let original = fs::read(&path).unwrap();
+    for kind in ["HTTP", "SOCKS5"] {
+        for auth in [false, true] {
+            let (port, worker) = crate::proxy::tests::listener(move |mut stream| {
+                if kind == "HTTP" {
+                    let mut expected =
+                        b"CONNECT 192.0.2.1:25566 HTTP/1.1\r\nHost: 192.0.2.1:25566\r\n".to_vec();
+                    if auth {
+                        expected.extend_from_slice(b"Proxy-Authorization: Basic dXNlcjpwQHNz\r\n");
+                    }
+                    expected.extend_from_slice(b"\r\n");
+                    let mut request = vec![0; expected.len()];
+                    stream.read_exact(&mut request).unwrap();
+                    assert_eq!(request, expected);
+                    stream
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .unwrap();
+                } else {
+                    if auth {
+                        let mut greeting = [0; 4];
+                        stream.read_exact(&mut greeting).unwrap();
+                        assert_eq!(greeting, [5, 2, 2, 0]);
+                        stream.write_all(&[5, 2]).unwrap();
+                        let mut credentials = [0; 11];
+                        stream.read_exact(&mut credentials).unwrap();
+                        assert_eq!(&credentials, b"\x01\x04user\x04p@ss");
+                        stream.write_all(&[1, 0]).unwrap();
+                    } else {
+                        let mut greeting = [0; 3];
+                        stream.read_exact(&mut greeting).unwrap();
+                        assert_eq!(greeting, [5, 1, 0]);
+                        stream.write_all(&[5, 0]).unwrap();
+                    }
+                    let mut request = [0; 10];
+                    stream.read_exact(&mut request).unwrap();
+                    assert_eq!(request, [5, 1, 0, 1, 192, 0, 2, 1, 0x63, 0xde]);
+                    stream.write_all(&[5, 0, 0, 3, 1, b'x', 0, 0]).unwrap();
+                }
+                let mut packet = [0; 19];
+                stream.read_exact(&mut packet).unwrap();
+                assert_eq!(&packet, b"\x10\0\xfb\x05\x09192.0.2.1\x63\xde\x01\x01\0");
+                let status = br#"{"players":{"online":3,"max":8}}"#;
+                let mut response = vec![(status.len() + 2) as u8, 0, status.len() as u8];
+                response.extend(status);
+                stream.write_all(&response).unwrap();
+            });
+            let mut config = crate::Config::from([
+                ("ProxyType".into(), kind.into()),
+                ("ProxyAddr".into(), "::1".into()),
+                ("ProxyPort".into(), port.to_string()),
+            ]);
+            if auth {
+                config.insert("ProxyUser".into(), "user".into());
+                config.insert("ProxyPass".into(), "p@ss".into());
+            }
+            crate::write_config(&engine.data.join("sheeplauncher.cfg"), &config).unwrap();
+            let events = editor.server_status(()).unwrap();
+            let first = events.recv_blocking().unwrap();
+            assert_eq!(first.server_id, list.items[0].id);
+            assert_eq!(first.status.players, Some(3));
+            assert_eq!(first.status.maximum, Some(8));
+            assert!(events.recv_blocking().is_err());
+            worker.join().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+    }
 }
 
 #[test]

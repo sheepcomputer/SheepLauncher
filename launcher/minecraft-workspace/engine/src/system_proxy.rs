@@ -111,7 +111,7 @@ fn first_route(routes: &Routes, target: Option<&CFURL>) -> Route {
         .and_then(|n| u16::try_from(n).ok())
         .filter(|&n| n > 0)
         .ok_or(())?;
-    let mut builder = Proxy::builder(protocol).host(&host).port(port);
+    let mut builder = crate::proxy::builder(protocol, &host, port);
     if let Some(user) = string(unsafe { kCFProxyUsernameKey }) {
         builder = builder.username(&user.to_string());
         if let Some(password) = string(unsafe { kCFProxyPasswordKey }) {
@@ -184,15 +184,29 @@ fn automatic(target: &CFURL, pac: Pac) -> Route {
     completion.get().cloned().unwrap_or(Err(()))
 }
 
+fn system_settings() -> Option<CFDictionary> {
+    let settings = unsafe { CFNetworkCopySystemProxySettings() };
+    (!settings.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(settings) })
+}
+
+pub(super) fn for_target(target: std::net::SocketAddr) -> Route {
+    let Some(settings) = system_settings() else {
+        return Ok(None);
+    };
+    target_route(target, &settings)
+}
+
+fn target_route(target: std::net::SocketAddr, settings: &CFDictionary) -> Route {
+    resolve(&format!("https://{target}/"), settings)
+}
+
 pub(super) fn route(
     request: Request<SendBody>,
     next: MiddlewareNext,
 ) -> Result<Response<Body>, Error> {
-    let settings = unsafe { CFNetworkCopySystemProxySettings() };
-    if settings.is_null() {
+    let Some(settings) = system_settings() else {
         return next.handle(request);
-    }
-    let settings = unsafe { CFDictionary::wrap_under_create_rule(settings) };
+    };
     route_with(request, next, &settings)
 }
 
@@ -256,6 +270,26 @@ mod tests {
             .unwrap();
         assert_eq!(proxy.protocol(), ProxyProtocol::Socks5h);
         assert_eq!((proxy.host(), proxy.port()), ("socks.invalid", 1081));
+    }
+
+    #[test]
+    fn system_ipv6_proxies_connect_on_both_protocols() {
+        for (kind, protocol) in [
+            ("HTTPS", ProxyProtocol::Http),
+            ("SOCKS", ProxyProtocol::Socks5h),
+        ] {
+            crate::proxy::tests::check_ipv6_proxy(protocol, |port| {
+                let settings = CFDictionary::from_CFType_pairs(&[
+                    entry(&format!("{kind}Enable"), CFNumber::from(1)),
+                    entry(&format!("{kind}Proxy"), CFString::new("::1")),
+                    entry(&format!("{kind}Port"), CFNumber::from(i32::from(port))),
+                ])
+                .to_untyped();
+                target_route("192.0.2.1:25565".parse().unwrap(), &settings)
+                    .unwrap()
+                    .unwrap()
+            });
+        }
     }
 
     #[test]

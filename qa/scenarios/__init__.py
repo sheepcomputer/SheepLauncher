@@ -12,7 +12,7 @@ from ax import AXError
 from . import accounts, instance_settings, java, launcher_settings, launching, mod_loaders, modpacks, workspace
 from .fixture_files import preserve_workspace
 from .workspace import custom_title, launcher_logs, lifetime, session_restore
-from .instance_content import console_empty, log_controls
+from .instance_content import console_empty, log_controls, server_proxy
 from .instance_management import copy_options, groups, library, creation_flow, shortcut_game
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
@@ -562,6 +562,8 @@ CASES = (
         ("instance_content.archived_log_refresh", "Reload plain and compressed archived logs and recover after a missing file"),
     )),
     Scenario("instance_content.server_status", "Inspect loopback status, icon, players, and latency", partial(server_refresh.exercise, status_only=True), manages_app=True),
+    Scenario("instance_content.server_proxy", "Check saved server status through HTTP and SOCKS5 and refuse direct retries",
+             server_proxy.exercise, manages_app=True),
     Scenario("instance_content.server_refresh", "Refresh a changed loopback server list and status", server_refresh.exercise, manages_app=True),
     *(Scenario("instance_content." + case, "Verify native Add Local for " + kind, partial(resource_drag_drop.local_add, kind=kind), manages_app=True)
       for case, kind in (("local_add_resource_packs", "resource_packs"), ("local_add_mods", "mods"),

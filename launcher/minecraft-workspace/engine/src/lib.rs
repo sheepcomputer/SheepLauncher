@@ -79,6 +79,7 @@ pub use settings::{
     GlobalSettings, InstanceCapabilities, InstanceSettings, ProfileChoice, Profiler,
     ProfilerOptions, ProfilerPath, SettingsValues,
 };
+mod proxy;
 mod shortcuts;
 #[cfg(all(test, feature = "qa-fixtures"))]
 mod shutdown_tests;
@@ -549,35 +550,16 @@ impl Engine {
                 "" => USER_AGENT,
                 agent => agent,
             });
-        match value("ProxyType") {
-            "Default" => {
+        match proxy::Settings::from_config(&config) {
+            proxy::Settings::System => {
                 #[cfg(target_os = "macos")]
                 {
                     builder = builder.proxy(None).middleware(system_proxy::route);
                 }
             }
-            proxy @ ("SOCKS5" | "HTTP") => {
-                let protocol = if proxy == "SOCKS5" {
-                    ureq::ProxyProtocol::Socks5h
-                } else {
-                    ureq::ProxyProtocol::Http
-                };
-                let mut proxy = ureq::Proxy::builder(protocol)
-                    .host(if value("ProxyAddr").is_empty() {
-                        "127.0.0.1"
-                    } else {
-                        value("ProxyAddr")
-                    })
-                    .port(value("ProxyPort").parse().unwrap_or(8080));
-                if !value("ProxyUser").is_empty() {
-                    proxy = proxy
-                        .username(value("ProxyUser"))
-                        .password(value("ProxyPass"));
-                }
-                builder =
-                    builder.proxy(Some(proxy.build().map_err(|_| "Invalid proxy settings.")?));
-            }
-            _ => builder = builder.proxy(None),
+            proxy::Settings::Manual(proxy) => builder = builder.proxy(Some(proxy)),
+            proxy::Settings::Direct => builder = builder.proxy(None),
+            proxy::Settings::Invalid => return Err("Invalid proxy settings.".into()),
         }
         Ok(builder.build().new_agent())
     }
