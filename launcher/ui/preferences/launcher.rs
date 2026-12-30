@@ -300,11 +300,11 @@ impl Preferences {
             .ok()
             .filter(|size| (5. ..=16.).contains(size))
             .unwrap_or(12.);
-        let installed = cx.text_system().all_font_names();
-        let font = installed
+        let font = self
+            .console_fonts
             .iter()
-            .find(|name| name.as_str() == family.trim())
-            .cloned()
+            .find(|(name, _)| name.as_str() == family.trim())
+            .map(|(name, _)| name.clone())
             .unwrap_or_else(|| "Menlo".into());
         let lines = [
             (
@@ -381,11 +381,10 @@ impl Preferences {
             return Err("Enter a custom accent as a hex color such as #d74db4.".into());
         }
         if let Some(value) = changes.get("ConsoleFont")
-            && !cx
-                .text_system()
-                .all_font_names()
+            && !self
+                .console_fonts
                 .iter()
-                .any(|name| name == value.trim())
+                .any(|(name, _)| name.as_str() == value.trim())
         {
             return Err("Enter the name of a font installed on this Mac.".into());
         }
