@@ -6,10 +6,14 @@ use crate::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::HashSet,
     net::IpAddr,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use url::{Position, Url};
@@ -221,7 +225,7 @@ impl Destination {
         };
         crate::metadata::files::interruptible(&agent, &|| engine.stopping(), |stop| {
             if !self.screenshots {
-                let log = anonymize(std::str::from_utf8(&files[0].1).map_err(|_| BAD)?);
+                let log = anonymize_log(std::str::from_utf8(&files[0].1).map_err(|_| BAD)?);
                 let body = url::form_urlencoded::Serializer::new(String::new())
                     .append_pair("content", &log)
                     .finish();
@@ -314,30 +318,33 @@ impl Destination {
     }
 }
 
-fn anonymize(source: &str) -> String {
-    let mut text = source.to_owned();
-    for (pattern, replace) in [
-        (r"(?i)(/users/|/home/)[^/\r\n]+/", r"$1********/"),
-        (r"(?i)(C:\\Users\\)[^\\\r\n]+\\", r"$1********\"),
-        (
-            r"(?i)\(Session ID is [^)]+\)",
-            "(Session ID is <SESSION_TOKEN>)",
-        ),
-        (
-            r#"(?i)new refresh token: "[^"]+""#,
-            r#"new refresh token: "<TOKEN>""#,
-        ),
-        (
-            r#"(?i)"device_code"\s*:\s*"[^"]+""#,
-            r#""device_code": "<DEVICE_CODE>""#,
-        ),
-    ] {
-        text = regex::Regex::new(pattern)
-            .unwrap()
-            .replace_all(&text, replace)
-            .into_owned();
+pub fn anonymize_log(source: &str) -> String {
+    static RULES: LazyLock<[(regex::Regex, &str); 5]> = LazyLock::new(|| {
+        [
+            (r"(?i)(/users/|/home/)[^/\r\n]+/", r"$1********/"),
+            (r"(?i)(C:\\Users\\)[^\\\r\n]+\\", r"$1********\"),
+            (
+                r"(?i)\(Session ID is [^)]+\)",
+                "(Session ID is <SESSION_TOKEN>)",
+            ),
+            (
+                r#"(?i)new refresh token: "[^"]+""#,
+                r#"new refresh token: "<TOKEN>""#,
+            ),
+            (
+                r#"(?i)"device_code"\s*:\s*"[^"]+""#,
+                r#""device_code": "<DEVICE_CODE>""#,
+            ),
+        ]
+        .map(|(pattern, replacement)| (regex::Regex::new(pattern).unwrap(), replacement))
+    });
+    let mut text = Cow::Borrowed(source);
+    for (pattern, replacement) in RULES.iter() {
+        if let Cow::Owned(masked) = pattern.replace_all(&text, *replacement) {
+            text = Cow::Owned(masked);
+        }
     }
-    text
+    text.into_owned()
 }
 
 struct UploadGuard<'a>(&'a AtomicBool);
@@ -689,11 +696,32 @@ mod tests {
         assert!(!valid_destination(
             &Url::parse("http://example.invalid/").unwrap()
         ));
-        let redacted = anonymize(
+    }
+
+    #[test]
+    fn shared_logs_mask_private_values_and_keep_surrounding_text() {
+        let redacted = anonymize_log(
             "/home/SyntheticPrivateName/game (Session ID is synthetic)\nSynthetic sky marker",
         );
         assert!(!redacted.contains("SyntheticPrivateName"));
         assert!(!redacted.contains("Session ID is synthetic"));
         assert!(redacted.contains("Synthetic sky marker"));
+        let raw = concat!(
+            "α /users/SheepFixture/game C:/users/SheepFixture/mods ",
+            r"C:\users\SheepFixture\saves",
+            "\r\n",
+            r#"new refresh token: "synthetic" "device_code" :  "synthetic""#,
+            "\n",
+        );
+        let masked = concat!(
+            "α /users/********/game C:/users/********/mods ",
+            r"C:\users\********\saves",
+            "\r\n",
+            r#"new refresh token: "<TOKEN>" "device_code": "<DEVICE_CODE>""#,
+            "\n",
+        );
+        assert_eq!(anonymize_log(raw), masked);
+        assert_eq!(anonymize_log(masked), masked);
+        assert_eq!(anonymize_log("ordinary line\n"), "ordinary line\n");
     }
 }

@@ -69,6 +69,13 @@ def logs(ui, app, *, host=None):
             ui.stop(app, menu=False)
 
 
+def check_log_copy(ui, base):
+    guest_check(ui, base + r"""
+        grep -Fq '(Session ID is WoolFixture)' "$item" || exit 74
+        /usr/bin/pbpaste | cmp -s - <(sed 's/(Session ID is WoolFixture)/(Session ID is <SESSION_TOKEN>)/g' "$item")
+    """, "Copy Log must mask the synthetic session and leave the archive intact")
+
+
 def exercise(ui, app):
     with logs(ui, app) as (ax, base, name):
         current = ax.get_by_role("AXButton", name=f"View {ACTIVE}")
@@ -140,7 +147,7 @@ def exercise(ui, app):
         search.run("value", value="synthetic revision")
         follow.expect_checked()
         follow.click()
-        guest_check(ui, base + """printf 'New follow marker\\n' >> "$item" """,
+        guest_check(ui, base + """printf 'New follow marker (Session ID is WoolFixture)\\n' >> "$item" """,
                     "Could not extend the synthetic archive")
         time.sleep(3)
         follow.click()
@@ -150,7 +157,7 @@ def exercise(ui, app):
         match.wait_until_visible()
         ax.get_by_id("archived-log-bottom", name="Bottom").click()
         ax.get_by_id("console-copy", name="Copy Log").click()
-        guest_check(ui, base + 'test "$(pbpaste)" = "$(cat "$item")"', "Copy did not match the synthetic log")
+        check_log_copy(ui, base)
         print("Verified reload, missing-file recovery, follow, find and full log copy.", flush=True)
         ax.get_by_id("archived-log-upload", name="Upload Log").click()
         confirm = ax.get_by_id("instance-upload-confirm")
@@ -161,7 +168,7 @@ def exercise(ui, app):
         archived.wait_until_actionable()
         ax.get_by_role("AXButton", name=f"Delete {name}").click()
         confirm_prompt(ui, ax, "Cancel")
-        guest_check(ui, base + 'test "$(pbpaste)" = "$(cat "$item")"', "Cancel modified the synthetic archive")
+        check_log_copy(ui, base)
         selected.click()
         selected.expect_checked()
         delete.click()
@@ -317,6 +324,8 @@ def verify_view(ui, ax, base, name, enabled, lines):
         inline.expect_absent()
         ax.get_by_id("pane-drag-handle/1", name=f"Focus {name}").wait_until_visible()
         copy = ax.get_by_role("AXButton", name="Copy Log")
+        if "id" not in copy.inspect():
+            raise AssertionError("Copy Log must expose a pane-specific accessibility identifier")
         follow = ax.get_by_role("AXCheckBox", name="Follow")
         follow.expect_checked()
         empty = "No console output available."
@@ -334,7 +343,7 @@ def verify_view(ui, ax, base, name, enabled, lines):
         if "id" not in output.inspect():
             raise AssertionError("Selectable output must have an AX identifier")
         copy.click()
-        guest_check(ui, base + 'test "$(pbpaste)" = "$(cat "$item")"', "Unexpected auto-follow payload")
+        check_log_copy(ui, base)
         keyboard_copy(ui, base, severity_pixels(ui))
         checked(follow, False)
         if name == "sample.log":
@@ -356,7 +365,7 @@ def verify_view(ui, ax, base, name, enabled, lines):
         copy = ax.get_by_id("console-copy")
         severity_pixels(ui)
     copy.click()
-    guest_check(ui, base + 'test "$(pbpaste)" = "$(cat "$item")"', "Opened output did not match the test archive")
+    check_log_copy(ui, base)
 
 
 def routing(ui, app):
@@ -364,7 +373,8 @@ def routing(ui, app):
     from ..instance_management.copy import fixture
 
     field = ("ConsoleAsPane", "Show the console in a launcher pane")
-    lines = """printf '%s\\n' '1.100 Warning: Amber beacon' '1.200 Critical: Crimson beacon' >> "$item" """
+    lines = """printf '%s\\n' '1.100 Warning: Amber beacon' '1.200 Critical: Crimson beacon' \\
+        '(Session ID is WoolFixture)' >> "$item" """
     with saved_console_preferences(ui, app) as settings:
         guest_check(ui, settings + """
             sed -Ei '' '/^(ConsoleAsPane|ConsoleColors|ConsoleFontSize)=/d' "$local_cfg"

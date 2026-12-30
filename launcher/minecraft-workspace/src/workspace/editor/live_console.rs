@@ -222,6 +222,12 @@ impl LogView {
         self.text.is_empty()
     }
 
+    pub(in crate::workspace) fn copy_log(&self, cx: &mut gpui::App) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            sheep_engine::upload::anonymize_log(&self.text),
+        ));
+    }
+
     pub(in crate::workspace) fn following(&self) -> bool {
         self.tracking == Tracking::Following
     }
@@ -816,11 +822,7 @@ impl Editor {
                         "console-copy",
                         ready,
                         cx,
-                        |editor, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                editor.displayed_log().text.clone(),
-                            ))
-                        },
+                        |editor, _, cx| editor.displayed_log().copy_log(cx),
                     )),
             )
             .when_else(

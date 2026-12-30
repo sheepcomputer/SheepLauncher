@@ -1,3 +1,7 @@
+# Third-party notices
+
+These notices cover SheepLauncher and its upstream sources. They include historical dependencies of the Prism Qt launcher.
+
 ## Prism Launcher
 
      Prism Launcher - Minecraft Launcher
@@ -347,7 +351,7 @@ The Kubai Line and Kubai Two-tone packs use SVGs from `kubai-icons-static` 0.31.
     ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
     POSSIBILITY OF SUCH DAMAGE.
 
-## vcpkg (`cmake/vcpkg-ports`)
+## vcpkg (historical Prism build)
 
     MIT License
 

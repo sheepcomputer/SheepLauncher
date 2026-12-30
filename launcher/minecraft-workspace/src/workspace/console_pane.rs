@@ -6,7 +6,7 @@ use super::{
 };
 use crate::backend::Backend;
 use crate::launch::console;
-use gpui::{ClipboardItem, Context, Div, Pixels, Render, Role, Task, Window, div, prelude::*, px};
+use gpui::{Context, Div, Pixels, Render, Role, Task, Window, div, prelude::*, px};
 use sheep_engine::LogSource;
 use std::{
     path::{Path, PathBuf},
@@ -310,9 +310,7 @@ impl Render for ConsolePane {
                         format!("launcher-console-copy-{pane_id}"),
                         ready,
                         cx,
-                        |pane, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(pane.log.text.clone()));
-                        },
+                        |pane, _, cx| pane.log.copy_log(cx),
                     )),
             )
             .when(ready, |pane| pane.child(output))

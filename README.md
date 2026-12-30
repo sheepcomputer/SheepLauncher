@@ -86,8 +86,10 @@ then stops the launch and leaves the profiler selected for your next try.
 
 The console shows the launch method, main class, libraries, game argument
 templates and requested window size. Sheep omits custom environment values
-from this summary. Review JVM arguments and output from games, mods and
-custom commands before sharing a log.
+from this summary. **Copy Log** and **Upload Log** mask usernames in common
+home directory paths and recognized session IDs, refresh tokens and device
+codes. Pressing ⌘C copies selected text as displayed. Review JVM arguments
+and output from games, mods and custom commands before sharing a log.
 
 ## Opening Sheep from the command line
 
@@ -272,9 +274,9 @@ From a clean checkout, run the following before pushing. Use the PR's actual tar
 python3 -B .github/scripts/quality.py lint --base origin/main
 ```
 
-The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. The separate native check verifies the app bundle.
+The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it. The separate native check verifies the app bundle.
 
-On macOS, install the lint tools with `rustup component add rustfmt clippy` and `brew install llvm`. Changes to shared C++ reference sources also require a CMake compilation database. Set `SHEEP_BUILD_DIR` to its directory when running the lint command.
+On macOS, install the lint tools with `rustup component add rustfmt clippy` and `brew install llvm`. For C++ changes outside the Cargo workspace, clang-tidy checks changed lines using the compilation database in `build/sheep` or the directory set by `SHEEP_BUILD_DIR`.
 
 ## GitHub Actions
 
@@ -306,7 +308,9 @@ The [main ruleset](.github/main-queue.json) requires resolved conversations and 
 
 **CodeQL** scans Actions, C/C++, Java, Python and Rust on Mondays at 06:23 UTC and on manual dispatch. Keep GitHub's CodeQL default setup disabled to avoid conflicting uploads.
 
-Review sensitive material before pushing because Actions runs after commits reach GitHub. The [signed-in VM tests](qa/README.md) stay local. The [feature checklist](qa/FEATURES.md) tracks desktop coverage. Release packaging, signing and publishing remain disabled in CI. Inherited workflows are archived in `.github/disabled-workflows`.
+Review sensitive material before pushing because Actions runs after commits reach GitHub. The [signed-in VM tests](qa/README.md) stay local. Release packaging, signing and publishing remain disabled in CI.
+
+The [feature checklist](qa/FEATURES.md) compares Sheep with a pinned Prism revision in Git history. Use a checkout that includes that revision to validate the source mappings. The [upstream tests](tests/) remain available for reference. Sheep builds its [Java helpers](libraries/README.md) separately from the Rust workspace.
 
 ## How it works
 
