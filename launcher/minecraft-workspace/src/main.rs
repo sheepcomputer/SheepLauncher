@@ -160,6 +160,26 @@ fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<()
 }
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+fn listen_for_shutdown(cx: &gpui::App) {
+    use async_signal::{Signal, Signals};
+    use futures_lite::StreamExt;
+
+    let mut signals = match Signals::new([Signal::Term, Signal::Int, Signal::Hup]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("Could not listen for shutdown signals: {error}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| match signals.next().await {
+        Some(Ok(_)) => cx.update(|app| app.quit()),
+        Some(Err(error)) => eprintln!("Could not receive a shutdown signal: {error}"),
+        None => {}
+    })
+    .detach();
+}
+
+#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn main() {
     use gpui::{QuitMode, TitlebarOptions, WindowOptions, point, prelude::*, px};
 
@@ -168,13 +188,16 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1)
     }
-    let mut invocation = Invocation::from_args().unwrap_or_else(|e| fail(e));
+    let Some(mut invocation) = Invocation::from_args().unwrap_or_else(|e| fail(e)) else {
+        return;
+    };
     let support =
         client::WorkspaceStore::application_support().unwrap_or_else(|e| fail(e.to_string()));
     let mut config =
         Configuration::detect(&support, invocation.data.as_deref()).unwrap_or_else(|e| fail(e));
+    let requests = backend::OpenQueue::new();
     let owner = config
-        .claim_frontend(&mut invocation)
+        .claim_frontend(&mut invocation, requests.clone())
         .unwrap_or_else(|e| fail(e));
     if owner.is_none() && !matches!(invocation.request, OpenRequest::Activate) {
         config
@@ -183,32 +206,33 @@ fn main() {
         return;
     }
 
-    let (sender, requests) = async_channel::unbounded();
     let application = gpui_platform::application()
         .with_assets(icons::LauncherIcons)
         .with_quit_mode(QuitMode::LastWindowClosed);
-    let reopen = sender.clone();
+    let reopen = requests.clone();
     application.on_reopen(move |_| {
-        let _ = reopen.try_send(OpenRequest::Activate);
+        reopen.push(OpenRequest::Activate);
     });
+    let imports = requests.clone();
     application.on_open_urls(move |mut urls| {
         urls.retain(|url| OpenRequest::supports_import_url(url));
         for batch in urls.chunks(32) {
-            let _ = sender.try_send(OpenRequest::Import {
+            imports.push(OpenRequest::Import {
                 urls: batch.to_vec(),
             });
         }
     });
     application.run(move |cx| {
         let Some(owner) = owner else {
-            let mut request = requests.try_recv().unwrap_or(OpenRequest::Activate);
+            let mut request = requests.pop().unwrap_or(OpenRequest::Activate);
             loop {
                 config.forward(&request).unwrap_or_else(|e| fail(e));
-                let Ok(next) = requests.try_recv() else { break };
+                let Some(next) = requests.pop() else { break };
                 request = next;
             }
             std::process::exit(0);
         };
+        listen_for_shutdown(cx);
         gpui_component::init(cx);
         cx.set_reduce_motion(macos::reduce_motion());
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -231,9 +255,7 @@ fn main() {
                 app_owns_titlebar_drag: true,
                 ..macos::overview_window_options(cx)
             },
-            move |window, cx| {
-                cx.new(|cx| workspace::Workspace::new(window, owner, invocation, requests, cx))
-            },
+            move |window, cx| cx.new(|cx| workspace::Workspace::new(window, owner, invocation, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

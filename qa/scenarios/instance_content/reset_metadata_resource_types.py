@@ -61,16 +61,16 @@ VERIFY = r'''
     verify_metadata() {
         local path="$1" pack="$2"
         if [[ " $missing " == *" $pack "* ]]; then
-            test ! -e "$path" && test ! -L "$path"
+            test ! -e "$path" && test ! -L "$path" || exit 1
         else
-            test -f "$path" && test ! -L "$path" && cmp -s "$baseline/$pack.pw.toml" "$path"
+            test -f "$path" && test ! -L "$path" && cmp -s "$baseline/$pack.pw.toml" "$path" || exit 1
         fi
     }
     for pack in Aster Birch Reserve; do
         file="$pack.$extension"
         suffix=
         opposite=.disabled
-        if [[ "$pack" == Birch ]]; then suffix=.disabled; opposite=; fi
+        if [[ "$pack" == Birch && "$birch_enabled" == 0 ]]; then suffix=.disabled; opposite=; fi
         test -f "$target/$file$suffix" && test ! -L "$target/$file$suffix" || exit 54
         cmp -s "$baseline/$pack.zip" "$target/$file$suffix"
         test ! -e "$target/$file$opposite" && test ! -L "$target/$file$opposite" || exit 55
@@ -94,8 +94,8 @@ def paths(base, kind):
     )
 
 
-def verify(ui, base, kind, missing="", phase="reset"):
-    script = paths(base, kind) + f"missing={quote(missing)}\n" + VERIFY
+def verify(ui, base, kind, missing="", phase="reset", *, birch_enabled=False):
+    script = paths(base, kind) + f"missing={quote(missing)}\nbirch_enabled={int(birch_enabled)}\n" + VERIFY
     guest_check(ui, script, f"Resource archives or sidecars differed after {phase} for {kind}")
 
 
@@ -172,7 +172,7 @@ def exercise(ui, app, kind):
     _, prefix, _, extension = SCOPES[kind]
     with fixture(ui, app, "reset_metadata_" + kind, unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
         '''
         if kind == "texture_packs":
@@ -242,9 +242,29 @@ def exercise(ui, app, kind):
             print("Rejected stale bulk confirmation after a sidecar was replaced with identical bytes.", flush=True)
 
         if kind == "texture_packs":
+            from .resource_optional_dependencies import unchecked
+
+            birch = row(ax, prefix, 1, "Birch Tracked").wait_until_visible()
+            toggle = ax.get_by_id("texture-pack-status/1").wait_until_actionable()
+            unchecked(toggle)
+            toggle.click()
+            toggle.wait_until_actionable().expect_checked()
+            birch.wait_until_visible()
+            verify(ui, base, kind, phase="enabling the indexed texture pack", birch_enabled=True)
+            ui.stop(app, menu=False)
+            ax = open_scope(ui, app, kind)
+            row(ax, prefix, 1, "Birch Tracked").wait_until_visible()
+            toggle = ax.get_by_id("texture-pack-status/1").wait_until_actionable()
+            toggle.expect_checked()
+            verify(ui, base, kind, phase="reopening the enabled texture pack", birch_enabled=True)
+            toggle.click()
+            unchecked(toggle.wait_until_actionable())
+            verify(ui, base, kind, phase="disabling the indexed texture pack again")
+            ui.stop(app, menu=False)
             lock = paths(base, kind) + 'file="$target/.index/Birch.pw.toml"\n'
             guest_check(ui, lock + '/usr/bin/chflags uchg "$file"\n', "Could not protect the disposable texture sidecar")
             try:
+                ax = open_scope(ui, app, kind)
                 select(ui, ax, prefix, pair=True)
                 mod_menu(ui, ax, prefix, "texture-pack-row-menu")
                 confirm(ax, reset).click()
@@ -255,6 +275,8 @@ def exercise(ui, app, kind):
             finally:
                 guest_check(ui, lock + 'if [[ -f "$file" ]]; then /usr/bin/chflags nouchg "$file"; fi\n',
                             "Could not clear the immutable flag on the disposable sidecar")
+            ui.stop(app, menu=False)
+            ax = open_scope(ui, app, kind)
             row(ax, prefix, 1, "Birch Tracked").click()
             print("Verified partial removal and cleared the tagged fixture’s immutable flag before retry.", flush=True)
         else:

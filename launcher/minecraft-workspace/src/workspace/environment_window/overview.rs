@@ -52,7 +52,7 @@ impl EnvironmentWindow {
     fn state(&self, env: &Environment, cx: &Context<Self>) -> (&'static str, bool, bool) {
         self.owner
             .read_with(cx, |w, _| {
-                let ready = !w.busy && w.sheep_backend().is_some();
+                let ready = w.library_ready();
                 let run = w.environment_runs.iter().find(|run| run.env.id == env.id);
                 let mut sessions = w
                     .sessions
@@ -228,7 +228,9 @@ impl EnvironmentWindow {
                     Some(Some(QuickPlay::Server(address))) => {
                         format!("{} · {address}", translate("Server"))
                     }
-                    Some(Some(QuickPlay::World(world))) => {
+                    Some(Some(
+                        QuickPlay::World(world) | QuickPlay::SelectedWorld { name: world, .. },
+                    )) => {
                         format!("{} · {world}", translate("World"))
                     }
                     Some(None) => translate("Off").to_string(),

@@ -49,18 +49,38 @@ def exercise(ui, app):
             no_save()
             return ids[0]
 
-        def toolbar():
-            # Reactivate the workspace via exposed blank chrome before pressing the gear.
+        def activate_home():
+            # Use blank chrome if exposed. A larger draft can cover the full title bar.
             bounds = windows(ui)
             x, y, width, _ = bounds[home]
-            point = x + 3*width//4, y + 8
-            for left, top, w, h in (r for key, r in bounds.items() if key != home):
-                for px, py in (point, gear_point):
-                    if left <= px < left+w and top <= py < top+h:
-                        raise RuntimeError("Window obscures the workspace toolbar")
-            click(*point)
+            above = list(bounds.values())[:list(bounds).index(home)]
+            if above:
+                for step in (12, 11, 13, 10, 14, 9, 8, 7):
+                    px, py = x + step*width//16, y + 8
+                    if not any(left <= px < left+w and top <= py < top+h for left, top, w, h in above):
+                        click(px, py)
+                        break
+                else:
+                    for _ in bounds:
+                        ui.key("alt-`")
+                        time.sleep(.3)
+                        if next(iter(windows(ui))) == home:
+                            break
+            for _ in range(15):
+                if next(iter(windows(ui))) == home:
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError("Could not bring the original workspace to the front")
+
+        def toolbar():
+            activate_home()
             gear.wait_until_actionable()
-            click(*gear_point)
+            px, py = center(gear.frame())
+            x, y, width, height = windows(ui)[home]
+            if not (x <= px < x+width and y <= py < y+height):
+                raise AssertionError("The Settings button is outside the reactivated workspace")
+            click(px, py)
 
         def check_draft(companion=None):
             ax.get_by_id("environment-name").run("value", value=title)
@@ -74,7 +94,6 @@ def exercise(ui, app):
         move_home(42)
         try:
             for source in ("Library", "Environments"):
-                gear_point = center(gear.frame())
                 if source == "Library":
                     library_menu(ax, "new-environment", "New Environment")
                 else:
@@ -134,11 +153,6 @@ def exercise(ui, app):
                     raise AssertionError("Additional window leaked after draft cancellation")
                 print(source, "draft retained across shortcut and toolbar reuse and cancelled", flush=True)
         finally:
-            # The exposed top strip belongs to the launcher even on assertion failure.
-            bounds = windows(ui)
-            if home in bounds:
-                x, y, width, _ = bounds[home]
-                if all(key == home or top > y+8 for key, (_, top, _, _) in bounds.items()):
-                    click(x + 3*width//4, y + 8)
-                if next(iter(windows(ui))) == home:
-                    move_home(original_top)
+            if home in windows(ui):
+                activate_home()
+                move_home(original_top)

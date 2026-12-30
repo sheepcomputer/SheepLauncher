@@ -1,3 +1,4 @@
+use crate::workspace::account_window::skins::SkinAction;
 mod actions;
 
 use super::{
@@ -146,7 +147,7 @@ pub(super) struct Wardrobe {
     imports_backend: Option<Weak<Backend>>,
     picker_directory: Option<PathBuf>,
     profile_id: Option<String>,
-    profile_texture: Option<String>,
+    profile_texture: Option<Vec<u8>>,
     profile_model: Model,
     profile_tile: Option<Tile>,
     selection: Option<Skin>,
@@ -256,13 +257,14 @@ impl Wardrobe {
             self.notice = None;
             self.set_tab(false);
         }
-        self.profile_texture = texture.map(str::to_owned);
+        self.profile_texture = profile.skin.clone();
         self.profile_model = model;
         if let Some(old) = self.profile_tile.take().and_then(|tile| tile.thumbnail) {
             cx.drop_image(old, None);
         }
         self.profile_tile = profile
-            .skin_png()
+            .skin
+            .clone()
             .and_then(|png| Skin::from_png(profile.name.clone(), model, png))
             .map(Tile::new);
     }
@@ -1066,7 +1068,7 @@ impl AccountsWindow {
         if self.wardrobe.picker_directory.is_none() || self.wardrobe.capes {
             return;
         }
-        self.edit_skin("skins.import", serde_json::json!({"path": path}), cx);
+        self.edit_skin_with_prompt(SkinAction::Import(path), None, cx);
     }
 
     fn save_skin(&mut self, skin: Skin, model: Model, cx: &mut Context<Self>) {
@@ -1082,7 +1084,7 @@ impl AccountsWindow {
             let Ok(Ok(Some(path))) = prompt.await else {
                 return;
             };
-            let result = skins::export(&backend, &skin, model, &path).await;
+            let result = skins::export(&backend, &skin, model, path).await;
             let _ = view.update(cx, |this, cx| {
                 this.wardrobe.notice = Some(match result {
                     Ok(()) => translate("Saved a copy of the skin.").to_string(),

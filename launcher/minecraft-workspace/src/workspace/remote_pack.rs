@@ -1,15 +1,16 @@
-use std::{
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
-};
-use tempfile::TempDir;
+pub(super) use sheep_engine::direct_archive_url as direct_url;
+use std::path::{Path, PathBuf};
 use url::Url;
+
+#[derive(Clone)]
+pub(super) enum ImportLocation {
+    Local(PathBuf),
+    Remote(String),
+}
 
 pub(super) struct ImportSource {
     pub suggestion: String,
-    pub location: serde_json::Value,
+    pub location: ImportLocation,
 }
 
 fn archive_name(path: &Path) -> String {
@@ -44,7 +45,7 @@ pub(super) fn import_source(input: &str) -> Result<ImportSource, String> {
         let filename = percent_encoding::percent_decode_str(segment).decode_utf8_lossy();
         return Ok(ImportSource {
             suggestion: archive_name(Path::new(filename.as_ref())),
-            location: serde_json::json!({"url": url.as_str()}),
+            location: ImportLocation::Remote(url.to_string()),
         });
     };
     if !path
@@ -54,87 +55,9 @@ pub(super) fn import_source(input: &str) -> Result<ImportSource, String> {
     {
         return Err(invalid_file.into());
     }
+    path.to_str().ok_or(invalid_file)?;
     Ok(ImportSource {
         suggestion: archive_name(&path),
-        location: serde_json::json!({"path": path.to_str().ok_or(invalid_file)?}),
+        location: ImportLocation::Local(path),
     })
-}
-
-pub(super) fn direct_url(input: &str) -> Result<Url, String> {
-    let url = Url::parse(input.trim()).map_err(|_| "Enter a direct HTTPS archive URL.")?;
-    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-    if !input
-        .trim()
-        .get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-        || input.trim().contains(['\\', '\n', '\r', '"'])
-        || url.scheme() != "https"
-        || host.is_empty()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.as_str().contains(['"', '\\', '\n', '\r'])
-        || host == "forgecdn.net"
-        || host.ends_with(".forgecdn.net")
-        || host == "curseforge.com"
-        || host.ends_with(".curseforge.com")
-    {
-        return Err("Use a direct HTTPS download link without credentials. Import CurseForge files from disk.".into());
-    }
-    Ok(url)
-}
-
-pub(super) fn download(input: &str, cancelled: &AtomicBool) -> Result<TempDir, String> {
-    let url = direct_url(input)?;
-    let directory =
-        tempfile::tempdir().map_err(|_| "Could not create a temporary download folder.")?;
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-q",
-            "--silent",
-            "--fail",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "600",
-            "--max-filesize",
-            "2147483648",
-            "--write-out",
-            "%{http_code}",
-            "--output",
-        ])
-        .arg(directory.path().join("archive.zip"))
-        .args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Could not start the HTTPS download.")?;
-    let sent = writeln!(child.stdin.take().unwrap(), "url = \"{url}\"");
-    loop {
-        if cancelled.load(Ordering::Relaxed) || sent.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Download interrupted.".into());
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Could not finish the HTTPS download.".into());
-            }
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "Could not finish the HTTPS download.")?;
-    if !output.status.success() || output.stdout != b"200" {
-        return Err(
-            "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB).".into(),
-        );
-    }
-    Ok(directory)
 }

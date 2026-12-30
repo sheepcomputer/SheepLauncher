@@ -278,7 +278,17 @@ impl Preferences {
                 shell::setting_row()
                     .opacity(crate::workspace::theme::DISABLED_OPACITY)
                     .child(translate(label))
-                    .child(div().w(gpui::relative(0.60)).truncate().child(value))
+                    .child(crate::workspace::view::disabled_control(
+                        div()
+                            .id(key)
+                            .accessibility_id(key)
+                            .role(Role::TextInput)
+                            .aria_label(translate(label))
+                            .when(key != "ProxyPass", |input| input.aria_value(value.clone()))
+                            .w(gpui::relative(0.60))
+                            .truncate()
+                            .child(value),
+                    ))
                     .into_any_element()
             }
             _ => return None,

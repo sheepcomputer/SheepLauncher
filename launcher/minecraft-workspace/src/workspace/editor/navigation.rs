@@ -125,7 +125,7 @@ impl Editor {
     pub(super) fn play(&self, target: Option<QuickPlay>, cx: &mut Context<Self>) {
         if !self.available
             || (!self.running && !self.editable())
-            || self.settings.saving
+            || self.settings.saving.is_some()
             || (!self.running && self.settings.dirty(cx))
             || self.content.saving
             || self.applying_resource_updates()
@@ -291,14 +291,12 @@ impl Editor {
                     selected,
                 )
                 .when(page == Page::Overview, |row| row.h(px(48.)))
-                .when(page == Page::MINECRAFT, |row| {
-                    row.accessibility_id("editor-nav-Minecraft")
-                })
                 .when(
                     matches!(
                         page,
                         Page::Overview
                             | Page::Version
+                            | Page::MINECRAFT
                             | Page::JAVA
                             | Page::Notes
                             | Page::Logs
@@ -386,7 +384,7 @@ impl Editor {
         let applying = self.applying_resource_updates()
             || (self.page == Page::JavaDownload && self.installing_instance_java());
         let launch = (self.editable() || (self.running && self.available))
-            && !self.settings.saving
+            && self.settings.saving.is_none()
             && (self.running || !self.settings.dirty(cx))
             && !self.content.show_saving()
             && !applying;
@@ -404,7 +402,7 @@ impl Editor {
             |row| {
                 row.child(
                     muted(translate(if !self.available {
-                        "Backend disconnected"
+                        "Launcher unavailable"
                     } else if self.running {
                         "Stop the game to edit"
                     } else {
@@ -463,14 +461,7 @@ impl Editor {
                     .unwrap_or_else(|| "Choose version".into()),
             ),
             ("Java memory", memory),
-            (
-                "Time played",
-                if instance.show_time {
-                    instance.play_time_label.clone()
-                } else {
-                    "Hidden".into()
-                },
-            ),
+            ("Time played", instance.play_time_label.clone()),
             (
                 "Last played",
                 last_launch_label(instance.last_launch).unwrap_or_else(|| "Never".into()),
@@ -510,14 +501,16 @@ impl Editor {
                 .flex_col()
                 .gap_4()
                 .child(self.name_card(self.instance_artwork(cx), cx))
-                .children(self.overview_pack_notice())
                 .child(
                     div()
                         .flex_none()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(section_title("Instance Information"))
+                        .child(shell::heading_with_status(
+                            section_title("Instance Information"),
+                            self.overview_pack_result(cx),
+                        ))
                         .child(summary),
                 )
                 .children(self.overview_pack_section(cx)),

@@ -1,3 +1,4 @@
+use crate::backend::Backend;
 mod java_detection;
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -6,13 +7,10 @@ use gpui::{
     AccessibleAction, AnyElement, ClipboardItem, Context, Div, Entity, Role, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
-use serde_json::{Value, json};
+use sheep_engine::{JavaSelection, JavaTest};
 
 use crate::{
-    backend::{JavaInstallation, JavaInstallations},
-    icons::glyph,
-    macos,
-    workspace::account_window::hint_below,
+    backend::JavaInstallation, icons::glyph, macos, workspace::account_window::hint_below,
 };
 
 use crate::workspace::java_catalog::{self, Catalog, CatalogAction, CatalogView, InstallOperation};
@@ -26,8 +24,6 @@ const RESOURCE_MANAGEMENT_SUPPORT: &str = "Minecraft resource management support
 const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
 const INACTIVE_INSTANCE_FPS: &str = "InactiveInstanceFPS";
 const HIDDEN_INSTANCE_FPS: &str = "HiddenInstanceFPS";
-const PLAYTIME_HOURS: &str = "Always show durations in hours";
-const SHOW_TOTAL: &str = "Show total time played across instances";
 const ENVIRONMENT: &str = "Environment Variables";
 const JAVA_EXECUTABLE: &str = "Java Executable";
 const PINNED_JAVA: &str = "Pinned Java Installations";
@@ -91,19 +87,6 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
                     "Hide the console when the game quits",
                     false,
                 ),
-            ],
-        },
-        Group {
-            label: "Game Time",
-            fields: &[
-                Field::Toggle("ShowGameTime", "Show time spent playing instances", true),
-                Field::Toggle(
-                    "RecordGameTime",
-                    "Record time spent playing instances",
-                    true,
-                ),
-                Field::Toggle("ShowGlobalGameTime", SHOW_TOTAL, true),
-                Field::Toggle("ShowGameTimeWithoutDays", PLAYTIME_HOURS, false),
             ],
         },
         Group {
@@ -232,7 +215,7 @@ pub(super) struct RuntimePreferences {
     pinnable: Vec<u32>,
     pub(super) pending_pin: Option<u32>,
     pin_feedback: Option<u32>,
-    java_test_result: Option<Value>,
+    java_test_result: Option<JavaTest>,
     java_testing: bool,
     pub(super) pin_results: BTreeMap<String, bool>,
     detection_window: Option<gpui::WindowHandle<java_detection::JavaDetectionWindow>>,
@@ -408,12 +391,6 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let control = match label {
-            PLAYTIME_HOURS => {
-                self.playtime_toggle("ShowGameTimeWithoutDays", "playtime-hours", label, cx)
-            }
-            SHOW_TOTAL => {
-                self.playtime_toggle("ShowGlobalGameTime", "playtime-show-total", label, cx)
-            }
             ENVIRONMENT => self.environment_control(cx),
             JAVA_EXECUTABLE => self.sheep_java_control(cx),
             PINNED_JAVA => self.pinned_java_control(cx),
@@ -434,9 +411,11 @@ impl Preferences {
             RESOURCE_MANAGEMENT_SUPPORT => runtime_notice(translate(
                 "Applies to all instances. Set active FPS to 0 to use Minecraft’s own limit.",
             )),
-            "Maximized window compatibility" => runtime_notice(
+            "Maximized window compatibility" => return Some(runtime_status(
+                "preferences-maximized-warning",
                 "Embedded games use the pane dimensions. Maximizing applies to standalone game windows.",
-            ),
+                false,
+            ).into_any_element()),
             "Embedded game window visibility" => runtime_notice(
                 "The game fills the workspace. Select Show Launcher to bring back its tabs and panels.",
             ),
@@ -460,28 +439,6 @@ impl Preferences {
             _ => return None,
         };
         Some(control.into_any_element())
-    }
-
-    fn playtime_toggle(
-        &self,
-        key: &'static str,
-        id: &'static str,
-        label: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
-        let on = self.runtime_flag(key, cx);
-        let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
-            this.set(key, if on { "false" } else { "true" }, cx);
-        };
-        let view = cx.weak_entity();
-        shell::setting_row().child(translate(label)).child(
-            shell::toggle(key, translate(label), on)
-                .accessibility_id(id)
-                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                    let _ = view.update(cx, toggle);
-                }),
-        )
     }
 
     fn runtime_flag(&self, key: &'static str, cx: &Context<Self>) -> bool {
@@ -517,7 +474,12 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> Div {
         let on = self.runtime_flag(key, cx);
-        let control = shell::toggle(key, translate(label), on);
+        let control = shell::launcher_toggle(key, translate(label), on, enabled);
+        let id = if key == "AutomaticJavaSwitch" {
+            "java-pin-auto-detect".into()
+        } else {
+            format!("preferences-toggle/{key}")
+        };
         let toggle = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if on && key == "AutomaticJavaSwitch" {
                 this.update_value("AutomaticJavaDownload", "false", cx);
@@ -530,16 +492,7 @@ impl Preferences {
         };
         shell::setting_row()
             .child(translate(label))
-            .child(if key == "AutomaticJavaSwitch" {
-                runtime_action(control, "java-pin-auto-detect", enabled, toggle, cx)
-            } else if enabled {
-                control.on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
-            } else {
-                control
-                    .opacity(crate::workspace::theme::DISABLED_OPACITY)
-                    .tab_stop(false)
-                    .cursor_default()
-            })
+            .child(runtime_action(control, id, enabled, toggle, cx))
     }
 
     fn library_path(
@@ -559,7 +512,7 @@ impl Preferences {
     }
 
     fn environment_saving(&self, value: &str) -> bool {
-        value != self.initial["Env"] && (self.global.saving || self.pending_save.is_some())
+        value != self.initial["Env"] && (self.global.saving() || self.pending_save.is_some())
     }
 
     pub(super) fn runtime_notifications(&self, cx: &Context<Self>) -> [Option<Notification>; 4] {
@@ -1167,7 +1120,7 @@ impl Preferences {
         cx.notify();
     }
 
-    fn java_test_parameters(&self, cx: &Context<Self>) -> Result<Value, String> {
+    fn java_test_parameters(&self, cx: &Context<Self>) -> Result<JavaTest, String> {
         let path = self.get("JavaPath", cx);
         let (minimum, maximum) =
             memory_pair(&self.get("MinMemAlloc", cx), &self.get("MaxMemAlloc", cx))?;
@@ -1175,10 +1128,12 @@ impl Preferences {
             return Err("Select a Java executable before testing.".into());
         }
         let args = self.get("JvmArgs", cx).replace(['\r', '\n'], " ");
-        Ok(json!({
-            "javaPath": path, "jvmArgs": args,
-            "minMemory": minimum, "maxMemory": maximum,
-        }))
+        Ok(JavaTest {
+            path,
+            args,
+            min_memory: minimum.into(),
+            max_memory: maximum.into(),
+        })
     }
 
     fn test_java(&mut self, cx: &mut Context<Self>) {
@@ -1204,7 +1159,7 @@ impl Preferences {
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("settings.java.test", parameters.clone())
+                .run(Backend::settings_java_test, parameters.clone())
                 .await;
             let _ = view.update(cx, |this, cx| {
                 if !this
@@ -1265,12 +1220,14 @@ impl Preferences {
                     .when_some(self.runtime.managed.as_deref(), |table, installed| {
                         table
                             .when(installed.is_empty(), |table| {
-                                table.child(shell::card_row(true).child(runtime_notice(translate(
-                                    "No managed Java versions are installed.",
-                                ))))
+                                table.child(shell::card_row(true).child(runtime_status(
+                                    "managed-java-empty",
+                                    translate("No managed Java versions are installed."),
+                                    false,
+                                )))
                             })
                             .children(installed.iter().cloned().enumerate().map(|(index, java)| {
-                                let enabled = ready && java.removable;
+                                let enabled = ready && java.removable();
                                 let remove_id: SharedString =
                                     format!("remove-managed-java/{index}").into();
                                 let name = Path::new(&java.path)
@@ -1304,27 +1261,42 @@ impl Preferences {
                                         ));
                                     },
                                 );
-                                shell::card_row(true).child(managed_java_row(
-                                    shell::environment_cell(java.version.clone()),
-                                    shell::environment_cell(java.architecture.clone()),
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(path)
-                                        .child(hint_below(copy, copy_label))
-                                        .child(shell::action(
-                                            editor::button(remove_id.clone(), "Remove…", enabled),
-                                            remove_id,
-                                            enabled,
-                                            cx,
-                                            move |this, window, cx| {
-                                                this.confirm_remove_java(&java, window, cx)
-                                            },
-                                        )),
-                                ))
+                                let row_id: SharedString = format!("managed-java/{index}").into();
+                                let row_label = format!(
+                                    "Java {} · {} · {}",
+                                    java.version, java.architecture, java.path
+                                );
+                                shell::card_row(true).child(
+                                    managed_java_row(
+                                        shell::environment_cell(java.version.clone()),
+                                        shell::environment_cell(java.architecture.clone()),
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(path)
+                                            .child(hint_below(copy, copy_label))
+                                            .child(shell::action(
+                                                editor::button(
+                                                    remove_id.clone(),
+                                                    "Remove…",
+                                                    enabled,
+                                                ),
+                                                remove_id,
+                                                enabled,
+                                                cx,
+                                                move |this, window, cx| {
+                                                    this.confirm_remove_java(&java, window, cx)
+                                                },
+                                            )),
+                                    )
+                                    .id(row_id.clone())
+                                    .accessibility_id(row_id)
+                                    .role(Role::Group)
+                                    .aria_label(row_label),
+                                )
                             }))
                     }),
             )
@@ -1408,15 +1380,7 @@ impl Preferences {
 
     pub(super) fn reload_managed_java(&mut self, cx: &mut Context<Self>) {
         if self.java_downloader {
-            self.runtime_request(
-                "settings.java.installed",
-                json!({}),
-                |this, data| {
-                    this.runtime.managed = Some(decode::<JavaInstallations>(data)?.installations);
-                    Ok(())
-                },
-                cx,
-            );
+            self.managed_java_request(None, cx);
         }
     }
 
@@ -1439,20 +1403,11 @@ impl Preferences {
             &["Cancel", "Remove"],
             cx,
         );
-        let id = java.id.clone();
+        let installation = java.clone();
         cx.spawn(async move |view, cx| {
             if prompt.await == Ok(1) {
                 let _ = view.update(cx, |this, cx| {
-                    this.runtime_request(
-                        "settings.java.remove",
-                        json!({"id": id}),
-                        |this, data| {
-                            this.runtime.managed =
-                                Some(decode::<JavaInstallations>(data)?.installations);
-                            Ok(())
-                        },
-                        cx,
-                    );
+                    this.managed_java_request(Some(installation), cx);
                 });
             }
         })
@@ -1517,9 +1472,20 @@ impl Preferences {
         let Some(backend) = self.sheep.clone() else {
             return;
         };
-        let operation = InstallOperation::new();
-        let params =
-            json!({"provider": provider, "major": major, "id": id, "operationId": operation.id});
+        let params = sheep_engine::JavaDownloadRequest {
+            provider,
+            major,
+            id: id.to_owned(),
+        };
+        let (download, completed) = match backend.queue_java_download(params) {
+            Ok(operation) => operation,
+            Err(error) => {
+                self.operation_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let operation = InstallOperation::new(download);
         let operation_id = operation.id.clone();
         self.runtime.java_install = Some(operation);
         self.runtime.busy = true;
@@ -1529,7 +1495,18 @@ impl Preferences {
         }
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend.request("settings.java.download", params).await;
+            let result = completed
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The Java download ended unexpectedly.".into()));
+            let result = match result {
+                Ok(Some(_)) => backend
+                    .run(Backend::settings_java_installed, ())
+                    .await
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
             let _ = view.update(cx, |this, cx| {
                 if !this
                     .sheep
@@ -1549,15 +1526,14 @@ impl Preferences {
                 this.runtime.busy = false;
                 this.runtime.java_install = None;
                 this.operation_error = result
-                    .and_then(|data| {
-                        if data["canceled"] == true {
+                    .map(|rows| {
+                        let Some(rows) = rows else {
                             if let Some(catalog) = this.runtime.catalog.as_mut() {
                                 catalog.set_install_notice(Some("Java download canceled."));
                             }
-                            return Ok(());
-                        }
-                        this.runtime.managed =
-                            Some(decode::<JavaInstallations>(data)?.installations);
+                            return;
+                        };
+                        this.runtime.managed = Some(rows);
                         if let Some(view) = this.runtime.catalog_view.as_mut() {
                             view.select(None);
                         }
@@ -1565,7 +1541,6 @@ impl Preferences {
                             this.select(&JAVA_PAGE, None, cx);
                         }
                         this.java_runtimes = None;
-                        Ok(())
                     })
                     .err();
                 cx.notify();
@@ -1575,43 +1550,13 @@ impl Preferences {
     }
 
     fn abort_managed_download(&mut self, cx: &mut Context<Self>) {
-        let (Some(backend), Some(operation)) =
-            (self.sheep.clone(), self.runtime.java_install.as_mut())
-        else {
-            return;
-        };
-        let Some(id) = operation.begin_cancel() else {
-            return;
-        };
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = backend
-                .request("settings.java.download.cancel", json!({"operationId": id}))
-                .await;
-            if let Err(error) = result {
-                let _ = view.update(cx, |this, cx| {
-                    if this
-                        .runtime
-                        .java_install
-                        .as_mut()
-                        .is_some_and(|operation| operation.cancel_failed(&id))
-                    {
-                        this.operation_error = Some(error);
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
+        if let Some(operation) = self.runtime.java_install.as_mut() {
+            operation.begin_cancel();
+            cx.notify();
+        }
     }
 
-    fn runtime_request(
-        &mut self,
-        method: &'static str,
-        params: Value,
-        complete: impl FnOnce(&mut Self, Value) -> Result<(), String> + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    fn managed_java_request(&mut self, removal: Option<JavaInstallation>, cx: &mut Context<Self>) {
         let Some(backend) = self.sheep.clone() else {
             return;
         };
@@ -1622,7 +1567,18 @@ impl Preferences {
         self.operation_error = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend.request(method, params).await;
+            let removing = removal.is_some();
+            let result = match removal {
+                Some(installation) => {
+                    backend
+                        .run(Backend::settings_java_remove, installation)
+                        .await
+                }
+                None => backend
+                    .run(Backend::settings_java_installed, ())
+                    .await
+                    .map(|rows| (rows, None)),
+            };
             let _ = view.update(cx, |this, cx| {
                 if !this
                     .sheep
@@ -1632,7 +1588,16 @@ impl Preferences {
                     return;
                 }
                 this.runtime.busy = false;
-                this.operation_error = result.and_then(|data| complete(this, data)).err();
+                this.operation_error = match result {
+                    Ok((rows, warning)) => {
+                        this.runtime.managed = Some(rows);
+                        if removing {
+                            this.load_sheep_java(cx);
+                        }
+                        warning
+                    }
+                    Err(error) => Some(error),
+                };
                 cx.notify();
             });
         })
@@ -1807,19 +1772,17 @@ impl Preferences {
                     return;
                 }
                 view.java_busy = false;
-                view.operation_error = match result {
+                match result {
                     Ok(mut runtimes) => {
                         view.runtime.pinnable = std::mem::take(&mut runtimes.pinnable);
                         view.java_runtimes = Some(runtimes);
-                        None
                     }
-                    Err(error) => Some(error),
-                };
+                    Err(error) => view.operation_error = Some(error),
+                }
                 cx.notify();
             });
             if needs_metadata
-                && let Ok(data) = backend.request("settings.java.pinnable", json!({})).await
-                && let Ok(majors) = decode::<Vec<u32>>(data["pinnable"].clone())
+                && let Ok(majors) = backend.run(Backend::settings_java_pinnable, ()).await
             {
                 let _ = view.update(cx, |view, cx| {
                     if view
@@ -1849,9 +1812,12 @@ impl Preferences {
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request(
-                    "java.select",
-                    json!({ "path": path, "preserveAutomatic": true }),
+                .run(
+                    Backend::java_select,
+                    JavaSelection {
+                        path,
+                        preserve_automatic: true,
+                    },
                 )
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -1989,8 +1955,4 @@ fn java_installation_label(installation: &JavaInstallation) -> Div {
             installation.version, installation.architecture
         ))
         .child(runtime_notice(installation.path.clone()))
-}
-
-fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|error| error.to_string())
 }

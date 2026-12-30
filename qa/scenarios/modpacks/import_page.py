@@ -6,11 +6,13 @@ import traceback
 import uuid
 
 from ax import AXError
+from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
-from .archives import (action, busy, cancel, choose_import_file, dismiss_launcher_error, expect_error,
-                       held_fixture_backend, name_field, native, open_import, open_palette_import,
-                       set_source, single_pane, submit)
+from ..engine import held_engine
+from .archives import (DOWNLOAD_ERROR, action, busy, cancel, cancel_download, choose_import_file,
+                       dismiss_launcher_error, expect_error, name_field, native, open_import,
+                       open_palette_import, preserve_import_settings, set_source, single_pane, submit)
 from .live_archives import wait_done
 from .pack_prompts import TRUST_TITLE, approve, prompt, review_rows
 from .platform_archives import URL
@@ -18,7 +20,6 @@ from .platform_archives import URL
 
 MISSING_URL = URL.rsplit("/", 1)[0] + "/missing-qa-file.zip"
 HTTPS_ERROR = "Use a direct HTTPS download link without credentials. Import CurseForge files from disk."
-DOWNLOAD_ERROR = "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB)."
 COMMANDS_WARNING = "Imported without the archive's unsupported or unapproved launch commands."
 IMPORTED = ("zip", "local", "remote")
 
@@ -39,21 +40,10 @@ def fixture(ui, app):
         set -euo pipefail
         umask 077
         cd "$HOME/SheepQA/sheep"
-        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]]
+        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]] || exit 70
         dir="/tmp/$tag"
         groups=instgroups.json
-        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         group="${tag}group"
-        restore() {
-            [[ ! -L "$2" ]]
-            if [[ -f "$1" ]]; then
-                cp -p "$1" "$2"
-                cmp -s "$1" "$2"
-            elif [[ -e "$2" ]]; then
-                [[ -f "$2" ]]
-                rm -- "$2"
-            fi
-        }
         snapshot_instances() {
             find instances -mindepth 1 -maxdepth 1 ! -name .tmp | sort
         }
@@ -66,15 +56,10 @@ def fixture(ui, app):
     '''
     guest(ui, base, r'''
         for item in "$dir" instances/"$tag"*; do
-            [[ ! -e "$item" && ! -L "$item" ]]
-        done
-        for item in "$groups" "$prefs"; do
-            [[ ! -L "$item" && ( ! -e "$item" || -f "$item" ) ]]
+            [[ ! -e "$item" && ! -L "$item" ]] || exit 70
         done
         mkdir "$dir"
         touch "$dir/$tag"
-        if [[ -f "$groups" ]]; then cp -p "$groups" "$dir/groups"; fi
-        if [[ -f "$prefs" ]]; then cp -p "$prefs" "$dir/prefs"; fi
         snapshot_instances > "$dir/before"
         snapshot_staging > "$dir/stages-before"
     ''', "Could not reserve the disposable Create Instance fixtures")
@@ -104,6 +89,10 @@ INI
             printf '%s\n' '{"inheritsFrom":"1.21","libraries":[{"name":"net.fabricmc:fabric-loader:0.15.11"}]}' > version.json
             zip -q technic/bin/modpack.jar version.json
             (cd technic && zip -qr "../${tag}technic.zip" bin mods)
+            printf '%s\n' 'fmlbuild.mcversion=1.20.1' > fmlversion.properties
+            printf '%s\n' '{"libraries":[{"name":"net.minecraftforge:forge:1.20.1-47.0.1-beta"}]}' > version.json
+            zip -q technic/bin/modpack.jar version.json fmlversion.properties
+            (cd technic && zip -qr "../${tag}technicforge.zip" bin mods)
             printf 'invalid nested archive' > technic/bin/modpack.jar
             (cd technic && zip -qr "../${tag}badtechnic.zip" bin mods)
 
@@ -114,30 +103,30 @@ INI
             printf 'invalid archive' > "${tag}broken.zip"
             printf 'unsupported' > unsupported.txt
             shasum "${tag}zip.zip" "${tag}pack.mrpack" "${tag}broken.zip" "${tag}technic.zip" "${tag}badtechnic.zip" unsupported.txt > sources.sha
+            shasum "${tag}technicforge.zip" >> sources.sha
         ''', "Could not prepare the local ZIP and Modrinth inputs")
         yield base, tag
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.key("esc")
-            ui.stop(app, menu=False)
-        guest(ui, base, r'''
-            [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" ]]
-            for path in instances/"$tag"*; do
-                [[ -e "$path" || -L "$path" ]] || continue
-                [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
-                case "$path" in
-                    "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}large"|"instances/${tag}badtechnic") ;;
-                    *) exit 73 ;;
-                esac
-                grep -Fxq "name=${path##*/}" "$path/instance.cfg"
-                rm -rf -- "$path"
-            done
-            snapshot_instances | cmp -s - "$dir/before"
-            snapshot_staging | cmp -s - "$dir/stages-before"
-            restore "$dir/groups" "$groups"
-            restore "$dir/prefs" "$prefs"
-            rm -rf -- "$dir"
-        ''', "Could not confirm archive fixture cleanup or restore guest preferences", cleanup=True)
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.key("esc")
+                ui.stop(app, menu=False)
+            guest(ui, base, r'''
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
+                for path in instances/"$tag"*; do
+                    [[ -e "$path" || -L "$path" ]] || continue
+                    [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
+                    case "$path" in
+                        "instances/${tag}zip"|"instances/${tag}local"|"instances/${tag}remote"|"instances/${tag}technic"|"instances/${tag}technicforge"|"instances/${tag}large"|"instances/${tag}copy"|"instances/${tag}badtechnic") ;;
+                        *) exit 73 ;;
+                    esac
+                    grep -Fxq "name=${path##*/}" "$path/instance.cfg"
+                    rm -rf -- "$path"
+                done
+                snapshot_instances | cmp -s - "$dir/before"
+                snapshot_staging | cmp -s - "$dir/stages-before"
+                rm -rf -- "$dir"
+            ''', "Could not confirm archive fixture cleanup or restore guest preferences", cleanup=True)
 
 
 def unchanged(ui, base, *, imported=()):
@@ -161,7 +150,7 @@ def persisted(ui, base, imported=IMPORTED):
     suffixes = " ".join(imported)
     guest(ui, base, f'for suffix in {suffixes}; do\n' + r'''
             path="instances/$tag$suffix"
-            [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
+            [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
             grep -Fxq "name=$tag$suffix" "$path/instance.cfg"
             game="$path/minecraft"
             if [[ -d "$path/.minecraft" ]]; then game="$path/.minecraft"; fi
@@ -171,7 +160,7 @@ def persisted(ui, base, imported=IMPORTED):
                     ! grep -iq '0123456789abcdef0123456789abcdef' "$path/instance.cfg" || exit 84
                     grep -q 1.20.1 "$path/mmc-pack.json"
                     test "$(cat "$game/config/zip-check")" = "$tag"
-                    [[ ! -e "$game/packwiz-installer-bootstrap.jar" && ! -L "$game/packwiz-installer-bootstrap.jar" ]]
+                    [[ ! -e "$game/packwiz-installer-bootstrap.jar" && ! -L "$game/packwiz-installer-bootstrap.jar" ]] || exit 70
                     if grep -Ei '^(PreLoadCommand|PreLaunchCommand|PostExitCommand|WrapperCommand|JvmArgs|JavaPath)=.+$|^(OverrideCommands|OverrideJavaArgs|OverrideJavaLocation)=(true|1)$' "$path/instance.cfg" >/dev/null; then exit 85; fi
                     ;;
                 local)
@@ -186,16 +175,21 @@ def persisted(ui, base, imported=IMPORTED):
                     test -s "$path/mrpack/modrinth.index.json"
                     test "$(shasum "$game/mods/AsyncParticles-3.3.11+1.21.1.jar" | cut -d' ' -f1)" = 52d8dbe80cf49400d8bf4571e7f70dfe21f91273
                     ;;
-                technic)
-                    /usr/bin/perl -MJSON::PP -e '
+                technic|technicforge)
+                    SUFFIX="$suffix" /usr/bin/perl -MJSON::PP -e '
                         local $/;
                         my %versions = map { $_->{uid} => $_->{version} }
                             @{decode_json(<>)->{components}};
-                        die unless keys(%versions) == 2
-                            && $versions{"net.minecraft"} eq "1.21"
-                            && $versions{"net.fabricmc.fabric-loader"} eq "0.15.11";
+                        die unless keys(%versions) == 2;
+                        if ($ENV{SUFFIX} eq "technic") {
+                            die unless $versions{"net.minecraft"} eq "1.21"
+                                && $versions{"net.fabricmc.fabric-loader"} eq "0.15.11";
+                        } else {
+                            die unless $versions{"net.minecraft"} eq "1.20.1"
+                                && $versions{"net.minecraftforge"} eq "47.0.1-beta";
+                        }
                     ' "$path/mmc-pack.json"
-                    unzip -p "$dir/${tag}technic.zip" bin/modpack.jar | cmp -s - "$game/bin/modpack.jar"
+                    unzip -p "$dir/$tag$suffix.zip" bin/modpack.jar | cmp -s - "$game/bin/modpack.jar"
                     test "$(cat "$game/mods/synthetic.jar")" = "$tag"
                     ;;
             esac
@@ -223,45 +217,6 @@ def success(ui, ax, name, *, warning=None, optional_provider=None):
     if warning:
         dismiss_launcher_error(ax, warning)
         ax.get_by_id(instance).wait_until_visible(30)
-
-
-@contextmanager
-def held_connection(ui, base):
-    # Use a guest-only listener that accepts the connection and withholds TLS.
-    server = subprocess.Popen([*ui.remote, base + r'''
-        cd "$dir"
-        exec /usr/bin/perl -MIO::Socket::INET -e '
-            $|=1; alarm 40;
-            my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
-            open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
-            my $client=$server->accept or die;
-            open my $marker,">","connected" or die; close $marker;
-            my $buffer; while(sysread($client,$buffer,4096)) {}
-            print "closed\n";
-        '
-    '''], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    try:
-        port = guest(ui, base, r'''
-            for attempt in {1..30}; do
-                if [[ -s "$dir/port" ]]; then cat "$dir/port"; exit 0; fi
-                sleep .1
-            done
-            exit 83
-        ''', "Synthetic archive listener did not start")
-        if not port.isdecimal():
-            raise RuntimeError("Synthetic archive listener did not return a port.")
-        yield f"https://127.0.0.1:{port}/held.zip"
-        try:
-            output, _ = server.communicate(timeout=6)
-        except subprocess.TimeoutExpired:
-            raise AssertionError("Cancel left the archive connection open.") from None
-        if server.returncode or output.strip() != "closed":
-            raise AssertionError("Could not confirm closure of the canceled archive connection.")
-    finally:
-        if server.poll() is None:
-            server.terminate()
-            server.wait(timeout=5)
-        server.stdout.close()
 
 
 def palette_import(ui, ax, base, tag):
@@ -324,25 +279,37 @@ def local_imports(ui, ax, base, tag):
     native(ui, zip_path, chooser=chooser)
     browse.wait_until_actionable()
     name_field(form).run("value", value=tag + "zip")
-    form.get_by_id("creation-error").expect_absent()
-    form.get_by_id("creation-import-error").expect_absent()
-    with held_fixture_backend(ui):
+    ax.get_by_id("creation-error").expect_absent()
+    ax.get_by_id("creation-import-error").expect_absent()
+    with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
     success(ui, ax, tag + "zip", warning=COMMANDS_WARNING)
     print("Create Instance verified source validation, failed archive retry, idle cancellation, native browse and the warning for stripped commands. The native picker used keyboard navigation.", flush=True)
 
+    print("Checking typed Modrinth name and group before starting extraction.", flush=True)
     form = open_import(ax)
     set_source(form, f"/tmp/{tag}/{tag}pack.mrpack")
     name_field(form).run("value", value=tag + "pack")
     name_field(form).fill(tag + "local")
+    print("The Modrinth name override is visible. Adding the group.", flush=True)
     add_group(ax, form, tag + "group")
-    with held_fixture_backend(ui):
-        submit(form).click()
+    form.get_by_id("creation-new-group-name").expect_absent()
+    name_field(form).run("value", value=tag + "local")
+    # Holding the worker before the draft is ready can also hold its initial folder lookup.
+    start = submit(form).wait_until_actionable()
+    print("Modrinth import is enabled after group selection. Holding the worker.", flush=True)
+    with held_engine(ui):
+        start.click()
+        print("Modrinth import submitted. Checking the pending instance.", flush=True)
         busy(ax, "Importing instance…")
+    print("Released the import worker. Waiting for the trust prompt.", flush=True)
     review = prompt(ax, TRUST_TITLE)
+    print("The trust prompt is visible. Checking its bundled file.", flush=True)
     review_rows(review, "mods/fixture.jar")
+    print("The bundled file is listed. Cancelling the prompt.", flush=True)
     action(review, "pack-prompt-cancel", "Cancel").click()
+    print("Declined the first bundled file prompt. Checking the preserved draft.", flush=True)
     submit(form).wait_until_actionable(30)
     name_field(form).run("value", value=tag + "local")
     unchanged(ui, base, imported=("zip",))
@@ -350,22 +317,17 @@ def local_imports(ui, ax, base, tag):
     review = prompt(ax, TRUST_TITLE)
     review_rows(review, "mods/fixture.jar")
     approve(review)
+    ax.get_by_id("pack-prompt", name=TRUST_TITLE).expect_absent(20)
     success(ui, ax, tag + "local")
     print("Create Instance verified the typed Modrinth path, edited name, group and both bundled trust decisions.", flush=True)
 
 
 def remote_imports(ui, ax, base, tag):
-    form = open_import(ax)
-    with held_connection(ui, base) as url:
-        set_source(form, url)
-        name_field(form).run("value", value="held")
-        submit(form).click()
-        busy(ax, "Downloading archive…", can_cancel=True)
-        guest(ui, base, 'test -f "$dir/connected"', "Sheep did not start the archive connection")
-        ax.get_by_id("creation-import-cancel").click()
-        form.get_by_id("creation-import-submit").wait_until_actionable()
-        cancel(ax, form)
-    unchanged(ui, base, imported=("zip", "local"))
+    def unchanged_after():
+        unchanged(ui, base, imported=("zip", "local"))
+
+    cancel_download(ui, ax, open_import(ax), base, "held", unchanged_after)
+    unchanged_after()
 
     form = open_import(ax)
     set_source(form, MISSING_URL)
@@ -377,14 +339,14 @@ def remote_imports(ui, ax, base, tag):
     set_source(form, URL)
     name_field(form).run("value", value="Simply Optimized-1.21.1-6.0")
     name_field(form).fill(tag + "remote")
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         submit(form).click()
         busy(ax, "Importing instance…")
     success(ui, ax, tag + "remote", optional_provider="modrinth")
     print("Create Instance verified HTTPS download cancellation, a failed-download retry and a successful direct archive import.", flush=True)
 
 
-def extraction_cancel(ui, ax, base, tag):
+def large_archive(ui, base, tag):
     guest(ui, base, r'''
         cd "$dir"
         mkdir -p large/.minecraft/config
@@ -397,7 +359,108 @@ def extraction_cancel(ui, ax, base, tag):
         zip -1qr "${tag}large.zip" large
         shasum "${tag}large.zip" >> sources.sha
     ''', "Could not build the disposable extraction fixture", timeout=120)
-    path = f"/tmp/{tag}/{tag}large.zip"
+    return f"/tmp/{tag}/{tag}large.zip"
+
+
+def quit_during_duplicate(ui, app):
+    with single_pane(ui, app), preserve_import_settings(ui, app, config=True), fixture(ui, app) as (base, tag):
+        guest(ui, base, r"""
+            test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 70
+            sed -Ei '' '/^SkipModpackUpdatePrompt=/d' sheeplauncher.cfg
+            cd "$dir"
+            zip -qr "${tag}local.zip" modrinth.index.json overrides/config
+            cp "${tag}local.zip" "${tag}copy.mrpack"
+            shasum "${tag}local.zip" "${tag}copy.mrpack" >> sources.sha
+        """, "Could not prepare the tagged archive pair")
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        form = open_import(ax)
+        set_source(form, f"/tmp/{tag}/{tag}local.zip")
+        name_field(form).run("value", value=tag + "local")
+        submit(form).click()
+        success(ui, ax, tag + "local")
+        ui.stop(app, menu=False)
+        unchanged(ui, base, imported=("local",))
+        guest(ui, base, r"""
+            first="instances/${tag}local"
+            test -d "$first" && test ! -L "$first" || exit 71
+            cmp -s "$dir/modrinth.index.json" "$first/mrpack/modrinth.index.json"
+            stat -f '%d:%i' "$first" > "$dir/first-instance"
+            cp -R "$first" "$dir/first"
+        """, "The first local archive was not installed intact")
+
+        def compare():
+            unchanged(ui, base, imported=("local",))
+            guest(ui, base, r"""
+                test -f .sheep-frontend.lock && test ! -L .sheep-frontend.lock || exit 70
+                if /usr/sbin/lsof -t .sheep-frontend.lock >/dev/null 2>&1; then exit 71; fi
+                grep -q '] SheepLauncher stopped$' logs/SheepLauncher-0.log
+                first="instances/${tag}local"
+                stat -f '%d:%i' "$first" | cmp -s - "$dir/first-instance"
+                diff -qr "$dir/first" "$first" >/dev/null
+            """, "Could not verify clean shutdown and the unchanged original instance")
+
+        for menu in (False, True):
+            ui.launch(app)
+            ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+            form = open_import(ax)
+            set_source(form, f"/tmp/{tag}/{tag}copy.mrpack")
+            name_field(form).run("value", value=tag + "copy")
+            submit(form).click()
+            dialog = prompt(ax, "Similar Modpack Found")
+            action(dialog, "pack-prompt-update-0", "Update Existing Instance: " + tag + "local")
+            dialog.get_by_id("pack-prompt-update-1").expect_absent()
+            action(dialog, "pack-prompt-create-separate", "Create Separate Instance")
+            action(dialog, "pack-prompt-cancel", "Cancel")
+            ui.stop(app, menu=menu, timeout=20)
+            compare()
+            ui.launch(app)
+            ax.get_by_id("instance/" + tag + "local").wait_until_visible(45)
+            ax.get_by_id("instance/" + tag + "copy").expect_absent()
+            ax.get_by_id("pack-prompt").expect_absent()
+            ax.get_by_id("creation-dialog").expect_absent()
+            ui.stop(app, menu=False)
+            compare()
+            source = "Application menu" if menu else "AppKit"
+            print(f"{source} quit released the lock and left both the library and source archives intact.", flush=True)
+
+
+def quit_during_extraction(ui, app):
+    with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
+        path = large_archive(ui, base, tag)
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        form = open_import(ax)
+        set_source(form, path)
+        name_field(form).run("value", value=tag + "large")
+        submit(form).click()
+        progress = ax.get_by_id("creation-import-progress", name="Archive extraction")
+        progress.run("visible", timeout=45, role="AXProgressIndicator")
+        guest(ui, base, r"""
+            for attempt in {1..100}; do
+                if [[ -d instances/.tmp && ! -L instances/.tmp ]] &&
+                    test -n "$(find instances/.tmp -type f -path '*/config/entry-*' -print)"; then
+                    exit 0
+                fi
+                sleep .05
+            done
+            exit 82
+        """, "The tagged instance did not reach extraction")
+        ui.stop(app, menu=False, timeout=30)
+        unchanged(ui, base)
+        ui.launch(app)
+        ax.get_by_id("instance/Seed").wait_until_visible(45)
+        ax.get_by_id("instance/" + tag + "large").expect_absent()
+        progress.expect_absent()
+        ui.stop(app, menu=False)
+        unchanged(ui, base)
+        print("Quit during extraction removed staging and preserved the source and library after restart.", flush=True)
+
+
+def extraction_cancel(ui, ax, base, tag):
+    path = large_archive(ui, base, tag)
     form = open_import(ax)
     choose_import_file(ui, form, path)
     cancel_creation_extraction(ui, ax, form, base, tag)
@@ -422,25 +485,54 @@ def cancel_creation_extraction(ui, ax, form, base, tag, path=None):
     if path is not None:
         set_source(form, path)
     name_field(form).run("value", value=tag + "large")
-    submit(form).click()
-    progress = ax.get_by_id("creation-import-progress", name="Archive extraction")
-    progress.run("visible", timeout=45, role="AXProgressIndicator")
-    if form is ax:
-        form.get_by_id("creation-import-submit").expect_disabled()
-    else:
-        ax.get_by_id("creation-dialog").expect_absent()
-        ax.get_by_id("pane/0/creating-instance").wait_until_visible()
-    close = ax.get_by_id("creation-import-cancel").wait_until_actionable(10)
-    close.click()
+    pending = ax if form is ax else ax.within("pane/0/creating-instance")
+    try:
+        with held_engine(ui, operation="archive-extraction"):
+            with held_engine(ui):
+                submit(form).click()
+                if form is ax:
+                    form.get_by_id("creation-import-submit").expect_disabled()
+                else:
+                    busy(ax, "Importing instance…")
+            pending.get_by_id("creation-import-progress", name="Archive extraction").run(
+                "visible", timeout=45, role="AXProgressIndicator"
+            )
+            guest(ui, base, r"""
+                for attempt in {1..150}; do
+                    if [[ -d instances/.tmp && ! -L instances/.tmp ]] &&
+                        find instances/.tmp -type f -path '*/config/entry-*' -size 67108864c -print |
+                            grep -Fxv -f "$dir/stages-before" >/dev/null; then
+                        exit 0
+                    fi
+                    sleep .05
+                done
+                exit 82
+            """, "No new complete file was staged for cancellation")
+            close = pending.get_by_id("creation-import-cancel", name="Cancel")
+            close.run("press", role="AXButton")
+            pending.get_by_id("creation-import-status", name="Cancelling import…").run("visible", role="AXGroup")
+            close.expect_disabled()
+    except AXError:
+        outcome = guest(ui, base, r"""
+            if [[ -e "instances/${tag}large" ]]; then
+                echo completed
+            elif snapshot_staging | cmp -s - "$dir/stages-before"; then
+                echo idle
+            else
+                echo staging
+            fi
+        """, "Could not classify the tagged extraction state")
+        print("Archive state on missed cancellation:", outcome, flush=True)
+        raise
     identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup", timeout=45)
     submit(form).wait_until_actionable()
-    progress.expect_absent()
+    ax.get_by_id("creation-import-progress").expect_absent()
     name_field(form).run("value", value=tag + "large")
     unchanged(ui, base)
 
 
 def exercise_technic(ui, app):
-    with single_pane(ui, app), fixture(ui, app) as (base, tag):
+    with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
         ui.launch(app)
         ax = ui.ax(app)
         form = open_import(ax)
@@ -459,14 +551,25 @@ def exercise_technic(ui, app):
         ui.launch(app)
         ax.get_by_id("instance/" + name, name=name).click(45)
         ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
+        form = open_import(ax)
+        set_source(form, f"/tmp/{tag}/{tag}technicforge.zip")
+        forge = tag + "technicforge"
+        name_field(form).run("value", value=forge)
+        submit(form).click()
+        success(ui, ax, forge)
         ui.stop(app, menu=False)
-        persisted(ui, base, ("technic",))
-        print("A malformed Technic JAR left staging and library unchanged. Retrying with a valid nested version profile preserved Fabric, the archive JAR and a bundled game file across restart.", flush=True)
+        persisted(ui, base, ("technic", "technicforge"))
+        ui.launch(app)
+        ax.get_by_id("instance/" + forge, name=forge).click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + forge).wait_until_visible()
+        ui.stop(app, menu=False)
+        persisted(ui, base, ("technic", "technicforge"))
+        print("Malformed Technic input left no changes. Fabric and Forge imports preserved the exact loader version, nested JAR and bundled mod across restart.", flush=True)
 
 
 def exercise(ui, app):
     try:
-        with single_pane(ui, app), fixture(ui, app) as (base, tag):
+        with single_pane(ui, app), preserve_import_settings(ui, app), fixture(ui, app) as (base, tag):
             ui.launch(app)
             ax = ui.ax(app)
             palette_import(ui, ax, base, tag)
@@ -482,7 +585,7 @@ def exercise(ui, app):
             ui.stop(app, menu=False)
             persisted(ui, base)
             print("The three imported instances, archive contents and selected group survived restart.", flush=True)
-    except (AXError, AssertionError) as error:
+    except (RuntimeError, AssertionError, TimeoutError) as error:
         lines = [line for frame, line in traceback.walk_tb(error.__traceback__)
                  if frame.f_code.co_filename == __file__]
         print(f"Create Instance archive accessibility check failed at scenario lines {lines}.", flush=True)

@@ -18,22 +18,10 @@ INDEX = r'''
 
 
 def editor_close_position(ui, preferences=False):
-    from io import BytesIO
-    from PIL import Image
-    import time
+    from ..workspace import native_control_position
     mode = "prefs-close" if preferences else "editor-close"
     x,y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" ' + mode).split())
-    ui.words()
-    image = Image.open(BytesIO(ui.frame)).convert("RGB")
-    candidates = []
-    for i in range(x-9,x+18):
-        for j in range(y-7,y+19):
-            r,g,b = image.getpixel((i,j))
-            if r > 175 and r > g+60 and r > b+60:
-                candidates.append((i,j))
-    if len(candidates) < 12:
-        raise AssertionError("Missing native editor close control")
-    return tuple(round(sum(a)/len(a)) for a in zip(*candidates))
+    return native_control_position(ui, x-14, y-14)
 
 
 def exercise(ui, app, cancel_only=False):
@@ -45,8 +33,8 @@ def exercise(ui, app, cancel_only=False):
             java="$HOME/SheepQA/sheep/java"
             global="$HOME/SheepQA/sheep/sheeplauncher.cfg"
             jar="$HOME/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/jars/JavaCheck.jar"
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
-            test -f "$global" && test ! -L "$global" && test ! -L "$java" && test -f "$jar"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
+            test -f "$global" && test ! -L "$global" && test ! -L "$java" && test -f "$jar" || exit 1
             if grep -q '^JavaDir=' "$global" && ! grep -qx 'JavaDir=java' "$global"; then exit 61; fi
         ''' + INDEX
         guest_check(ui, base + r'''

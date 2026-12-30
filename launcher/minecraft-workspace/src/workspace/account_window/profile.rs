@@ -3,9 +3,10 @@ use super::{
     offline::valid_name,
     view::{account_button, control},
 };
+use crate::backend::Backend;
 use crate::workspace::{input::TextInput, preferences::translate, theme::color};
 use gpui::{Context, Div, Entity, FontWeight, Role, Task, div, prelude::*, px};
-use serde_json::json;
+use sheep_engine::ProfileName;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,12 +108,15 @@ impl AccountsWindow {
             profile.check = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let response = backend
-                    .request("accounts.profile.check", json!({"loginId":id, "name":name}))
+                    .run(
+                        Backend::accounts_profile_check,
+                        ProfileName {
+                            login_id: id,
+                            name: name.clone(),
+                        },
+                    )
                     .await;
-                let status = response
-                    .as_ref()
-                    .ok()
-                    .and_then(|value| value["status"].as_str());
+                let status = response.as_deref().ok();
                 let _ = view.update(cx, |this, cx| {
                     if let Some(profile) = this.profile_setup()
                         && profile.checked_name == name
@@ -145,9 +149,15 @@ impl AccountsWindow {
         }
         profile.state = NameState::Creating;
         window.focus(&self.focus, cx);
-        let params = json!({"loginId":sign_in.id, "name":profile.checked_name});
+        let request = ProfileName {
+            login_id: sign_in.id.clone(),
+            name: profile.checked_name.clone(),
+        };
         self.session.login_request = Some(cx.spawn(async move |view, cx| {
-            let result = backend.accounts("accounts.profile.create", params).await;
+            let result = backend
+                .run(Backend::accounts_profile_create, request)
+                .await
+                .and_then(crate::backend::Accounts::from_snapshot);
             let _ = view.update(cx, |this, cx| {
                 if let Some(sign_in) = &mut this.session.sign_in {
                     sign_in.profile = None;

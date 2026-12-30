@@ -213,7 +213,7 @@ impl Workspace {
         players: &[&Player],
     ) -> Result<Vec<Client>, String> {
         env.validate()?;
-        if self.busy || self.sheep_backend().is_none() {
+        if !self.library_ready() {
             return Err("The launcher is busy or unavailable.".into());
         }
         if let Some(error) = &self.sheep.account_error {
@@ -392,7 +392,7 @@ impl Workspace {
             },
             profiler_wait: None,
             hide_launcher_pending: false,
-            quit_after_game_stop: false,
+            exit: None,
         });
         crate::launch::console::begin(&key, false);
         self.start_sheep_game(

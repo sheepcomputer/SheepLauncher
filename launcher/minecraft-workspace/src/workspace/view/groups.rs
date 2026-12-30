@@ -402,9 +402,26 @@ impl Workspace {
             .self_start()
             .flex_none()
             .gap(pane_units(CARD_GAP))
-            .when(cx.is_some() && ready, |grid| {
-                let ids: Vec<_> = cards.iter().map(LibraryCard::id).collect();
+            .when(cx.is_some(), |grid| {
+                let ids: Vec<_> = if ready {
+                    cards.iter().map(LibraryCard::id).collect()
+                } else {
+                    Vec::new()
+                };
                 let rows = layout.keyboard_rows.clone();
+                let previews: Vec<_> = cards
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, card)| {
+                        let preview = match card {
+                            LibraryCard::Creating(pending) => &pending.preview,
+                            LibraryCard::CreatingEnvironment(pending) => &pending.preview,
+                            _ => return None,
+                        };
+                        let scroll = self.library_scrolls.borrow().get(&pane)?.clone();
+                        Some((index, preview.reveal.clone(), scroll))
+                    })
+                    .collect();
                 let reveal = self.library_keyboard.borrow().get(&pane).and_then(|state| {
                     let id = state.selected_environment.as_ref()?;
                     let reveal = state
@@ -415,6 +432,21 @@ impl Workspace {
                     Some((id.clone(), reveal.clone(), scroll))
                 });
                 grid.on_children_prepainted(move |bounds, window, _| {
+                    for (index, reveal, scroll) in &previews {
+                        let Some(card) = bounds.get(*index) else {
+                            continue;
+                        };
+                        let mut offset = scroll.offset();
+                        let y = reveal.offset(scroll.bounds(), *card, offset.y);
+                        if y != offset.y {
+                            offset.y = y;
+                            scroll.set_offset(offset);
+                            window.request_animation_frame();
+                        }
+                    }
+                    if !ready {
+                        return;
+                    }
                     let mut rows = rows.borrow_mut();
                     let cards: Vec<_> = ids
                         .iter()
@@ -444,7 +476,6 @@ impl Workspace {
                     format!("pane/{pane}/creating-environment"),
                     translate("Creating environment…"),
                     cx.is_some_and(|cx| !cx.reduce_motion()),
-                    cx,
                 ),
                 LibraryCard::Instance(instance) => {
                     self.instance_tile(instance, pane, ready, cx, &layout.keyboard_rows)
@@ -508,10 +539,12 @@ impl Workspace {
             .child(glyph("more", color("window.mutedText").into()).size(pane_units(16.)));
         let (disclosure, options) = if let Some(cx) = cx {
             let toggle_name = name.to_owned();
+            let state = translate(if collapsed { "Collapsed" } else { "Expanded" });
             let disclosure = disclosure
                 .role(Role::Button)
                 .accessibility_id(format!("pane/{pane}/group/{name}"))
                 .aria_label(title.clone())
+                .aria_description(state)
                 .aria_expanded(!collapsed);
             let options = options
                 .role(Role::Button)
@@ -565,6 +598,11 @@ impl Workspace {
                             .accessibility_id(format!("pane/{pane}/group-caret/{index}"))
                             .role(Role::Button)
                             .aria_label(format!("Toggle {title}"))
+                            .aria_description(translate(if collapsed {
+                                "Collapsed"
+                            } else {
+                                "Expanded"
+                            }))
                             .aria_expanded(!collapsed);
                         if ready && !has_pending {
                             workspace_action(
@@ -650,22 +688,26 @@ impl Workspace {
             let collapsed = !self.groups.get(name).copied().unwrap_or(false);
             self.groups.insert(name.to_owned(), collapsed);
         }
-        let mut collapsed: Vec<_> = self
+        let mut collapsed: std::collections::BTreeSet<_> = self
             .groups
             .iter()
             .filter(|(_, value)| **value)
             .map(|(name, _)| name.clone())
             .collect();
         if self.ungrouped_collapsed {
-            collapsed.push(String::new());
+            collapsed.insert(String::new());
         }
-        self.settings.collapsed_groups = collapsed.iter().cloned().collect();
+        self.settings.collapsed_groups = collapsed;
+        self.persist_group_state(cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn persist_group_state(&mut self, cx: &mut Context<Self>) {
         if let Some(preferences) = self.workspace_store()
-            && let Err(error) = preferences.save_collapsed_groups(&collapsed)
+            && let Err(error) = preferences.save_collapsed_groups(&self.settings.collapsed_groups)
         {
             self.report_error(error.to_string(), cx);
         }
-        cx.notify();
     }
 
     pub(in crate::workspace) fn move_to_group(
@@ -690,7 +732,13 @@ impl Workspace {
             );
             return;
         }
-        self.assign_sheep_group(id, name, cx);
+        self.edit_group(
+            sheep_engine::GroupChange::Assign {
+                instance: id.to_owned(),
+                group: name.to_owned(),
+            },
+            cx,
+        );
     }
 
     fn group_menu(

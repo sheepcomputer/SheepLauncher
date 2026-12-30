@@ -1,34 +1,13 @@
+use crate::backend::Backend;
 use std::path::PathBuf;
 
 use gpui::{AppContext, Context, Entity, SharedString};
-use serde::Deserialize;
-use serde_json::json;
+use sheep_engine::{ResourceTargets, TargetInstance};
 
 use super::{Dialog, TextInput, Workspace};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Target {
-    pub name: String,
-    section: String,
-    source_revision: String,
-    pub instances: Vec<TargetInstance>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TargetInstance {
-    pub id: String,
-    identity: String,
-    pub name: String,
-    pub game_version: String,
-    pub compatible: bool,
-    pub available: bool,
-}
-
 pub(super) struct ResourceTarget {
-    path: PathBuf,
-    pub result: Option<Result<Target, String>>,
+    pub result: Option<Result<ResourceTargets, String>>,
     pub query: Entity<TextInput>,
     pub selected: Option<usize>,
     pub list_view: bool,
@@ -73,7 +52,6 @@ impl Workspace {
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
         self.show_dialog(
             Dialog::ResourceTarget(Box::new(ResourceTarget {
-                path: path.clone(),
                 result: None,
                 query: query.clone(),
                 selected: None,
@@ -84,12 +62,7 @@ impl Workspace {
         );
 
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("instances.resourceTarget", json!({"path": path}))
-                .await
-                .and_then(|payload| {
-                    serde_json::from_value::<Target>(payload).map_err(|error| error.to_string())
-                });
+            let result = backend.run(Backend::instances_resource_target, path).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 if let Some(Dialog::ResourceTarget(dialog)) = &mut workspace.dialog
                     && dialog.query == query
@@ -130,15 +103,12 @@ impl Workspace {
             );
             return;
         }
-        let params = json!({
-            "section": target.section, "instanceId": instance.id, "targetIdentity": instance.identity,
-            "action": "add", "paths": [dialog.path], "sourceRevision": target.source_revision,
-        });
+        let selected = instance.clone();
         self.busy = true;
         self.dialog_error = None;
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let result = backend.request("instances.content.update", params).await;
+            let result = backend.run(Backend::install_resource, selected).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.busy = false;
                 match result {

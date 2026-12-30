@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode
 from ax import AXError
 
 from ..accounts.instance_profile import select_instance
-from ..instance_management.copy import fixture
+from ..instance_management.copy import fixture, game_directory
 from .world_refresh import guest_check, open_world_menu, set_filter, world_file
 
 GAME = "1.20.1"
@@ -24,10 +24,17 @@ def public_json(ui, path, **query):
     if query:
         url += "?" + urlencode(query, quote_via=quote)
     try:
-        return json.loads(ui.shell(
-            "/usr/bin/curl -fSs --max-time 25 --max-filesize 8000000 -A 'SheepLauncher QA' "
-            + shlex.quote(url), timeout=30,
-        ))
+        response = ui.shell(
+            "/usr/bin/curl -sS --max-time 25 --max-filesize 8000000 -A 'SheepLauncher QA' "
+            "--write-out '\\n%{http_code}' " + shlex.quote(url), timeout=30,
+        )
+        body, _, status = response.rpartition("\n")
+        if status == "429":
+            ui.qa_rate_limited = True
+            raise RuntimeError("The public Modrinth fixture service reported a rate limit.")
+        if status != "200":
+            raise ValueError("Unexpected response status")
+        return json.loads(body)
     except (subprocess.SubprocessError, ValueError):
         raise AssertionError("The public Modrinth fixture catalog could not be read.") from None
 
@@ -42,7 +49,7 @@ def catalog(ui, project, game=GAME, loader=None):
         if version.get("version_type") != "release":
             continue
         files = version.get("files", [])
-        file = next((item for item in files if item.get("primary")), files[0] if files else None)
+        file = next((item for item in files if item.get("primary")), files[-1] if files else None)
         if not file or not file.get("filename", "").lower().endswith((".zip", ".jar", ".litemod")):
             continue
         name = file["filename"]
@@ -82,14 +89,25 @@ def set_game_profile(game, *, fabric=False):
 @contextmanager
 def content_fixture(ui, app, mode, *, game=GAME, fabric=False, world=False):
     with fixture(ui, app, mode, unique=True) as root:
-        base = root + 'set -o pipefail\ntest -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root) + 'set -o pipefail\n'
         seed = base + set_game_profile(game, fabric=fabric)
         seed += "mkdir -p texturepacks datapacks\ncp ../mmc-pack.json ../original-profile.json\n"
         if world:
             seed += world_file("Canopy", "QA Canopy") + world_file("Reserve", "QA Reserve")
             seed += "printf 'synthetic-global' > datapacks/probe\ncp -R saves ../original-saves\n"
         guest_check(ui, seed, "Could not prepare the tagged online resource fixture")
-        yield base
+        try:
+            yield base
+        except (AssertionError, RuntimeError, TimeoutError):
+            # Look before the outer fixture closes the panel. Generic lookup
+            # failures are inconclusive, so only stop on an explicit limit.
+            if not getattr(ui, "qa_rate_limited", False) and ui.process and ui.process.poll() is None:
+                from ..modpacks.live_archives import check_pack_limit
+                try:
+                    check_pack_limit(ui, ui.ax(app), "resource download", "download-status", "resource-update-status")
+                except (AXError, TimeoutError, subprocess.SubprocessError):
+                    pass
+            raise
 
 
 def open_section(ui, app, section, *, world=False, browse=True):

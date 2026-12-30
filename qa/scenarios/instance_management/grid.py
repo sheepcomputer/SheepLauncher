@@ -9,12 +9,25 @@ from ..launching.stop import preserve_workspace
 from . import shortcut_game
 
 
-def grid_icon(ui):
+def frame_in_points(ui, scale):
+    from PIL import Image
+
+    image = Image.open(BytesIO(ui.frame)).convert("RGB")
+    if scale == 1:
+        return image
+    return image.resize((image.width // scale, image.height // scale), Image.Resampling.BOX)
+
+
+def grid_icon(ui, scale, item):
     from pathlib import Path
     from PIL import Image, ImageChops, ImageDraw, ImageStat
 
     center, baseline = ui.wait("Azalea", leftmost=True)
-    image = Image.open(BytesIO(ui.frame)).convert("RGB")
+    center, baseline = center // scale, baseline // scale
+    image = frame_in_points(ui, scale)
+    left, top, width, height = item.frame()
+    if not (left <= center <= left + width and top <= baseline <= top + height):
+        raise AssertionError("Grid title recognition did not match the tagged card frame.")
     asset = Path(__file__).resolve().parents[3] / "launcher/minecraft-workspace/resources/grass.png"
     with Image.open(asset) as source:
         original = source.convert("RGB")
@@ -35,8 +48,14 @@ def grid_icon(ui):
                 error += sum(abs(gray[a, b] - gray[x, y]) for a, b in
                              ((x + size - 1, y), (x, y + size - 1), (x + size - 1, y + size - 1)))
                 candidates.append((error, x, y, size))
+    # Include the exact layout and adjacent rounded pixel positions in the
+    # full-image comparisons, even if the subtitle spans multiple OCR lines.
+    expected = min(120, width - 16)
+    choices = {(x, y, size) for _, x, y, size in sorted(candidates)[:32]}
+    choices.update((left + dx, top + dy, size) for dx in (7, 8, 9) for dy in (7, 8, 9)
+                   for size in range(expected - 1, expected + 2) if 97 <= size <= 225)
     matches = []
-    for _, x, y, size in sorted(candidates)[:32]:
+    for x, y, size in sorted(choices):
         template = original.resize((size, size), Image.Resampling.LANCZOS)
         alpha = Image.new("L", (size, size))
         ImageDraw.Draw(alpha).rounded_rectangle((0, 0, size - 1, size - 1), radius=8, fill=255)
@@ -69,7 +88,8 @@ def grid_icon(ui):
 
 
 def verify_selection(ui, app, root):
-    from PIL import Image, ImageChops
+    from PIL import ImageChops
+    from ..launcher_settings.environment_routing import windows
 
     # Sort the fixture near the start, away from the rightmost scrollbar.
     label = "000 Azalea Valley Orchard With Snowy Mountain Peaks"
@@ -80,8 +100,15 @@ def verify_selection(ui, app, root):
     item = ax.get_by_id("instance/WoolSource", name=label).wait_until_actionable()
     if not {"id", "AXButton", "AXPress"}.issubset(item.inspect()):
         raise AssertionError("Missing accessible grid item")
-    ui.screen.mouseMove(78, 14)
-    image, x, y, size = grid_icon(ui)
+    from ..workspace import pointer_scale
+    scale = pointer_scale(ui)
+
+    def move(x, y):
+        ui.screen.mouseMove(x * scale, y * scale)
+
+    move(78, 14)
+    image, x, y, size = grid_icon(ui, scale, item)
+    print("Grid scale and measured artwork width in points", scale, size, flush=True)
     ax.get_by_id("library-total-playtime").expect_absent()
     for title, _, _ in ui.labels + ui.enlarged_words():
         if any(s in title.casefold() for s in ("installed instances", "prism backend", "sheep backend", "total play time")):
@@ -102,30 +129,32 @@ def verify_selection(ui, app, root):
         raise AssertionError("Instance title is not left aligned with its icon")
     if any(contrast(a, b) > 45 for b in rows for a in range(x + size + 1, x + size + 10)):
         raise AssertionError("Instance title extends past the right edge of its icon")
+    print("Grid background, wrapping and alignment verified", flush=True)
     # The same hover surface should extend from the icon padding to the title.
     points = [(x - 6, y + size // 2), (x + size + 5, y + size // 2),
               (x + size // 2, y - 6), (x - 6, y + size + 12)]
     for pointer_y in (y + size // 2, y + size + 12, None):
         if pointer_y is None:
             # Stay inside the window so the menu bar cannot swallow the exit move.
-            ui.screen.mouseMove(x + size + 12, y + size // 2)
+            move(x + size + 12, y + size // 2)
         else:
-            ui.screen.mouseMove(x + size // 2, pointer_y)
+            move(x + size // 2, pointer_y)
         deadline = time.monotonic() + 4
         while True:
             time.sleep(0.25)
             ui.words()
-            frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+            frame = frame_in_points(ui, scale)
             deltas = [max(abs(c - d) for c, d in zip(image.getpixel(point), frame.getpixel(point)))
                       for point in points]
             if all((delta > 2) == (pointer_y is not None) for delta in deltas):
                 break
             if time.monotonic() >= deadline:
                 raise AssertionError(f"Instance hover did not cover the tile or clear on mouse exit: {deltas}")
+    print("Grid hover and exit verified", flush=True)
     item.click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
     ui.wait("Azalea", leftmost=True)
-    selected = Image.open(BytesIO(ui.frame)).convert("RGB")
+    selected = frame_in_points(ui, scale)
     # Color and focus underlines may change, but existing glyphs must stay put.
     for line in range(2):
         top = y + size + 4 + line * 20
@@ -146,15 +175,56 @@ def verify_selection(ui, app, root):
         diff = ImageChops.difference(image.crop(edge), selected.crop(edge))
         if any(high > 8 for _, high in diff.getextrema()):
             raise AssertionError("Selecting the instance changed its icon outline")
+    print("Grid selection preserved title placement and artwork", flush=True)
     # Pressing and releasing must leave the hovered background and icon unchanged.
     # Keep the delayed tooltip outside the artwork and background sample points.
-    ui.screen.mouseMove(x + size - 10, y + size - 10)
-    deadline = time.monotonic() + 4
+    target = (x + size - 10, y + size - 10)
+    move(*target)
+    region = (x + 12, y + 12, x + size - 12, y + size - 12)
+
+    workspace, = windows(ui)
+    fallback = set()
+
+    def pointer(pressed):
+        deadline = time.monotonic() + 2
+        while True:
+            a, b, down, window, hit, visible = ui.shell(
+                '"$HOME/SheepQA/runtime/window-bounds" sheep-grid-pointer'
+            ).split()
+            if max(abs(int(a) - target[0]), abs(int(b) - target[1])) > 2 or int(down) != pressed:
+                break
+            if int(window) == workspace:
+                if hit != "sheep":
+                    fallback.add(hit)
+                return
+            if hit != "unknown" or time.monotonic() >= deadline:
+                break
+            time.sleep(.12)
+        raise AssertionError(f"Unexpected grid pointer state {(a, b, down, hit, visible)} for {target}, button {pressed}")
+
+    # Verify that this exact pointer coordinate reaches this tile. The
+    # macOS window list can include a transparent, full-screen Dock layer.
+    ax.get_by_id("instance/Seed").click()
+    ax.get_by_id("instance-sidebar", name="Selected instance: " + label).expect_absent()
+    left, top, width, height = item.wait_until_actionable().frame()
+    if not (left <= target[0] < left + width and top <= target[1] < top + height):
+        raise AssertionError("Grid press is outside the accessible card")
+    move(*target)
+    time.sleep(.2)
+    pointer(0)
+    ui.screen.mousePress(1)
+    ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
+    if item.frame() != (left, top, width, height):
+        raise AssertionError("Grid card moved after the pointer selected it")
+    pointer(0)
+    print("The real pointer selected the matching accessible tile.", flush=True)
+    time.sleep(.65)
+    deadline = time.monotonic() + 8
     previous = None
     while True:
         time.sleep(.25)
         ui.words()
-        hovered = Image.open(BytesIO(ui.frame)).convert("RGB")
+        hovered = frame_in_points(ui, scale)
         samples = [hovered.getpixel(point) for point in points]
         if samples == previous and all(max(abs(c - d) for c, d in zip(pixel, image.getpixel(point))) > 2
                                        for point, pixel in zip(points, samples)):
@@ -162,12 +232,22 @@ def verify_selection(ui, app, root):
         if time.monotonic() >= deadline:
             raise AssertionError("Selected tile did not settle into its hover state")
         previous = samples
-    region = (x + 12, y + 12, x + size - 12, y + size - 12)
-    ui.screen.mouseDown(1)
+    diff = ImageChops.difference(selected.crop(region), hovered.crop(region))
+    if any(high > 8 for _, high in diff.getextrema()):
+        raise AssertionError("The selected card changed before its pointer press")
+    # A timed-out capture can replace the VNC proxy. Press at the verified
+    # position on the current connection instead of its default origin.
+    move(*target)
+    pointer(0)
+    screen = ui.screen
+    screen.mouseDown(1)
     try:
         time.sleep(0.1)
+        pointer(1)
         ui.words()
-        pressed = Image.open(BytesIO(ui.frame)).convert("RGB")
+        if screen is not ui.screen:
+            raise AssertionError("Display reconnected while the grid press was held")
+        pressed = frame_in_points(ui, scale)
         for point in points:
             if max(abs(c - d) for c, d in zip(hovered.getpixel(point), pressed.getpixel(point))) > 2:
                 delta = [max(abs(c - d) for c, d in zip(hovered.getpixel(p), pressed.getpixel(p))) for p in points]
@@ -176,36 +256,43 @@ def verify_selection(ui, app, root):
         if any(high > 8 for _, high in diff.getextrema()):
             raise AssertionError("Pressing the instance changed its icon appearance")
     finally:
+        if screen is not ui.screen:
+            move(*target)
         ui.screen.mouseUp(1)
     time.sleep(0.1)
+    pointer(0)
     ui.words()
-    released = Image.open(BytesIO(ui.frame)).convert("RGB")
-    ui.screen.mouseMove(78, 14)
+    released = frame_in_points(ui, scale)
+    move(78, 14)
     for point in points:
         if max(abs(c - d) for c, d in zip(hovered.getpixel(point), released.getpixel(point))) > 2:
             raise AssertionError("Releasing the instance did not restore the hover background")
+    ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
+    print("Grid press and release verified. Pointer routing fallbacks", sorted(fallback), flush=True)
     ax.get_by_id("split_pane_right", name="Split Right").click()
     ax.get_by_id("pane/0/instance/WoolSource", name=label).wait_until_visible()
     ax.get_by_id("pane/1/instance/WoolSource", name=label).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + label).wait_until_visible()
     ui.wait("Azalea", leftmost=True)
     print("Verified scaled grid art, stable two-line title alignment, no summary or outline, and split selection.", flush=True)
-    ui.stop(app, menu=False)
+    ui.stop(app, menu=False, timeout=35)
 
 
 @contextmanager
 def activation(ui, app, edit):
-    with preserve_workspace(ui, app) as root:
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), preserve_workspace(ui, app) as root:
         base = root + r'''
             cfg="${settings%/*}/library/launcher.cfg"
             guard="../.activation-$tag"
             log=WoolSource/.minecraft/logs/latest.log
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         ui.shell(base + r'''
-            test ! -e "$log" && test ! -L "$log"
+            test ! -e "$log" && test ! -L "$log" || exit 1
             if grep -Fqx "name=Amber Reef" ./*/instance.cfg; then exit 76; fi
-            test -f "WoolSource/$tag" && test ! -L WoolSource
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
             mkdir -m 700 "$guard"
             cp -p "$cfg" "$guard/original"
             cmp -s "$cfg" "$guard/original"
@@ -228,12 +315,14 @@ def activation(ui, app, edit):
             ui.screen.mousePress(1)
             ax.get_by_id("instance-sidebar", name="Selected instance: Amber Reef").wait_until_visible()
             ui.shell(base + 'test "$(plutil -extract selected_instance raw "$settings")" = WoolSource')
+            print("Activation card selected and saved", flush=True)
             if not edit:
                 shortcut_game.mark_launch(ui, base)
             time.sleep(.8)
             ui.screen.mousePress(1)
             time.sleep(.08)
             ui.screen.mousePress(1)
+            print("Activation double-click sent", flush=True)
             yield ax, base
         finally:
             try:
@@ -241,7 +330,7 @@ def activation(ui, app, edit):
                     ui.stop(app, menu=False)
             finally:
                 ui.shell(base + r'''
-                    test -f "$guard/original" && test ! -L "$guard/original"
+                    test -f "$guard/original" && test ! -L "$guard/original" || exit 1
                     cp -p "$guard/original" "$cfg"
                     cmp -s "$guard/original" "$cfg"
                     rm -- "$guard/original"
@@ -262,16 +351,19 @@ def edit_on_activate(ui, app):
 
 def activate_card(ui, app):
     """Launch the tagged game by double-click and verify the player and clean exit."""
+    from ..launching.console_lifecycle import quit_from_title
+
     with activation(ui, app, False) as (ax, base):
         shortcut_game.wait_for(ui, base, r'''grep -q 'Setting user: ' "$log" &&
             /usr/sbin/lsof -a -c java -t "$log" >/dev/null 2>&1''', "No signed-in client", 600, starting=True)
-        ui.wait("Singleplayer", timeout=180)
-        ui.wait("Quit Game")
+        print("Activation client owns the fixture log", flush=True)
+        shortcut_game.wait_title(ui)
+        print("Activation title and Quit Game visible", flush=True)
         try:
             shortcut_game.check_player(ui, base, False)
+            print("Activation player verified", flush=True)
         finally:
-            ui.click("Quit Game")
-            shortcut_game.wait_for(ui, base, r'''grep -q 'Stopping!' "$log" &&
-                ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1''', "Client did not stop", 60)
+            print("Activation cleanup used", quit_from_title(ui, base), flush=True)
         ax.get_by_id("instance/WoolSource").click(30)
         ax.get_by_id("sidebar-launch").wait_until_actionable()
+        print("Activation returned to the launch control", flush=True)

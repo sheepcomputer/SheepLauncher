@@ -9,6 +9,7 @@ import subprocess
 import uuid
 
 from ax import AXError
+from ..fixture_files import CHECKED_FILES, cleanup_guard
 from ..workspace import open_creation
 
 MINECRAFT = "net.minecraft"
@@ -52,8 +53,17 @@ FORGE_CATALOG = catalog(FORGE, FORGE_CHOICES)
 FABRIC_CATALOG = catalog(FABRIC, [release("0.16.9", "2024-11-01", recommended=True)])
 
 
+def stop_before_restore(ui, app):
+    with cleanup_guard(ui):
+        if ui.process and ui.process.poll() is None:
+            ui.stop(app, menu=False)
+
+
 def guest(ui, command, *, cleanup=False):
     try:
+        if cleanup:
+            with cleanup_guard(ui):
+                return ui.shell(command, timeout=60)
         return ui.shell(command)
     except subprocess.CalledProcessError as error:
         failure = RuntimeError if cleanup else AssertionError
@@ -62,6 +72,39 @@ def guest(ui, command, *, cleanup=False):
 
 @contextmanager
 def fixture(ui, app, *, group=False, refresh=False):
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), creation_data(ui, app, group=group, refresh=refresh) as data:
+        yield data
+
+
+CATALOG_BACKUPS = r"""
+    set -o pipefail
+    paths=(sheeplauncher.cfg "$settings")
+    backups=("$guard/config" "$guard/settings")
+    if [[ "$group_case" == 1 ]]; then
+        paths+=(instgroups.json)
+        backups+=("$guard/groups")
+    fi
+    uids=(net.minecraft net.minecraftforge net.fabricmc.fabric-loader)
+    if [[ "$refresh_case" == 1 ]]; then
+        uids+=(net.neoforged)
+        paths+=(meta/index.json metacache)
+        backups+=("$guard/index" "$guard/metacache")
+    fi
+    for uid in "${uids[@]}"; do
+        [[ ! -L "meta/$uid" && ( ! -e "meta/$uid" || -d "meta/$uid" ) ]] || exit 65
+        paths+=("meta/$uid/index.json")
+        backups+=("$guard/$uid.json")
+    done
+    for dir in ../runtime "$HOME/Library/Application Support/SheepLauncher" "${settings%/*}" meta; do
+        [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || exit 65
+    done
+""" + CHECKED_FILES
+
+
+@contextmanager
+def creation_data(ui, app, *, group, refresh):
     prefix = "WoolCreation" + uuid.uuid4().hex[:12]
     base = f"prefix={prefix}\ngroup_case={int(group)}\nrefresh_case={int(refresh)}\n" + r'''
         set -eu
@@ -69,42 +112,29 @@ def fixture(ui, app, *, group=False, refresh=False):
         cd "$HOME/SheepQA/sheep"
         test -f ../.guest-only && test -f instances/Seed/instance.cfg || exit 61
         test ! -L instances && test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 62
-        guard="../runtime/$prefix"
+        guard="../$prefix"
         settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
         test ! -L "$guard" && test ! -L "$settings" && test ! -L meta || exit 63
     '''
-    guest(ui, base + r'''
+    guest(ui, base + CATALOG_BACKUPS + r'''
         for path in instances/"$prefix"*; do
             [[ ! -e "$path" && ! -L "$path" ]] || exit 64
         done
-        for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-            test ! -L "meta/$uid" && test ! -L "meta/$uid/index.json" || exit 65
-            [[ ! -e "meta/$uid/index.json" || -f "meta/$uid/index.json" ]] || exit 66
+        reserve_backup
+        for uid in "${uids[@]}"; do
+            if [[ -d "meta/$uid" ]]; then
+                stat -f '%d:%i' "meta/$uid" > "$guard/$uid.dir"
+            else
+                echo absent > "$guard/$uid.dir"
+            fi
         done
-        if [[ "$group_case" == 1 ]]; then
-            [[ ! -L instgroups.json && ( ! -e instgroups.json || -f instgroups.json ) ]] || exit 67
-        fi
-        if [[ "$refresh_case" == 1 ]]; then
-            for path in meta/index.json metacache; do
-                [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || exit 68
-            done
-        fi
-        mkdir "$guard"
-        cp -p sheeplauncher.cfg "$guard/config"
-        if [[ -f "$settings" ]]; then cp -p "$settings" "$guard/settings"; fi
-        if [[ "$group_case" == 1 && -f instgroups.json ]]; then cp -p instgroups.json "$guard/groups"; fi
-        if [[ "$refresh_case" == 1 ]]; then
-            if [[ -f meta/index.json ]]; then cp -p meta/index.json "$guard/index"; fi
-            if [[ -f metacache ]]; then cp -p metacache "$guard/metacache"; fi
-        fi
-        for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-            if [[ -d "meta/$uid" ]]; then touch "$guard/$uid.dir"; fi
-            if [[ -f "meta/$uid/index.json" ]]; then cp -p "meta/$uid/index.json" "$guard/$uid.json"; fi
-        done
-        touch "$guard/prepared"
+        sync
     ''', cleanup=True)
     try:
         catalogs = ((MINECRAFT, MINECRAFT_CATALOG), (FORGE, FORGE_CATALOG), (FABRIC, FABRIC_CATALOG))
+        if refresh:
+            # Opening Install Loader requests the first page before the Forge selection.
+            catalogs += (("net.neoforged", catalog("net.neoforged", [])),)
         guest(ui, base + "\n".join(
             f"mkdir -p meta/{uid} && printf '%s\\n' {shlex.quote(data)} > meta/{uid}/index.json"
             for uid, data in catalogs
@@ -119,11 +149,13 @@ def fixture(ui, app, *, group=False, refresh=False):
     finally:
         if refresh:
             guest(ui, base + 'rm -f -- "$guard/hold"', cleanup=True)
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        guest(ui, base + r'''
-            test -f "$guard/prepared" && test -f "$guard/config" || exit 70
+        stop_before_restore(ui, app)
+        keep_backup = int(getattr(ui, "qa_fixture_blocked", False))
+        guest(ui, base + CATALOG_BACKUPS + f"keep_backup={keep_backup}\n" + r'''
+            if pgrep -x SheepLauncher >/dev/null; then exit 79; fi
+            check_backup
             if [[ -f "$guard/pid" ]]; then
+                regular_file "$guard/pid"
                 pid=$(cat "$guard/pid")
                 [[ "$pid" =~ ^[0-9]+$ ]] || exit 71
                 if kill -0 "$pid" 2>/dev/null; then
@@ -136,6 +168,12 @@ def fixture(ui, app, *, group=False, refresh=False):
                     ! kill -0 "$pid" 2>/dev/null || exit 73
                 fi
             fi
+            for uid in "${uids[@]}"; do
+                regular_file "$guard/$uid.dir"
+                if ! grep -Fxq absent "$guard/$uid.dir"; then
+                    stat -f '%d:%i' "meta/$uid" | cmp -s - "$guard/$uid.dir"
+                fi
+            done
             for path in instances/"$prefix"*; do
                 [[ -e "$path" || -L "$path" ]] || continue
                 name=${path##*/}
@@ -143,33 +181,24 @@ def fixture(ui, app, *, group=False, refresh=False):
                 grep -Fxq "name=$name" "$path/instance.cfg" || exit 75
                 rm -rf -- "$path"
             done
-            restore() {
-                test ! -L "$2" || exit 76
-                if [[ -f "$1" ]]; then
-                    cp -p "$1" "$2"
-                    cmp -s "$1" "$2"
-                else
-                    rm -f -- "$2"
+            restore_files
+            for uid in "${uids[@]}"; do
+                if grep -Fxq absent "$guard/$uid.dir" && [[ -d "meta/$uid" ]]; then
+                    rmdir "meta/$uid"
                 fi
-            }
-            restore "$guard/config" sheeplauncher.cfg
-            restore "$guard/settings" "$settings"
-            if [[ "$group_case" == 1 ]]; then restore "$guard/groups" instgroups.json; fi
-            if [[ "$refresh_case" == 1 ]]; then
-                restore "$guard/index" meta/index.json
-                restore "$guard/metacache" metacache
-            fi
-            for uid in net.minecraft net.minecraftforge net.fabricmc.fabric-loader; do
-                test ! -L "meta/$uid" || exit 77
-                restore "$guard/$uid.json" "meta/$uid/index.json"
-                if [[ ! -e "$guard/$uid.dir" && -d "meta/$uid" ]]; then rmdir "meta/$uid"; fi
             done
-            rm -rf -- "$guard"
+            sync
+            if [[ "$keep_backup" == 0 ]]; then rm -rf -- "$guard"; fi
             sync
         ''', cleanup=True)
 
 
 def identified(locator, role, *, press=False, timeout=30):
+    # The helper compares all native roles in selectors. Its sanitized
+    # inspection summary omits the progress indicator role.
+    if role == "AXProgressIndicator":
+        locator.run("visible", timeout=timeout, role=role)
+        return locator
     locator.wait_until_visible(timeout)
     expected = {role, "id"}
     if press:
@@ -338,15 +367,16 @@ def create_vanilla(ui, app, *, from_loader=False, invalid=False):
         if invalid:
             name.fill(".")
             submit(form).click(30)
-            popup = form.get_by_id("creation-notification", name="Instance creation error")
+            popup = ax.get_by_id("creation-notification", name="Instance creation error")
             popup.wait_until_visible(30)
-            popup.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
-            identified(popup.get_by_id("creation-notification-close", name="Close"), "AXButton", press=True).click()
+            notice = ax.within("creation-notification")
+            notice.get_by_id("creation-error", name="Choose a valid instance name and group.").wait_until_visible(30)
+            identified(notice.get_by_id("creation-notification-close", name="Close"), "AXButton", press=True).click()
             popup.expect_absent()
             name.run("value", value=".")
         name.fill(prefix)
-        from ..modpacks.archives import held_fixture_backend
-        with held_fixture_backend(ui):
+        from ..engine import held_engine
+        with held_engine(ui):
             identified(submit(form), "AXButton", press=True).click(45)
             ax.get_by_id("creation-dialog").expect_absent()
             pending = identified(ax.get_by_id("pane/0/creating-instance", name=prefix + " · Creating instance…"), "AXGroup")
@@ -529,7 +559,10 @@ def choose_family(ui, app):
         back_to_summary(form)
         choose_minecraft(form, OLD)
         open_loader(form)
-        form.get_by_id("creation-loader-status", name="No compatible versions for this Minecraft release.").wait_until_visible(30)
+        ax.get_by_id("creation-notification", name="Instance creation error").wait_until_visible(30)
+        ax.within("creation-notification").get_by_id(
+            "creation-loader-status", name="No compatible versions for this Minecraft release."
+        ).wait_until_visible(30)
         form.get_by_id("creation-loader-version/0").expect_absent()
         save_loader(form).expect_disabled()
         loader(form, "none", "None")
@@ -590,7 +623,11 @@ while (my $socket = $server->accept()) {
              : $request =~ m{^GET /net\.minecraft/index\.json } ? 'minecraft.json'
              : '';
     while (defined(my $header = <$socket>)) { last if $header eq "\r\n"; }
-    while ($file eq 'forge.json' && -f 'hold') { select undef, undef, undef, 0.1; }
+    if ($file eq 'forge.json' && -f 'hold') {
+        open my $waiting, '>', 'waiting' or die;
+        close $waiting;
+        while (-f 'hold') { select undef, undef, undef, 0.1; }
+    }
     my ($status, $body) = ('404 Not Found', '');
     if ($file eq 'forge.json' && -f 'fail') {
         $status = '503 Unavailable';
@@ -605,32 +642,36 @@ while (my $socket = $server->accept()) {
 '''
 
 
+def serve_catalogs(ui, base, minecraft, forge):
+    index = json.dumps(dict(formatVersion=1, packages=[
+        {"uid": uid, "sha256": hashlib.sha256((payload + "\n").encode()).hexdigest()}
+        for uid, payload in ((MINECRAFT, minecraft), (FORGE, forge))
+    ]))
+    files = (("server.pl", CATALOG_SERVER), ("root.json", index), ("forge.json", forge),
+             ("minecraft.json", minecraft))
+    guest(ui, base + "\n".join(
+        f"printf '%s\\n' {shlex.quote(content)} > \"$guard/{name}\"" for name, content in files
+    ) + r'''
+
+        cp "$guard/root.json" meta/index.json
+        nohup /usr/bin/perl "$guard/server.pl" </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$guard/pid"
+        for attempt in {1..30}; do
+            [[ -s "$guard/port" ]] && break
+            sleep 0.1
+        done
+        port=$(cat "$guard/port")
+        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 86
+        sed -Ei '' '/^MetaURLOverride=/d' sheeplauncher.cfg
+        printf 'MetaURLOverride=http://127.0.0.1:%s/\n' "$port" > "$guard/override"
+        sed -i '' "1r $guard/override" sheeplauncher.cfg
+    ''')
+
+
 def refresh_loader_catalog(ui, app):
     with fixture(ui, app, refresh=True) as (base, prefix):
         refreshed = catalog(FORGE, [release("47.4.0", "2024-07-01", game=ALTERNATE), *FORGE_CHOICES])
-        index = json.dumps(dict(formatVersion=1, packages=[
-            {"uid": uid, "sha256": hashlib.sha256((payload + "\n").encode()).hexdigest()}
-            for uid, payload in ((MINECRAFT, MINECRAFT_CATALOG), (FORGE, refreshed))
-        ]))
-        files = (("server.pl", CATALOG_SERVER), ("root.json", index), ("forge.json", refreshed),
-                 ("minecraft.json", MINECRAFT_CATALOG))
-        guest(ui, base + "\n".join(
-            f"printf '%s\\n' {shlex.quote(content)} > \"$guard/{name}\"" for name, content in files
-        ) + r'''
-
-            cp "$guard/root.json" meta/index.json
-            nohup /usr/bin/perl "$guard/server.pl" </dev/null >/dev/null 2>&1 &
-            echo "$!" > "$guard/pid"
-            for attempt in {1..30}; do
-                [[ -s "$guard/port" ]] && break
-                sleep 0.1
-            done
-            port=$(cat "$guard/port")
-            [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 86
-            sed -Ei '' '/^MetaURLOverride=/d' sheeplauncher.cfg
-            printf 'MetaURLOverride=http://127.0.0.1:%s/\n' "$port" > "$guard/override"
-            sed -i '' "1r $guard/override" sheeplauncher.cfg
-        ''')
+        serve_catalogs(ui, base, MINECRAFT_CATALOG, refreshed)
         ax = launch(ui, app)
         form = open_form(ax)
         choose_minecraft(form, ALTERNATE)
@@ -659,7 +700,8 @@ def refresh_loader_catalog(ui, app):
         guest(ui, base + 'touch "$guard/fail"')
         refresh.click()
         refresh.wait_until_actionable(60)
-        identified(form.get_by_id("creation-loader-status"), "AXGroup")
+        ax.get_by_id("creation-notification", name="Instance creation error").wait_until_visible()
+        identified(ax.within("creation-notification").get_by_id("creation-loader-status"), "AXGroup")
         form.get_by_id("creation-loader-status", name="Loading mod loader versions…").expect_absent()
         form.get_by_id("creation-loader-version/0").expect_absent()
         save_loader(form).expect_disabled()

@@ -1,5 +1,4 @@
 use super::{Backend, PackLogos};
-use serde_json::json;
 use std::path::PathBuf;
 
 fn icon_key(provider: &str, logo: &str) -> Option<String> {
@@ -31,7 +30,7 @@ pub(in crate::workspace) async fn install_pack_icon(
     let key = icon_key(provider, logo)?;
     let library = backend.instances().await.ok()?;
     let instance = library.instances.iter().find(|item| item.id == id)?;
-    if instance.icon.as_deref() != Some("grass") {
+    if instance.icon_key != "grass" {
         return None;
     }
 
@@ -43,16 +42,17 @@ pub(in crate::workspace) async fn install_pack_icon(
             .spawn(async move { prepare_icon(source, &name) })
             .await?;
         let imported = backend
-            .request("instances.icons.import", json!({"paths": [path]}))
+            .run(Backend::instances_icons_import, vec![path])
             .await
             .ok()?;
         drop(directory);
-        if imported["firstImported"] != key {
+        if imported.first_imported.as_ref() != Some(&key) {
             return None;
         }
     }
     backend
-        .request("instances.icon", json!({"instanceId":id,"icon":key}))
+        .for_editor(instance)
+        .run(Backend::instances_icon, key)
         .await
         .ok()?;
     Some(())

@@ -9,7 +9,7 @@ from ..instance_management.copy import fixture
 from ..launcher_settings import open_page
 
 
-def exercise(ui, app, *, instance):
+def exercise(ui, app, *, instance, quit_active=False):
     with fixture(ui, app, "java_abort", unique=True) as root:
         base = root + r'''
             cfg=WoolSource/instance.cfg
@@ -17,8 +17,8 @@ def exercise(ui, app, *, instance):
             java="$HOME/SheepQA/sheep/java"
             before=WoolSource/java-before
             after=WoolSource/java-after
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
-            test -f "$prefs" && test ! -L "$prefs" && test ! -L "$java"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
+            test -f "$prefs" && test ! -L "$prefs" && test ! -L "$java" || exit 1
             if grep -q '^JavaDir=' "$prefs" && ! grep -qx 'JavaDir=java' "$prefs"; then exit 61; fi
         ''' + INDEX
         guest_check(ui, base + r'''
@@ -48,7 +48,7 @@ def exercise(ui, app, *, instance):
             panel.get_by_id("java-catalog-release/0").click(90)
             build = panel.get_by_id("java-catalog-download")
             build.wait_until_actionable(90)
-            if not instance:
+            if not instance and not quit_active:
                 position = editor_close_position(ui, preferences=True)
             guest_check(ui, base + r"""
                 grep -iqx 'OverrideJavaLocation=true' "$cfg" || exit 74
@@ -62,6 +62,31 @@ def exercise(ui, app, *, instance):
             print("Java download cancel case started.", flush=True)
             abort = ax.get_by_id("java-catalog-abort")
             abort.wait_until_actionable()
+            if quit_active:
+                guest_check(ui, base + r"""
+                    for attempt in {1..100}; do
+                        list_runtimes > "$after"
+                        if LC_ALL=C comm -13 "$before" "$after" | grep -q '^\.sheep-java-'; then exit 0; fi
+                        sleep .05
+                    done
+                    exit 68
+                """)
+                ui.stop(app, menu=False, timeout=30)
+                unchanged = base + r"""
+                    list_runtimes > "$after"
+                    cmp -s "$before" "$after" || exit 62
+                    cmp -s "$cfg" WoolSource/pre-transfer || exit 63
+                    (grep -E '^(JavaPath|AutomaticJavaSwitch)=' "$prefs" || true) > WoolSource/prefs-after
+                    cmp -s WoolSource/prefs-before WoolSource/prefs-after || exit 64
+                """
+                guest_check(ui, unchanged)
+                ui.launch(app)
+                ax.get_by_id("instance/WoolSource").wait_until_visible(45)
+                abort.expect_absent()
+                ui.stop(app, menu=False)
+                guest_check(ui, unchanged)
+                print("Quit during Java installation cleaned staging before restart and kept both settings files.", flush=True)
+                return
             if not instance:
                 ui.screen.mouseMove(*position)
                 ui.screen.mousePress(1)

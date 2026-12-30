@@ -25,7 +25,7 @@ def preferences(ui, app, **values):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         backup="/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest(ui, base + r"""
@@ -43,7 +43,7 @@ def preferences(ui, app, **values):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest(ui, base + r"""
-            test -f "$backup/saved" && test ! -L "$backup/saved"
+            test -f "$backup/saved" && test ! -L "$backup/saved" || exit 1
             sed -E -i '' "/$keys/d" "$cfg"
             sed -i '' "1r $backup/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$backup/saved"
@@ -53,28 +53,30 @@ def preferences(ui, app, **values):
 
 
 def mod_downloads(ui, app, *, metadata=True, automatic_dependencies=True):
+    from ..instance_content.mod_table import choose
+
     with preferences(ui, app, ModMetadataDisabled=not metadata, ModDependenciesDisabled=not automatic_dependencies):
         with online.content_fixture(ui, app, "mods_settings_download", fabric=True) as base:
-            query, selected, candidates = dependencies.dependency_project(ui, "required")
+            query, selected, _ = dependencies.dependency_project(ui, "required")
             ax = online.open_section(ui, app, "Mods")
-            online.select_project(ui, ax, query, selected)
-            ax.get_by_id(f"modrinth-queue/{selected['id']}").click()
-            ax.get_by_id("download-queue-review").click()
-            ax.get_by_id("download-queue-review-panel").wait_until_visible(60)
+            choose(ui, ax, query, selected)
+            submit = dependencies.review(ax)
+            ax.get_by_id("download-review-select/" + selected["project"]).expect_checked()
             if automatic_dependencies:
                 ax.get_by_id("download-plan-manual").expect_absent()
+                ax.get_by_id("download-review-tree/required").wait_until_visible()
                 plan = dependencies.required_plan(ui, ax, selected)
             else:
-                ax.get_by_id("download-plan-manual").wait_until_visible()
-                ax.get_by_id(f"download-plan-required/{candidates[0]['project']}").expect_absent()
+                dependencies.manual_only(ax, selected)
                 plan = []
-            ax.get_by_id("download-queue-install").click(50)
+            submit.wait_until_actionable(50).click()
             count = len(plan)
             noun = "dependency" if count == 1 else "dependencies"
-            status = "Installed 1 queued project."
+            status = "Installed 1 mod."
             if count:
                 status += f" Installed {count} required {noun}."
             ax.get_by_id("download-status", name=status).wait_until_visible(90)
+            ax.get_by_id("instance-content-browse-downloads").wait_until_actionable()
             ui.stop(app, menu=False)
             online.exact_file(ui, base, "mods", selected)
             for version in plan:
@@ -153,7 +155,7 @@ def duplicate_pack_prompt(ui, app, *, skip):
                 remove_copy = base + r"""
                     for copy in "$key-second" "$key-third"; do
                         if test -e "$copy"; then
-                            test -d "$copy" && test ! -L "$copy"
+                            test -d "$copy" && test ! -L "$copy" || exit 1
                             test "$(cat "$copy"/{.,}minecraft/config/"$key" 2>/dev/null || :)" = "$tag"
                             rm -rf -- "$copy"
                         fi
@@ -246,7 +248,7 @@ def duplicate_catalog_update(ui, app):
         with live_archives.sample(ui, app, "modrinth") as (ax, base, key):
             ui.stop(app, menu=False)
             live_archives.guest(ui, base, f"project={project}\nuuid={uuid.uuid4().hex}\n" + r"""
-                [[ ! -e "$key" && ! -L "$key" ]]
+                [[ ! -e "$key" && ! -L "$key" ]] || exit 70
                 mkdir -p "$key/.minecraft/saves/Fixture" "$key/mrpack"
                 printf '%s\n' 'InstanceType=OneSix' "name=$key" "uuid=$uuid" 'ManagedPack=true' \
                     'ManagedPackType=modrinth' "ManagedPackID=$project" 'ManagedPackVersionID=QAPack01' \
@@ -273,9 +275,9 @@ def duplicate_catalog_update(ui, app):
                 grep -Fxq "name=$key" "$key/instance.cfg"
                 grep -Fxq 'ManagedPackID=1KVo5zza' "$key/instance.cfg"
                 grep -Eq '^ManagedPackVersionID=[A-Za-z0-9]{8}$' "$key/instance.cfg"
-                ! grep -Fxq 'ManagedPackVersionID=QAPack01' "$key/instance.cfg"
+                ! grep -Fxq 'ManagedPackVersionID=QAPack01' "$key/instance.cfg" || exit 1
                 manifest_version=$(plutil -extract versionId raw "$key/mrpack/modrinth.index.json")
-                test -n "$manifest_version" && test "$manifest_version" != wool1
+                test -n "$manifest_version" && test "$manifest_version" != wool1 || exit 1
                 test -n "$(find "$key/.minecraft/mods" -maxdepth 1 -type f -name '*.jar' -print)"
                 test "$(cat "$key/.minecraft/saves/Fixture/marker")" = "$key"
                 cp "$key/instance.cfg" "$dir/catalog-installed.cfg"

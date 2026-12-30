@@ -21,14 +21,15 @@ def guest(ui, command):
 
 
 @contextmanager
-def packs(ui, app, extra_icons=False):
-    with fixture(ui, app, "appearance") as root, preferences(ui, app, root) as base:
+def packs(ui, app, extra_icons=False, *, playable=False):
+    mode = "shortcut_game" if playable else "appearance"
+    with fixture(ui, app, mode) as root, preferences(ui, app, root) as base:
         base += r"""
             cd "$prefs"
             for dir in themes iconthemes; do
                 test ! -L "$dir"
                 mkdir -p "$dir"
-                test ! -L "$dir/WoolPack" && test ! -L "$dir/WoolForeign" && test ! -L "$dir/WoolBroken"
+                test ! -L "$dir/WoolPack" && test ! -L "$dir/WoolForeign" && test ! -L "$dir/WoolBroken" || exit 1
             done
         """
         try:

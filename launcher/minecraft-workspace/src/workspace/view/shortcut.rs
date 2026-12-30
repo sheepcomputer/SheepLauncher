@@ -95,7 +95,10 @@ impl Workspace {
                     move |this, _, cx| this.select_shortcut_destination(value, cx),
                 )
             }));
-        let icon = shortcut.icon.as_ref().unwrap_or(&shortcut.instance_icon);
+        let icon = shortcut
+            .icon
+            .as_ref()
+            .unwrap_or(&shortcut.instance.icon_key);
         let icon_button = disclosure(
             "shortcut-icon",
             "Change Icon".into(),

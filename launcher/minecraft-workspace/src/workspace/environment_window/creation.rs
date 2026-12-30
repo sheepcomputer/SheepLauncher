@@ -1,8 +1,9 @@
 use super::*;
+use crate::backend::Backend;
 use crate::workspace::{
     Tab,
     creation::{CreationIconPicker, feedback::CreationPreview},
-    environments::{PendingEnvironment, persist},
+    environments::{PendingEnvironment, create_definition, save_memberships},
     instance_icons::{import_icon, prompt_icon_files},
     view::{
         add::{GroupEdit, GroupPicker, GroupPickerKind, identity_card, popup_card, section},
@@ -34,6 +35,7 @@ impl EnvironmentWindow {
                 if workspace.creating_environment.is_some() {
                     return Err("An environment is already being created.".to_owned());
                 }
+                workspace.check_environment_group(env.group.as_deref())?;
                 let directory = workspace.environment_directory()?;
                 let group = env.group.clone().unwrap_or_default();
                 let backend = if !group.is_empty() && !workspace.groups.contains_key(&group) {
@@ -65,11 +67,17 @@ impl EnvironmentWindow {
                     preview: CreationPreview::new(env.name.clone(), artwork, pane),
                 });
                 cx.notify();
-                Ok((directory, backend, group, workspace.home))
+                Ok((
+                    directory,
+                    backend,
+                    group,
+                    workspace.home,
+                    workspace.background_writes.clone(),
+                ))
             })
             .map_err(|e| e.to_string())
             .and_then(|result| result);
-        let (directory, backend, group, home) = match start {
+        let (directory, backend, group, home, writes) = match start {
             Ok(start) => start,
             Err(error) => {
                 self.error(error, cx);
@@ -83,19 +91,24 @@ impl EnvironmentWindow {
         cx.notify();
         let owner = self.owner.clone();
         cx.spawn_in(window, async move |view, cx| {
-            let mut created_group = false;
-            let result = async {
-                if let Some(backend) = backend {
-                    backend
-                        .request("groups.create", serde_json::json!({"name": group}))
-                        .await?;
-                    created_group = true;
-                }
-                let value = env.clone();
-                cx.background_spawn(async move { persist(&directory, &value) })
+            let created_group = backend.is_some();
+            let value = env.clone();
+            let result = if let Some(backend) = backend {
+                let save =
+                    move |_: &sheep_engine::GroupChange| create_definition(&directory, &value);
+                backend
+                    .run(
+                        Backend::edit_group_and_save,
+                        (sheep_engine::GroupChange::Create(group.clone()), save),
+                    )
                     .await
-            }
-            .await;
+                    .map(|_| ())
+            } else {
+                cx.background_spawn(
+                    async move { writes.run(|| create_definition(&directory, &value)) },
+                )
+                .await
+            };
             let saved = result.is_ok();
             let _ = owner.update(cx, |workspace, cx| {
                 if workspace
@@ -105,7 +118,7 @@ impl EnvironmentWindow {
                 {
                     workspace.creating_environment = None;
                 }
-                if created_group {
+                if saved && created_group {
                     workspace.groups.entry(group).or_insert(false);
                     workspace.discover_sheep(cx);
                 }
@@ -269,17 +282,29 @@ impl EnvironmentWindow {
         let result = self
             .owner
             .read_with(cx, |workspace, _| {
+                workspace.check_environment_group(group.as_deref())?;
                 if let Some(name) = &group
                     && !workspace.groups.contains_key(name)
                 {
                     if !new_group {
                         return Err("Choose an available group.".to_owned());
                     }
-                    return workspace
+                    let backend = workspace
                         .sheep_backend()
                         .cloned()
-                        .map(Some)
-                        .ok_or_else(|| "Could not create the group.".to_owned());
+                        .ok_or("Could not create the group.")?;
+                    let previous = workspace
+                        .environment_cards
+                        .iter()
+                        .find(|env| env.id == id)
+                        .cloned()
+                        .ok_or("Environment not found.")?;
+                    return Ok(Some((
+                        backend,
+                        workspace.environment_directory()?,
+                        previous,
+                        name.clone(),
+                    )));
                 }
                 Ok(None)
             })
@@ -297,23 +322,27 @@ impl EnvironmentWindow {
         self.error = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let created = backend.is_some();
-            let result = if let Some(backend) = backend {
+            let result = if let Some((backend, directory, previous, name)) = backend {
+                let change = sheep_engine::GroupChange::Create(name.clone());
+                let save = move |_: &sheep_engine::GroupChange| {
+                    save_memberships(&directory, &[previous], Some(&name))
+                };
                 backend
-                    .request("groups.create", serde_json::json!({"name": group}))
+                    .run(Backend::edit_group_and_save, (change, save))
                     .await
-                    .map(|_| ())
+                    .map(Some)
             } else {
-                Ok(())
+                Ok(None)
             };
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
-                let result = result.and_then(|_| {
+                let result = result.and_then(|created| {
                     this.owner
                         .update(cx, |workspace, cx| {
-                            if created && let Some(name) = &group {
-                                workspace.groups.entry(name.clone()).or_insert(false);
+                            if let Some(sheep_engine::GroupChange::Create(name)) = created {
+                                workspace.groups.entry(name).or_insert(false);
                                 workspace.discover_sheep(cx);
+                                return workspace.refresh_environment_cards(cx);
                             }
                             workspace.update_environment_card(&id, |env| env.group = group, cx)
                         })

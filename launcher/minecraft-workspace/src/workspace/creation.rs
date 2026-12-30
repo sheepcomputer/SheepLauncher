@@ -1,3 +1,5 @@
+use crate::workspace::sheep::CreationRequest;
+use sheep_engine::{CreateRequest, CreateSource, CreationSettings, ImportRequest, ImportSource};
 pub(super) mod archive_import;
 pub(super) mod feedback;
 pub(super) mod ftb_app;
@@ -10,8 +12,9 @@ use gpui::{
     AppContext, Context, Div, Entity, RenderImage, Role, ScrollHandle, Stateful,
     UniformListScrollHandle, Window, div, prelude::*, px,
 };
-use serde::Deserialize;
-use serde_json::json;
+pub(super) use sheep_engine::{CreationRoot, PackOptions};
+use sheep_engine::{ModrinthProjectType, PackCatalogRequest, PackQuery, PackVersion};
+pub(super) use sheep_engine::{PackFilters, PackProject as Project};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
@@ -95,18 +98,6 @@ pub(super) fn pack_sorts(source: &str) -> &'static [(&'static str, &'static str)
     }
 }
 
-#[derive(Deserialize, Clone)]
-pub(super) struct Project {
-    pub id: String,
-    #[serde(rename = "logoKey")]
-    logo_key: Option<String>,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub links: BTreeMap<String, String>,
-}
-
 #[derive(Clone)]
 pub(super) enum PackLogo {
     Loading,
@@ -151,10 +142,12 @@ impl PackLogos {
         logos
     }
 
-    pub(super) fn image(&self, key: &str) -> Option<Arc<RenderImage>> {
-        match self.images.get(key)? {
-            PackLogo::Ready(image) => Some(image.clone()),
-            _ => None,
+    pub(super) fn project_logo(&self, key: Option<&str>) -> PackLogo {
+        match key {
+            Some(key) if !key.is_empty() => {
+                self.images.get(key).cloned().unwrap_or(PackLogo::Loading)
+            }
+            _ => PackLogo::Unavailable,
         }
     }
 
@@ -231,11 +224,10 @@ impl PackLogos {
     }
 
     async fn logo_path(backend: &Backend, key: &str) -> Option<PathBuf> {
-        let response = backend
-            .request("packs.logo", json!({"logoKey":key}))
+        let path = backend
+            .run(Backend::packs_logo, key.to_owned())
             .await
-            .ok()?;
-        let path = PathBuf::from(response.get("path")?.as_str()?);
+            .ok()??;
         path.is_absolute().then_some(path)
     }
 
@@ -276,18 +268,37 @@ impl PackLogos {
     }
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone)]
 pub(super) struct Choice {
-    #[serde(alias = "version")]
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub recommended: bool,
-    #[serde(rename = "type", default)]
     pub kind: String,
-    #[serde(rename = "releaseTime", default)]
     pub release_time: String,
+}
+
+impl From<PackVersion> for Choice {
+    fn from(version: PackVersion) -> Self {
+        Self {
+            id: version.id,
+            name: version.name,
+            recommended: version.recommended,
+            kind: String::new(),
+            release_time: String::new(),
+        }
+    }
+}
+
+impl From<Release> for Choice {
+    fn from(release: Release) -> Self {
+        Self {
+            id: release.version,
+            name: String::new(),
+            recommended: release.recommended,
+            kind: release.kind,
+            release_time: release.release_time,
+        }
+    }
 }
 
 impl Choice {
@@ -300,47 +311,42 @@ impl Choice {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+enum CatalogRequest {
+    Loader(sheep_engine::LoaderQuery),
+    Packs(PackCatalogRequest),
+}
+
+impl CatalogRequest {
+    async fn load(self, backend: &Backend) -> Result<Results, String> {
+        match self {
+            Self::Loader(query) => {
+                let versions = backend.run(Backend::versions_loader, query).await?;
+                Ok(Results {
+                    versions: versions.into_iter().map(Choice::from).collect(),
+                    ..Default::default()
+                })
+            }
+            Self::Packs(params) => {
+                let catalog = backend.run(Backend::packs_catalog, params).await?;
+                Ok(Results {
+                    projects: catalog.projects,
+                    next_offset: catalog.next_offset,
+                    versions: catalog.versions.into_iter().map(Choice::from).collect(),
+                    description: catalog.description,
+                    links: catalog.links,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 struct Results {
-    #[serde(default)]
     projects: Vec<Project>,
     next_offset: Option<usize>,
-    #[serde(default, alias = "choices")]
     versions: Vec<Choice>,
-    #[serde(default)]
     description: String,
-    #[serde(default)]
     links: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Default, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PackFilters {
-    pub versions: BTreeSet<String>,
-    pub loaders: BTreeSet<String>,
-    pub category_ids: BTreeSet<String>,
-    pub releases: BTreeSet<String>,
-    pub open_source: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exclude_disclosure_types: Option<BTreeSet<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PackOptions {
-    pub categories: Vec<PackOption>,
-    pub loaders: Vec<PackOption>,
-    pub disclosure_types: Vec<PackOption>,
-    pub exclude_disclosure_types: BTreeSet<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct PackOption {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub more: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,19 +371,6 @@ pub(super) enum Template {
     Loading,
     Unavailable,
     Ready(bool),
-}
-
-#[derive(Deserialize)]
-pub(super) struct CreationRoot {
-    pub path: String,
-    pub primary: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreationRoots {
-    roots: Vec<CreationRoot>,
-    last_used: String,
 }
 
 #[derive(Clone)]
@@ -943,7 +936,7 @@ impl Workspace {
         };
         let name = name.clone();
         cx.spawn(async move |workspace, cx| {
-            let result = backend.request("instances.template", json!({})).await;
+            let result = backend.run(Backend::instances_template, ()).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(Dialog::Add {
                     name: active_name,
@@ -956,10 +949,7 @@ impl Workspace {
                 if *active_name != name {
                     return;
                 }
-                creation.template_id = result
-                    .ok()
-                    .and_then(|value| value["revision"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
+                creation.template_id = result.ok().flatten().unwrap_or_default();
                 creation.template = if !creation.template_id.is_empty() {
                     Template::Ready(true)
                 } else {
@@ -979,11 +969,7 @@ impl Workspace {
         };
         let name = name.clone();
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("instances.creationRoots", json!({}))
-                .await
-                .ok()
-                .and_then(|data| serde_json::from_value::<CreationRoots>(data).ok());
+            let result = backend.run(Backend::instances_creation_roots, ()).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(Dialog::Add {
                     name: active_name,
@@ -997,7 +983,7 @@ impl Workspace {
                     return;
                 }
                 let (roots, selected) = result.map_or_else(
-                    || (Vec::new(), 0),
+                    |_| (Vec::new(), 0),
                     |options| {
                         let selected = options
                             .roots
@@ -1066,48 +1052,62 @@ impl Workspace {
         else {
             return;
         };
-        let mut params = json!({
-            "name": name,
-            "group": group.unwrap_or_default(),
-            "creationRoot": root.path,
-        });
-        if let Some(icon) = &creation.icon {
-            params["icon"] = json!(icon);
-        }
-        if creation.source == archive_import::SOURCE {
-            if let Some(source) = creation.archive_import.selected(cx) {
-                for (key, value) in source.location.as_object().expect("archive import source") {
-                    params[key.as_str()] = value.clone();
-                }
-                params["offerDuplicateUpdate"] = json!(true);
-                self.import_from_creation(params, cx);
-            }
+        let mut settings = CreationSettings {
+            name,
+            group: group.unwrap_or_default(),
+            root: Some(root.path.clone()),
+            icon: creation.icon.clone(),
+            template_id: None,
+        };
+        if let Err(error) = Backend::creation_labels(&settings) {
+            self.creation_error(error, cx);
             return;
         }
-        if creation.source == ftb_app::SOURCE {
-            if let Some(pack) = creation.ftb_app.selected(cx) {
-                params["ftbAppPath"] = json!(pack.path);
-                self.mutate_sheep("instances.import", params, true, cx);
-            }
-            return;
-        }
-        params["useTemplate"] = json!(matches!(creation.template, Template::Ready(true)));
-        params["templateId"] = json!(creation.template_id);
-        if creation.source == "custom" {
-            params["version"] = json!(version);
-            if let (Some(loader), Some(choice)) = (&creation.loader, creation.choice()) {
-                params["loader"] = json!(loader.uid);
-                params["loaderVersion"] = json!(choice.id);
-            }
-        } else if let (Some(project), Some(choice)) = (&creation.project, creation.choice()) {
-            params["provider"] = json!(creation.source);
-            params["projectId"] = json!(project.id);
-            params["versionId"] = json!(choice.id);
-            params["offerDuplicateUpdate"] = json!(creation.source == "modrinth");
+        let request = if creation.source == archive_import::SOURCE {
+            let Some(source) = creation.archive_import.selected(cx) else {
+                return;
+            };
+            CreationRequest::Archive(settings, source.location.clone())
+        } else if creation.source == ftb_app::SOURCE {
+            let Some(pack) = creation.ftb_app.selected(cx) else {
+                return;
+            };
+            CreationRequest::FtbApp(ImportRequest {
+                settings,
+                source: ImportSource::FtbApp(pack.path.clone().into()),
+                operation_id: None,
+                interactive: false,
+                offer_duplicate_update: false,
+            })
         } else {
-            return;
-        }
-        self.mutate_sheep("instances.create", params, true, cx);
+            settings.template_id = matches!(creation.template, Template::Ready(true))
+                .then(|| creation.template_id.clone());
+            let source = if creation.source == "custom" {
+                CreateSource::Custom {
+                    version: version.clone().unwrap_or_default(),
+                    loader: creation
+                        .loader
+                        .as_ref()
+                        .zip(creation.choice())
+                        .map(|(loader, choice)| (loader.uid.clone(), choice.id.clone())),
+                }
+            } else if let (Some(project), Some(choice)) = (&creation.project, creation.choice()) {
+                CreateSource::Catalog {
+                    provider: creation.source.to_owned(),
+                    project_id: project.id.clone(),
+                    version_id: choice.id.clone(),
+                    offer_duplicate_update: creation.source == "modrinth",
+                }
+            } else {
+                return;
+            };
+            CreationRequest::Create(CreateRequest {
+                settings,
+                interactive: matches!(source, CreateSource::Catalog { .. }),
+                source,
+            })
+        };
+        self.create_instance(request, cx);
     }
 }
 
@@ -1304,12 +1304,8 @@ impl Workspace {
         cx.notify();
         cx.spawn(async move |workspace, cx| {
             let result = backend
-                .request("packs.filterOptions", json!({"provider":"modrinth"}))
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<PackOptions>(value)
-                        .map_err(|_| "Could not read Modrinth filters.".to_owned())
-                });
+                .run(Backend::packs_filter_options, ModrinthProjectType::Modpack)
+                .await;
             let _ = workspace.update(cx, |workspace, cx| {
                 if let Some(Dialog::Add { creation, .. }) = workspace.creation_dialog_mut()
                     && creation.search.entity_id() == input
@@ -1349,9 +1345,9 @@ impl Workspace {
         creation.saving_exclusions = true;
         creation.exclusion_error = None;
         let input = creation.search.entity_id();
-        let request = backend.queue_request(
-            "packs.setDisclosureFilter",
-            json!({"excludeDisclosureTypes":updated}),
+        let request = backend.queue(
+            Backend::packs_set_disclosure_filter,
+            updated.iter().cloned().collect(),
         );
         cx.notify();
         cx.spawn(async move |workspace, cx| {
@@ -1532,25 +1528,28 @@ impl Workspace {
             return;
         }
         let searching = creation.source != "custom" && creation.project.is_none();
-        let (method, params) = if creation.source == "custom" {
+        let request = if creation.source == "custom" {
             let (Some(loader), Some(base)) = (&creation.loader, version.as_ref()) else {
                 return;
             };
-            (
-                "versions.loader",
-                json!({"uid":loader.uid,"version":base,"refresh":refresh}),
-            )
-        } else if let Some(project) = &creation.project {
-            (
-                "packs.catalog",
-                json!({"provider":creation.source,"projectId":project.id,"filters":creation.pack_filters}),
-            )
+            CatalogRequest::Loader(sheep_engine::LoaderQuery {
+                uid: loader.uid.clone(),
+                minecraft: base.clone(),
+                refresh,
+            })
         } else {
-            (
-                "packs.catalog",
-                json!({"provider":creation.source,"query":creation.query,"offset":creation.offset,
-                       "sort":creation.pack_sort,"filters":creation.pack_filters}),
-            )
+            CatalogRequest::Packs(PackCatalogRequest {
+                provider: creation.source.into(),
+                query: match &creation.project {
+                    Some(project) => PackQuery::Project(project.id.clone()),
+                    None => PackQuery::Search {
+                        query: creation.query.clone(),
+                        sort: creation.pack_sort.into(),
+                        offset: creation.offset,
+                    },
+                },
+                filters: creation.pack_filters.clone(),
+            })
         };
         let name = name.clone();
         let old_choice = creation
@@ -1564,10 +1563,7 @@ impl Workspace {
         self.clear_creation_error();
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend.request(method, params).await.and_then(|value| {
-                serde_json::from_value::<Results>(value)
-                    .map_err(|e| format!("Could not read the version catalog. {e}"))
-            });
+            let result = request.load(&backend).await;
             _ = view.update(cx, |this, cx| {
                 let Some(Dialog::Add {
                     name: current,

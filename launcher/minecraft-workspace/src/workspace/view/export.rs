@@ -22,13 +22,22 @@ impl Workspace {
                     .when_some(export.selection.as_ref(), |section, selection| {
                         let query = export.search.read(cx).value().trim().to_lowercase();
                         section
-                            .child(export_input(
-                                "export-file-search",
-                                "Search files",
-                                &export.search,
-                                enabled,
-                                cx,
-                            ))
+                            .child(
+                                div().flex().items_center().gap_2()
+                                    .child(div().flex_1().min_w_0().child(export_input(
+                                        "export-file-search",
+                                        "Search files",
+                                        &export.search,
+                                        enabled,
+                                        cx,
+                                    )))
+                                    .child(button(
+                                        "export-refresh",
+                                        "Refresh file list",
+                                        enabled,
+                                        Style::Control,
+                                    ).on_workspace_action(cx, |this, _, cx| this.preview_export(cx))),
+                            )
                             .child(export_tree(selection, &query, enabled, cx))
                     })
                     .when(enabled && export.selection.is_none(), |section| {
@@ -37,25 +46,22 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(color("window.mutedText"))
                                 .child(translate("File list unavailable. Saving will use the default file selection.")),
+                        ).child(
+                            button("export-retry", "Retry file list", true, Style::Control)
+                                .on_workspace_action(cx, |this, _, cx| this.preview_export(cx)),
                         )
                     })
                     .when(
-                        enabled
-                            && (export.selection.is_none()
-                                || export.selection.as_ref().is_some_and(Selection::changed)),
+                        export.selection.as_ref().is_some_and(Selection::changed),
                         |section| {
                             section.child(
                                 button(
                                     "export-preview",
-                                    if export.selection.is_some() {
-                                        "Reset file selection"
-                                    } else {
-                                        "Retry file list"
-                                    },
-                                    true,
+                                    "Reset file selection",
+                                    enabled,
                                     Style::Control,
                                 )
-                                .on_workspace_action(cx, |this, _, cx| this.preview_export(cx)),
+                                .on_workspace_action(cx, |this, _, cx| this.reset_export_selection(cx)),
                             )
                         },
                     ),
@@ -368,7 +374,11 @@ fn export_tree(
                             };
                             let checkbox = div()
                                 .id(("export-file", index))
-                                .accessibility_id(format!("export-file-{index}"))
+                                .accessibility_id(if !folder && path == "debug-profile.json" {
+                                    "export-debug-profile".to_owned()
+                                } else {
+                                    format!("export-file-{index}")
+                                })
                                 .role(Role::CheckBox)
                                 .aria_label(label.clone())
                                 .aria_toggled(toggled)

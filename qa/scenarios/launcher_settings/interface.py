@@ -427,12 +427,19 @@ def changed_columns(before, after):
 
 
 def compact_split(ui, app):
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
-        ui.shell(base + r"""
-            # The ten-action check needs the default button set regardless of prior customization.
-            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|ToolbarLayout|InactivePaneSurfaceOpacity|ShowPaneSplitRight|ShowPaneSplitDown|ShowPaneMove|ShowPaneZoom|ShowPaneClose)=/d' "$localcfg"
-            printf '\nPaneStyle=compact\nPaneHeaderBehavior=always\nPaneAnimation=off\nToolbarLayout=above\nInactivePaneSurfaceOpacity=100\n' >> "$localcfg"
-        """)
+    from ..instance_settings.window_size import guest_check, window_fixture
+    from ..launching.environments import library_groups
+    from ..workspace.pane_regression import configure, library
+
+    # The split halves the visible grid. Keep the tagged card in the first
+    # row independently of the previous window size and other test instances.
+    with (window_fixture(ui, app, playable=False) as root, library_groups(ui, app, root),
+          preferences(ui, app, root) as base):
+        configure(ui, base, "compact", "always")
+        guest_check(ui, base + r"""
+            sed -Ei '' '/^(RestoreWorkspace|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            printf '\nRestoreWorkspace=false\nInactivePaneSurfaceOpacity=100\n' >> "$localcfg"
+        """, "Could not prepare the compact split")
         ax = start(ui, app)
         controls = {
             "zoom_pane": "Zoom Pane", "toggle_float_pane": "Float Pane",
@@ -443,7 +450,10 @@ def compact_split(ui, app):
         ax.get_by_id("move_pane_to_new_tab").expect_absent()
         ax.get_by_id("split_pane_right", name="Split Right").click()
         for index in (0, 1):
+            library(ax, index).wait_until_visible()
+            print("Compact split library visible in pane", index, flush=True)
             ax.get_by_id(f"pane/{index}/instance/WoolSource").wait_until_visible()
+            print("Compact split card visible in pane", index, flush=True)
             for key, label in controls.items():
                 control = ax.get_by_id(key if index == 0 else key + "/1", name=label)
                 role = "AXCheckBox" if key in ("toggle_float_pane", "zoom_pane") else "AXButton"

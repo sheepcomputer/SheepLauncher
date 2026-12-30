@@ -17,11 +17,11 @@ def exercise(ui, app):
         base = fixture_paths(root) + f"follower={follower_id}\n"
         follower = base + '''
             log=$follower/.minecraft/logs/latest.log
-            test -f "$follower/$tag" && test ! -L "$follower"
+            test -f "$follower/$tag" && test ! -L "$follower" || exit 1
         '''
         set_dimensions(ui, base, 800, 500)
         guest_check(ui, base + r'''
-            test ! -e "$follower" && test ! -L "$follower"
+            test ! -e "$follower" && test ! -L "$follower" || exit 1
             mkdir "$follower"
             touch "$follower/$tag"
             cp WoolSource/mmc-pack.json $follower/mmc-pack.json
@@ -39,13 +39,18 @@ def exercise(ui, app):
                 /usr/sbin/lsof -a -c java -t "$log" | sort -u > "WoolSource/owner-$tag"
                 grep -qE '^[0-9]+$' "WoolSource/owner-$tag"
                 test "$(wc -l < "WoolSource/owner-$tag")" -eq 1
-            ''', "Could not identify the first tagged Java process")
+                test -s ../accounts.json && test ! -L ../accounts.json || exit 1
+                (set -C; stat -f '%d:%i:%c:%m:%z' ../accounts.json > "WoolSource/session-$tag")
+            ''', "Could not identify the first tagged Java process and session revision")
             ax.get_by_id("new-tab", name="New Tab").click()
             ax.get_by_id("instance/" + follower_id).click()
             ax.get_by_id("instance-sidebar", name="Selected instance: " + follower_id).wait_until_visible()
             guest_check(ui, follower + 'test ! -e "$log" && test ! -L "$log"', "The second game log was not fresh")
             game.mark_launch(ui, follower)
-            ax.get_by_id("sidebar-launch").click()
+            start = ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
+            if not {"AXButton", "id", "AXPress"}.issubset(start.inspect()):
+                raise AssertionError("Missing Launch action for the second client")
+            start.click()
             wait_game(ui, follower)
             try:
                 if launcher_bounds(ui, base) != expected:
@@ -53,7 +58,13 @@ def exercise(ui, app):
                 guest_check(ui, base + r'''
                     test "$(cat "WoolSource/owner-$tag")" = "$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)"
                 ''', "The first game's process changed during the second launch")
-                print("Concurrent tagged games retained the first game's process and workspace geometry.", flush=True)
+                guest_check(ui, follower + r'''
+                    second=$(/usr/sbin/lsof -a -c java -t "$log" | sort -u)
+                    [[ "$second" =~ ^[1-9][0-9]*$ && "$second" != "$(cat "WoolSource/owner-$tag")" ]] || exit 70
+                    test -s ../accounts.json && test ! -L ../accounts.json || exit 1
+                    stat -f '%d:%i:%c:%m:%z' ../accounts.json | cmp -s - "WoolSource/session-$tag"
+                ''', "The second client replaced the active session or shared the first process")
+                print("Two clients kept distinct processes, the active session and the original window geometry.", flush=True)
             finally:
                 quit_game(ui, follower)
 
@@ -88,6 +99,10 @@ def exercise(ui, app):
             else:
                 game.wait_for(ui, base, r"""grep -q 'Stopping!' "$log" &&
                     ! /usr/sbin/lsof -t "$log" >/dev/null 2>&1""", "First Minecraft did not exit cleanly.", 60)
+            guest_check(ui, base + r'''
+                test -s ../accounts.json && test ! -L ../accounts.json || exit 1
+                stat -f '%d:%i:%c:%m:%z' ../accounts.json | cmp -s - "WoolSource/session-$tag"
+            ''', "The saved session changed while quitting the two tagged games")
         finally:
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)

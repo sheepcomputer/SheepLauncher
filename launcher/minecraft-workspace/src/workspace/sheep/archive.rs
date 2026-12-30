@@ -4,16 +4,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use gpui::{AnyWindowHandle, AsyncApp, Context, FocusHandle, PromptLevel, WeakEntity};
-use serde_json::{Value, json};
+use sheep_engine::{CreationOutcome, CreationSettings, ImportRequest, ImportSource, PackwizReview};
 
-use super::{Backend, Workspace};
-type Reply = Result<Value, String>;
-
-pub(super) const IMPORT: &str = "instances.import";
+use super::{Backend, ImportLocation, Workspace};
+type Reply = Result<CreationOutcome, String>;
 
 pub(in crate::workspace) struct Extraction {
     id: String,
@@ -103,31 +100,32 @@ impl Workspace {
         if !self.archive_can_cancel_extraction() {
             return;
         }
-        let Some(backend) = self.sheep_backend().cloned() else {
+        let Some(operation) = &self.sheep.archive_extraction else {
             return;
         };
-        let Some(operation) = self.sheep.archive_extraction.as_mut() else {
-            return;
-        };
-        operation.cancelling = true;
-        let id = operation.id.clone();
+        let accepted = self
+            .sheep_backend()
+            .is_some_and(|engine| engine.cancel_import(&operation.id));
+        if let Some(operation) = &mut self.sheep.archive_extraction {
+            operation.cancelling = accepted;
+            operation.can_cancel = false;
+        }
         cx.notify();
-        cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("instances.cancelImport", json!({ "operationId": id }))
-                .await;
-            if !matches!(result, Ok(reply) if reply["cancelled"] == true) {
-                let _ = workspace.update(cx, |workspace, cx| {
-                    if let Some(operation) = &mut workspace.sheep.archive_extraction
-                        && operation.id == id
-                    {
-                        operation.cancelling = false;
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
+    }
+
+    pub(super) fn receive_archive_progress(
+        &mut self,
+        progress: sheep_engine::ImportProgress,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(operation) = &mut self.sheep.archive_extraction
+            && operation.id == progress.id
+        {
+            operation.active = true;
+            operation.can_cancel = progress.can_cancel && !operation.cancelling;
+            operation.percent = Some(progress.percent);
+            cx.notify();
+        }
     }
 
     pub(in crate::workspace) fn answer_packwiz_prompt(&mut self, consent: Consent) {
@@ -146,62 +144,83 @@ pub(super) struct ArchiveRequest {
 impl ArchiveRequest {
     pub async fn run(
         self,
-        mut params: Value,
+        settings: CreationSettings,
+        source: ImportLocation,
         transfer: Option<Arc<AtomicBool>>,
         cx: &mut AsyncApp,
-    ) -> Reply {
-        let _download_folder = if let Some(cancel) = transfer {
-            let url = params["url"].as_str().unwrap_or_default().to_owned();
-            let flag = cancel.clone();
-            let downloaded = cx
-                .background_executor()
-                .spawn(async move { super::super::remote_pack::download(&url, &flag) })
-                .await;
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(json!({"cancelled": true, "downloadClosed": true}));
+    ) -> Result<Option<CreationOutcome>, String> {
+        let (path, download) = match source {
+            ImportLocation::Local(path) => (path, None),
+            ImportLocation::Remote(url) => {
+                let cancel = transfer.ok_or("The archive download was interrupted.")?;
+                let flag = cancel.clone();
+                let engine = self.backend.clone();
+                let downloaded = cx
+                    .background_executor()
+                    .spawn(async move { engine.download_archive(&url, &flag) })
+                    .await;
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.sheep.archive_download = None;
+                        cx.notify();
+                    })
+                    .map_err(|error| error.to_string())?;
+                let folder = downloaded?;
+                (folder.path().join("archive.zip"), Some(folder))
             }
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    workspace.sheep.archive_download = None;
-                    cx.notify();
-                })
-                .map_err(|error| error.to_string())?;
-            let folder = downloaded?;
-            let request = params.as_object_mut().expect("archive import parameters");
-            request.remove("url");
-            params["path"] = json!(folder.path().join("archive.zip"));
-            params["remote"] = json!(true);
-            Some(folder)
-        } else {
-            None
         };
+        let mut params = ImportRequest::archive(path, settings);
+        params.offer_duplicate_update = true;
+        params.interactive = true;
+        if let ImportSource::Archive {
+            remote,
+            allow_bundled_mods,
+            ..
+        } = &mut params.source
+        {
+            *remote = download.is_some();
+            *allow_bundled_mods = download.is_none().then_some(false);
+        }
         let first = self.extract(params.clone(), cx).await;
         let Err(error) = &first else {
-            return first;
+            return first.map(Some);
         };
-        let packwiz = PackwizConfirmation::from_error(error);
+        let ImportSource::Archive {
+            path,
+            remote,
+            packwiz,
+            allow_bundled_mods,
+            ..
+        } = &mut params.source
+        else {
+            return first.map(Some);
+        };
+        let confirmation = PackwizConfirmation::from_error(error);
         let bundled = error == "BUNDLED_MODS_CONFIRMATION_REQUIRED";
-        if params["remote"] == true || (!bundled && packwiz.is_none()) {
-            return first;
+        if *remote || (!bundled && confirmation.is_none()) {
+            return first.map(Some);
         }
         let snapshot;
-        if let Some(confirmation) = packwiz {
+        if let Some(confirmation) = confirmation {
             let consent = self.confirm_packwiz(&confirmation, cx).await?;
-            let choice = match consent {
-                Consent::Cancel => return Ok(json!({"cancelled": true})),
-                Consent::Skip => "skip",
-                Consent::Trust => "trust",
-            };
-            params["packwizConsent"] = json!(choice);
-            params["archiveSha256"] = json!(confirmation.digest);
+            if matches!(consent, Consent::Cancel) {
+                return Ok(Some(CreationOutcome::Cancelled));
+            }
+            *packwiz = Some(PackwizReview {
+                digest: confirmation.digest.to_owned(),
+                trust: matches!(consent, Consent::Trust),
+            });
         } else {
-            let path = params["path"].as_str().unwrap_or_default().to_owned();
+            let source = path.clone();
             snapshot = cx
                 .background_executor()
-                .spawn(async move { archive_for_confirmation(&path) })
+                .spawn(async move { archive_for_confirmation(&source) })
                 .await
                 .map_err(|_| "Could not prepare the local archive for confirmation.")?;
-            params["path"] = json!(snapshot.path());
+            *path = snapshot.path().to_owned();
             let answer = self.prompt_window.update(cx, |_, window, cx| {
                 window.prompt(PromptLevel::Warning, "Import bundled mods?",
                     Some("This local archive includes mods that can run code when you launch Minecraft. Import only if you trust the source."),
@@ -212,9 +231,9 @@ impl ArchiveRequest {
                 Err(_) => false,
             };
             if !approved {
-                return Ok(json!({"cancelled": true}));
+                return Ok(Some(CreationOutcome::Cancelled));
             }
-            params["allowBundledMods"] = json!(true);
+            *allow_bundled_mods = Some(true);
         }
         let result = self.extract(params, cx).await;
         if matches!(&result, Err(error) if error.starts_with("PACKWIZ_CONFIRMATION_REQUIRED:")) {
@@ -222,13 +241,10 @@ impl ArchiveRequest {
                 "The archive changed. Select the archive again to review its setup.".into(),
             );
         }
-        result
+        result.map(Some)
     }
 
-    async fn extract(&self, mut params: Value, cx: &mut AsyncApp) -> Reply {
-        if !params["path"].is_string() {
-            return self.backend.request(IMPORT, params).await;
-        }
+    async fn extract(&self, mut params: ImportRequest, cx: &mut AsyncApp) -> Reply {
         let id = self
             .workspace
             .update(cx, |workspace, cx| {
@@ -244,57 +260,10 @@ impl ArchiveRequest {
                 id
             })
             .map_err(|error| error.to_string())?;
-        params["operationId"] = json!(id);
-        let backend = self.backend.clone();
-        let workspace = self.workspace.clone();
-        let poll_id = id.clone();
-        let _poll = cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let Ok(status) = backend
-                    .request("instances.importStatus", json!({"operationId": poll_id}))
-                    .await
-                else {
-                    return;
-                };
-                if workspace
-                    .update(cx, |workspace, cx| {
-                        let Some(operation) = &mut workspace.sheep.archive_extraction else {
-                            return false;
-                        };
-                        if operation.id != poll_id {
-                            return false;
-                        }
-                        let active = status["active"] == true;
-                        let can_cancel = status["canCancel"] == true;
-                        let percent = status["current"]
-                            .as_u64()
-                            .zip(status["total"].as_u64())
-                            .and_then(|(current, total)| {
-                                (total > 0).then(|| current.min(total).saturating_mul(100) / total)
-                            });
-                        if (operation.active, operation.can_cancel, operation.percent)
-                            != (active, can_cancel, percent)
-                        {
-                            operation.active = active;
-                            operation.can_cancel = can_cancel;
-                            operation.percent = percent;
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .ok()
-                    != Some(true)
-                {
-                    return;
-                }
-            }
-        });
+        params.operation_id = Some(id);
         let result = super::super::pack_prompt::run(
             &self.backend,
-            IMPORT,
+            Backend::instances_import,
             params,
             self.workspace.clone(),
             Some(self.prompt_window),
@@ -350,7 +319,7 @@ impl ArchiveRequest {
     }
 }
 
-fn archive_for_confirmation(path: &str) -> std::io::Result<tempfile::NamedTempFile> {
+fn archive_for_confirmation(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut source = std::fs::File::options()
         .read(true)
@@ -360,7 +329,7 @@ fn archive_for_confirmation(path: &str) -> std::io::Result<tempfile::NamedTempFi
     if !metadata.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let suffix = if Path::new(path)
+    let suffix = if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mrpack"))
     {

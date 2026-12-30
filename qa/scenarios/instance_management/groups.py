@@ -6,28 +6,219 @@ import time
 
 from ax import AXError
 from . import group_icon
+from ..engine import held_engine
 from ..workspace import enable_sidebar_actions, library_menu
 
 
 ACTIONS = {
     "edit": "Reveal the More button on title hover and keyboard focus and dismiss its menu",
-    "display": "Check headings and isolate members by folding each section",
+    "display": "Check flat and grouped libraries and isolate members by folding each section",
     "create": "Create a group from the selected instance and verify its member",
     "assign": "Move the tagged card into an existing group with the picker",
     "unassign": "Remove membership without removing the instance",
     "drag": "Check the floating icon and title beside the pointer, then drop and verify membership after restart",
     "collapse": "Remember both folded and expanded states on restart",
-    "rename": "Cancel and apply a group rename, preserving members",
-    "remove": "Cancel and confirm group removal, retaining instance data",
+    "rename": "Cancel, reject duplicates and rename a folded group, preserving members, icon and fold state",
+    "remove": "Cancel and confirm deletion of a folded group and reuse its name without hiding members",
     "create_instance": "Open creation from the group, check the selected group and cancel",
     "empty": "Create an empty group and verify it after restart",
 }
 
 
 def cases(scenario):
+    yield scenario("instance_management.group_migration", "Migrate primary legacy groups once and preserve edits",
+                   migration, manages_app=True)
+    yield scenario("instance_management.group_recovery", "Load valid members and preserve damaged group files on edit",
+                   recovery, manages_app=True)
     for key, description in ACTIONS.items():
         yield scenario("instance_management.group_" + key, description,
                        partial(exercise, action=key), manages_app=True)
+
+
+def reject_new_group(ax):
+    library_menu(ax, "new-group", "New Group")
+    dialog = ax.within("new-group-dialog")
+    dialog.get_by_id("new-group-name").fill("WoolAttempt")
+    submit = dialog.get_by_id("new-group-submit").wait_until_actionable()
+    submit.click()
+    dialog.get_by_id("new-group-error", name="Invalid instance group file.").wait_until_visible()
+    submit.wait_until_actionable()
+    dialog.get_by_id("new-group-cancel", name="Cancel").click()
+    ax.get_by_id("new-group-dialog").expect_absent()
+    ax.get_by_id("pane/0/group/WoolAttempt").expect_absent()
+
+
+def migration(ui, app):
+    from ..instance_content.world_refresh import guest_check
+    from .creation_root import isolated_roots
+
+    with isolated_roots(ui, app, empty_groups=True) as (base, _):
+        base += r'''
+            current=instgroups.json
+            legacy="$first/$current"
+            second="$other/$current"
+            for folder in "$first" "$other"; do
+                [[ -d "$folder" && ! -L "$folder" ]] || exit 85
+            done
+            unchanged() {
+                [[ -f "$1" && ! -L "$1" ]] || return 86
+                stat -f '%d:%i' "$1" | cmp -s - "$label/$2-id" || return 87
+                cmp -s "$1" "$label/$2"
+            }
+            remember() {
+                cp -p "$1" "$label/$2"
+                stat -f '%d:%i' "$1" > "$label/$2-id"
+            }
+        '''
+        absent = '[[ ! -e "$current" && ! -L "$current" ]] || exit 88\n'
+        guest_check(ui, base + absent + r'''
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolSecondary":{"instances":["Shared"]}}}' > "$second"
+            remember "$second" other-file
+        ''', "Could not isolate the secondary group file")
+        base += 'unchanged "$second" other-file\n'
+
+        def open_library(*, grouped):
+            ui.launch(app)
+            ax = ui.ax(app)
+            home = ax.get_by_id("instance/Home", name="Home").wait_until_actionable(45)
+            shared = ax.get_by_id("instance/Shared", name="First").wait_until_actionable()
+            ax.get_by_id("pane/0/group/WoolSecondary").expect_absent()
+            ax.get_by_id("pane/0/group/WoolBroken").expect_absent()
+            group = ax.get_by_id("pane/0/group/WoolLegacy", name="WoolLegacy")
+            if grouped:
+                group.click()
+                home.expect_absent()
+                shared.wait_until_visible()
+                group.click()
+                home.wait_until_visible()
+            else:
+                group.expect_absent()
+            return ax
+
+        def add_group(ax):
+            library_menu(ax, "new-group", "New Group")
+            ax.get_by_id("new-group-name").fill("WoolAdded")
+            submit_group(ui, ax, "new-group")
+            ax.get_by_id("pane/0/group/WoolAdded", name="WoolAdded").wait_until_visible()
+
+        ax = open_library(grouped=False)
+        guest_check(ui, base + absent + r'''
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolLate":{"instances":["Home"]}}}' > "$legacy"
+            remember "$legacy" late
+        ''', "A secondary root supplied groups or the late fixture failed")
+        add_group(ax)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            unchanged "$legacy" late
+            [[ -f "$current" && ! -L "$current" && ! "$current" -ef "$legacy" ]] || exit 89
+            test "$(plutil -extract groups.WoolLate.instances.0 raw "$current")" = Home
+            test "$(plutil -extract groups.WoolAdded.instances json -o - "$current")" = '[]'
+            mv -n "$current" "$label/late-result"
+            mv -n "$legacy" "$label/late-source"
+            [[ ! -e "$current" && ! -L "$current" ]] || exit 88
+            set -C
+            printf '%s\n' '{"formatVersion":1,"groups":{"WoolLegacy":{"instances":["Home"]},"WoolBroken":{}}}' > "$legacy"
+            remember "$legacy" mixed
+        ''', "The first group edit lost a legacy source added after startup")
+        reject_new_group(open_library(grouped=True))
+        ui.stop(app, menu=False)
+        guest_check(ui, base + absent + r'''
+            unchanged "$legacy" mixed
+            printf '%s\n' '{"formatVersion":"1","groups":{"WoolLegacy":{"instances":["Home"],"icon":"grass","hidden":false,"extra":19}},"ungrouped":{"hidden":false}}' > "$legacy"
+            remember "$legacy" original
+        ''', "An edit replaced damaged legacy groups or wrote a new file")
+        base += 'unchanged "$legacy" original\n'
+        ax = open_library(grouped=True)
+        guest_check(ui, base + r'''
+            [[ -f "$current" && ! -L "$current" && ! "$current" -ef "$legacy" ]] || exit 89
+            cmp -s "$current" "$legacy"
+        ''', "Migration did not create a separate identical group file")
+        add_group(ax)
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            [[ -f "$current" && ! -L "$current" ]] || exit 90
+            test "$(plutil -extract groups.WoolLegacy.instances.0 raw "$current")" = Home
+            test "$(plutil -extract groups.WoolLegacy.icon raw "$current")" = grass
+            test "$(plutil -extract groups.WoolLegacy.extra raw "$current")" = 19
+            test "$(plutil -extract groups.WoolAdded.instances json -o - "$current")" = '[]'
+            remember "$current" edited
+        ''', "The group edit lost legacy membership or metadata")
+        ax = open_library(grouped=True)
+        ax.get_by_id("pane/0/group/WoolAdded", name="WoolAdded").wait_until_visible()
+        ui.stop(app, menu=False)
+        guest_check(ui, base + 'unchanged "$current" edited',
+                    "Restart replaced the edited groups or changed a legacy source")
+        print("Verified late and startup group migration, damage protection and restart precedence.", flush=True)
+
+
+def recovery(ui, app):
+    from ..instance_content.world_refresh import guest_check
+    from ..modpacks.archives import single_pane
+
+    with single_pane(ui, app), group_icon.groups(ui, app) as (base, _):
+        saved = base + r'''
+            test -f "$groups" && test ! -L "$groups" && test -f "$guard/image" || exit 81
+        '''
+        guest_check(ui, saved + r'''
+            cp -p "$groups" "$guard/valid-groups"
+            printf '%s\n' '{"formatVersion":"1","groups":{"WoolBroken":{"hidden":false},"WoolGroup":{"instances":["WoolSource"]},"WoolPeer":{"instances":[17,"Seed"]}}}' > "$groups"
+            cp -p "$groups" "$guard/mixed-groups"
+        ''', "Could not prepare mixed group data")
+
+        def open_cards():
+            ui.launch(app)
+            ax = ui.ax(app)
+            for instance in ("WoolSource", "Seed"):
+                ax.get_by_id("instance/" + instance).wait_until_actionable(45)
+            ax.get_by_id("pane/0/group/WoolBroken").expect_absent()
+            return ax
+
+        def check_membership(ax):
+            for group, member, other in (("WoolGroup", "WoolSource", "Seed"), ("WoolPeer", "Seed", "WoolSource")):
+                header = ax.get_by_id("pane/0/group/" + group, name=group).wait_until_actionable()
+                header.click()
+                ax.get_by_id("instance/" + member).expect_absent()
+                ax.get_by_id("instance/" + other).wait_until_visible()
+                header.click()
+                ax.get_by_id("instance/" + member).wait_until_visible()
+
+        ax = open_cards()
+        check_membership(ax)
+        reject_new_group(ax)
+        ui.stop(app, menu=False)
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/mixed-groups"
+            printf '%s' '{"formatVersion":"1","groups":' > "$groups"
+            cp -p "$groups" "$guard/incomplete-groups"
+        ''', "A rejected group edit changed the original file")
+
+        def check_flat():
+            ax = open_cards()
+            for group in ("WoolGroup", "WoolPeer"):
+                ax.get_by_id("pane/0/group/" + group).expect_absent()
+            ui.stop(app, menu=False)
+
+        check_flat()
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/incomplete-groups"
+            cp -p "$guard/valid-groups" "$groups"
+            set -o pipefail
+            dd if=/dev/zero bs=1m count=16 2>/dev/null | tr '\000' ' ' >> "$groups"
+            test "$(stat -f %z "$groups")" -gt 16777216
+            cp -p "$groups" "$guard/oversized-groups"
+        ''', "Opening the damaged group file rewrote its contents or the size fixture failed")
+        check_flat()
+        guest_check(ui, saved + r'''
+            cmp -s "$groups" "$guard/oversized-groups"
+            cp -p "$guard/valid-groups" "$groups"
+        ''', "Opening the oversized group file rewrote its contents")
+        check_membership(open_cards())
+        ui.stop(app, menu=False)
+        guest_check(ui, saved + 'cmp -s "$groups" "$guard/valid-groups"',
+                    "Reopening the repaired groups changed them")
+        print("Valid memberships survived a malformed group. Rejected edits and discovery preserved all files.", flush=True)
 
 
 def menu(ui, ax, label):
@@ -44,17 +235,94 @@ def menu(ui, ax, label):
         item.click()
 
 
-def enter_name(ui, ax, label):
-    # The dialog fields expose their value but lack AXSetValue.
-    field = ax.get_by_role("AXTextField", label)
-    field.wait_until_visible()
-    ui.key("end")
-    for _ in "WoolGroup":
-        ui.screen.keyPress("bsp")
-    field.run("value", value="")
-    print("Group field cleared with keyboard", flush=True)
-    ui.type("meadow")
-    field.run("value", value="meadow")
+def check_flat_library(ui, app, base):
+    ui.shell(base + r'''
+        cp -p "$groups" "$guard/named"
+        printf '%s\n' '{"formatVersion":"1","groups":{}}' > "$groups"
+    ''')
+    ui.launch(app)
+    by_id = ui.ax(app).get_by_id
+    for instance in ("WoolSource", "Seed"):
+        by_id("instance/" + instance).wait_until_actionable(45)
+    for item in ("group/", "group/WoolGroup", "group/WoolPeer", "group-options/0", "group-caret/0"):
+        by_id("pane/0/" + item).expect_absent()
+    ui.stop(app, menu=False)
+    ui.shell(base + r'''
+        test "$(plutil -extract groups json -o - "$groups")" = '{}'
+        cp -p "$guard/named" "$groups"
+    ''')
+
+
+def check_fold(ui, base, expected):
+    ui.shell(base + f'expected="{expected}"\n' + r'''
+        names=$(plutil -extract collapsed_groups json -o - "$settings")
+        for group in WoolGroup meadow; do
+            if [[ "$expected" == "$group" ]]; then
+                grep -Fq "\"$group\"" <<<"$names" || exit 86
+            elif grep -Fq "\"$group\"" <<<"$names"; then
+                exit 87
+            fi
+        done
+    ''')
+
+
+def submit_group(ui, ax, prefix, *, keyboard=False):
+    dialog = ax.within(prefix + "-dialog")
+    submit = dialog.get_by_id(prefix + "-submit").wait_until_actionable()
+    cancel = dialog.get_by_id(prefix + "-cancel", name="Cancel").wait_until_actionable()
+    for control in (submit, cancel):
+        if not {"AXButton", "id", "AXPress"}.issubset(control.inspect()):
+            raise AssertionError("Expected a group dialog button with a press action")
+    position = (submit.frame(), cancel.frame())
+    with held_engine(ui):
+        if keyboard:
+            ui.key("enter")
+        else:
+            submit.click()
+        dialog.get_by_id(prefix + "-working", name="Working…").wait_until_visible()
+        submit.expect_disabled()
+        cancel.expect_disabled()
+        if (submit.frame(), cancel.frame()) != position:
+            raise AssertionError("Saving the group moved its controls")
+    ax.get_by_id(prefix + "-dialog").expect_absent(25)
+
+
+def duplicate_group(ui, ax, prefix, *, keyboard=False):
+    by_id = ax.within(prefix + "-dialog").get_by_id
+    name = by_id(prefix + "-name", name="Group name")
+    submit = by_id(prefix + "-submit").wait_until_actionable()
+    position = (name.frame(), submit.frame())
+    if keyboard:
+        ui.key("enter")
+    else:
+        submit.click()
+    by_id(prefix + "-error", name="A group with this name already exists.").wait_until_visible()
+    submit.wait_until_actionable()
+    if (name.frame(), submit.frame()) != position:
+        raise AssertionError("Duplicate-name feedback moved the group dialog controls")
+
+
+def unchanged_rename(ui, ax, base, *, environment=False):
+    snapshot = base + r"""
+        test -f "WoolSource/$tag" && test ! -L WoolSource || exit 81
+        set -o pipefail
+        signature() {
+            for file in ../instgroups.json ${doc:+"$doc"}; do
+                test -f "$file" && test ! -L "$file" || exit 82
+                stat -f '%d:%i:%m:%z' "$file"
+                /usr/bin/shasum -a 256 < "$file"
+            done
+        }
+    """
+    name = ax.get_by_id("rename-group-name", name="Group name")
+    name.run("value", value="WoolGroup")
+    if not environment:
+        name.fill("  WoolGroup  ")
+    button = ax.get_by_id("rename-group-submit", name="Rename Group").wait_until_actionable()
+    ui.shell(snapshot + 'signature > "WoolSource/group-before-$tag"')
+    button.click()
+    ax.get_by_id("rename-group-dialog").expect_absent(20)
+    ui.shell(snapshot + 'signature | cmp -s - "WoolSource/group-before-$tag"')
 
 
 def check_members(ui, base, action):
@@ -275,6 +543,8 @@ def drag_with_preview(ui, start, source_origin, target, scale):
 def exercise(ui, app, action):
     icon = "stone" if action == "rename" else ""
     with group_icon.groups(ui, app, icon=icon) as (base, _):
+        if action == "display":
+            check_flat_library(ui, app, base)
         if action == "drag":
             ui.shell(base + """test -f "WoolSource/$tag" && sed -i '' 's/^name=WoolSource$/name=Meadow/' WoolSource/instance.cfg""")
         ui.launch(app)
@@ -288,7 +558,8 @@ def exercise(ui, app, action):
         peer.wait_until_visible()
         header.wait_until_actionable()
         other.wait_until_actionable()
-        confirm = by_id("new-group-submit" if action == "empty" else "confirm-dialog")
+        prefix = {"empty": "new-group", "rename": "rename-group", "remove": "remove-group"}.get(action)
+        confirm = by_id(prefix + "-submit" if prefix else "confirm-dialog")
 
         def restart():
             ui.stop(app, menu=False)
@@ -339,7 +610,7 @@ def exercise(ui, app, action):
             confirm.expect_disabled()
             check_members(ui, base, "cancel")
             by_id("new-group-name").fill("meadow")
-            confirm.click()
+            submit_group(ui, ax, prefix)
         elif action == "drag":
             print("Using in-memory card and header positions for pointer drag", flush=True)
             # Hide any unrelated cards so both grouped sections fit in the viewport.
@@ -369,10 +640,21 @@ def exercise(ui, app, action):
                         raise
                     time.sleep(.3)
             print("Dropped card membership persisted", flush=True)
+            deadline = time.monotonic() + 15
+            while source.frame()[1] != peer.frame()[1]:
+                if time.monotonic() >= deadline:
+                    below = source.frame()[1] > other.frame()[1]
+                    raise AssertionError(f"Dropped card did not move beside its peer, below destination={below}")
+                time.sleep(.2)
             other.click()
             peer.expect_absent()
             print("Destination group folded", flush=True)
-            source.expect_absent()
+            try:
+                source.expect_absent()
+            except AssertionError:
+                below = source.frame()[1] > other.frame()[1]
+                visible = any("meadow" in word.casefold() and x < 850 * scale for word, x, _ in ui.words())
+                raise AssertionError(f"Folded card still in AX, below destination={below}, visible on grid={visible}") from None
             other.click()
         elif action == "create_instance":
             menu(ui, ax, "Add Instance")
@@ -384,17 +666,53 @@ def exercise(ui, app, action):
             by_id("creation-dialog").expect_absent()
         elif action in ("rename", "remove"):
             label = "Rename Group" if action == "rename" else "Remove Group"
+            header.click()
+            source.expect_absent()
+            peer.wait_until_visible()
+            check_fold(ui, base, "WoolGroup")
             menu(ui, ax, label)
-            by_id("close-dialog").wait_until_visible()
-            ui.key("esc")
+            by_id(prefix + "-dialog", name=label).wait_until_visible()
+            by_id(prefix + "-cancel", name="Cancel").wait_until_actionable()
+            if action == "rename":
+                ui.key("esc")
+            else:
+                by_id(prefix + "-cancel").click()
             confirm.expect_absent()
             check_members(ui, base, "cancel")
             group_icon.verify(ui, base, icon)
+            source.expect_absent()
+            check_fold(ui, base, "WoolGroup")
             menu(ui, ax, label)
             if action == "rename":
-                enter_name(ui, ax, "Group name")
-            confirm.wait_until_visible()
-            ui.key("enter")
+                unchanged_rename(ui, ax, base)
+                check_members(ui, base, "cancel")
+                check_fold(ui, base, "WoolGroup")
+                menu(ui, ax, label)
+                name = by_id("rename-group-name", name="Group name")
+                name.run("value", value="WoolGroup")
+                name.fill(" ")
+                confirm.expect_disabled()
+                ui.key("enter")
+                confirm.expect_disabled()
+                name.fill("WoolPeer")
+                duplicate_group(ui, ax, prefix)
+                check_members(ui, base, "cancel")
+                check_fold(ui, base, "WoolGroup")
+                name.fill("meadow")
+            submit_group(ui, ax, prefix, keyboard=True)
+            header.expect_absent(15)
+            check_members(ui, base, action)
+            check_fold(ui, base, "meadow" if action == "rename" else "")
+            if action == "rename":
+                renamed = by_id("pane/0/group/meadow", name="meadow")
+                renamed.wait_until_actionable()
+                source.expect_absent()
+                restart()
+                renamed.wait_until_actionable()
+                source.expect_absent()
+                renamed.click()
+                source.wait_until_visible()
+                check_fold(ui, base, "")
         confirm.expect_absent()
         source.wait_until_visible()
         peer.wait_until_visible()
@@ -405,15 +723,34 @@ def exercise(ui, app, action):
             by_id("pane/0/group/meadow", name="meadow").wait_until_visible()
         if action == "empty":
             library_menu(ax, "new-group", "New Group")
-            enter_name(ui, ax, "Group name")
-            ui.key("enter")
-            ui.wait("already exists")
+            by_id("new-group-name", name="Group name").fill("meadow")
+            duplicate_group(ui, ax, prefix, keyboard=True)
             ui.key("esc")
             confirm.expect_absent()
         if action in ("remove", "rename"):
             header.expect_absent()
+            check_fold(ui, base, "")
+        if action == "remove":
+            check_members(ui, base, action)
+            source.click()
+            enable_sidebar_actions(ax, "group")
+            by_id("sidebar-group").click()
+            ax.get_by_role("AXRadioButton", "Ungrouped").expect_checked()
+            by_id("instance-overview-group/new", name="New Group…").click()
+            by_id("instance-overview-new-group-name").fill("WoolGroup")
+            by_id("instance-overview-new-group-create").click()
+            by_id("instance-overview-group-choices").expect_absent()
+            ui.key("alt-w")
+            by_id("instance-overview-group").expect_absent()
+            header.wait_until_actionable()
+            source.wait_until_visible()
+            restart()
+            header.wait_until_actionable()
+            source.wait_until_visible()
+            check_fold(ui, base, "")
+            group_icon.verify(ui, base, "")
         ui.stop(app, menu=False)
-        check_members(ui, base, action)
+        check_members(ui, base, "cancel" if action == "remove" else action)
         if action == "rename":
             ui.shell(base + r'''
                 test "$(plutil -extract groups.meadow.icon raw "$groups")" = stone

@@ -6,8 +6,79 @@ import subprocess
 from ax import AXError
 
 from .archives import action, checked
+from .fixture_downloads import downloads
 from .live_archives import guest, sample, submit_install, wait_done
-from .pack_prompts import ATL_TITLE, prompt, row
+from .pack_prompts import ATL_TITLE, feedback, layout, prompt, row
+
+
+def extracted_mods(ui, app):
+    with sample(ui, app, "atlauncher") as (ax, base, key):
+        ui.stop(app, menu=False)
+        guest(ui, base, r'''
+            cd "$dir"
+            mkdir files
+            printf archive > files/addon.jar
+            printf archive > files/feature.jar
+            printf original > files/kept.jar
+            printf ignored > outside.jar
+            zip -q bundle.zip files/*.jar outside.jar
+            printf member > feature.jar
+            zip -q member.zip feature.jar outside.jar
+            printf selected > selected.jar
+            printf %s '[{"id":2147483647,"name":"Fixture Pack","type":"public","position":1,"versions":[{"version":"1.0","minecraft":"1.20.1"}]}]' > packsnew.json
+            /usr/bin/perl -MDigest::MD5 -MJSON::PP -e '
+                use strict;
+                sub asset {
+                    my ($file, $name, $target, $kind, %attrs) = @_;
+                    open my $f, "<", $file or die;
+                    return {name=>$name, type=>$kind, file=>$target, url=>"https://example.invalid/$file",
+                        md5=>Digest::MD5->new->addfile($f)->hexdigest,
+                        version=>"1", client=>JSON::PP::true, download=>"direct", %attrs};
+                }
+                print encode_json({version=>"1.0", minecraft=>"1.20.1", noConfigs=>JSON::PP::true, mods=>[
+                    asset("selected.jar", "Addon", "addon.jar", "mods", optional=>JSON::PP::true),
+                    asset("member.zip", "Member", "member.zip", "decomp", decompType=>"mods", decompFile=>"feature.jar"),
+                    asset("bundle.zip", "Bundle", "bundle.zip", "extract", extractFolder=>"files", extractTo=>"mods"),
+                ]});
+            ' > Configs.json
+        ''', "Construct the reverse-order ATLauncher fixture")
+        with downloads(ui, base, catalog=True) as port:
+            command = f'SHEEP_ATL_PACK_MOCK_PORT={port} /bin/bash "$HOME/SheepQA/runtime/guest.sh" sheep'
+            ui.process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ax.get_by_id("pane/0/library").wait_until_visible(60)
+            submit_install(ax, key, "atlauncher", "#2147483647", "Fixture Pack")
+            selection = prompt(ax, ATL_TITLE)
+            addon = row(selection, 0, "Addon")
+            checked(addon, False)
+            addon.click()
+            checked(addon, True)
+            selection.get_by_id("pack-prompt-item-1").expect_absent()
+            action(selection, "pack-prompt-accept", "Install").click()
+            ax.get_by_id("pack-prompt").expect_absent(20)
+            wait_done(ui, ax, "instance/" + key, "creation-error", "ATLauncher archive extraction",
+                      180, reject_prompt=True)
+            ui.stop(app, menu=False)
+        ui.launch(app)
+        ax.get_by_id("instance/" + key, name=key).click(45)
+        ax.get_by_id("instance-sidebar", name="Selected instance: " + key).wait_until_visible()
+        ui.stop(app, menu=False)
+        guest(ui, base, r'''
+            test "$(grep -Ec "^/(bundle.zip|member.zip|selected.jar)$" "$dir/requests")" = 3
+            cd "$key"
+            grep -Fxq ManagedPackType=atlauncher instance.cfg
+            grep -Fxq ManagedPackID=FixturePack instance.cfg
+            grep -Fxq ManagedPackVersionID=1.0 instance.cfg
+            grep -Fq "1.20.1" mmc-pack.json
+            game=minecraft
+            if test -d .minecraft; then game=.minecraft; fi
+            cd "$game/mods"
+            for pair in "selected.jar addon.jar" "feature.jar feature.jar" "files/kept.jar kept.jar"; do
+                set -- $pair
+                test -f "$2" && test ! -L "$2" || exit 1
+                test "$(shasum -a 256 "$dir/$1" | cut -d" " -f1)" = "$(shasum -a 256 "$2" | cut -d" " -f1)"
+            done
+            test ! -e outside.jar && test ! -e files || exit 1
+        ''', "ATLauncher did not retain the selected and extracted files after restart")
 
 
 def recover_share_fixture(ui):
@@ -176,14 +247,25 @@ def exercise(ui, app):
 
                 inventory.click()
                 checked(inventory, True)
+                controls = ("pack-prompt-item-2", "pack-prompt-share", "pack-prompt-accept")
+                selection.get_by_id("pack-prompt-status").expect_absent()
+                idle = layout(selection, *controls)
                 choose_share(ax, selection, "sheep-qa", cancel=True)
                 prompt(ax, ATL_TITLE)
                 checked(inventory, True)
                 choose_share(ax, selection, "qa/invalid")
-                selection.get_by_id("pack-prompt-error", name="Enter a valid ATLauncher share code.").wait_until_visible()
+                selection.get_by_id("pack-prompt-error", name="Enter a valid ATLauncher share code.").run(
+                    "visible", role="AXGroup"
+                )
+                feedback(selection, visible=True)
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("The error moved the ATLauncher options or controls")
                 checked(inventory, True)
                 choose_share(ax, selection, "sheep-qa")
-                selection.get_by_id("pack-prompt-status", name="Loading share code…").wait_until_visible()
+                selection.get_by_id("pack-prompt-status", name="Loading share code…").run("visible", role="AXGroup")
+                feedback(selection, visible=True)
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("Loading the share code moved the ATLauncher options or controls")
                 for identifier in ("pack-prompt-accept", "pack-prompt-share", "pack-prompt-item-2"):
                     selection.get_by_id(identifier).expect_disabled()
                 unchanged()
@@ -193,6 +275,10 @@ def exercise(ui, app):
                 checked(blur, True)
                 checked(inventory, False)
                 selection.get_by_id("pack-prompt-error").expect_absent()
+                selection.get_by_id("pack-prompt-status").expect_absent()
+                feedback(selection, visible=False)
+                if layout(selection, *controls) != idle:
+                    raise AssertionError("The share response moved the ATLauncher options or controls")
                 print("QA ATLauncher share selection confirmed in AX, accepting installation", flush=True)
                 try:
                     action(selection, "pack-prompt-accept", "Install").click()

@@ -1,5 +1,6 @@
 use gpui::{App, Context, RenderImage, ScrollHandle, Task, WeakEntity};
-use serde_json::{Value, json};
+pub(super) use sheep_engine::SignInMethod;
+use sheep_engine::{AccountEdit, LoginRequest, RefreshRequest, SkinChange};
 use std::{
     sync::{
         Arc,
@@ -9,7 +10,7 @@ use std::{
 };
 
 use super::{AccountsWindow, Page, Workspace};
-use crate::backend::{Account, AccountRecovery, Accounts, Backend, Login};
+use crate::backend::{Account, AccountRecovery, Accounts, Backend, Login, queued_accounts};
 
 pub(super) struct Session {
     pub(super) owner: WeakEntity<Workspace>,
@@ -51,12 +52,6 @@ pub(super) struct SignIn {
     pub(super) login: Option<Login>,
     pub(super) error: Option<String>,
     pub(super) qr: Option<(String, Arc<RenderImage>)>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SignInMethod {
-    Device,
-    Browser,
 }
 
 impl SignIn {
@@ -158,6 +153,7 @@ impl AccountsWindow {
             _ => {}
         }
         let _ = self.release_sign_in();
+        self.release_refresh();
         if let Some(sign_in) = self.session.sign_in.as_mut() {
             sign_in.drop_qr(cx);
         }
@@ -179,7 +175,7 @@ impl AccountsWindow {
     }
 
     pub(super) fn refresh_accounts(&mut self, cx: &mut Context<Self>) {
-        self.request_accounts("accounts.list", json!({}), cx);
+        self.request_accounts(AccountAction::List, cx);
     }
 
     pub(in crate::workspace) fn reload_accounts(&mut self, cx: &mut Context<Self>) {
@@ -208,8 +204,10 @@ impl AccountsWindow {
             completed: None,
         });
         self.request_accounts(
-            "accounts.refresh",
-            json!({ "accountId": id, "refreshId": refresh_id }),
+            AccountAction::Refresh(RefreshRequest {
+                account_id: id.into(),
+                refresh_id,
+            }),
             cx,
         );
     }
@@ -223,10 +221,13 @@ impl AccountsWindow {
         };
         refresh.cancelling = true;
         let id = refresh.id.clone();
-        let params = json!({ "accountId": refresh.account_id, "refreshId": id });
+        let queued = backend.queue_cancel_refresh(RefreshRequest {
+            account_id: refresh.account_id.clone(),
+            refresh_id: id.clone(),
+        });
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend.accounts("accounts.cancelRefresh", params).await;
+            let result = queued_accounts(queued).await;
             let _ = view.update(cx, |this, cx| {
                 let Some(refresh) = this.session.refresh.as_mut().filter(|r| r.id == id) else {
                     return;
@@ -274,7 +275,7 @@ impl AccountsWindow {
             cx.notify();
             return;
         }
-        self.request_accounts("accounts.select", json!({ "accountId": id }), cx);
+        self.request_accounts(AccountAction::Edit(AccountEdit::Select(id.into())), cx);
     }
 
     pub(super) fn move_account(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
@@ -286,8 +287,10 @@ impl AccountsWindow {
             return;
         }
         self.request_accounts(
-            "accounts.move",
-            json!({ "accountId": source, "targetId": target }),
+            AccountAction::Edit(AccountEdit::Move {
+                account_id: source.into(),
+                target_id: target.into(),
+            }),
             cx,
         );
     }
@@ -296,7 +299,7 @@ impl AccountsWindow {
         if self.session.busy || self.session.sign_in.is_some() {
             return;
         }
-        self.request_accounts("accounts.remove", json!({ "accountId": id }), cx);
+        self.request_accounts(AccountAction::Edit(AccountEdit::Remove(id.into())), cx);
     }
 
     pub(super) fn recover_account(&mut self, request: AccountRecovery, cx: &mut Context<Self>) {
@@ -355,15 +358,18 @@ impl AccountsWindow {
             error: None,
             qr: None,
         });
-        let flow = match method {
-            SignInMethod::Device => "device",
-            SignInMethod::Browser => "browser",
+        let account_id = match &self.session.recovery {
+            Some(AccountRecovery::Reauthenticate { account_id }) => Some(account_id.clone()),
+            _ => None,
         };
-        let mut parameters = json!({ "loginId": id, "flow": flow });
-        if let Some(AccountRecovery::Reauthenticate { account_id }) = &self.session.recovery {
-            parameters["accountId"] = json!(account_id);
-        }
-        self.request_accounts("accounts.login", parameters, cx);
+        self.request_accounts(
+            AccountAction::Login(LoginRequest {
+                login_id: id,
+                account_id,
+                method,
+            }),
+            cx,
+        );
         self.open_sign_in_window(cx);
     }
 
@@ -378,7 +384,7 @@ impl AccountsWindow {
             self.session.login_request = None;
             self.session.busy = false;
             self.session.canceling = Some(sign_in.id.clone());
-            self.request_accounts("accounts.cancel", json!({ "loginId": sign_in.id }), cx);
+            self.request_accounts(AccountAction::Cancel(sign_in.id), cx);
         }
         cx.notify();
     }
@@ -413,11 +419,27 @@ impl AccountsWindow {
             .filter(|sign_in| sign_in.pending())
             .map(|sign_in| sign_in.id.as_str())
             .or(self.session.canceling.as_deref())?;
-        backend.cancel_login(id);
+        let _ = backend.queue_cancel_login(id);
         Some(backend.clone())
     }
 
+    fn release_refresh(&mut self) {
+        if let Some(refresh) = self
+            .session
+            .refresh
+            .take()
+            .filter(|refresh| !refresh.cancelling)
+            && let Some(backend) = &self.session.backend
+        {
+            let _ = backend.queue_cancel_refresh(RefreshRequest {
+                account_id: refresh.account_id,
+                refresh_id: refresh.id,
+            });
+        }
+    }
+
     pub(super) fn close_session(&mut self, cx: &mut App) {
+        self.release_refresh();
         self.close_sign_in_window(cx);
         if let Some(sign_in) = self.session.sign_in.as_mut() {
             sign_in.drop_qr(cx);
@@ -427,7 +449,7 @@ impl AccountsWindow {
         };
         let owner = self.session.owner.clone();
         cx.spawn(async move |cx| {
-            if let Ok(snapshot) = backend.accounts("accounts.list", json!({})).await {
+            if let Ok(snapshot) = Accounts::load(&backend).await {
                 let _ = owner.update(cx, |workspace, cx| {
                     if workspace
                         .sheep_backend()
@@ -441,12 +463,7 @@ impl AccountsWindow {
         .detach();
     }
 
-    pub(super) fn request_accounts(
-        &mut self,
-        method: &'static str,
-        params: Value,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn request_accounts(&mut self, action: AccountAction, cx: &mut Context<Self>) {
         let Some(backend) = self.session.backend.clone() else {
             return;
         };
@@ -454,12 +471,13 @@ impl AccountsWindow {
             return;
         }
         self.session.busy = true;
-        if method != "accounts.list" {
+        if !matches!(action, AccountAction::List) {
             self.session.error = None;
         }
-        if method == "accounts.login" {
+        if let AccountAction::Login(login) = action {
+            let queued = backend.queue_login(login);
             self.session.login_request = Some(cx.spawn(async move |view, cx| {
-                let mut response = backend.accounts(method, params).await;
+                let mut response = queued_accounts(queued).await;
                 while view
                     .update(cx, |this, cx| this.receive_accounts(&backend, response, cx))
                     .unwrap_or(false)
@@ -481,7 +499,7 @@ impl AccountsWindow {
                     cx.background_executor()
                         .timer(Duration::from_secs(delay))
                         .await;
-                    response = backend.accounts("accounts.list", json!({})).await;
+                    response = Accounts::load(&backend).await;
                 }
             }));
         } else {
@@ -491,14 +509,26 @@ impl AccountsWindow {
                 .refresh
                 .as_ref()
                 .map(|refresh| refresh.id.clone());
+            let adding_offline = matches!(action, AccountAction::Edit(AccountEdit::AddOffline(_)));
+            let changing_skin = matches!(action, AccountAction::Skin(_));
+            let queued = match action {
+                AccountAction::Refresh(request) => Some(backend.queue_refresh(request)),
+                AccountAction::Cancel(id) => Some(backend.queue_cancel_login(&id)),
+                AccountAction::Edit(edit) => Some(backend.queue_account_edit(edit)),
+                AccountAction::Skin(change) => {
+                    Some(backend.queue(Backend::accounts_change_skin, change))
+                }
+                _ => None,
+            };
             cx.spawn(async move |view, cx| {
-                let mut response = backend.accounts(method, params).await;
+                let mut response = match queued {
+                    Some(queued) => queued_accounts(queued).await,
+                    None => Accounts::load(&backend).await,
+                };
                 let mut refresh_error = None;
-                if matches!(
-                    method,
-                    "accounts.refresh" | "accounts.skin.apply" | "accounts.skin.reset"
-                ) && let Err(error) = &response
-                    && let Ok(snapshot) = backend.accounts("accounts.list", json!({})).await
+                if (refresh_id.is_some() || changing_skin)
+                    && let Err(error) = &response
+                    && let Ok(snapshot) = Accounts::load(&backend).await
                 {
                     refresh_error = Some(error.clone());
                     response = Ok(snapshot);
@@ -531,7 +561,7 @@ impl AccountsWindow {
                                 .take()
                                 .filter(|_| response.is_ok());
                             let reload = std::mem::take(&mut this.session.reload_after_request);
-                            let created = if method == "accounts.addOffline" {
+                            let created = if adding_offline {
                                 response.as_ref().ok().and_then(|snapshot| {
                                     snapshot
                                         .accounts
@@ -542,10 +572,7 @@ impl AccountsWindow {
                             } else {
                                 None
                             };
-                            if matches!(method, "accounts.skin.apply" | "accounts.skin.reset")
-                                && response.is_ok()
-                                && refresh_error.is_none()
-                            {
+                            if changing_skin && response.is_ok() && refresh_error.is_none() {
                                 this.wardrobe.clear_selection();
                             }
                             this.receive_accounts(&backend, response, cx);
@@ -586,6 +613,12 @@ impl AccountsWindow {
     ) -> bool {
         self.session.busy = false;
         match response {
+            Ok(snapshot)
+                if self
+                    .session
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|current| current.sequence > snapshot.sequence) => {}
             Ok(mut snapshot) => {
                 let _ = self.session.owner.update(cx, |workspace, cx| {
                     if workspace
@@ -648,7 +681,7 @@ impl AccountsWindow {
                             sign_in.drop_qr(cx);
                             sign_in.profile = None;
                             if let Some(backend) = &self.session.backend {
-                                backend.cancel_login(&sign_in.id);
+                                let _ = backend.queue_cancel_login(&sign_in.id);
                             }
                             sign_in.login = None;
                             sign_in.error =
@@ -694,7 +727,7 @@ impl AccountsWindow {
                     sign_in.drop_qr(cx);
                     sign_in.profile = None;
                     if let Some(backend) = &self.session.backend {
-                        backend.cancel_login(&sign_in.id);
+                        let _ = backend.queue_cancel_login(&sign_in.id);
                     }
                     sign_in.login = None;
                     sign_in.error = Some(error);
@@ -752,4 +785,13 @@ impl AccountsWindow {
             }
         }
     }
+}
+
+pub(super) enum AccountAction {
+    List,
+    Login(LoginRequest),
+    Edit(AccountEdit),
+    Refresh(RefreshRequest),
+    Cancel(String),
+    Skin(SkinChange),
 }

@@ -23,9 +23,17 @@ TARGET = "New World"
 EXAMPLE = "example.invalid"
 
 
-def open_editor(ax):
+def open_editor(ax, *, search=False):
     ax.get_by_id("sidebar-overview").click()
+    if search:
+        # Search before selecting Minecraft. This jumps to Quick Play without
+        # removing any of the surrounding scrollable settings sections.
+        field = ax.get_by_id("editor-settings-search", name="Search instance settings")
+        field.fill("Quick Play")
+        ax.get_by_id("editor-nav-Version").expect_absent()
     ax.get_by_id("editor-nav-Minecraft").click()
+    if search:
+        field.run("value", value="Quick Play")
     enable = ax.get_by_id(ENABLE, name="Enable Quick Play")
     enable.wait_until_actionable()
     if not {"AXCheckBox", "id", "AXPress"}.issubset(enable.inspect()):
@@ -39,21 +47,6 @@ def confirm_choice(ax, index, name):
     if not {"id", "AXPress"}.issubset(option.inspect()):
         raise AssertionError("Expected an identified, actionable saved destination.")
     option.click()
-
-
-def leave_world(ui, base):
-    for attempt in range(5):
-        try:
-            ui.click("Save and Quit", timeout=4)
-            break
-        except TimeoutError:
-            if attempt == 4:
-                raise
-            ui.key("esc")
-    ui.wait("Singleplayer", timeout=90)
-    game.wait_for(ui, base, r'''test -s "$world/level.dat" &&
-        ! /usr/sbin/lsof -t "$world/session.lock" >/dev/null 2>&1''',
-        "The selected save remained locked after leaving it.", 30)
 
 
 def check_settings(ui, base, target):
@@ -97,12 +90,12 @@ def exercise(ui, app):
             /usr/sbin/lsof -a -c java -t "$world/session.lock" 2>/dev/null | grep -q .''',
             "The disposable save did not start.", 240)
         print("Quick QA leave world", flush=True)
-        leave_world(ui, base)
+        game.leave_world(ui, base)
         quit_game(ui, base)
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
-            test -d "$world" && test ! -L "$world" && test ! -e "$spare" && test ! -L "$spare"
+            test -d "$world" && test ! -L "$world" && test ! -e "$spare" && test ! -L "$spare" || exit 1
             mv "$world" "$spare"
             mv "$log" "WoolSource/creation-$tag.log"
         ''', "Could not prepare the empty world picker fixture")
@@ -181,7 +174,7 @@ def exercise(ui, app):
             "An ordinary launch did not enter the persisted world.", 600, starting=True)
         game.check_player(ui, base, False)
         print("Quick QA leave world", flush=True)
-        leave_world(ui, base)
+        game.leave_world(ui, base)
         quit_game(ui, base)
         ui.stop(app, menu=False)
 
@@ -209,7 +202,7 @@ def exercise(ui, app):
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
-            test ! -e WoolSource/patches && test ! -L WoolSource/patches
+            test ! -e WoolSource/patches && test ! -L WoolSource/patches || exit 1
             mkdir WoolSource/patches
             printf '%s\n' '{"formatVersion":1,"uid":"net.minecraft","name":"Synthetic version with no Quick Play trait","version":"1.20.1"}' \
                 > WoolSource/patches/net.minecraft.json

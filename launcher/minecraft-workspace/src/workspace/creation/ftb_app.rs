@@ -1,9 +1,7 @@
 use super::{Dialog, TextInput, Workspace};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use crate::backend::Backend;
 use gpui::{AppContext, Context, Entity, PathPromptOptions, RenderImage, ScrollHandle};
-use serde::{Deserialize, Deserializer};
-use serde_json::json;
-use std::{cmp::Ordering, io::Cursor, path::PathBuf, sync::Arc};
+use std::{cmp::Ordering, path::PathBuf, sync::Arc};
 
 pub(in crate::workspace) const SOURCE: &str = "ftb-app";
 
@@ -23,44 +21,14 @@ impl Sort {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::workspace) struct FtbAppInstance {
-    pub path: String,
-    pub name: String,
-    pub mc_version: String,
-    pub version: String,
-    pub loader: String,
-    #[serde(default, rename = "iconPng", deserialize_with = "decode_logo")]
-    pub icon: Option<Arc<RenderImage>>,
-}
+pub(in crate::workspace) type FtbAppInstance = sheep_engine::FtbAppInstance<Arc<RenderImage>>;
+pub(in crate::workspace) type FtbAppCatalog = sheep_engine::FtbAppCatalog<Arc<RenderImage>>;
 
-fn decode_logo<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Arc<RenderImage>>, D::Error> {
-    let image = Option::<String>::deserialize(input)?;
-    Ok(image.and_then(|image| {
-        if image.len() > 1024 * 1024 {
-            return None;
-        }
-        let bytes = STANDARD.decode(image).ok()?;
-        let mut reader =
-            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(1024);
-        limits.max_image_height = Some(1024);
-        limits.max_alloc = Some(8 * 1024 * 1024);
-        reader.limits(limits);
-        let mut pixels = reader.decode().ok()?.thumbnail(128, 128).into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
-    }))
-}
-
-#[derive(Deserialize)]
-pub(in crate::workspace) struct FtbAppCatalog {
-    pub directory: String,
-    pub items: Vec<FtbAppInstance>,
+fn render_icon(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
 pub(in crate::workspace) struct FtbApp {
@@ -237,22 +205,9 @@ impl Workspace {
             return;
         }
         let Some(backend) = backend else {
-            state.error = Some("The Sheep backend is unavailable.".into());
+            state.error = Some("The launcher is still starting.".into());
             cx.notify();
             return;
-        };
-        let params = match directory.as_ref() {
-            Some(path) => match path.to_str() {
-                Some(path) => json!({"directory": path}),
-                None => {
-                    state.error = Some(
-                        "Choose a folder with a name that can be represented in UTF-8.".into(),
-                    );
-                    cx.notify();
-                    return;
-                }
-            },
-            None => json!({}),
         };
         state.loading = true;
         state.error = None;
@@ -260,15 +215,14 @@ impl Workspace {
         self.clear_creation_error();
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let result = match backend.request("instances.ftbAppList", params).await {
-                Ok(value) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            serde_json::from_value::<FtbAppCatalog>(value)
-                                .map_err(|_| "Could not read the FTB App instances.".to_owned())
-                        })
-                        .await
-                }
+            let result = match backend
+                .run(Backend::instances_ftb_app_list, directory)
+                .await
+            {
+                Ok(catalog) => Ok(cx
+                    .background_executor()
+                    .spawn(async move { catalog.map_icons(render_icon) })
+                    .await),
                 Err(error) => Err(error),
             };
             let _ = workspace.update(cx, |this, cx| {

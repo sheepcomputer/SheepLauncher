@@ -125,7 +125,6 @@ def links(ui, app):
             exec /usr/bin/open -W -a "$PWD/SheepLauncher.app" \
                 --env SHEEP_DATA_DIR="$HOME/SheepQA/sheep" \
                 --env DYLD_FRAMEWORK_PATH="$PWD/lib" --env DYLD_LIBRARY_PATH="$PWD/lib" \
-                --env QT_PLUGIN_PATH="$PWD/plugins" --env QT_QPA_PLATFORM_PLUGIN_PATH="$PWD/plugins/platforms" \
                 'modrinth://modpack/fabulously-optimized'
         '''
         ui.process = subprocess.Popen([*ui.remote, launch], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -165,7 +164,7 @@ def batch(ui, app):
         prepare_archive(ui, base, mrpack=False)
         prepare_archive(ui, base, mrpack=True)
         check(ui, base + r'''
-            test ! -e "${key}zip" && test ! -L "${key}zip"
+            test ! -e "${key}zip" && test ! -L "${key}zip" || exit 1
             cp "$file" "$dir/${key}skip.zip"
             mv "$file" "$dir/${key}zip.zip"
         ''', "Failed to prepare distinct archive names")
@@ -185,7 +184,7 @@ def batch(ui, app):
             action(broken, "creation-import-cancel", "Cancel").click()
             last = draft(names[3])
             check(ui, base + r'''
-                test -f "${key}zip/instance.cfg" && test ! -e "$key"
+                test -f "${key}zip/instance.cfg" && test ! -L "${key}zip/instance.cfg" && test ! -e "$key" && test ! -L "$key" || exit 1
                 (cat "$dir/before"; echo "./${key}zip") | sort > "$dir/expected"
                 find . -mindepth 1 -maxdepth 1 -type d ! -name .tmp | sort | cmp -s - "$dir/expected"
             ''', "Expected only the confirmed ZIP before accepting the last item")
@@ -203,8 +202,8 @@ def batch(ui, app):
         finally:
             check(ui, base + r'''
                 if [[ -e "${key}zip" || -L "${key}zip" ]]; then
-                    [[ -d "${key}zip" && ! -L "${key}zip" ]]
-                    [[ "$(cat "${key}zip"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]]
+                    [[ -d "${key}zip" && ! -L "${key}zip" ]] || exit 70
+                    [[ "$(cat "${key}zip"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]] || exit 70
                     rm -rf -- "${key}zip"
                 fi
             ''', "Could not verify the extra ZIP fixture before cleanup")

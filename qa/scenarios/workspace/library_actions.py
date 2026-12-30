@@ -2,6 +2,7 @@
 """Exercise the library background menu and verify an empty group after restart."""
 import time
 
+from ax import AXError
 from . import library_menu, open_creation, pointer_scale
 from ..instance_management.group_icon import groups, verify
 
@@ -54,14 +55,61 @@ def exercise(ui, app):
         group.get_by_id("new-group-cancel", name="Cancel").click()
         ax.get_by_id("new-group-dialog").expect_absent()
         ui.shell(base + r'''
-            if plutil -extract groups.WoolNewGroup json "$groups" >/dev/null 2>&1; then
+            if plutil -extract groups.WoolNewGroup json -o - "$groups" >/dev/null 2>&1; then
                 exit 78
             fi
         ''')
 
         group = open_group()
-        group.get_by_id("new-group-submit", name="Create Group").click()
-        ax.get_by_id("new-group-dialog").expect_absent()
+        submit = group.get_by_id("new-group-submit", name="Create Group").wait_until_actionable()
+        if not {"AXButton", "id", "AXPress"}.issubset(submit.inspect()):
+            raise AssertionError("Create Group lacks an accessible button action.")
+        submit.click()
+        try:
+            ax.get_by_id("new-group-dialog").expect_absent(25)
+        except AssertionError:
+            for outcome, label in [
+                ("staging in progress", "Wait for the new instance to finish staging before editing groups."),
+                ("invalid document", "Invalid instance group file."),
+                ("duplicate group", "A group with this name already exists."),
+                ("invalid name", "Enter a valid group name."),
+                ("other visible error", None),
+            ]:
+                try:
+                    group.get_by_id("new-group-error", name=label).run("visible", 0)
+                    break
+                except AXError as error:
+                    if error.reason != "missing":
+                        raise
+            else:
+                outcome = "no visible error"
+            try:
+                submit.wait_until_actionable(0)
+                state = "actionable"
+            except AXError as error:
+                state = error.reason
+            try:
+                group.get_by_id("new-group-cancel").wait_until_actionable(0)
+                cancel = "enabled"
+            except AXError as error:
+                cancel = error.reason
+            try:
+                group.get_by_id("new-group-name").run("value", 0, value="WoolNewGroup")
+                field = "unchanged"
+            except AXError as error:
+                field = error.reason
+            held = ui.shell(base + r'''
+                pid=$(pgrep -x SheepLauncher)
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 86
+                if test -d "../../runtime/.hold-engine-$pid"; then echo held; fi
+            ''') == "held"
+            saved = ui.shell(base + r'''
+                if plutil -extract groups.WoolNewGroup json -o - "$groups" >/dev/null 2>&1; then
+                    echo saved
+                fi
+            ''') == "saved"
+            raise AssertionError(f"Group dialog still open, {outcome}, submit {state}, cancel {cancel}, "
+                                 f"name {field}, held={held}, saved={saved}") from None
         heading = ax.get_by_id("pane/0/group/WoolNewGroup", name="WoolNewGroup")
         heading.wait_until_visible()
         ui.stop(app, menu=False)

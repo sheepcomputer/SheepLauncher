@@ -1,3 +1,4 @@
+use crate::backend::Backend;
 use std::fmt::Write;
 
 use gpui::{
@@ -231,13 +232,13 @@ impl Workspace {
         };
         cx.spawn(async move |workspace, cx| {
             let result = backend
-                .request(
-                    "launch.respond",
-                    serde_json::json!({
-                        "launchId": prompt.launch_id,
-                        "promptId": prompt.prompt_id,
-                        "response": "continue",
-                    }),
+                .run(
+                    Backend::launch_respond,
+                    sheep_engine::LaunchResponse {
+                        launch_id: prompt.launch_id.clone(),
+                        prompt_id: prompt.prompt_id,
+                        choice: sheep_engine::LaunchChoice::Continue,
+                    },
                 )
                 .await;
             if let Err(error) = result {

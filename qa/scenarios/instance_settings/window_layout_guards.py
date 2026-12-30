@@ -5,16 +5,15 @@ import time
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
-from ..launching.stop import preserve_workspace
 from ..workspace import tab_count
-from .window_size import guest_check, launcher_bounds
+from .window_size import guest_check, initial_bounds, launcher_bounds, window_fixture
 
 
 def fixture_paths(root):
     return root + r'''
         cfg=WoolSource/instance.cfg
         log=WoolSource/.minecraft/logs/latest.log
-        test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+        test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
     '''
 
 
@@ -106,41 +105,25 @@ def quit_game(ui, base):
 def exercise(ui, app, mode):
     if mode not in {"fullscreen", "clamp", "multiple_tabs"}:
         raise ValueError("Unknown window-layout scenario")
-    with preserve_workspace(ui, app) as root:
+    with window_fixture(ui, app) as root:
         base = fixture_paths(root)
         dimensions = (1600, 1000) if mode == "clamp" else (700, 440)
         set_dimensions(ui, base, *dimensions)
+        print(f"Selecting the synthetic instance for {mode}.", flush=True)
         ax = select_instance(ui, app)
+        available = initial_bounds(ui, base)
         if mode == "fullscreen":
             previous = launcher_bounds(ui, base)
-            green = guest_check(ui, base + '"$HOME/SheepQA/runtime/window-bounds" fullscreen-control',
-                                "Could not locate the native fullscreen control")
-            # Find the green circle within the native titlebar. Never retain the frame.
-            from io import BytesIO
-            from PIL import Image
-            cx, cy = map(int, green.split())
-            # The native traffic lights can still be inactive on the first frame.
-            deadline = time.monotonic() + 5
-            while True:
-                ui.words()
-                frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-                pixels = []
-                for x in range(cx - 9, cx + 18):
-                    for y in range(cy - 6, cy + 19):
-                        r, g, b = frame.getpixel((x, y))
-                        if g > 135 and g > r + 50 and g > b + 40:
-                            pixels.append((x, y))
-                if len(pixels) >= 12 or time.monotonic() >= deadline:
-                    break
-                ui.screen.mouseMove(cx, cy)
-                time.sleep(.2)
-            if len(pixels) < 12:
-                raise RuntimeError("Could not identify a green native fullscreen control.")
-            position = tuple(round(sum(axis) / len(pixels)) for axis in zip(*pixels))
+            from ..workspace import native_control_position, pointer_scale
+            from ..workspace.pane_regression import native_frame
+            x, y, _, _ = native_frame(ui)
+            scale = pointer_scale(ui)
+            position = native_control_position(ui, x, y, fullscreen=True)
             ui.screen.mouseMove(*position)
-            time.sleep(.12)
+            print("Entering native fullscreen.", flush=True)
+            time.sleep(.08)
             ui.screen.mousePress(1)
-            ui.screen.mouseMove(400, 400)
+            ui.screen.mouseMove(200 * scale, 150 * scale)
             expected = screen_bounds(ui, base, fullscreen=True)
             if previous == expected:
                 raise AssertionError("The fixture must begin outside fullscreen.")
@@ -161,11 +144,13 @@ def exercise(ui, app, mode):
             ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
             expected = launcher_bounds(ui, base)
         else:
-            expected = screen_bounds(ui, base)
-            if launcher_bounds(ui, base) == expected:
-                raise AssertionError("The clamp fixture could not observe a resize.")
+            expected = available
+            if any(request <= int(limit) for request, limit in zip(dimensions, available.split(), strict=True)):
+                raise AssertionError("Clamp requires a request larger than the available display.")
 
+        print("The window is ready for game launch.", flush=True)
         launch(ui, ax, base)
+        print("Game launched, checking pane geometry.", flush=True)
         try:
             compare = wait_display_fit if mode == "clamp" else wait_bounds
             if not compare(ui, base, expected):

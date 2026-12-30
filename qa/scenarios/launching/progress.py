@@ -6,6 +6,7 @@ from ..accounts.instance_profile import select_instance
 from ..instance_management import shortcut_game as game
 from ..instance_settings.window_layout_guards import fixture_paths, quit_game, wait_game
 from ..instance_settings.window_size import guest_check
+from ..launcher_settings.service_settings import isolated_settings, seed
 from .stop import preserve_workspace
 
 
@@ -24,6 +25,13 @@ open my $jar, "<:raw", "artifact.jar" or die;
 my $bytes = do { local $/; <$jar> };
 close $jar;
 
+sub mark {
+    my ($name) = @_;
+    open my $marker, ">", $name or die;
+    close $marker or die;
+}
+
+# A timed-out reader may have already retried. Discard only its socket.
 $SIG{PIPE} = "IGNORE";
 alarm 600;
 my $listener = IO::Select->new($server);
@@ -43,15 +51,15 @@ while (1) {
         }
         if ($request =~ m{^GET /wool-alpha\.jar\?qa=discard-this-long-synthetic-query-before-the-request-label-is-shortened HTTP/}) {
             print {$client} "HTTP/1.1 200 OK\r\nContent-Length: ", length($bytes),
-                            "\r\nConnection: close\r\n\r\n", substr($bytes, 0, 16384);
+                            "\r\nConnection: close\r\n\r\n", substr($bytes, 0, 16384) or next;
             # Cross the network progress reporting interval before holding the body.
             select undef, undef, undef, 0.35;
-            print {$client} substr($bytes, 16384, 16384);
+            print {$client} substr($bytes, 16384, 16384) or next;
             push @held, [$client, "alpha", 32768];
-            open my $marker, ">", "alpha-started" or die;
-            close $marker;
+            mark("alpha-started");
         } elsif ($request =~ m{^GET /wool-beta\.jar HTTP/}) {
             push @held, [$client, "beta", 0];
+            mark("beta-started");
         } else {
             print {$client} "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             close $client;
@@ -63,26 +71,23 @@ while (1) {
         if (-f "finish-$name") {
             if ($name eq "beta") {
                 if (-f "fail-beta") {
-                    print {$client} "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    close $client;
+                    print {$client} "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" or next;
+                    close $client or next;
+                    mark("beta-failed");
                     next;
                 }
                 # Close-delimited body has no Content-Length.
-                print {$client} "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+                print {$client} "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" or next;
             }
-            print {$client} substr($bytes, $sent) or die;
-            close $client;
-            if ($name eq "alpha") {
-                open my $marker, ">", "alpha-finished" or die;
-                close $marker;
-            }
+            print {$client} substr($bytes, $sent) or next;
+            close $client or next;
+            mark("$name-finished");
             next;
         }
         if ($name eq "alpha" && $sent == 32768 && -f "advance-alpha") {
-            print {$client} substr($bytes, $sent, 32768) or die;
+            print {$client} substr($bytes, $sent, 32768) or next;
             $transfer->[2] += 32768;
-            open my $marker, ">", "alpha-advanced" or die;
-            close $marker;
+            mark("alpha-advanced");
         }
         push @waiting, $transfer;
     }
@@ -108,7 +113,7 @@ MOCK
             sleep 0.1
         done
         port=$(cat port)
-        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536
+        [[ "$port" =~ ^[0-9]+$ ]] && test "$port" -gt 1024 && test "$port" -lt 65536 || exit 70
         size=$(stat -f '%z' artifact.jar)
         sha=$(shasum artifact.jar | cut -d' ' -f1)
         cat > ../mmc-pack.json <<JSON
@@ -143,7 +148,10 @@ def verify_cache(ui, base, *, alpha, beta):
 
 
 def exercise(ui, app, mode):
-    with preserve_workspace(ui, app) as root:
+    # Leave time for the serial AX probes while both sockets are deliberately idle.
+    with (preserve_workspace(ui, app) as root,
+          isolated_settings(ui, app, ("RequestTimeout", "NumberOfConcurrentDownloads")) as settings):
+        seed(ui, settings, "RequestTimeout=90\nNumberOfConcurrentDownloads=2\n")
         base = fixture_paths(root) + r'''
             cache="../libraries/qa/sheep/progress/$tag"
             test ! -L "$cache"
@@ -176,6 +184,8 @@ def exercise(ui, app, mode):
                 raise AssertionError("Expected an identified, read-only progress indicator.")
             print("Byte count verified, checking the second download", flush=True)
             beta.wait_until_visible()
+            game.wait_for(ui, base + "log=WoolSource/mock/beta-started\n", "true",
+                          "The server did not receive the second download", 20)
             print("Sheep exposed aggregate, byte-counted and indeterminate task progress.", flush=True)
 
             if mode == "cancel":
@@ -207,7 +217,16 @@ def exercise(ui, app, mode):
                 aggregate.run("checked")
                 ax.get_by_role(role, name="In progress").wait_until_visible()
                 guest_check(ui, base + "touch WoolSource/mock/finish-beta", "Could not finish the second fixture download.")
+                outcome = "finished" if mode == "success" else "failed"
+                game.wait_for(ui, base + f"log=WoolSource/mock/beta-{outcome}\n", "true",
+                              "The server did not send the second response", 20)
                 if mode == "success":
+                    print("Checking both completed library files", flush=True)
+                    ax.get_by_id("launch-download-failure-dialog").expect_absent(0)
+                    game.wait_for(ui, base + 'log="$cache/beta/1.0/beta-1.0.jar"\n', "true",
+                                  "The second library file was not published", 30, starting=True)
+                    verify_cache(ui, base, alpha=True, beta=True)
+                    print("Both library files matched before the game startup check", flush=True)
                     wait_game(ui, base)
                     try:
                         group.expect_absent()
@@ -227,7 +246,7 @@ def exercise(ui, app, mode):
                 guest_check(ui, base + 'test ! -e "$log"',
                             "A failed or cancelled preparation started the game.")
             if mode == "cancel":
-                expect_console_diagnostic(ax, "Aborted", wool_source_ui=ui)
+                expect_console_diagnostic(ax, "Aborted")
             elif mode != "success":
                 expect_console_diagnostic(ax, "Minecraft could not download all required files.")
             ui.stop(app, menu=False)
@@ -238,7 +257,7 @@ def exercise(ui, app, mode):
             guest_check(ui, base + r'''
                 if test -f WoolSource/mock/pid; then
                     pid=$(cat WoolSource/mock/pid)
-                    [[ "$pid" =~ ^[0-9]+$ ]]
+                    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
                     if /bin/ps -p "$pid" -o command= | grep -Fq "/$tag.pl"; then
                         kill "$pid"
                     fi

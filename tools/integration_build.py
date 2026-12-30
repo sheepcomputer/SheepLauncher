@@ -75,19 +75,6 @@ def materialize(cache, tree):
     return src
 
 
-def prepare_library(src, tree):
-    path = Path("libraries/libnbtplusplus")
-    pinned = git("rev-parse", f"{tree}:{path}")
-    target = src / path
-    if not (target / ".git").exists():
-        if not (path / ".git").exists():
-            raise SystemExit("Initialize libraries/libnbtplusplus in the integration worktree first.")
-        git("clone", "--local", "--no-checkout", str(path.resolve()), str(target))
-    elif git("status", "--porcelain", "--ignored", cwd=target):
-        raise SystemExit("The preview dependency has local edits.")
-    git("checkout", "--quiet", "--detach", pinned, cwd=target)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("topics", nargs="*", help="Local branch, SHA or already-included-SHA..new-SHA")
@@ -111,7 +98,6 @@ def main():
     with (cache / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         src = materialize(cache, plan["tree"])
-        prepare_library(src, plan["tree"])
         subprocess.run(["bash", str(Path(__file__).resolve().with_name("integration_build.sh")),
                         str(src), str(cache)], check=True)
         (cache / "inputs.json").write_text(payload)

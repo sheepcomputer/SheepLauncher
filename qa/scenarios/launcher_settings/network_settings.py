@@ -9,6 +9,7 @@ import shlex
 from . import open_page
 from ..instance_content.server_refresh import servers_dat
 from ..instance_content.world_refresh import guest_check
+from ..instance_management import shortcut_game as game
 from ..launching.download_failures import synthetic_version
 from ..launching.stop import preserve_workspace
 
@@ -102,8 +103,8 @@ def preferences(ui, app, root):
     base = root + f"""
         cfg=../sheeplauncher.cfg
         keys='^({keys})='
-        test -f "WoolSource/$tag" && test ! -L WoolSource
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test ! -L WoolSource || exit 1
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest_check(ui, base + r"""
@@ -121,7 +122,7 @@ def preferences(ui, app, root):
     finally:
         stop(ui, app)
         guest_check(ui, base + r"""
-            test -f WoolSource/network-before && test ! -L WoolSource/network-before
+            test -f WoolSource/network-before && test ! -L WoolSource/network-before || exit 1
             sed -E -i '' "/$keys/d" "$cfg"
             sed -i '' '1r WoolSource/network-before' "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - WoolSource/network-before
@@ -157,7 +158,7 @@ PERL
             cd "$mock"
             if test ! -f pid; then exit 0; fi
             pid=$(cat pid)
-            [[ "$pid" =~ ^[0-9]+$ ]]
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
             if kill -0 "$pid" 2>/dev/null; then
                 ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/mock.pl"
                 kill "$pid"
@@ -264,7 +265,7 @@ def task_probe(ui, app, base, limit):
         ax.get_by_id("sidebar-overview").click()
         ax.get_by_id("editor-nav-Servers", name="Servers").click()
         for index in range(2):
-            ax.get_by_id(f"instance-server-status/{index}", name="Online · 2/8 players").wait_until_visible(20)
+            ax.get_by_id(f"instance-server-player-count/{index}", name="2/8").wait_until_visible(20)
         guest_check(ui, base + "cd WoolSource/.minecraft; cmp -s servers.dat network-expected",
                     "Refreshing the synthetic status rewrote the saved server list")
         events = records(ui, script)
@@ -275,7 +276,24 @@ def task_probe(ui, app, base, limit):
         print(f"Server status checked both loopback entries and observed a peak of {limit} active requests.", flush=True)
 
 
+def check_download_failures(dialog, port, mode, value):
+    # The table sorts by filename. With a one-second limit neither delayed
+    # response has sent headers, so even the missing JAR has no HTTP status.
+    rows = [("missing", "404")]
+    if mode == "network_timeout" and value:
+        rows = [("accepted", "TimeoutError"), ("missing", "TimeoutError")]
+    elif mode == "network_retry_limit":
+        rows.insert(0, ("blocked", "403"))
+    for index, (name, code) in enumerate(rows):
+        url = f"http://127.0.0.1:{port}/{name}.jar"
+        dialog.get_by_id(f"launch-download-url-{index}", name=url).wait_until_visible()
+        dialog.get_by_id(f"launch-download-reason-{index}", name=code).wait_until_visible()
+    dialog.get_by_id(f"launch-download-row-{len(rows)}").expect_absent(0)
+    print("Verified failed download URLs and codes", [code for _, code in rows], flush=True)
+
+
 def download_probe(ui, app, base, mode, value):
+    game.wait_before_launch(ui)
     delay = 3 if mode == "network_timeout" else 1.25 if mode == "concurrent_downloads" else 0.01
     with server(ui, base, "http", value, delay) as (port, script):
         tag = ui.shell(base + 'printf %s "$tag"')
@@ -303,10 +321,13 @@ def download_probe(ui, app, base, mode, value):
         ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("instance/WoolSource").click(45)
+        game.mark_launch(ui, base)
         ax.get_by_id("sidebar-launch", name="Launch").click()
         dialog = ax.within("launch-download-failure-dialog")
         try:
-            dialog.get_by_id("launch-download-failure-close", name="Abort").wait_until_visible(60).click()
+            abort = dialog.get_by_id("launch-download-failure-close", name="Abort").wait_until_visible(60)
+            check_download_failures(dialog, port, mode, value)
+            abort.click()
         except Exception:
             requests = Counter(name for _, kind, name, _ in records(ui, script) if kind == "start")
             print(f"Loopback request counts before the failure dialog: {dict(requests)}", flush=True)

@@ -6,11 +6,18 @@ import subprocess
 import time
 import traceback
 import uuid
+import zipfile
 
 from ax import AXError
+from ..engine import held_engine
+from ..fixture_files import CHECKED_FILES, WAIT_FOR_EXIT, cleanup_guard, preserve_workspace as preserve_import_settings
 from ..instance_management.copy import fixture
 from ..instance_management.creation_flow import identified
 from ..workspace import open_creation
+from ..zip_fixtures import encoded_zip
+
+
+DOWNLOAD_ERROR = "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB)."
 
 
 def check(ui, script, failure):
@@ -24,39 +31,45 @@ def check(ui, script, failure):
 def single_pane(ui, app):
     # A restored split uses pane-specific tile IDs. Isolate the test session
     # across restarts and restore the original guest workspace on exit.
-    base = f"token=managed-pack-{uuid.uuid4().hex}\n" + r"""
-        set -eu
+    base = f"guard=../WoolPane{uuid.uuid4().hex[:12]}\n" + r"""
+        set -euo pipefail
+        umask 077
         cd "$HOME/SheepQA/sheep"
-        test -f ../.guest-only
+        test -f ../.guest-only && test ! -L ../.guest-only && test ! -L ../sheep && test ! -L "$HOME/SheepQA" || exit 69
         session=workspace-session-v1.json
-        backup="$session.$token"
-        test ! -L "$session"
-        test ! -L "$backup"
-    """
-    saved = ui.shell(base + r"""
-        test ! -e "$backup"
-        if test -e "$session"; then
-            test -f "$session"
-            mv "$session" "$backup"
-            echo saved
-        else
-            echo absent
-        fi
-    """)
+        paths=("$session")
+        backups=("$guard/session")
+    """ + WAIT_FOR_EXIT + CHECKED_FILES
+    with cleanup_guard(ui):
+        check(ui, base + r"""
+            original=$(destination_state "$session")
+            reserve_backup
+            sync
+            check_backup
+            test "$original" = "$(destination_state "$session")"
+            if [[ "$original" != absent ]]; then unlink "$session"; fi
+        """, "Could not isolate the original workspace")
     try:
         yield
+    except Exception as error:
+        # A second cleanup failure must not obscure the original test location.
+        sites = [(frame.f_code.co_name, number) for frame, number in traceback.walk_tb(error.__traceback__)]
+        print("Isolated workspace check interrupted", type(error).__name__, sites[-4:], flush=True)
+        raise
     finally:
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        if saved == "saved":
-            restore = 'test -f "$backup"\nmv "$backup" "$session"\ntest -f "$session"'
-        elif saved == "absent":
-            restore = 'test ! -e "$backup"\nrm -f "$session"'
-        else:
-            raise AssertionError("Could not determine the original workspace state")
-        # Tart can stop immediately after the last case. Flush the restored session
-        # and fixture cleanup before the runner releases the guest.
-        check(ui, base + restore + '\ntest ! -e "$backup"\nsync', "Could not restore the original workspace")
+        with cleanup_guard(ui):
+            try:
+                if ui.process and ui.process.poll() is None:
+                    ui.stop(app, menu=False, timeout=32)
+            finally:
+                # Restore even after a nonzero exit, but never race a running launcher.
+                check(ui, base + r"""
+                    check_backup
+                    restore_files
+                    sync
+                    rm -rf -- "$guard"
+                    sync
+                """, "Could not restore the original workspace")
 
 
 @contextmanager
@@ -71,7 +84,7 @@ def sample(ui, app):
             src=WoolSource/.minecraft
         """
         check(ui, base + r'''
-            [[ ! -e "$key" && ! -L "$key" ]]
+            [[ ! -e "$key" && ! -L "$key" ]] || exit 70
             mkdir -m 700 "$dir"
             touch "$dir/$tag"
             printf 'uuid=0123456789abcdef0123456789abcdef\nOverrideJavaLocation=true\nJavaPath=synthetic-only\n' >> WoolSource/instance.cfg
@@ -108,7 +121,8 @@ def sample(ui, app):
                                 "launcher-error", "creation-error",
                                 "creation-import-status", "creation-import-browse", "creation-dialog",
                                 "pack-prompt", "pack-prompt-cancel", "pack-prompt-accept",
-                                "pack-prompt-trust", "pane/0/library"):
+                                "pack-prompt-trust", "pack-prompt-create-separate",
+                                "pack-prompt-update-0", "pane/0/library"):
                     try:
                         state = ax.get_by_id(control).inspect()
                     except AXError as error:
@@ -129,38 +143,14 @@ def sample(ui, app):
                 ui.key("esc")
                 ui.stop(app, menu=False)
             check(ui, base + r'''
-                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" ]]
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
                 if [[ -e "$key" || -L "$key" ]]; then
-                    [[ -d "$key" && ! -L "$key" ]]
-                    [[ "$(cat "$key"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]]
+                    [[ -d "$key" && ! -L "$key" ]] || exit 70
+                    [[ "$(cat "$key"/{.,}minecraft/config/"$key" 2>/dev/null || :)" == "$tag" ]] || exit 70
                     rm -rf -- "$key"
                 fi
                 rm -rf -- "$dir"
             ''', "Could not confirm ownership during archive cleanup")
-
-
-@contextmanager
-def held_fixture_backend(ui):
-    # Follow the QA profiler pattern. Hold only this VM's precise backend while
-    # observing transient disabled states. Always release it before disk checks.
-    selector = r"""
-        set -eu
-        cd "$HOME/SheepQA"
-        test -f .guest-only
-        exe="$PWD/runtime/SheepLauncher.app/Contents/MacOS/sheep-backend"
-        pid=$(pgrep -x sheep-backend)
-        [[ "$pid" =~ ^[0-9]+$ ]] || exit 80
-        /usr/sbin/lsof -a -p "$pid" -d txt -t "$exe" | grep -qx "$pid" || exit 81
-    """
-    pid = ui.shell(selector + 'echo "$pid"')
-    if not pid.isdecimal():
-        raise RuntimeError("Could not identify the unique fixture backend")
-    guard = selector + f'test "$pid" = {pid} || exit 82\n'
-    try:
-        check(ui, guard + 'kill -STOP "$pid"', "Cannot hold synthetic fixture backend")
-        yield
-    finally:
-        check(ui, guard + 'kill -CONT "$pid"', "Cannot resume synthetic fixture backend")
 
 
 def native(ui, path=None, *, confirm=True, chooser=None):
@@ -172,9 +162,9 @@ def native(ui, path=None, *, confirm=True, chooser=None):
     if path is None:
         ui.key("esc")
         return
-    ui.key("meta-shift-g")
+    ui.command_key("shift-g")
     time.sleep(.4)
-    ui.key("meta-a")
+    ui.command_key("a")
     ui.type(path)
     time.sleep(.8)
     ui.key("enter")
@@ -239,20 +229,170 @@ def cancel(ax, form):
 
 def expect_error(form, message, *, input_error=False):
     key = "creation-import-error" if input_error else "creation-error"
-    identified(form.get_by_id(key, name=message), "AXGroup", timeout=45)
+    popup = form.within("creation-notification")
+    identified(popup.get_by_id(key, name=message), "AXGroup", timeout=45)
 
 
-def busy(ax, message, *, can_cancel=False):
+def busy(ax, message):
+    start = time.monotonic()
     ax.get_by_id("creation-dialog").expect_absent(30)
-    pending = identified(ax.get_by_id("pane/0/creating-instance"), "AXGroup", timeout=60)
-    if "AXPress" in pending.inspect():
-        raise AssertionError("Pending instance can be activated")
+    pending = ax.get_by_id("pane/0/creating-instance").wait_until_visible(60).inspect()
+    if not {"AXGroup", "id"}.issubset(pending) or "AXPress" in pending:
+        raise AssertionError("Expected a non-interactive pending instance group with an ID")
     identified(ax.get_by_id("creation-import-status", name=message), "AXGroup", timeout=60)
-    close = ax.get_by_id("creation-import-cancel")
-    if can_cancel:
-        close.wait_until_actionable()
-    else:
-        close.expect_disabled()
+    before = time.monotonic()
+    print(f"Pending archive card and status checked in {before - start:.1f}s. Checking Cancel.", flush=True)
+    ax.get_by_id("creation-import-cancel").expect_disabled(extended_scan=True)
+    print(f"Pending archive Cancel is disabled. Scan took {time.monotonic() - before:.1f}s.", flush=True)
+
+
+@contextmanager
+def held_connection(ui, base, *, observe=False):
+    server = subprocess.Popen([*ui.remote, base + r"""
+        test -d "$dir" && test ! -L "$dir" || exit 70
+        cd "$dir"
+        for marker in port connected cancel-request release disconnected; do
+            test ! -e "$marker" && test ! -L "$marker" || exit 70
+        done
+        exec /usr/bin/perl -MIO::Socket::INET -MIO::Select -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
+            $|=1; alarm 60;
+            my $server=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
+            open my $port,">","port" or die; print $port $server->sockport,"\n"; close $port;
+            my $client=$server->accept or die;
+            my $start=clock_gettime(CLOCK_MONOTONIC);
+            my $buffer; sysread($client,$buffer,4096) or die;
+            open my $marker,">","connected" or die; close $marker;
+            my $watch=IO::Select->new($client);
+            my $released=0;
+            while(1) {
+                if ($watch->can_read(.05)) {
+                    last unless sysread($client,$buffer,4096);
+                } elsif (-f "release") {
+                    $released=1;
+                    last;
+                }
+            }
+            my $elapsed=clock_gettime(CLOCK_MONOTONIC)-$start;
+            my $result=$released ? "released" : -f "cancel-request" ? "closed" : "early";
+            open my $end,">","disconnected" or die; close $end;
+            print $elapsed < 13 ? "$result\n" : "timeout\n";
+        '
+    """], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        port = ui.shell(base + r"""
+            for attempt in {1..40}; do
+                if [[ -s "$dir/port" ]]; then cat "$dir/port"; exit 0; fi
+                sleep .1
+            done
+            exit 83
+        """)
+        if not port.isdecimal() or not 0 < int(port) < 65536:
+            raise RuntimeError("Synthetic archive listener did not return a port.")
+        yield f"https://127.0.0.1:{port}/held.zip"
+        if observe:
+            mark_active_connection(ui, base, "release")
+        try:
+            output, _ = server.communicate(timeout=6)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("The archive connection remained open.") from None
+        if observe:
+            if server.returncode or output.strip() != "released":
+                raise AssertionError("The archive connection did not stay open until deliberate server release.")
+            return
+        if output.strip() == "early":
+            raise AssertionError("The listener closed before the cancellation request.")
+        if server.returncode or output.strip() != "closed":
+            raise AssertionError("Could not confirm cancellation before the TLS timeout.")
+    finally:
+        if server.poll() is None:
+            server.terminate()
+            server.wait(timeout=5)
+        server.stdout.close()
+
+
+def mark_cancellation(ui, base):
+    mark_active_connection(ui, base, "cancel-request")
+
+
+def mark_active_connection(ui, base, marker=""):
+    if marker not in ("", "cancel-request", "release"):
+        raise ValueError("Unknown listener marker")
+    check(ui, base + f"marker={marker}\n" + r"""
+        test -d "$dir" && test ! -L "$dir" || exit 70
+        for attempt in {1..30}; do
+            if test -f "$dir/connected"; then
+                test ! -e "$dir/disconnected" && test ! -L "$dir/disconnected" || exit 84
+                test -n "$marker" || exit 0
+                set -C
+                : > "$dir/$marker"
+                exit 0
+            fi
+            sleep .1
+        done
+        exit 83
+    """, "Expected an active archive connection before the requested action")
+
+
+def cancel_download(ui, ax, form, base, name, unchanged):
+    tile = "pane/0/creating-instance"
+    message = "Downloading archive…"
+    scope = ax.within(tile)
+
+    def start(url):
+        set_source(form, url)
+        name_field(form).run("value", value=name)
+        submit(form).click()
+        return time.monotonic()
+
+    # Each AX request walks the full window for duplicates. On a large library
+    # a later walk can outlive the TLS handshake. Use one live request per
+    # observation, and a separate request for the actual Cancel action.
+    for probe in ("card", "status", "dialog"):
+        observation = base + f'\ndir="$dir/observation-{probe}"\n'
+        check(ui, base + f"""
+            test -d "$dir" && test ! -L "$dir" || exit 70
+            mkdir "$dir/observation-{probe}"
+        """, "Could not isolate the observation listener")
+        with held_connection(ui, observation, observe=True) as url:
+            started = start(url)
+            mark_active_connection(ui, observation)
+            try:
+                if probe == "card":
+                    pending = ax.get_by_id(tile, name=f"{name} · {message}")
+                    info = pending.run("inspect", 4, role="AXGroup").removeprefix("info:").split(",")
+                    if info[:2] != ["AXGroup", "id"]:
+                        raise AssertionError("Pending download lost its AXGroup role or identifier")
+                    if "AXPress" in info:
+                        raise AssertionError("Pending download has an unexpected press action")
+                elif probe == "status":
+                    status = scope.get_by_id("creation-import-status", name=message)
+                    status.run("visible", 5, role="AXGroup")
+                else:
+                    ax.get_by_id("creation-dialog").expect_absent(2)
+            except (AXError, AssertionError, RuntimeError):
+                print(f"Pending archive {probe} probe stopped after {time.monotonic() - started:.1f}s", flush=True)
+                mark_active_connection(ui, observation)
+                raise
+            print(f"Verified active HTTPS download {probe} after {time.monotonic() - started:.1f}s", flush=True)
+
+        expect_error(form, DOWNLOAD_ERROR)
+        form.get_by_id("creation-import-submit").wait_until_actionable()
+        name_field(form).run("value", value=name)
+        unchanged()
+    with held_connection(ui, base) as url:
+        started = start(url)
+        mark_cancellation(ui, base)
+        try:
+            scope.get_by_id("creation-import-cancel", name="Cancel").run("press", 3, role="AXButton")
+        except AXError as error:
+            print(f"AX cancellation stopped after {time.monotonic() - started:.1f}s ({error.reason})", flush=True)
+            check(ui, base + 'test ! -e "$dir/disconnected"', "Listener had closed at the AX error")
+            raise
+        print(f"Pressed Cancel after {time.monotonic() - started:.1f}s on retry", flush=True)
+    identified(form.get_by_id("creation-import-status", name="Import cancelled."), "AXGroup")
+    form.get_by_id("creation-import-submit").wait_until_actionable()
+    name_field(form).run("value", value=name)
+    cancel(ax, form)
 
 
 def open_palette_creation(ui, ax):
@@ -304,7 +444,7 @@ def persisted(ui, app, ax, base, key, mrpack=False, *, saves=False):
     ui.stop(app, menu=False)
     check(ui, base + r'''
         cd "$key"
-        test -f instance.cfg && test -f mmc-pack.json
+        test -f instance.cfg && test ! -L instance.cfg && test -f mmc-pack.json && test ! -L mmc-pack.json || exit 1
         grep -qx "name=$key" instance.cfg
         grep -q 'net.minecraft' mmc-pack.json
         grep -q '1.21.1' mmc-pack.json
@@ -322,21 +462,36 @@ def persisted(ui, app, ax, base, key, mrpack=False, *, saves=False):
         for rel in asm/hammercore.xml datapacks/check fancymenu_data/check resources/check bin/modpack.jar bin/version.json; do
             test "$(cat "$game/$rel")" = "$tag"
         done
-        for rel in bin/unrelated.jar bin/modpack.jar.bak bin/other/version.json options.txt.bak resources/.env; do
+        for rel in bin/unrelated.jar bin/modpack.jar.bak bin/other/version.json options.txt.bak debug-profile.json.bak user-notes.json resources/.env; do
             test ! -e "$game/$rel"
         done
         if [[ -e "$game/saves/Example/check" ]]; then
             test "$(cat "$game/saves/Logs/check")" = "$tag"
             test "$(cat "$game/options.txt")" = original
+            test -f "$game/debug-profile.json" && test ! -L "$game/debug-profile.json" || exit 48
+            cmp -s "$game/debug-profile.json" "$dir/display-settings"
         else
             test ! -f "$game/saves/Logs/check"
             test ! -e "$game/options.txt"
+            test ! -e "$game/debug-profile.json" && test ! -L "$game/debug-profile.json" || exit 49
         fi
     ''' + ('test "$(cat "$game/saves/Example/check")" = original' if saves else 'test ! -f "$game/saves/Example/check"')), "Imported archive metadata, identity or files differ")
     ui.launch(app)
     ax.get_by_id("instance/" + key).click(45)
     ax.get_by_id("instance-sidebar", name="Selected instance: " + key).wait_until_visible()
     print("Imported synthetic instance persisted through restart", flush=True)
+
+
+def debug_settings(ui, base):
+    check(ui, base + r"""
+        test -d "$src" && test ! -L "$src" && test -f "WoolSource/$tag" || exit 70
+        test -d "$dir" && test ! -L "$dir" && test -f "$dir/$tag" || exit 71
+        set -C
+        printf '%s\n' '{"custom":{"minecraft:fps":"always"},"DataVersion":4671}' > "$dir/display-settings"
+        cat "$dir/display-settings" > "$src/debug-profile.json"
+        printf excluded > "$src/debug-profile.json.bak"
+        printf excluded > "$src/user-notes.json"
+    """, "Could not reserve debug display settings in the synthetic instance")
 
 
 def prepare_archive(ui, base, *, mrpack):
@@ -352,11 +507,12 @@ def prepare_archive(ui, base, *, mrpack):
             zip -qr "$key.mrpack" modrinth.index.json overrides
         ''', "Could not prepare local Modrinth sample")
     else:
+        debug_settings(ui, base)
         check(ui, base + r'''
             mkdir "$dir/wrapped"
             cp WoolSource/{instance.cfg,mmc-pack.json} "$dir/wrapped/"
             mkdir "$dir/wrapped/.minecraft"
-            cp -R "$src"/{mods,config,saves,logs,asm,datapacks,fancymenu_data,resources,bin,options.txt,options.txt.bak} "$dir/wrapped/.minecraft/"
+            cp -R "$src"/{mods,config,saves,logs,asm,datapacks,fancymenu_data,resources,bin,options.txt,options.txt.bak,debug-profile.json,debug-profile.json.bak,user-notes.json} "$dir/wrapped/.minecraft/"
             cd "$dir"
             zip -qr "$file" wrapped
             mkdir -p bad/minecraft/bin/modpack.jar
@@ -364,6 +520,29 @@ def prepare_archive(ui, base, *, mrpack):
             printf excluded > bad/minecraft/bin/modpack.jar/check
             zip -qr wrongtype.zip bad
         ''', "Could not prepare wrapped instance")
+
+
+def mixed_zip_import(ui, app):
+    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
+        tag = ui.shell(base + 'printf %s "$tag"')
+        root = "wrapped/.minecraft/"
+        entries = [
+            ("wrapped/instance.cfg", "InstanceType=OneSix\n", zipfile.ZIP_BZIP2),
+            ("wrapped/mmc-pack.json",
+             '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1"}]}', zipfile.ZIP_LZMA),
+            (root + "config/" + key, tag, zipfile.ZIP_LZMA),
+            (root + "mods/check", "original", zipfile.ZIP_STORED),
+            (root + "resources/check", tag, zipfile.ZIP_DEFLATED),
+            (root + "logs/check", "excluded", zipfile.ZIP_DEFLATED),
+        ]
+        for path in ("asm/hammercore.xml", "datapacks/check", "fancymenu_data/check",
+                     "bin/modpack.jar", "bin/version.json"):
+            entries.append((root + path, tag, zipfile.ZIP_BZIP2))
+        encoded = encoded_zip(entries)
+        check(ui, base + f'printf %s "{encoded}" | /usr/bin/base64 -D > "$file"',
+              "Could not stage a synthetic mixed-compression archive")
+        import_file(ui, ax, f"/tmp/{key}/{key}.zip")
+        persisted(ui, app, ax, base, key)
 
 
 def local_import(ui, app, *, mrpack):
@@ -435,17 +614,158 @@ def checked(element, expected):
     raise AssertionError("Unexpected checked category")
 
 
-def open_export(ax):
+def open_export_dialog(ax):
     action(ax, "sidebar-export-instance", "Export Instance…").click()
     ax.get_by_id("export-instance-dialog", name="Export Instance: WoolSource").wait_until_visible()
-    dialog = ax.within("export-instance-dialog")
+    return ax.within("export-instance-dialog")
+
+
+def open_export(ax):
+    dialog = open_export_dialog(ax)
     dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
     return dialog
+
+
+def retry_export_preview(ui, ax, base):
+    check(ui, base + r'''
+        test -f "WoolSource/$tag" && test ! -L "$src/bin" || exit 70
+        test ! -e "$dir/held" && test ! -L "$dir/held" || exit 71
+        mv "$src/bin/modpack.jar" "$dir/held"
+        ln -s "$dir/held" "$src/bin/modpack.jar"
+    ''', "Could not seed the unavailable file list")
+    try:
+        dialog = open_export_dialog(ax)
+        dialog.get_by_id("export-instance-error", name=(
+            "A selected Minecraft content file is linked or is not a regular file."
+        )).wait_until_visible()
+        retry = action(dialog, "export-retry", "Retry file list")
+        retry.wait_until_actionable()
+        dialog.get_by_id("export-refresh").expect_absent()
+        dialog.get_by_id("export-file-tree").expect_absent()
+    finally:
+        check(ui, base + r'''
+            test "$(readlink "$src/bin/modpack.jar")" = "$dir/held" || exit 72
+            test "$(cat "$dir/held")" = "$tag" || exit 73
+            unlink "$src/bin/modpack.jar"
+            mv "$dir/held" "$src/bin/modpack.jar"
+        ''', "Could not restore the tagged bin file for Retry")
+    with held_engine(ui):
+        retry.click()
+        dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
+        retry.expect_absent()
+        dialog.get_by_id("export-instance-confirm").expect_disabled()
+    dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
+    dialog.get_by_id("export-instance-error").expect_absent()
+    retry.expect_absent()
+    action(dialog, "export-refresh", "Refresh file list").wait_until_actionable()
+    check(ui, base + 'test ! -e "$homezip" && test "$(cat "$src/bin/modpack.jar")" = "$tag"',
+          "Retry changed the source or published a ZIP")
+    print("Recovered an unavailable initial file list using Retry", flush=True)
+    return dialog
+
+
+def export_quit(ui, app):
+    with sample(ui, app) as (ax, base, _):
+        clear = base + r'''
+            test ! -e "$homezip" && test ! -L "$homezip" || exit 65
+            for pending in "$HOME"/.sheep-export-*; do
+                test ! -e "$pending" && test ! -L "$pending" || exit 66
+            done
+        '''
+        check(ui, clear, "An export destination is already in use")
+        check(ui, base + r'''
+            cp WoolSource/instance.cfg "$dir/before-cfg"
+            cp WoolSource/mmc-pack.json "$dir/before-profile"
+        ''', "Could not preserve fixture inputs")
+        dialog = open_export(ax)
+        save = action(dialog, "export-instance-confirm", "Save ZIP…")
+
+        def stage():
+            save.click()
+            ax.get_by_role("AXButton", name="Save").click()
+            dialog.get_by_id("export-instance-status", name="Exporting instance…").wait_until_visible()
+            save.expect_disabled()
+            dialog.get_by_id("export-instance-cancel").expect_disabled()
+            check(ui, base + r'''
+                for attempt in {1..100}; do
+                    for pending in "$HOME"/.sheep-export-*; do
+                        if test -s "$pending" && test ! -L "$pending" &&
+                            test "$(unzip -p "$pending" "minecraft/config/$key" 2>/dev/null || :)" = "$tag"; then
+                            test ! -e "$homezip" && test ! -L "$homezip" || exit 67
+                            exit 0
+                        fi
+                    done
+                    sleep .05
+                done
+                exit 68
+            ''', "Export never reached the unpublished ZIP")
+
+        replacement = base + r'''
+            test -d "$dir" && test ! -L "$dir" && test -f "$dir/$tag" || exit 69
+            competing() {
+                test -f "$1" && test ! -L "$1" && printf %s "$tag" | cmp -s - "$1"
+            }
+        '''
+        try:
+            with held_engine(ui, operation="stage-instance-export"):
+                stage()
+                check(ui, replacement + r'''
+                    for pending in "$HOME"/.sheep-export-*; do
+                        if test -s "$pending" && test ! -L "$pending" &&
+                            test "$(unzip -p "$pending" "minecraft/config/$key" 2>/dev/null || :)" = "$tag"; then
+                            mv -n "$pending" "$dir/original.zip"
+                            (set -C; printf %s "$tag" > "$pending")
+                            stat -f '%d:%i' "$pending" > "$dir/replacement-id"
+                            exit 0
+                        fi
+                    done
+                    exit 70
+                ''', "Could not replace the tagged pending ZIP.")
+            dialog.get_by_id("export-instance-error", name=(
+                "The staged ZIP changed during export. Check the destination and try again."
+            )).wait_until_visible()
+            save.wait_until_actionable()
+            unchanged(ui, base)
+            check(ui, replacement + r'''
+                test ! -e "$homezip" && test ! -L "$homezip" || exit 71
+                test "$(unzip -p "$dir/original.zip" "minecraft/config/$key")" = "$tag" || exit 72
+                for pending in "$HOME"/.sheep-export-*; do
+                    if competing "$pending"; then
+                        stat -f '%d:%i' "$pending" | cmp -s - "$dir/replacement-id"
+                        exit 0
+                    fi
+                done
+                exit 73
+            ''', "An external file was published, removed or changed instead of rejecting the ZIP.")
+        finally:
+            check(ui, replacement + r'''
+                for pending in "$HOME"/.sheep-export-*; do
+                    if competing "$pending"; then
+                        stat -f '%d:%i' "$pending" | cmp -s - "$dir/replacement-id" || exit 74
+                        rm -- "$pending"
+                    fi
+                done
+            ''', "Could not confirm ownership of the competing ZIP fixture.")
+        check(ui, clear, "Export left unexpected files after a staging conflict")
+        with held_engine(ui, operation="stage-instance-export"):
+            stage()
+            ui.stop(app, menu=False, timeout=30)
+        for restart in (False, True):
+            if restart:
+                ui.launch(app)
+                ui.ax(app).get_by_id("instance/WoolSource").wait_until_visible(45)
+            unchanged(ui, base)
+            check(ui, clear + r'''
+                cmp -s WoolSource/instance.cfg "$dir/before-cfg"
+                cmp -s WoolSource/mmc-pack.json "$dir/before-profile"
+            ''', "Quitting during export left partial output or changed the source")
+        print("Quit removed the staged ZIP and preserved the source through restart.", flush=True)
 
 
 def export(ui, app, *, selection):
     with sample(ui, app) as (ax, base, key):
         check(ui, base + '[[ ! -e "$homezip" && ! -L "$homezip" ]]', "Default ZIP target already occupied")
+        debug_settings(ui, base)
         dialog = open_export(ax)
         if not selection:
             action(dialog, "export-instance-cancel", "Cancel").click()
@@ -464,7 +784,11 @@ def export(ui, app, *, selection):
             ui.key("esc")
             menu.expect_absent()
             unchanged(ui, base)
-            dialog = open_export(ax)
+            check(ui, base + r'''
+                mkdir "$src/config/empty"
+                dd if=/dev/urandom of="$src/mods/payload" bs=1m count=96 2>/dev/null
+            ''', "Could not prepare synthetic export contents before preview")
+            dialog = retry_export_preview(ui, ax, base)
         names = ("asm", "bin", "config", "datapacks", "fancymenu_data", "mods",
                  "resourcepacks", "resources", "shaderpacks", "options.txt", "saves")
         for name in names:
@@ -474,6 +798,13 @@ def export(ui, app, *, selection):
             if selection:
                 item.click()
                 checked(item, optional)
+        profile = action(dialog, "export-debug-profile", "debug-profile.json", "AXCheckBox")
+        checked(profile, False)
+        for filename in ("debug-profile.json.bak", "user-notes.json"):
+            dialog.get_by_role("AXCheckBox", name=filename).expect_absent()
+        if selection:
+            profile.click()
+            profile.expect_checked()
         print("Verified file tree AX state and actions", flush=True)
         save = action(dialog, "export-instance-confirm", "Save ZIP…")
         if selection:
@@ -482,6 +813,7 @@ def export(ui, app, *, selection):
             save.wait_until_actionable()
             dialog.get_by_role("AXCheckBox", name="saves").expect_checked()
             dialog.get_by_role("AXCheckBox", name="options.txt").expect_checked()
+            profile.expect_checked()
             checked(dialog.get_by_role("AXCheckBox", name="datapacks"), False)
             check(ui, base + 'test ! -e "$homezip"', "Cancelled save created a ZIP")
             # A selected file replaced with a link must fail without writing a partial ZIP.
@@ -518,26 +850,59 @@ def export(ui, app, *, selection):
                 ln -s modpack.jar "$src/bin/unselected-link"
             ''', "Linked bin entry left a ZIP or changed source")
             print("Rejected a linked selected bin file with no partial output", flush=True)
-            # Keep compression active while the guest helper inspects busy controls.
+            check(ui, base + 'mv "$src/config/$key" "$dir/held"', "Could not hold a default-selected file")
+            refresh = action(dialog, "export-refresh", "Refresh file list")
+            search = dialog.get_by_id("export-file-search")
+            selected = dialog.get_by_role("AXCheckBox", name=f"config/{key}")
+            try:
+                save.click()
+                ax.get_by_role("AXButton", name="Save").click()
+                dialog.get_by_id("export-instance-error", name=(
+                    "Some selected files are no longer available. Refresh the file list and try again."
+                )).wait_until_visible(45)
+                save.wait_until_actionable()
+                check(ui, base + 'test ! -e "$homezip" && test ! -L "$homezip"',
+                      "A stale default selection left a ZIP")
+                search.fill(key)
+                selected.expect_checked()
+                with held_engine(ui):
+                    refresh.click()
+                    dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
+                    refresh.expect_disabled()
+                    search.expect_disabled()
+                    save.expect_disabled()
+                refresh.wait_until_actionable()
+                dialog.get_by_id("export-instance-error").expect_absent()
+                search.run("value", value=key)
+                selected.expect_absent()
+            finally:
+                check(ui, base + 'mv "$dir/held" "$src/config/$key"', "Could not restore the previewed file")
+            refresh.click()
+            selected.wait_until_actionable()
+            checked(selected, False)
+            selected.click()
+            selected.expect_checked()
+            search.fill("")
+            dialog.get_by_id("export-preview").expect_absent()
             check(ui, base + r'''
-                dd if=/dev/urandom of="$src/mods/payload" bs=1m count=96 2>/dev/null
-            ''',
-                  "Could not prepare synthetic export payload")
+                printf unseen > "$src/config/added-after-preview"
+            ''', "Could not seed a file outside the original preview")
         print("Saving synthetic ZIP", flush=True)
         save.click()
         if selection:
             ax.get_by_role("AXButton", name="Save").click()
         else:
-            with held_fixture_backend(ui):
+            with held_engine(ui):
                 ax.get_by_role("AXButton", name="Save").click()
                 dialog.get_by_id("export-instance-status", name="Exporting instance…").wait_until_visible()
                 save.expect_disabled()
                 dialog.get_by_id("export-instance-cancel").expect_disabled()
+                profile.expect_disabled()
                 for name in ("mods", "datapacks", "options.txt"):
                     dialog.get_by_role("AXCheckBox", name=name).expect_disabled()
         ax.get_by_id("export-instance-dialog").expect_absent(60)
         check(ui, base + r'''
-            [[ -s "$homezip" && ! -L "$homezip" && ! -e "$file" && ! -L "$file" ]]
+            [[ -s "$homezip" && ! -L "$homezip" && ! -e "$file" && ! -L "$file" ]] || exit 70
             if [[ "$(unzip -p "$homezip" minecraft/config/"$key" 2>/dev/null || :)" != "$tag" &&
                   "$(unzip -p "$homezip" minecraft/saves/Logs/check 2>/dev/null || :)" != "$tag" ]]; then exit 54; fi
             mv -n "$homezip" "$file"
@@ -548,19 +913,23 @@ def export(ui, app, *, selection):
             grep -qx 'InstanceType=OneSix' "$dir/cfg"
             if grep -Eqi 'JavaPath|synthetic-only|0123456789abcdef0123456789abcdef|^totalTimePlayed=123' "$dir/cfg"; then exit 46; fi
             unzip -p "$file" mmc-pack.json | grep -q '1.21.1'
-            if grep -Eq 'logs|screenshots|options.txt.bak|servers.dat|copy-check-|unrelated.jar|modpack.jar.bak|bin/other|unselected-link|resources/.env' "$dir/entries"; then exit 47; fi
+            if grep -Eq 'logs|screenshots|options.txt.bak|debug-profile.json.bak|user-notes.json|servers.dat|copy-check-|unrelated.jar|modpack.jar.bak|bin/other|unselected-link|resources/.env' "$dir/entries"; then exit 47; fi
             test "$(cat "$src/saves/Example/check")" = original
+            cmp -s "$src/debug-profile.json" "$dir/display-settings"
             test "$(cat "$src/config/$key")" = "$tag"
         ''' + (r'''
             if grep -Eq 'minecraft/(mods|config|resourcepacks|shaderpacks|bin|asm|datapacks|resources|fancymenu_data)/' "$dir/entries"; then exit 48; fi
             test "$(unzip -p "$file" minecraft/options.txt)" = original
+            unzip -p "$file" minecraft/debug-profile.json | cmp -s - "$dir/display-settings"
             test "$(unzip -p "$file" minecraft/saves/Example/check)" = original
             test "$(unzip -p "$file" minecraft/saves/Logs/check)" = "$tag"
         ''' if selection else r'''
             for rel in asm/hammercore.xml datapacks/check fancymenu_data/check resources/check bin/modpack.jar bin/version.json; do
                 test "$(unzip -p "$file" "minecraft/$rel")" = "$tag"
             done
-            if grep -Eq 'minecraft/(saves/|options.txt$)' "$dir/entries"; then exit 49; fi
+            if grep -Eq 'minecraft/(saves/|options.txt$|debug-profile.json$|config/added-after-preview$)' "$dir/entries"; then exit 49; fi
+            grep -qx 'minecraft/config/empty/' "$dir/entries"
+            unzip -p "$file" minecraft/mods/payload | cmp -s - "$src/mods/payload"
             for category in mods config resourcepacks shaderpacks; do
                 test "$(unzip -p "$file" minecraft/$category/check)" = original
             done
@@ -572,7 +941,7 @@ def export(ui, app, *, selection):
             choose_import_file(ui, dialog, f"/tmp/{key}/{key}.zip")
             name_field(dialog).run("value", value=key)
             unchanged(ui, base)
-            with held_fixture_backend(ui):
+            with held_engine(ui):
                 submit(dialog).click()
                 busy(ax, "Importing instance…")
             print("Synthetic import pending state verified and backend resumed", flush=True)

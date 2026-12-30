@@ -173,6 +173,7 @@ impl Render for Workspace {
         if let Some(prompt) = self.packwiz_warning(cx) {
             return prompt.text_color(color("window.text")).text_size(px(14.0));
         }
+        self.show_memory_prompt(window, cx);
         self.show_next_download_failure(cx);
         self.show_pending_error(cx);
         if std::mem::take(&mut self.focus_dialog) || window.focused(cx).is_none() {
@@ -338,11 +339,18 @@ impl Render for Workspace {
         } else {
             [0., 0.]
         };
-        self.selected_instances
-            .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
+        let keep_library = |pane: &u64| {
+            self.tabs.keeps_library_state(
+                *pane,
+                self.sessions
+                    .iter()
+                    .filter_map(|session| session.replaced_tab.as_ref()),
+            )
+        };
+        self.selected_instances.retain(|pane, _| keep_library(pane));
         self.library_keyboard
             .get_mut()
-            .retain(|pane, _| self.tabs.tab_id(&Tab::Library(*pane)).is_some());
+            .retain(|pane, _| keep_library(pane));
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
@@ -601,6 +609,10 @@ impl Render for Workspace {
                         window.prevent_default();
                     }
                     "escape" | "enter" if matches!(this.dialog, Some(Dialog::Icon(_))) => {
+                        window.prevent_default();
+                    }
+                    "enter" if matches!(this.dialog, Some(Dialog::MemoryPressure(_))) => {
+                        this.close_dialog(cx);
                         window.prevent_default();
                     }
                     "escape" => this.close_dialog(cx),
@@ -868,9 +880,13 @@ enum FullscreenControl {
 }
 
 impl FullscreenControl {
-    fn run(self, window: &mut Window) {
+    fn run(self, window: &mut Window, cx: &mut App) {
         match self {
-            Self::Close => window.remove_window(),
+            Self::Close => {
+                if Workspace::should_close_overview(window, cx) {
+                    window.remove_window();
+                }
+            }
             Self::Minimize => macos::minimize_fullscreen_window(),
             Self::ExitFullscreen => window.toggle_fullscreen(),
         }
@@ -906,9 +922,9 @@ impl FullscreenControl {
                     .group_hover(WINDOW_CONTROLS_GROUP, |style| style.opacity(1.0))
                     .child(self.glyph()),
             )
-            .on_click(move |_, window, _| self.run(window))
-            .on_a11y_action(AccessibleAction::Click, move |_, window, _| {
-                self.run(window)
+            .on_click(move |_, window, cx| self.run(window, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                self.run(window, cx)
             })
     }
 
@@ -2604,7 +2620,7 @@ impl Workspace {
     }
 
     fn library_contents(&self, pane: u64, width: f32, cx: Option<&Context<Self>>) -> Stateful<Div> {
-        let ready = self.sheep_backend().is_some() && !self.busy;
+        let ready = self.library_ready();
         div()
             .id("instance-picker")
             .size_full()
@@ -3003,9 +3019,73 @@ impl Workspace {
             .child(message)
     }
 
+    pub(in crate::workspace) fn quick_memory_field(
+        &self,
+        input: &gpui::Entity<super::TextInput>,
+        (id, label): (&'static str, &'static str),
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !self.busy {
+            return input.clone().into_any_element();
+        }
+        let value = input.read(cx).value().to_owned();
+        disabled_control(
+            div()
+                .id(id)
+                .accessibility_id(id)
+                .role(Role::TextInput)
+                .aria_label(label)
+                .aria_value(value.clone())
+                .truncate()
+                .child(value),
+        )
+        .into_any_element()
+    }
+
+    pub(in crate::workspace) fn quick_memory_toggle(
+        &self,
+        row: Stateful<Div>,
+        checked: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let row = row
+            .accessibility_id("quick-memory-override")
+            .role(Role::CheckBox)
+            .aria_label(super::preferences::translate("Override Java memory"))
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            });
+        if self.busy {
+            return disabled_control(row);
+        }
+        workspace_button_action(row, cx, |this, window, cx| {
+            if !this.busy
+                && let Some(Dialog::Edit {
+                    minimum,
+                    override_memory,
+                    ..
+                }) = &mut this.dialog
+            {
+                *override_memory = !*override_memory;
+                this.dialog_error = None;
+                if *override_memory {
+                    window.focus(&minimum.read(cx).focus_handle(), cx);
+                } else if let Some(focus) = this.palette_focus(cx) {
+                    window.focus(&focus, cx);
+                } else {
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            }
+        })
+    }
+
     pub(super) fn dialog(&self, dialog: &Dialog, cx: &Context<Self>) -> AnyElement {
         let ready = !self.busy;
         let shortcut_dialog = matches!(dialog, Dialog::Shortcut(_));
+        let quick_memory = matches!(dialog, Dialog::Edit { .. });
         let resource_target_dialog = matches!(dialog, Dialog::ResourceTarget(_));
         let destructive_dialog = matches!(dialog, Dialog::Remove { .. } | Dialog::StopGame { .. });
         let fallback_dialog = matches!(
@@ -3031,10 +3111,26 @@ impl Workspace {
             && !export_dialog
             && !icon_dialog
             && !matches!(dialog, Dialog::RemoveGroup { .. });
-        let use_accessible_actions = matches!(
-            dialog,
-            Dialog::CreateGroup { .. } | Dialog::LauncherError { .. }
-        ) || shortcut_dialog
+        let form_dialog = match dialog {
+            Dialog::DeleteEnvironment { .. } => {
+                Some(("environment-delete-error", "environment-delete-working"))
+            }
+            Dialog::RenameEnvironment { .. } => {
+                Some(("environment-rename-error", "environment-rename-working"))
+            }
+            Dialog::Copy(_) => Some(("copy-instance-error", "copy-instance-working")),
+            Dialog::CreateGroup { .. } => Some(("new-group-error", "new-group-working")),
+            Dialog::RenameGroup { .. } => Some(("rename-group-error", "rename-group-working")),
+            Dialog::RemoveGroup { .. } => Some(("remove-group-error", "remove-group-working")),
+            _ => None,
+        };
+        let use_accessible_actions = form_dialog.is_some()
+            || quick_memory
+            || matches!(
+                dialog,
+                Dialog::LauncherError { .. } | Dialog::MemoryPressure(_)
+            )
+            || shortcut_dialog
             || destructive_dialog
             || account_dialog
             || demo_dialog
@@ -3051,6 +3147,14 @@ impl Workspace {
                     .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Assertive))
                     .min_h_0().overflow_y_scroll().p_4().child(message.clone()).into_any_element(),
                 retry.then_some(("Retry", ready, false)),
+            ),
+            Dialog::MemoryPressure(prompt) => (
+                "High memory pressure",
+                div().id("launch-memory-message").accessibility_id("launch-memory-message")
+                    .role(Role::Alert).aria_label(prompt.message.clone())
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Assertive))
+                    .min_h_0().overflow_y_scroll().p_4().child(prompt.message.clone()).into_any_element(),
+                Some(("Continue", ready, false)),
             ),
             Dialog::DownloadFailure(failure) => (
                 "Network Error",
@@ -3078,19 +3182,13 @@ impl Workspace {
                     "Java Memory",
                     form()
                         .child(section_title(instance.name.clone()))
-                        .child(
-                            toggle("override-memory", "Override Java memory", *override_memory, ready)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(Dialog::Edit { override_memory, .. }) = &mut this.dialog {
-                                        *override_memory = !*override_memory;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+                        .child(self.quick_memory_toggle(
+                            toggle("quick-memory-override","Override Java memory",*override_memory,ready).visual(),
+                            *override_memory, cx))
                         .when(*override_memory, |form| form.child(
                             div().flex().gap_3()
-                                .child(field("Minimum (MiB)", minimum.clone()))
-                                .child(field("Maximum (MiB)", maximum.clone())),
+                                .child(field("Minimum (MiB)", self.quick_memory_field(minimum,super::QUICK_MEMORY_MIN,cx)))
+                                .child(field("Maximum (MiB)", self.quick_memory_field(maximum,super::QUICK_MEMORY_MAX,cx))),
                         ))
                         .into_any_element(),
                     Some(("Save Memory", ready, false)),
@@ -3201,15 +3299,15 @@ impl Workspace {
                     .into_any_element(),
                 Some(("Force Stop", ready, true)),
             ),
-            Dialog::Remove { name, permanent_token: Some(_), .. } => (
+            Dialog::Remove { instance, permanent_token: Some(_) } => (
                 "Permanently Delete Instance",
-                Self::deletion_failure_notice(name).into_any_element(),
+                Self::deletion_failure_notice(&instance.name).into_any_element(),
                 Some(("Permanently Delete", ready, true)),
             ),
-            Dialog::Remove { name, .. } => (
+            Dialog::Remove { instance, .. } => (
                 "Remove Instance",
                 form()
-                    .child(format!("Move “{name}” and its worlds, mods, and settings to the system Trash?"))
+                    .child(format!("Move “{}” and its worlds, mods, and settings to the system Trash?", instance.name))
                     .into_any_element(),
                 Some(("Move to Trash", ready, true)),
             ),
@@ -3223,15 +3321,15 @@ impl Workspace {
                 form().child(field("Environment name", name.clone())).into_any_element(),
                 Some(("Rename", ready && !name.read(cx).value().trim().is_empty(), false)),
             ),
-            Dialog::DeleteEnvironment{name,..}=>(
+            Dialog::DeleteEnvironment{target}=>(
                 "Delete Environment",
-                form().child(format!("Delete “{name}”?")).child(super::preferences::translate("Player files will be kept.")).into_any_element(),
+                form().child(format!("Delete “{}”?", target.environment().name)).child(super::preferences::translate("Player files will be kept.")).into_any_element(),
                 Some(("Delete",ready,true)),
             ),
             Dialog::RenameGroup { name, .. } => (
                 "Rename Group",
                 form().child(field("Group name", name.clone())).into_any_element(),
-                Some(("Rename Group", ready, false)),
+                Some(("Rename Group", ready && !name.read(cx).value().trim().is_empty(), false)),
             ),
             Dialog::RemoveGroup { name } => (
                 "Remove Group",
@@ -3243,13 +3341,14 @@ impl Workspace {
             ),
         };
 
-        let (body_error, footer_error) = if matches!(dialog, Dialog::CreateGroup { .. })
+        let (body_error, footer_error) = if form_dialog.is_some()
+            || quick_memory
             || shortcut_dialog
             || account_dialog
             || demo_dialog
             || profiler_dialog
             || icon_dialog
-            || fallback_dialog
+            || matches!(dialog, Dialog::Remove { .. })
             || resource_target_dialog
             || export_dialog
         {
@@ -3270,8 +3369,13 @@ impl Workspace {
             Dialog::RenameEnvironment { .. } => {
                 ("environment-rename-cancel", "environment-rename-confirm")
             }
+            Dialog::Edit { .. } => ("quick-memory-cancel", "quick-memory-submit"),
+            Dialog::MemoryPressure(_) => ("launch-memory-cancel", "launch-memory-continue"),
             Dialog::LauncherError { .. } => ("launcher-error-close", "refresh-library"),
+            Dialog::Copy(_) => ("copy-instance-cancel", "copy-instance-submit"),
             Dialog::CreateGroup { .. } => ("new-group-cancel", "new-group-submit"),
+            Dialog::RenameGroup { .. } => ("rename-group-cancel", "rename-group-submit"),
+            Dialog::RemoveGroup { .. } => ("remove-group-cancel", "remove-group-submit"),
             Dialog::Shortcut(_) => ("shortcut-close", "shortcut-submit"),
             Dialog::ResourceTarget(_) => ("resource-target-cancel", "resource-target-submit"),
             Dialog::Export(_) => ("export-instance-cancel", "export-instance-confirm"),
@@ -3302,8 +3406,18 @@ impl Workspace {
             Dialog::RenameEnvironment { .. } => {
                 Some(("environment-rename-dialog", title.to_owned()))
             }
+            Dialog::Edit { instance, .. } => {
+                Some(("quick-memory-dialog", format!("{title}: {}", instance.name)))
+            }
+            Dialog::MemoryPressure(_) => Some(("launch-memory-dialog", title.to_owned())),
             Dialog::LauncherError { .. } => Some(("launcher-error-dialog", title.to_owned())),
+            Dialog::Copy(copy) => Some((
+                "copy-instance-dialog",
+                format!("{title}: {}", copy.source.name),
+            )),
             Dialog::CreateGroup { .. } => Some(("new-group-dialog", title.to_owned())),
+            Dialog::RenameGroup { .. } => Some(("rename-group-dialog", title.to_owned())),
+            Dialog::RemoveGroup { .. } => Some(("remove-group-dialog", title.to_owned())),
             Dialog::Shortcut(_) => Some(("shortcut-dialog", title.to_owned())),
             Dialog::ResourceTarget(_) => Some(("resource-target-dialog", title.to_owned())),
             Dialog::DownloadFailure(_) => Some((
@@ -3334,16 +3448,15 @@ impl Workspace {
                 format!("{title} {name}. Unsaved progress and world data may be lost."),
             )),
             Dialog::Remove {
-                name,
+                instance,
                 permanent_token,
-                ..
             } => Some((
                 if permanent_token.is_some() {
                     "delete-fallback-dialog"
                 } else {
                     "delete-instance-dialog"
                 },
-                format!("{title}: {name}"),
+                format!("{title}: {}", instance.name),
             )),
             _ => None,
         };
@@ -3399,6 +3512,7 @@ impl Workspace {
                             | Dialog::LauncherError { focus, .. } => Some(focus),
                             Dialog::Icon(picker) => Some(&picker.focus),
                             Dialog::Export(export) => Some(&export.focus),
+                            Dialog::MemoryPressure(prompt) => Some(&prompt.focus),
                             Dialog::DownloadFailure(failure) => Some(&failure.focus),
                             _ => None,
                         },
@@ -3434,35 +3548,33 @@ impl Workspace {
                             .child(section_title(title)),
                     )
                     .child(body)
-                    .when_some(footer_error, |card, error| {
-                        let id = if matches!(dialog, Dialog::CreateGroup { .. }) {
-                            "new-group-error"
-                        } else if fallback_dialog {
-                            "delete-fallback-error"
-                        } else if icon_dialog {
-                            "instance-icon-error"
-                        } else if account_dialog {
-                            "launch-account-error"
-                        } else if demo_dialog {
-                            "launch-demo-error"
-                        } else if resource_target_dialog {
-                            "resource-target-error"
-                        } else if export_dialog {
-                            "export-instance-error"
-                        } else {
-                            "shortcut-error"
-                        };
-                        card.child(
-                            error_box(error)
-                                .id(id)
-                                .accessibility_id(id)
-                                .role(Role::Alert)
-                                .aria_label(error.to_owned())
-                                .a11y_synthetic_children(|tree| {
-                                    tree.parent_node().set_live(accesskit::Live::Assertive);
-                                }),
-                        )
-                    })
+                    .when_some(
+                        footer_error.filter(|_| form_dialog.is_none()),
+                        |card, error| {
+                            let id = if quick_memory {
+                                "quick-memory-error"
+                            } else if fallback_dialog {
+                                "delete-fallback-error"
+                            } else if matches!(dialog, Dialog::Remove { .. }) {
+                                "delete-instance-error"
+                            } else if icon_dialog {
+                                "instance-icon-error"
+                            } else if account_dialog {
+                                "launch-account-error"
+                            } else if profiler_dialog {
+                                "instance-profiler-error"
+                            } else if demo_dialog {
+                                "launch-demo-error"
+                            } else if resource_target_dialog {
+                                "resource-target-error"
+                            } else if export_dialog {
+                                "export-instance-error"
+                            } else {
+                                "shortcut-error"
+                            };
+                            card.child(dialog_alert(error_box(error), id, error))
+                        },
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -3475,6 +3587,18 @@ impl Workspace {
                             .when(show_backdrop_and_footer_border, |footer| {
                                 footer.border_t_1().border_color(color("window.border"))
                             })
+                            .when_some(form_dialog.zip(footer_error), |footer, ((id, _), error)| {
+                                footer.child(
+                                    dialog_alert(div().child(error.to_owned()), id, error)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .max_h(pane_units(30.))
+                                        .overflow_y_scroll()
+                                        .text_size(pane_units(12.))
+                                        .line_height(pane_units(15.))
+                                        .text_color(color("window.danger")),
+                                )
+                            })
                             .when(!ready, |footer| {
                                 let status = match dialog {
                                     Dialog::Export(export) => export.status(),
@@ -3486,6 +3610,22 @@ impl Workspace {
                                         .mr_auto()
                                         .text_color(color("window.mutedText"))
                                         .id("dialog-working-status")
+                                        .when_some(form_dialog, |status, (_, id)| {
+                                            status
+                                                .accessibility_id(id)
+                                                .role(Role::Status)
+                                                .aria_label(super::preferences::translate(
+                                                    "Working…",
+                                                ))
+                                        })
+                                        .when(quick_memory, |status| {
+                                            status
+                                                .accessibility_id("quick-memory-working")
+                                                .role(Role::Status)
+                                                .aria_label(super::preferences::translate(
+                                                    "Working…",
+                                                ))
+                                        })
                                         .when(fallback_dialog, |status| {
                                             status
                                                 .accessibility_id("delete-fallback-working")
@@ -3907,6 +4047,17 @@ fn error_box(error: &str) -> Div {
         .bg(color("controls.deletionBackground"))
         .text_color(color("window.danger"))
         .child(error.to_owned())
+}
+
+fn dialog_alert(container: Div, id: &'static str, error: &str) -> Stateful<Div> {
+    container
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Alert)
+        .aria_label(error.to_owned())
+        .a11y_synthetic_children(|tree| {
+            tree.parent_node().set_live(accesskit::Live::Assertive);
+        })
 }
 
 struct Button {

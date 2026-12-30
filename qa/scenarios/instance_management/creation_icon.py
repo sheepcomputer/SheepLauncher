@@ -57,6 +57,8 @@ def creation_fixture(ui, *, key_prefix="woolart"):
                 rm -- "$icon"
             fi
             upload="../icons/${prefix}upload.png"
+            source="/tmp/${prefix}upload.png"
+            if [[ -e "$source" && ! -L "$source" ]] && cmp -s "$guard/image" "$source"; then rm -- "$source"; fi
             if [[ -e "$upload" ]]; then
                 test ! -L "$upload" && cmp -s "$guard/imported" "$upload" || exit 66
                 rm -- "$upload"
@@ -144,15 +146,22 @@ def exercise(ui, app):
         control("creation-icon-built-in/sheep-gradient:benibana").expect_checked()
         imported = prefix + "upload"
         ui.shell(base + r'''
-            test ! -e "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png"
-            cp "$guard/image" "$guard/${prefix}upload.png"
+            test ! -e "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png" || exit 1
+            test ! -e "/tmp/${prefix}upload.png" && test ! -L "/tmp/${prefix}upload.png" || exit 73
+            set -C
+            cat "$guard/image" > "/tmp/${prefix}upload.png"
         ''')
-        source = f"~/SheepQA/runtime/{prefix}/{imported}.png"
+        source = f"/tmp/{imported}.png"
         custom_icon.choose(ui, control, source, button="creation-icon-import")
-        uploaded = ax.get_by_role("AXRadioButton", name=imported)
-        uploaded.wait_until_visible(20)
+        control("creation-icon-import").wait_until_actionable(20)
+        control("creation-icon-error").expect_absent()
+        ui.shell(base + r'''
+            test -s "../icons/${prefix}upload.png" && test ! -L "../icons/${prefix}upload.png" || exit 74
+            cp "../icons/${prefix}upload.png" "$guard/imported"
+        ''')
+        print("Creation icon installed by native chooser", flush=True)
+        uploaded = custom_icon.icon_tile(control, imported, prefix="creation-icon")
         uploaded.expect_checked()
-        ui.shell(base + f'''test -s "../icons/{imported}.png" && cp "../icons/{imported}.png" "$guard/imported"''')
         custom_icon.choose(ui, control, source, button="creation-icon-import")
         control("creation-icon-error").wait_until_visible(20)
         uploaded.expect_checked()

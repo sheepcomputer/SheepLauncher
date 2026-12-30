@@ -389,7 +389,8 @@ fn archive_type<R: io::Read + io::Seek>(archive: &ZipArchive<R>) -> io::Result<(
     let definitions = archive
         .file_names()
         .filter_map(|name| {
-            let path = Path::new(name);
+            let name = name.ok()?;
+            let path = Path::new(name.as_ref());
             if name.ends_with('/')
                 || name.contains('\\')
                 || path
@@ -414,7 +415,7 @@ fn archive_type<R: io::Read + io::Seek>(archive: &ZipArchive<R>) -> io::Result<(
         .into_iter()
         .filter(|(_, _, depth)| !has_shallow || *depth <= 2);
     match (definitions.next(), definitions.next()) {
-        (Some((kind, name, _)), None) => Ok((kind, name.to_owned())),
+        (Some((kind, name, _)), None) => Ok((kind, name.into_owned())),
         _ => Err(invalid(
             "The archive needs one Sheep theme.json or sheep-icons.json in the theme folder.",
         )),
@@ -455,8 +456,9 @@ pub(super) fn import(root: &Path, source: &Path, kind: Kind) -> io::Result<Strin
     let mut total = 0_u64;
     let mut seen = BTreeSet::new();
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
-        let Some(relative) = entry.name().strip_prefix(prefix) else {
+        let mut entry = sheep_engine::zip_entry::by_index(&mut archive, index)?;
+        let filename = entry.name()?;
+        let Some(relative) = filename.strip_prefix(prefix) else {
             continue;
         };
         if relative.is_empty() {

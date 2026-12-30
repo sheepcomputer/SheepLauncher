@@ -1,6 +1,6 @@
 use gpui::{Context, FocusHandle, ImageSource, PathPromptOptions, Pixels, Point, ScrollHandle};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::IconCatalog;
+use std::path::PathBuf;
 
 use super::{Dialog, Workspace};
 use crate::{
@@ -8,17 +8,10 @@ use crate::{
     client::Instance,
 };
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct IconCatalog {
-    icons: Vec<CustomIcon>,
-    first_imported: Option<String>,
-}
-
 pub(super) fn prompt_icon_files(
     cx: &mut gpui::App,
     multiple: bool,
-) -> impl Future<Output = Result<Option<Value>, String>> + use<> {
+) -> impl Future<Output = Result<Option<Vec<PathBuf>>, String>> + use<> {
     let prompt = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -28,12 +21,10 @@ pub(super) fn prompt_icon_files(
     async move {
         match prompt.await {
             Ok(Ok(Some(paths))) if !paths.is_empty() => {
-                let paths = paths
-                    .iter()
-                    .map(|path| path.to_str())
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| "Choose files with UTF-8 paths.".to_owned())?;
-                Ok(Some(json!({"paths": paths})))
+                if paths.iter().any(|path| path.to_str().is_none()) {
+                    return Err("Choose files with UTF-8 paths.".into());
+                }
+                Ok(Some(paths))
             }
             Ok(Ok(_)) => Ok(None),
             _ => Err("Couldn’t open the icon file picker.".into()),
@@ -41,22 +32,13 @@ pub(super) fn prompt_icon_files(
     }
 }
 
-async fn icon_catalog(
-    backend: &Backend,
-    method: &'static str,
-    params: Value,
-) -> Result<IconCatalog, String> {
-    let value = backend.request(method, params).await?;
-    serde_json::from_value(value)
-        .map_err(|_| "The launcher returned an invalid icon list.".to_owned())
-}
-
 pub(super) async fn import_icon(
     backend: &Backend,
-    prompt: impl Future<Output = Result<Option<Value>, String>>,
+    prompt: impl Future<Output = Result<Option<Vec<PathBuf>>, String>>,
 ) -> Result<Option<IconCatalog>, String> {
     match prompt.await? {
-        Some(params) => icon_catalog(backend, "instances.icons.import", params)
+        Some(paths) => backend
+            .run(Backend::instances_icons_import, paths)
             .await
             .map(Some),
         None => Ok(None),
@@ -131,7 +113,7 @@ impl Workspace {
             })),
             cx,
         );
-        self.request_instance_icons("instances.icons.list", json!({}), cx);
+        self.request_instance_icons(IconAction::List, cx);
     }
 
     pub(super) fn choose_instance_icon_files(
@@ -145,6 +127,19 @@ impl Workspace {
         if self.busy || picker.loading || self.sheep_backend().is_none() {
             return;
         }
+        let replace = if let Some(key) = replace {
+            let Some(icon) = picker
+                .custom
+                .iter()
+                .find(|icon| icon.key == key && icon.replaceable)
+            else {
+                self.report_error("Choose an installed custom icon.".into(), cx);
+                return;
+            };
+            Some(icon.clone())
+        } else {
+            None
+        };
         self.busy = true;
         let picker_focus = picker.focus.clone();
         let prompt = prompt_icon_files(cx, replace.is_none());
@@ -157,14 +152,17 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(Some(mut params)) => {
-                        let method = if let Some(key) = replace {
-                            params["icon"] = json!(key);
-                            "instances.icons.replace"
+                    Ok(Some(paths)) => {
+                        let method = if let Some(icon) = replace {
+                            let [path] = paths.as_slice() else {
+                                workspace.report_error("Choose one local image to replace the custom icon.".into(), cx);
+                                return;
+                            };
+                            IconAction::Replace(icon, path.clone())
                         } else {
-                            "instances.icons.import"
+                            IconAction::Import(paths)
                         };
-                        workspace.request_instance_icons(method, params, cx);
+                        workspace.request_instance_icons(method, cx);
                     }
                     Ok(None) => cx.notify(),
                     Err(error) => workspace.report_error(error, cx),
@@ -253,26 +251,36 @@ impl Workspace {
             );
             return;
         }
-        self.mutate_sheep(
-            "instances.icon",
-            json!({"instanceId": picker.instance.id, "icon": picker.selected}),
-            false,
+        self.edit_library(
+            Some(picker.instance.clone()),
+            Backend::instances_icon,
+            picker.selected.clone(),
+            |workspace, (), cx| {
+                if let Some(Dialog::Icon(picker)) = &workspace.dialog
+                    && let Some(instance) = workspace
+                        .instances
+                        .iter_mut()
+                        .find(|current| current.same_instance(&picker.instance))
+                {
+                    instance.icon_key.clone_from(&picker.selected);
+                }
+                workspace.close_dialog(cx);
+            },
             cx,
         );
     }
 
     pub(super) fn remove_custom_icon(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.request_instance_icons("instances.icons.remove", json!({"icon": key}), cx);
+        if let Some(Dialog::Icon(picker)) = &self.dialog
+            && let Some(icon) = picker.custom.iter().find(|icon| icon.key == key)
+        {
+            self.request_instance_icons(IconAction::Remove(icon.clone()), cx);
+        }
     }
 
-    fn request_instance_icons(
-        &mut self,
-        method: &'static str,
-        params: Value,
-        cx: &mut Context<Self>,
-    ) {
+    fn request_instance_icons(&mut self, method: IconAction, cx: &mut Context<Self>) {
         let Some(backend) = self.sheep_backend().cloned() else {
-            self.report_error("The Sheep backend is unavailable.".into(), cx);
+            self.report_error("The launcher is still starting.".into(), cx);
             return;
         };
         let Some(Dialog::Icon(picker)) = &mut self.dialog else {
@@ -281,17 +289,33 @@ impl Workspace {
         if self.busy || picker.loading {
             return;
         }
-        let updating = method != "instances.icons.list";
-        let replaced = (method == "instances.icons.replace")
-            .then(|| params["icon"].as_str().map(str::to_owned))
-            .flatten();
+        let status = match &method {
+            IconAction::List => None,
+            IconAction::Import(_) => Some("Imported icons ready to use."),
+            IconAction::Remove(_) => Some("Custom icon moved to the Trash."),
+            IconAction::Replace(..) => Some("Custom icon replaced."),
+        };
+        let updating = status.is_some();
         self.busy = updating;
         picker.loading = true;
         picker.status = None;
         self.dialog_error = None;
         let focus = picker.focus.clone();
         cx.spawn(async move |workspace, cx| {
-            let result = icon_catalog(&backend, method, params).await;
+            let result = match method {
+                IconAction::List => backend.run(Backend::instances_icons_list, ()).await,
+                IconAction::Import(paths) => {
+                    backend.run(Backend::instances_icons_import, paths).await
+                }
+                IconAction::Remove(icon) => {
+                    backend.run(Backend::instances_icons_remove, icon).await
+                }
+                IconAction::Replace(icon, path) => {
+                    backend
+                        .run(Backend::instances_icons_replace, (icon, path))
+                        .await
+                }
+            };
             let _ = workspace.update(cx, |workspace, cx| {
                 if updating {
                     workspace.busy = false;
@@ -309,18 +333,14 @@ impl Workspace {
                             store.set_custom_icons(&catalog.icons);
                         }
                         for icon in &picker.custom {
-                            if replaced.as_ref() == Some(&icon.key)
-                                || !catalog
-                                    .icons
-                                    .iter()
-                                    .any(|available| available.path == icon.path)
-                            {
+                            if !catalog.icons.contains(icon) {
                                 ImageSource::from(icon.path.as_path()).remove_asset(cx);
                             }
                         }
-                        let reveal = catalog.first_imported.as_ref().or_else(|| {
-                            (method == "instances.icons.list").then_some(&picker.instance.icon_key)
-                        });
+                        let reveal = catalog
+                            .first_imported
+                            .as_ref()
+                            .or_else(|| (!updating).then_some(&picker.instance.icon_key));
                         if let Some(key) = reveal
                             && let Some(index) =
                                 catalog.icons.iter().position(|icon| &icon.key == key)
@@ -335,12 +355,7 @@ impl Workspace {
                             picker.selected.clone_from(&picker.instance.icon_key);
                         }
                         picker.custom = catalog.icons;
-                        picker.status = match method {
-                            "instances.icons.import" => Some("Imported icons ready to use."),
-                            "instances.icons.remove" => Some("Custom icon moved to the Trash."),
-                            "instances.icons.replace" => Some("Custom icon replaced."),
-                            _ => None,
-                        };
+                        picker.status = status;
                     }
                     Err(error) => workspace.dialog_error = Some(error),
                 }
@@ -350,4 +365,11 @@ impl Workspace {
         .detach();
         cx.notify();
     }
+}
+
+enum IconAction {
+    List,
+    Import(Vec<PathBuf>),
+    Remove(CustomIcon),
+    Replace(CustomIcon, PathBuf),
 }

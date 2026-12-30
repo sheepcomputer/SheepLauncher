@@ -10,7 +10,7 @@ use gpui::{
 use super::{
     CloseTab, Workspace,
     editor::{button, primary},
-    environments::{Environment, Layout, Player},
+    environments::{Environment, Layout, Player, Selection},
     input::TextInput,
     notification::{self, Notification, Position},
     preferences::{shell, translate},
@@ -23,29 +23,26 @@ use crate::{CloseAuxiliaryWindow, macos};
 fn export_to_file(
     env: Environment,
     directory: std::path::PathBuf,
+    writes: crate::client::BackgroundWrites,
     cx: &mut gpui::App,
 ) -> gpui::Task<Result<(), String>> {
     let name = env.name.replace(['/', ':'], "-");
     let prompt = cx.prompt_for_new_path(&directory, Some(&format!("{name}.json")));
-    cx.spawn(async move |cx| {
-        let json = env.export_json()?;
-        match prompt.await {
-            Ok(Ok(Some(path))) => {
-                cx.background_spawn(async move {
-                    let mut file = tempfile::NamedTempFile::new_in(
-                        path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+    cx.spawn(async move |cx| match prompt.await {
+        Ok(Ok(Some(path))) => {
+            cx.background_spawn(async move {
+                writes.run(|| {
+                    sheep_engine::environments::export_definition(
+                        &directory.join("environments"),
+                        &env,
+                        &path,
                     )
-                    .map_err(|e| e.to_string())?;
-                    std::io::Write::write_all(&mut file, json.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    file.persist(path).map_err(|e| e.to_string())?;
-                    Ok(())
                 })
-                .await
-            }
-            Ok(Ok(None)) => Ok(()),
-            _ => Err("Could not open the save panel.".into()),
+            })
+            .await
         }
+        Ok(Ok(None)) => Ok(()),
+        _ => Err("Could not open the save panel.".into()),
     })
 }
 
@@ -59,7 +56,7 @@ impl Workspace {
         let Some(store) = self.workspace_store() else {
             return;
         };
-        let export = export_to_file(env, store.root.clone(), cx);
+        let export = export_to_file(env, store.root.clone(), self.background_writes.clone(), cx);
         cx.spawn(async move |owner, cx| {
             if let Err(error) = export.await {
                 let _ = owner.update(cx, |this, cx| this.report_error(error, cx));
@@ -149,7 +146,7 @@ pub(super) struct EnvironmentWindow {
     scroll: ScrollHandle,
     list: Vec<Environment>,
     draft: Option<Draft>,
-    confirm_delete: Option<String>,
+    confirm_delete: Option<Selection>,
     icon_picker: Option<super::creation::CreationIconPicker>,
     menu: Option<String>,
     busy: bool,
@@ -355,7 +352,7 @@ impl EnvironmentWindow {
                     if editor
                         .confirm_delete
                         .as_ref()
-                        .is_some_and(|id| !cards.iter().any(|e| &e.id == id))
+                        .is_some_and(|target| !cards.contains(target.environment()))
                     {
                         editor.confirm_delete = None;
                     }
@@ -694,14 +691,22 @@ impl EnvironmentWindow {
         let result = self
             .owner
             .update(cx, |workspace, _| {
-                if saved_before {
+                let original = if saved_before {
                     let current = workspace
                         .environment_cards
                         .iter()
                         .find(|item| item.id == env.id)
                         .ok_or_else(|| "This environment was deleted.".to_string())?;
                     env.group = current.group.clone();
-                }
+                    let mut baseline = self
+                        .baseline
+                        .clone()
+                        .ok_or("Reopen the environment and try again.")?;
+                    baseline.group = current.group.clone();
+                    Some(baseline)
+                } else {
+                    None
+                };
                 if env
                     .group
                     .as_ref()
@@ -709,7 +714,7 @@ impl EnvironmentWindow {
                 {
                     env.group = None;
                 }
-                workspace.save_environment(&env)
+                workspace.save_environment(original.as_ref(), &env)
             })
             .map_err(|e| e.to_string())
             .and_then(|result| result);
@@ -757,16 +762,12 @@ impl EnvironmentWindow {
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete.take() else {
+        let Some(target) = self.confirm_delete.take() else {
             return;
         };
-        match self
-            .owner
-            .update(cx, |workspace, _| workspace.delete_environment(&id))
-        {
-            Ok(Ok(())) => self.reload(cx),
-            Ok(Err(error)) => self.error(error, cx),
-            Err(error) => self.error(error.to_string(), cx),
+        match target.delete() {
+            Ok(()) => self.reload(cx),
+            Err(error) => self.error(error, cx),
         }
         cx.notify();
     }
@@ -810,15 +811,15 @@ impl EnvironmentWindow {
     }
 
     fn export(&mut self, env: Environment, cx: &mut Context<Self>) {
-        let directory = self
-            .owner
-            .read_with(cx, |workspace, _| {
-                workspace.workspace_store().map(|store| store.root.clone())
-            })
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let export = export_to_file(env, directory, cx);
+        let Ok(Some((directory, writes))) = self.owner.read_with(cx, |workspace, _| {
+            workspace
+                .workspace_store()
+                .map(|store| (store.root.clone(), workspace.background_writes.clone()))
+        }) else {
+            self.error("The library is unavailable.".into(), cx);
+            return;
+        };
+        let export = export_to_file(env, directory, writes, cx);
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -899,7 +900,11 @@ impl EnvironmentWindow {
                             ),
                     ),
             );
-            if self.confirm_delete.as_ref() == Some(&env.id) {
+            if self
+                .confirm_delete
+                .as_ref()
+                .is_some_and(|target| target.environment() == env)
+            {
                 row = row.child(
                     div()
                         .flex()
@@ -931,7 +936,12 @@ impl EnvironmentWindow {
                 let edit = env.clone();
                 let duplicate = env.clone();
                 let export = env.clone();
-                let delete = env.id.clone();
+                let delete = env.clone();
+                let launch_enabled = !self.busy
+                    && self
+                        .owner
+                        .read_with(cx, |workspace, _| workspace.library_ready())
+                        .unwrap_or(false);
                 row = row.child(
                     div()
                         .flex()
@@ -969,16 +979,25 @@ impl EnvironmentWindow {
                             false,
                             cx,
                             move |this, _, cx| {
-                                this.confirm_delete = Some(delete.clone());
-                                this.error = None;
+                                match this.owner.read_with(cx, |workspace, _| {
+                                    workspace.select_environment(&delete)
+                                }) {
+                                    Ok(Ok(target)) => {
+                                        this.confirm_delete = Some(target);
+                                        this.error = None;
+                                    }
+                                    Ok(Err(error)) => this.error(error, cx),
+                                    Err(error) => this.error(error.to_string(), cx),
+                                }
                                 cx.notify();
                             },
                         ))
                         .child(div().flex_1())
-                        .child(self.action(
+                        .child(shell::dropdown_action(
+                            primary(id("launch"), "Launch", launch_enabled),
                             id("launch"),
-                            "Launch",
-                            true,
+                            launch_enabled,
+                            false,
                             cx,
                             move |this, window, cx| this.launch(env.clone(), false, window, cx),
                         )),

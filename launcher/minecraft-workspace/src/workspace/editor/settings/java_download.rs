@@ -177,7 +177,20 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let operation = InstallOperation::new();
+        let params = sheep_engine::JavaDownloadRequest {
+            provider,
+            major,
+            id,
+        };
+        let (download, completed) = match backend.queue_java_download(params) {
+            Ok(operation) => operation,
+            Err(error) => {
+                self.settings.message(error, true);
+                cx.notify();
+                return;
+            }
+        };
+        let operation = InstallOperation::new(download);
         let operation_id = operation.id.clone();
         self.settings.java_download.operation = Some(operation);
         if let Some(catalog) = self.settings.java_download.catalog.as_mut() {
@@ -186,25 +199,34 @@ impl Editor {
         self.settings.notice = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend
-                .request(
-                    "settings.java.download",
-                    json!({"provider": provider, "major": major, "id": id, "includeInstallations": false, "operationId": operation_id}),
-                )
+            let result = completed
+                .recv()
                 .await
-                .and_then(|value| {
-                    if value["canceled"] == true {
-                        return Ok(None);
-                    }
-                    value["installedPath"].as_str().filter(|path| !path.is_empty()).map(|path| Some(path.to_owned()))
-                        .ok_or_else(|| "The installed Java path was not returned.".to_owned())
+                .unwrap_or_else(|_| Err("The Java download ended unexpectedly.".into()))
+                .and_then(|path| {
+                    path.map(|path| {
+                        path.into_os_string()
+                            .into_string()
+                            .map_err(|_| "The installed Java path is not valid UTF-8.".to_owned())
+                    })
+                    .transpose()
                 });
             let _ = view.update(cx, |editor, cx| {
-                if !editor.settings.java_download.operation.as_ref().is_some_and(|active| active.id == operation_id) {
+                if !editor
+                    .settings
+                    .java_download
+                    .operation
+                    .as_ref()
+                    .is_some_and(|active| active.id == operation_id)
+                {
                     return;
                 }
                 editor.settings.java_download.operation = None;
-                if editor.backend.as_ref().is_some_and(|current| Arc::ptr_eq(current, &backend)) {
+                if editor
+                    .backend
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &backend))
+                {
                     match result {
                         Ok(None) => {
                             editor.settings.notice = None;
@@ -224,8 +246,12 @@ impl Editor {
                                 }
                                 editor.show_page(Page::JAVA, cx);
                             }
-                            if !editor.autosave_instance_settings(true, cx) && editor.settings.notice.is_none() {
-                                editor.settings.message("Java installation completed.", false);
+                            if !editor.autosave_instance_settings(true, cx)
+                                && editor.settings.notice.is_none()
+                            {
+                                editor
+                                    .settings
+                                    .message("Java installation completed.", false);
                             }
                         }
                         Err(error) => editor.settings.message(error, true),
@@ -233,38 +259,13 @@ impl Editor {
                 }
                 cx.notify();
             });
-        }).detach();
-    }
-    fn abort_instance_download(&mut self, cx: &mut Context<Self>) {
-        let (Some(backend), Some(operation)) = (
-            self.backend.clone(),
-            self.settings.java_download.operation.as_mut(),
-        ) else {
-            return;
-        };
-        let Some(id) = operation.begin_cancel() else {
-            return;
-        };
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = backend
-                .request("settings.java.download.cancel", json!({"operationId": id}))
-                .await;
-            if let Err(error) = result {
-                let _ = view.update(cx, |editor, cx| {
-                    if editor
-                        .settings
-                        .java_download
-                        .operation
-                        .as_mut()
-                        .is_some_and(|operation| operation.cancel_failed(&id))
-                    {
-                        editor.settings.message(error, true);
-                        cx.notify();
-                    }
-                });
-            }
         })
         .detach();
+    }
+    fn abort_instance_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(operation) = self.settings.java_download.operation.as_mut() {
+            operation.begin_cancel();
+            cx.notify();
+        }
     }
 }

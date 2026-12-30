@@ -3,12 +3,12 @@
 import json
 import shlex
 
-from .archives import (action, busy, cancel, check, checked, dismiss_launcher_error, expect_error,
-                       expect_submit_disabled, held_fixture_backend,
-                       import_file, name_field, open_import, persisted, sample, set_source,
-                       single_pane, submit, unchanged)
+from ..engine import held_engine
+from .archives import (DOWNLOAD_ERROR, action, busy, cancel, cancel_download, check, checked,
+                       dismiss_launcher_error, expect_error, expect_submit_disabled, import_file,
+                       name_field, open_import, persisted, sample, set_source, single_pane, submit, unchanged)
 from .live_archives import guest, sample as catalog_sample, wait_done
-from .pack_prompts import MR_TITLE, TRUST_LABEL, TRUST_TITLE, approve, prompt, review_rows, row
+from .pack_prompts import MR_TITLE, TRUST_TITLE, approve, check_trust_delay, prompt, review_rows, row
 
 URL = "https://cdn.modrinth.com/data/BYfVnHa7/versions/12lXTVh0/Simply%20Optimized-1.21.1-6.0.mrpack"
 FERRITECORE = (
@@ -45,7 +45,7 @@ def local_cf(ui, app, ax, base, key, invalid=False):
         zip -qr invalid.zip manifest.json payload
     """, "Failed to prepare offline manifest")
     if invalid:
-        backend_denials(ui,base)
+        engine_denials(ui,base)
         dialog = import_file(ui, ax, f"/tmp/{key}/invalid.zip", wait_for_picker=True)
         popup = ax.get_by_id("creation-notification").wait_until_visible(30)
         notification = ax.within("creation-notification")
@@ -134,7 +134,7 @@ def platform(ui, app, *, mode):
         dialog = ax.within("export-instance-dialog")
         export = action(ax, "sidebar-export-instance", "Export Instance…")
         if mode in ("instance", "overrides"):
-            with held_fixture_backend(ui):
+            with held_engine(ui):
                 export.click()
                 dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
                 for name in ("export-instance-confirm", "export-format"):
@@ -217,16 +217,29 @@ def platform(ui, app, *, mode):
                 if [[ -d "$key/.minecraft" ]]; then game="$key/.minecraft"; fi
             """
             check(ui, move + 'mv "$game/config/$key" "$dir/held"','Could not pause selected file')
+            refresh = action(dialog, "export-refresh", "Refresh file list")
             try:
                 save.click()
                 ax.get_by_role("AXButton",name="Save").click()
                 dialog.get_by_id("export-instance-error",name="Some selected files are no longer available. Refresh the file list and try again.").wait_until_visible()
                 check(ui,base+'test ! -e "$out"', "Stale selection created an archive")
+                refresh.click()
+                dialog.get_by_id("export-file-selection-count", name="0 of 1 files selected").wait_until_visible()
+                checked(dialog.get_by_id("export-file-1", name="alternate"), False)
+                dialog.get_by_id("export-instance-error").expect_absent()
             finally:
                 check(ui,move+'mv "$dir/held" "$game/config/$key"', "Could not restore selected synthetic file")
+            refresh.click()
+            dialog.get_by_id("export-file-selection-count", name="0 of 2 files selected").wait_until_visible()
+            checked(dialog.get_by_id("export-file-1", name="alternate"), False)
+            restored = action(dialog, "export-file-2", key, "AXCheckBox")
+            checked(restored, False)
+            restored.click()
+            restored.expect_checked()
+            dialog.get_by_id("export-file-selection-count", name="1 of 2 files selected").wait_until_visible()
         save.click()
         print("QA saving archive",flush=True)
-        with held_fixture_backend(ui):
+        with held_engine(ui):
             ax.get_by_role("AXButton",name="Save").click()
             dialog.get_by_id("export-instance-status",name="Exporting instance…").wait_until_visible()
             save.expect_disabled()
@@ -244,7 +257,7 @@ def platform(ui, app, *, mode):
         ax.get_by_id("export-instance-dialog").expect_absent(40)
         prefix = "minecraft" if fmt == "instance" else "overrides"
         check(ui,base+f'prefix={prefix}\n'+r"""
-            [[ -s "$out" && ! -L "$out" ]]
+            [[ -s "$out" && ! -L "$out" ]] || exit 70
             test "$(unzip -p "$out" "$prefix/config/$key")" = "$tag"
             mv -n "$out" "$dir/exported"
             test ! -e "$out"
@@ -318,8 +331,8 @@ def bundled(ui, app):
             ax.get_by_id("pack-prompt", name=TRUST_TITLE).wait_until_visible(40)
             print("QA trust dialog is accessible", flush=True)
             if not accept:
-                ax.get_by_id("pack-prompt-trust", name=TRUST_LABEL).expect_disabled()
-                print("QA trust checkbox starts disabled", flush=True)
+                check_trust_delay(ax.within("pack-prompt"))
+                print("The trust delay kept the dialog stable and required explicit consent.", flush=True)
             review = prompt(ax, TRUST_TITLE)
             review_rows(review, "mods/fixture.jar", "mods/fallback.jar")
             print("QA both reviewed file rows are accessible", flush=True)
@@ -389,6 +402,8 @@ def recover_optional_fixture(ui):
 
 
 def optional(ui, app):
+    from ..launcher_settings.mod_behavior import preferences
+
     recover_optional_fixture(ui)
     files = [{
         "path": f"mods/{name}.jar",
@@ -401,7 +416,7 @@ def optional(ui, app):
         ("disable", "optional", THREADTWEAK),
         ("unsupported", "unsupported", FERRITECORE),
     )]
-    with single_pane(ui, app), sample(ui, app) as (ax, base, key):
+    with single_pane(ui, app), preferences(ui, app, ModMetadataDisabled=False), sample(ui, app) as (ax, base, key):
         synthetic_mrpack(ui, base, key, files, bundled=True)
 
         for decision in ("cancel-selection", "cancel-review", "approve"):
@@ -449,11 +464,22 @@ def optional(ui, app):
                 if test "$case" = disable; then i=1; suffix=.disabled; fi
                 hash=$(plutil -extract "files.$i.hashes.sha512" raw mrpack/modrinth.index.json)
                 test "$(shasum -a 512 "$game/mods/$case.jar$suffix" | cut -d' ' -f1)" = "$hash"
+                index=$(grep -Flx "filename = \"$case.jar\"" "$game"/mods/.index/*.pw.toml)
+                test -f "$index" && test ! -L "$index" || exit 72
+                grep -Fxq 'x-prismlauncher-lock-update = true' "$index"
+                grep -Fxq 'hash-format = "sha512"' "$index"
+                grep -Fxq "hash = \"$hash\"" "$index"
+                url=$(plutil -extract "files.$i.downloads.0" raw mrpack/modrinth.index.json)
+                project=$(printf '%s' "$url" | cut -d/ -f5)
+                version=$(printf '%s' "$url" | cut -d/ -f7)
+                grep -Fxq "mod-id = \"$project\"" "$index"
+                grep -Fxq "version = \"$version\"" "$index"
             done
+            test "$(find "$game/mods/.index" -name '*.pw.toml' -type f | wc -l)" -eq 2
             for file in enable.jar.disabled disable.jar unsupported.jar unsupported.jar.disabled; do
                 test ! -e "$game/mods/$file"
             done
-        """, "Selected, disabled or client-unsupported files differed after restart")
+        """, "Selected, disabled, unsupported files or update-locked Modrinth metadata differed after restart")
 
 
 def enter_url(ax, key):
@@ -464,7 +490,6 @@ def enter_url(ax, key):
 
 
 def direct(ui, app, *, after_import=None):
-    import subprocess
     with single_pane(ui, app), catalog_sample(ui, app, "modrinth") as (ax, base, key):
         base += 'find . -mindepth 1 -maxdepth 1 -type d ! -name .tmp | sort > "$dir/current"\n'
         check(ui,base+'cp "$dir/current" "$dir/before"', "Failed to record synthetic library state")
@@ -486,41 +511,13 @@ def direct(ui, app, *, after_import=None):
         dialog = enter_url(ax, key)
         set_source(dialog, "https://cdn.modrinth.com/data/BYfVnHa7/versions/12lXTVh0/missing-qa-file.zip")
         submit(dialog).click()
-        expect_error(dialog, "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB).")
+        expect_error(dialog, DOWNLOAD_ERROR)
         submit(dialog).wait_until_actionable()
         cancel(ax, dialog)
         unchanged_after()
-        # Hold only a new guest loopback socket open. No TLS handshake or data.
-        print("QA checking active URL cancellation",flush=True)
-        server = subprocess.Popen([*ui.remote,base+r"""
-            cd "$dir"
-            exec /usr/bin/perl -MIO::Socket::INET -e '
-                $|=1; alarm 45;
-                my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die;
-                open my $p,">","port" or die; print $p $s->sockport,"\n"; close $p;
-                my $c=$s->accept or die;
-                my $buf; while(sysread($c,$buf,4096)) {}
-                print "closed\n";
-            '
-        """],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-        try:
-            port=ui.shell('set -eu; cd /tmp/'+key+'; for i in {1..30}; do if test -s port; then cat port; exit 0; fi; sleep .1; done')
-            if not port.isdecimal():
-                raise RuntimeError("Synthetic loopback listener unavailable")
-            dialog = enter_url(ax, key)
-            set_source(dialog, f"https://127.0.0.1:{port}/held.zip")
-            submit(dialog).click()
-            busy(ax, "Downloading archive…", can_cancel=True)
-            ax.get_by_id("creation-import-cancel").click()
-            dialog.get_by_id("creation-import-submit").wait_until_actionable()
-            cancel(ax, dialog)
-            if server.wait(timeout=12) or server.stdout.readline().strip() != "closed":
-                raise AssertionError("Canceled request did not close the pending socket")
-            unchanged_after()
-        finally:
-            if server.poll() is None:
-                server.terminate()
-                server.wait(timeout=5)
+        print("QA checking active URL cancellation", flush=True)
+        cancel_download(ui, ax, enter_url(ax, key), base, key, unchanged_after)
+        unchanged_after()
         dialog = enter_url(ax, key)
         print("QA checking public pack download",flush=True)
         set_source(dialog, URL)
@@ -531,7 +528,7 @@ def direct(ui, app, *, after_import=None):
 
 
 def verify_download(ui, app, ax, base, key, dialog):
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         submit(dialog).click()
         busy(ax, "Importing instance…")
     wait_done(ui, ax, "instance/"+key, "creation-error", "QA direct import", 450, optional_provider="modrinth")
@@ -553,61 +550,13 @@ def verify_download(ui, app, ax, base, key, dialog):
     """, "Downloaded pack, exact loader, mod digest or name missing after restart")
 
 
-def backend_denials(ui,base):
-    """Probe the same installed backend using only a new fixture folder and socket."""
+def engine_denials(ui,base):
+    """Run the direct engine regression test built alongside this app."""
     check(ui,base+r"""
-        cd "$dir"
-        umask 077
-        mkdir -p restricted/overrides/mods
-        cd restricted
-        printf 'synthetic' > overrides/mods/fixture.jar
-        printf '%s' '{"formatVersion":1,"game":"minecraft","versionId":"wool1","name":"Wool Local","files":[],"dependencies":{"minecraft":"1.21.1"}}' > modrinth.index.json
-        zip -qr local.mrpack modrinth.index.json overrides
-        sed -i '' 's@"files":\[\]@"files":[{"path":"mods/example.jar","hashes":{"sha512":"'$(printf '%0128d' 0)'"},"downloads":["https://example.invalid/fixture.jar"]}]@' modrinth.index.json
-        zip -qr outside.mrpack modrinth.index.json overrides
-        sed -i '' 's@"downloads":\[@"downloads":["https://cdn.modrinth.com/fixture.jar",@' modrinth.index.json
-        zip -qr fallback.mrpack modrinth.index.json overrides
-        runtime="$HOME/SheepQA/runtime"
-        exe="$runtime/SheepLauncher.app/Contents/MacOS/sheep-backend"
-        export SHEEP_DATA_DIR="$PWD/data"
-        export DYLD_FRAMEWORK_PATH="$runtime/lib" DYLD_LIBRARY_PATH="$runtime/lib" QT_PLUGIN_PATH="$runtime/plugins" QT_QPA_PLATFORM_PLUGIN_PATH="$runtime/plugins/platforms"
-        "$exe" --socket "$PWD/rpc" --data "$PWD/data" >/dev/null 2>&1 &
-        pid=$!
-        trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
-        /usr/bin/perl -MIO::Socket::UNIX -MJSON::PP - "$file" "$PWD" <<'PERL'
-use strict;
-alarm 12;
-my ($file,$root)=@ARGV;
-for(1..100) {last if -S "$root/rpc"; select undef,undef,undef,.05}
-my $client=IO::Socket::UNIX->new(Peer=>"$root/rpc") or exit 41;
-$client->autoflush(1);
-my $step = 41;
-sub rpc {
-    $step++;
-    my ($method,$params,$denial)=@_;
-    print $client encode_json({jsonrpc=>"2.0",id=>1,method=>$method,params=>$params}),"\n";
-    while(my $line=<$client>) {
-        my $reply=decode_json($line);
-        next unless ($reply->{id} // 0)==1;
-        if(defined $denial) {
-            exit $step unless index($reply->{error}->{message},$denial)>=0;
-            return;
-        }
-        exit $step unless exists $reply->{result};
-        return $reply->{result};
-    }
-    die;
-}
-rpc("hello",{version=>1});
-my $local="$root/local.mrpack";
-rpc("instances.import",{name=>"Synthetic",path=>$file,remote=>JSON::PP::true},"only be imported from local archive files");
-rpc("instances.import",{name=>"Synthetic",path=>$local,remote=>JSON::PP::true},"bundled mods or downloads");
-rpc("instances.import",{name=>"Synthetic",path=>$local,remote=>JSON::PP::true,allowBundledMods=>JSON::PP::true},"locally selected archive");
-rpc("instances.import",{name=>"Synthetic",path=>"$root/outside.mrpack"},"downloads outside Modrinth");
-rpc("instances.import",{name=>"Synthetic",path=>"$root/outside.mrpack",allowBundledMods=>JSON::PP::true},"downloads outside Modrinth");
-rpc("instances.import",{name=>"Synthetic",path=>"$root/fallback.mrpack",allowBundledMods=>JSON::PP::true},"downloads outside Modrinth");
-die if keys %{rpc("packs.prompt",{})};
-die if scalar @{rpc("instances.list",{})->{instances}};
-PERL
-    ""","Guest backend remote restrictions or dependency review failed")
-    print("Verified guest backend denials and empty isolated library",flush=True)
+        cd "$HOME/SheepQA/runtime"
+        test -f ../.guest-only && test ! -L ../.guest-only && test -x engine-checks && test ! -L engine-checks || exit 1
+        export DYLD_FRAMEWORK_PATH="$PWD/lib" DYLD_LIBRARY_PATH="$PWD/lib"
+        ./engine-checks --exact backend::integration::archive::remote_archives_cannot_bypass_local_consent |
+            grep -q 'test result: ok. 1 passed'
+    ""","Guest import restrictions or dependency review failed")
+    print("Verified import denials and empty isolated library",flush=True)

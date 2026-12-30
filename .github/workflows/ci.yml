@@ -52,16 +52,21 @@ jobs:
         with:
           workspaces: launcher/minecraft-workspace
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Lint the GPUI client and verify module coverage
+      - name: Lint the GPUI client and Rust engine and verify module coverage
         working-directory: launcher/minecraft-workspace
         env:
           CC: clang
         run: |
-          cargo clippy --locked --features linux-lint -- -D warnings
+          cargo clippy --workspace --locked --features linux-lint -- -D warnings
           # A normal Linux build only compiles the unsupported-platform message.
           shopt -s globstar nullglob
           depfiles=(target/**/minecraft_workspace.d target/**/minecraft_workspace-*.d)
           test "${#depfiles[@]}" -gt 0
           for module in backend client icons keybindings launch macos workspace; do
             grep -Fq "src/$module.rs" "${depfiles[@]}"
+          done
+          engine_deps=(target/**/sheep_engine.d target/**/sheep_engine-*.d)
+          test "${#engine_deps[@]}" -gt 0
+          for module in lib accounts archive command content downloads environments events ftb_app icons launch library metadata nbt order packs retry runtime settings shortcuts skins storage upload versions zip_entry; do
+            grep -Fq "engine/src/$module.rs" "${engine_deps[@]}"
           done

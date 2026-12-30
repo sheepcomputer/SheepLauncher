@@ -12,11 +12,22 @@ if [[ ! -d "$HOME/SheepQA" ]]; then
 fi
 cd "$HOME/SheepQA"
 test -f .guest-only
+test ! -L .guest-only
+
+for root in runtime runtime.previous runtime.next; do
+    test ! -L "$root"
+done
+for backup in WoolWorkspace* WoolCreation* WoolArchive* WoolPane* runtime{,.previous,.next}/WoolCreation*; do
+    if [[ -e "$backup" || -L "$backup" ]]; then
+        echo "A guest fixture needs recovery. The runtime and backups were left in place." >&2
+        exit 78
+    fi
+done
 
 # LaunchServices can restore the previous QA app on login. Ask only the old
 # guest runtime to quit, before moving its files and launching our fresh build.
 if test -x runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher; then
-    for attempt in {1..12}; do
+    for ((attempt = 0; attempt < 12; ++attempt)); do
         previous=$(osascript -l JavaScript -e '
             ObjC.import("AppKit");
             const expected = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher";
@@ -50,13 +61,14 @@ for app in runtime.next/*.app; do
         *) echo "Unexpected app in QA runtime" >&2; exit 1 ;;
     esac
 done
-for file in SheepLauncher.app/Contents/MacOS/{SheepLauncher,sheep-backend}; do
-    test -x "runtime.next/$file" || { echo "Missing executable: $file" >&2; exit 1; }
+app=runtime.next/SheepLauncher.app/Contents
+test -x "$app/MacOS/SheepLauncher"
+test ! -e "$app/MacOS/sheep-backend"
+for jar in JavaCheck NewLaunch NewLaunchLegacy; do
+    test -s "$app/Resources/jars/$jar.jar"
 done
 test -f runtime.next/guest.sh
 test -d runtime.next/lib
-test -f runtime.next/plugins/platforms/libqcocoa.dylib
-test -f runtime.next/plugins/platforms/libqoffscreen.dylib
 
 if [[ -d runtime ]]; then mv runtime runtime.previous; fi
 if ! mv runtime.next runtime; then

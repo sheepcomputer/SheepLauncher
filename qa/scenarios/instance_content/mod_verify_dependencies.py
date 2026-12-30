@@ -6,7 +6,7 @@ import shlex
 import subprocess
 
 from ..accounts.instance_profile import select_instance
-from ..instance_management.copy import fixture
+from ..instance_management.copy import fixture, game_directory
 from .online_resource_common import public_json
 from .world_refresh import guest_check, set_filter
 
@@ -35,7 +35,7 @@ def launch_verification(ui, ax, index=0, *, select_all=False):
 
 def exercise(ui, app):
     with fixture(ui, app, "mod_no_loader", unique=True) as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root)
         guest_check(ui, base + r"""
             printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1","important":true}]}' > ../mmc-pack.json
             printf 'tagged' > mods/Willow.jar
@@ -47,13 +47,16 @@ def exercise(ui, app):
         ax.get_by_id("mod-verify-dependencies-status", name="Select a supported mod loader before browsing Modrinth mods.").wait_until_visible()
         guest_check(ui, base + 'test "$(cat mods/Willow.jar)" = tagged', "No-loader check wrote mod data")
         print("Verify QA no loader", flush=True)
-    verify_unrecognized(ui, app)
-    verify_recognized(ui, app)
+    from ..launcher_settings.mod_behavior import preferences
+
+    with preferences(ui, app, ModMetadataDisabled=False, ModDependenciesDisabled=False):
+        verify_unrecognized(ui, app)
+        verify_recognized(ui, app)
 
 
 def verify_unrecognized(ui, app):
     with fixture(ui, app, "mod_verify_dependencies", unique=True) as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root)
         guest_check(ui, base + r'''
             printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1","important":true},{"uid":"net.fabricmc.fabric-loader","version":"0.16.10","cachedName":"Fabric Loader"}]}' > ../mmc-pack.json
             mkdir verify-fixture
@@ -77,12 +80,18 @@ def verify_unrecognized(ui, app):
             raise AssertionError("Missing accessible dependency close action")
         close.click()
         panel.expect_absent()
-        ax.get_by_id("mod-row/1", name="Wool Yarrow").click()
+        selected = ax.get_by_id("mod-row/1", name="Wool Yarrow")
+        selected.click()
+        selected.expect_selected()
         launch_verification(ui, ax, 1)
         print("Verify QA selected unknown", flush=True)
-        ax.get_by_id("mod-verify-dependencies-summary", name="0 checked · 1 unverified").wait_until_visible(35)
-        ax.get_by_id("mod-verify-dependencies-status", name="Modrinth could not verify any of these mods.").wait_until_visible()
+        status = ax.get_by_id("mod-verify-dependencies-status", name="Modrinth could not verify any of these mods.")
+        status.run("visible", 35, role="AXGroup")
         ax.get_by_id("mod-verify-dependencies-unchecked/0", name="Unverified · Yarrow.jar.disabled").wait_until_visible()
+        ax.get_by_id("mod-verify-dependencies-unchecked/1").expect_absent()
+        ax.get_by_id("mod-verify-dependencies-summary", name="0 checked · 1 unverified").run(
+            "visible", role="AXStaticText"
+        )
         ax.get_by_id("mod-verify-dependencies-close", name="Close").click()
         panel.expect_absent()
         # Reopening the section resets selection so this run includes both fixtures.
@@ -173,7 +182,7 @@ def verify_recognized(ui, app):
         if any(dep["dependency_type"] == "required" for dep in sodium["dependencies"]):
             raise AssertionError("The Sodium fixture unexpectedly has required dependencies of its own.")
 
-        base = root + 'set -o pipefail\ntest -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root) + 'set -o pipefail\n'
         guest_check(ui, base + r'''
             mkdir dependency-fixtures
             printf '%s\n' '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1","important":true},{"uid":"net.fabricmc.fabric-loader","version":"0.16.10","cachedName":"Fabric Loader"}]}' > ../mmc-pack.json

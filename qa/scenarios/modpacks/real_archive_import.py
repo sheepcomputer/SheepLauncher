@@ -8,11 +8,12 @@ import time
 import uuid
 
 from ax import AXError
+from ..fixture_files import cleanup_guard
 
 from ..instance_management.creation_flow import identified
-from .archives import cancel, dismiss_launcher_error, name_field, open_import, set_source, submit
+from .archives import action, cancel, dismiss_launcher_error, name_field, open_import, preserve_import_settings, set_source, submit
 from .import_page import COMMANDS_WARNING, guest
-from .live_archives import present
+from .live_archives import check_pack_limit, present
 from .pack_prompts import MR_TITLE, TRUST_TITLE, approve, default_optional, prompt
 
 
@@ -45,16 +46,20 @@ REJECTIONS = {
 
 @contextmanager
 def fixtures(ui, app):
+    with preserve_import_settings(ui, app, config=True), samples(ui, app) as data:
+        yield data
+
+
+@contextmanager
+def samples(ui, app):
     tag = "woolpublic" + uuid.uuid4().hex[:12]
     suffixes = " ".join([*(suffix for _, _, suffix in SAMPLES), "prismskip"])
     base = f'tag={tag}\nshare="{PAYLOAD}"\nsuffixes="{suffixes}"\n' + r'''
         set -euo pipefail
         umask 077
         cd "$HOME/SheepQA/sheep"
-        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]]
+        [[ -f ../.guest-only && -f instances/Seed/instance.cfg && ! -L instances ]] || exit 70
         dir="/tmp/$tag"
-        prefs="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
-        groups=instgroups.json
         snapshot() { find instances -mindepth 1 -maxdepth 1 ! -name .tmp | sort; }
         stages() {
             if [[ -e instances/.tmp ]]; then
@@ -65,15 +70,10 @@ def fixtures(ui, app):
     '''
     guest(ui, base, r'''
         for item in "$dir" instances/"$tag"*; do
-            [[ ! -e "$item" && ! -L "$item" ]]
-        done
-        for item in "$prefs" "$groups"; do
-            [[ ! -L "$item" && ( ! -e "$item" || -f "$item" ) ]]
+            [[ ! -e "$item" && ! -L "$item" ]] || exit 70
         done
         mkdir "$dir"
         touch "$dir/$tag"
-        if [[ -f "$prefs" ]]; then cp -p "$prefs" "$dir/prefs"; fi
-        if [[ -f "$groups" ]]; then cp -p "$groups" "$dir/groups"; fi
         snapshot > "$dir/before"
         stages > "$dir/stages-before"
     ''', "Could not reserve disposable public archive fixtures")
@@ -83,36 +83,25 @@ def fixtures(ui, app):
               "Could not prepare the guest archive comparison")
         yield base, tag
     finally:
-        stop(ui, app)
-        if getattr(ui, "import_launch_fixture", None):
-            from .import_launch import LaunchBlocked
-            raise LaunchBlocked("Could not confirm shutdown. Preserved the imported fixture.")
-        guest(ui, base, r'''
-            [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]]
-            for suffix in $suffixes; do
-                path="instances/$tag$suffix"
-                [[ -e "$path" || -L "$path" ]] || continue
-                [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]]
-                grep -Fxq "name=$tag$suffix" "$path/instance.cfg"
-                rm -rf -- "$path"
-            done
-            snapshot | cmp -s - "$dir/before"
-            stages | cmp -s - "$dir/stages-before"
-            restore() {
-                [[ ! -L "$2" ]]
-                if [[ -f "$1" ]]; then
-                    cp -p "$1" "$2"
-                    cmp -s "$1" "$2"
-                elif [[ -e "$2" ]]; then
-                    [[ -f "$2" ]]
-                    rm -- "$2"
-                fi
-            }
-            restore "$dir/prefs" "$prefs"
-            restore "$dir/groups" "$groups"
-            rm -rf -- "$dir"
-            sync
-        ''', "Could not confirm public archive fixture cleanup", cleanup=True)
+        with cleanup_guard(ui):
+            stop(ui, app)
+            if getattr(ui, "import_launch_fixture", None):
+                from .import_launch import LaunchBlocked
+                raise LaunchBlocked("Could not confirm shutdown. Preserved the imported fixture.")
+            guest(ui, base, r'''
+                [[ -d "$dir" && ! -L "$dir" && -f "$dir/$tag" && ! -L "$dir/$tag" ]] || exit 70
+                for suffix in $suffixes; do
+                    path="instances/$tag$suffix"
+                    [[ -e "$path" || -L "$path" ]] || continue
+                    [[ -d "$path" && ! -L "$path" && -f "$path/instance.cfg" && ! -L "$path/instance.cfg" ]] || exit 70
+                    grep -Fxq "name=$tag$suffix" "$path/instance.cfg"
+                    rm -rf -- "$path"
+                done
+                snapshot | cmp -s - "$dir/before"
+                stages | cmp -s - "$dir/stages-before"
+                rm -rf -- "$dir"
+                sync
+            ''', "Could not confirm public archive fixture cleanup", cleanup=True)
 
 
 def stop(ui, app):
@@ -135,7 +124,7 @@ def inspect_sample(ui, base, filename, kind, name):
     result = guest_check(ui, base + f'''
         file="$share/{filename}"
         if [[ ! -e "$file" && ! -L "$file" ]]; then echo missing; exit; fi
-        [[ -s "$file" && -f "$file" && ! -L "$file" ]]
+        [[ -s "$file" && -f "$file" && ! -L "$file" ]] || exit 70
         shasum -a 256 "$file" > "$dir/{name}.sha"
         /usr/bin/perl "$dir/compare.pl" inspect "$file" {kind} {name} none
     ''', "Could not identify and fingerprint the supplied archive")
@@ -165,7 +154,9 @@ def packwiz_decision(ax, scheme, choice):
     ax.get_by_id(TRUST_DIALOG).expect_absent(30)
 
 
-def wait_import(ax, form, name, bundled, warning):
+def wait_import(ui, ax, name, bundled, warning, prior):
+    separate = 0
+    popup = ax.within("creation-notification")
     deadline = time.monotonic() + 420
     confirmed = False
     chose_optional = False
@@ -175,12 +166,27 @@ def wait_import(ax, form, name, bundled, warning):
         if present(ax.get_by_id("instance/" + name)) or (
             warning and present(ax.get_by_id("launcher-error", name=warning))
         ):
+            if prior and separate == 0:
+                raise AssertionError("The identical MRPACK skipped the expected duplicate decision.")
             return None, confirmed
-        if present(form.get_by_id("creation-error")):
+        if present(popup.get_by_id("creation-error")):
             for message, reason in REJECTIONS.items():
-                if present(form.get_by_id("creation-error", name=message)):
+                if present(popup.get_by_id("creation-error", name=message)):
                     return reason, confirmed
+            check_pack_limit(ui, ax, "archive import", "creation-error")
             return "unclassified archive rejection", confirmed
+        duplicate = ax.get_by_id("pack-prompt", name="Similar Modpack Found")
+        if present(duplicate):
+            if not prior or separate >= (2 if bundled else 1):
+                raise AssertionError("Unexpected duplicate pack prompt.")
+            dialog = prompt(ax, "Similar Modpack Found")
+            original = dialog.get_by_role("AXButton", name="Update Existing Instance: " + prior)
+            identified(original, "AXButton", press=True)
+            action(dialog, "pack-prompt-create-separate", "Create Separate Instance").click()
+            duplicate.expect_absent(30)
+            separate += 1
+            print("Chose a separate instance for the same verified Modrinth archive.", flush=True)
+            continue
         if not chose_optional and present(ax.get_by_id("pack-prompt", name=MR_TITLE)):
             default_optional(ax, "modrinth")
             chose_optional = True
@@ -209,7 +215,7 @@ def check_disk(ui, base, filename, kind, name, installed, setup="none"):
     ''', "Original archive, library layout or persisted archive contents differed")
 
 
-def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved"):
+def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved", prior=None):
     name = tag + suffix
     metadata = inspect_sample(ui, base, filename, kind, name)
     if metadata is None:
@@ -249,7 +255,7 @@ def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved"):
                 print("Cancel at the Packwiz prompt preserved the source and cleaned staging. Retrying.", flush=True)
                 submit(form).click()
             packwiz_decision(ax, packwiz, "confirm" if setup == "approved" else "skip")
-        rejection, confirmed = wait_import(ax, form, name, bundled, warning)
+        rejection, confirmed = wait_import(ui, ax, name, bundled, warning, prior)
         if rejection:
             cancel(ax, form)
             if kind == "server" and rejection == "unrecognized instance layout":
@@ -309,7 +315,26 @@ def exercise(ui, app):
             print("Modrinth ZIP and MRPACK contain identical bytes; the cases cover two extensions of one pack.", flush=True)
         for filename, kind, suffix in SAMPLES:
             try:
-                result, detail = run_sample(ui, app, base, tag, filename, kind, suffix)
+                prior = None
+                if filename == "modrinth.mrpack" and same == "identical" and results.get("modrinth.zip") == "PASS":
+                    prior = tag + "modrinthzip"
+                    guest(ui, base, r"""
+                        test -f sheeplauncher.cfg && test ! -L sheeplauncher.cfg || exit 71
+                        sed -Ei '' '/^SkipModpackUpdatePrompt=/d' sheeplauncher.cfg
+                        first="instances/${tag}modrinthzip"
+                        test -d "$first" && test ! -L "$first" || exit 72
+                        stat -f '%d:%i' "$first" > "$dir/first-instance"
+                        shasum -a 256 "$first/instance.cfg" "$first/mrpack/modrinth.index.json" > "$dir/first.sha"
+                    """, "Could not record the first verified Modrinth instance")
+                result, detail = run_sample(ui, app, base, tag, filename, kind, suffix, prior=prior)
+                if prior:
+                    guest(ui, base, r"""
+                        first="instances/${tag}modrinthzip"
+                        stat -f '%d:%i' "$first" | cmp -s - "$dir/first-instance"
+                        shasum -a 256 -c "$dir/first.sha" >/dev/null
+                        cd instances
+                        /usr/bin/perl "$dir/compare.pl" compare "$share/modrinth.zip" modrinth "${tag}modrinthzip" none
+                    """, "The second import changed the original Modrinth instance")
             except (AssertionError, TimeoutError) as error:
                 result, detail = "FAILED", str(error)
             results[filename] = result

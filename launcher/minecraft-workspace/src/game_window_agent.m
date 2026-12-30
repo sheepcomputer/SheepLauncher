@@ -338,19 +338,29 @@ static void clipGameToOverview(NSView *view, NSRect overview, BOOL fullScreen, N
     mw_mask_pane_cutouts(view, cutouts, mask);
 }
 
-static BOOL isChildOf(pid_t pid, pid_t parentPID) {
-    struct proc_bsdinfo info;
-    return pid > 0 && proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info) &&
-        info.pbi_ppid == (uint32_t)parentPID;
+static BOOL isLauncherClient(pid_t pid, pid_t launcherPID) {
+    if (pid <= 1 || pid == launcherPID) return NO;
+    pid_t group = getpgid(pid);
+    if (group <= 1) return NO;
+    pid_t parent = pid;
+    for (int depth = 0; depth < 64 && parent > 1; depth++) {
+        struct proc_bsdinfo info;
+        if (proc_pidinfo(parent, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+            info.pbi_pgid != (uint32_t)group) return NO;
+        if (parent == group) return info.pbi_ppid == (uint32_t)launcherPID;
+        parent = (pid_t)info.pbi_ppid;
+    }
+    return NO;
 }
 
 static BOOL launcherOwnsGame(pid_t launcherPID, pid_t gameParentPID) {
     return getppid() == gameParentPID &&
-        (gameParentPID == launcherPID || isChildOf(gameParentPID, launcherPID));
+        (gameParentPID == launcherPID || isLauncherClient(getpid(), launcherPID));
 }
 
 static void watchLauncherExit(pid_t launcherPID, pid_t gameParentPID, NSString *selectionPath) {
-    NSString *closePath = [NSString stringWithFormat:@"%@.close-%d", selectionPath, getpid()];
+    pid_t processPID = gameParentPID == launcherPID ? getpid() : getpgrp();
+    NSString *closePath = [NSString stringWithFormat:@"%@.close-%d", selectionPath, processPID];
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
     dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     dispatch_source_set_timer(watch, DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
@@ -1270,15 +1280,9 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
     if (!path || !options || sscanf(options, "%u,%d,%lf", &overview, &launcherPID, &topInset) != 3) {
         return 0;
     }
-    pid_t gameParentPID = launcherPID;
-    const char *backendPID = getenv("MINECRAFT_WORKSPACE_BACKEND_PID");
-    if (backendPID) {
-        char *end = NULL;
-        long value = strtol(backendPID, &end, 10);
-        if (end == backendPID || *end != '\0' || value <= 0 || value > INT_MAX) {
-            return 0;
-        }
-        gameParentPID = (pid_t)value;
+    pid_t gameParentPID = getppid();
+    if (!launcherOwnsGame(launcherPID, gameParentPID)) {
+        return 0;
     }
     NSString *resourcePath = NSProcessInfo.processInfo.environment[@"SHEEP_RESOURCE_SETTINGS"];
     NSString *playerReady = NSProcessInfo.processInfo.environment[@"SHEEP_PLAYER_READY"];
@@ -1715,7 +1719,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
             NSRunningApplication *foreground = NSWorkspace.sharedWorkspace.frontmostApplication;
             pid_t frontPID = foreground.processIdentifier;
             BOOL foregroundIsClient = frontPID == getpid() || (frontPID > 0 && frontPID == selection.previousPID) ||
-                isChildOf(frontPID, gameParentPID);
+                isLauncherClient(frontPID, launcherPID);
             BOOL workspaceActive = frontPID == launcherPID || foregroundIsClient ||
                 application.isActive || launcher.isActive;
             BOOL keepAboveHost = !underPalette &&

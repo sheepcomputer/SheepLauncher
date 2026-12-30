@@ -11,63 +11,34 @@ def picker(ui, app):
         dialog = open_form(ax)
         dialog.get_by_id("confirm-dialog").wait_until_actionable(60)
         open_loader(dialog)
+        choices = []
         for uid, name in ((FABRIC, "Fabric"), (FORGE, "Forge"), ("org.quiltmc.quilt-loader", "Quilt")):
-            identified(dialog.get_by_id("creation-loader/" + uid, name=name), "AXRadioButton", press=True)
+            choice = dialog.get_by_id("creation-loader/" + uid, name=name)
+            identified(choice, "AXRadioButton", press=True)
+            choices.append((choice, name))
             print("Creation loader verified through Accessibility:", name, flush=True)
-        picker_display(ui)
+        picker_display(ui, choices)
         close_form(ax, dialog)
 
 
-def picker_display(ui):
-    try:
-        x, top = ui.wait("Mod Loader", timeout=2)
-    except TimeoutError:
-        anchor = ui.wait("Use instance template")
-        for direction in (4, 5):
-            scroll_picker(ui, anchor, direction)
-            try:
-                x, top = ui.wait("Mod Loader", timeout=3)
-            except TimeoutError:
-                continue
-            break
-        else:
-            print("The Mod Loader heading was unreadable on screen. The Accessibility checks passed.", flush=True)
-            return
+def picker_display(ui, choices):
+    from ..workspace import pointer_scale
+
+    scale = pointer_scale(ui)
     deadline = time.monotonic() + 25
-    previous_top = None
-    direction = 4
-    while True:
-        labels = [text.casefold() for text, _, y in ui.labels + ui.enlarged_words()
-                  if top - 15 <= y <= top + 240]
-        pattern = r"(?<!legacy )\b{}\b"
-        missing = [name for name in ("fabric", "forge", "quilt")
-                   if not any(re.search(pattern.replace("{}", name), label) for label in labels)]
-        if not missing:
-            return
-        if time.monotonic() >= deadline:
-            # Only report known, public control names. Never print desktop text.
-            detected = [name for name in ("none", "neoforge", "forge", "liteloader", "fabric", "quilt")
-                        if any(name in label for label in labels)]
-            raise TimeoutError(f"Loader choices not recognized: {missing}. "
-                               f"Heading at {(x, top)}, nearby loader text: {detected}")
-        if previous_top == top:
-            direction = 5 if direction == 4 else 4
-        previous_top = top
-        # The section heading belongs to the outer scroll view, above the loader table.
-        scroll_picker(ui, (x, top), direction)
-        try:
-            x, top = ui.wait("Mod Loader", timeout=3)
-        except TimeoutError:
-            print("The Mod Loader heading was unreadable on screen. The Accessibility checks passed.", flush=True)
-            return
-
-
-def scroll_picker(ui, anchor, direction):
-    ui.screen.mouseMove(*anchor)
-    time.sleep(.3)
-    for _ in range(3):
-        ui.screen.mousePress(direction)
-        time.sleep(.15)
+    missing = dict(choices)
+    while missing:
+        ui.words()
+        for choice, name in list(missing.items()):
+            x, y, width, height = choice.frame()
+            box = (x * scale, y * scale, (x + width) * scale, (y + height) * scale)
+            pattern = r"(?<!legacy )\b" + re.escape(name) + r"\b"
+            words = [label for label, col, row in ui.labels if box[0] <= col < box[2] and box[1] <= row < box[3]]
+            words.extend(label for label, _, _ in ui.enlarged_words(box))
+            if any(re.search(pattern, label, re.IGNORECASE) for label in words):
+                del missing[choice]
+        if missing and time.monotonic() >= deadline:
+            raise TimeoutError("No visible label inside the loader choices for " + ", ".join(missing.values()))
 
 
 def filter_components(ui, app):

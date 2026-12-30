@@ -25,6 +25,8 @@ Right-click an empty area of the instance pane and choose **New Instance** to cr
 
 You can group and copy instances, set memory limits, edit notes, open saved worlds, and watch the live console. Use the instance editor to manage installed mods and screenshots. Browse Modrinth, ATLauncher, FTB and Technic packs from Create Instance.
 
+To share a list of mods, open **Edit Instance → Mods → Export**. Choose a format and fields, then copy the preview or save it to a file. Refresh the preview after editing a custom template. Sheep limits the preview to 2 MiB. For an existing file, choose a regular file you own up to 16 MiB and confirm replacement in the save dialog. If another app changes the file during the save, choose the destination again.
+
 ## Testing with multiple players
 
 Open **Launcher Settings → Environments** to manage or import environments. To create one in a specific group, open the group’s three-dot menu and choose **Add Environment**. **New Environment** on the Library background creates one in Ungrouped.
@@ -40,6 +42,53 @@ On first launch, each player gets a private copy of the selected instance under 
 
 **Export** saves the definition as JSON without account choices, game files or credentials. It includes player labels. Review them before sharing. Older definitions still open, and Sheep ignores their server overrides. **Import** opens an editable copy with new player identifiers. Check the local instances and accounts. Choose **Import** to keep the unchanged copy, or edit it to save automatically.
 
+## Updating an existing installation
+
+Quit Sheep and the games it launched before replacing the app. The new app opens the same Sheep library under `~/Library/Application Support/SheepLauncher`. If you used a separate data directory, keep passing the same `--dir` argument or `SHEEP_DATA_DIR` value. Sheep reads the existing instance files, saved accounts and launcher settings in place. Keep the Prism Launcher data directory separate.
+
+To stop Sheep from a terminal, send TERM to the main launcher process and
+wait for it to close the game and finish saving. INT and HUP request the
+same shutdown. A force kill or fatal crash can interrupt playtime updates,
+post-exit commands and restoration of temporary game settings.
+
+Use **Launcher Settings → General → Folders** to check the library paths. On macOS, Sheep uses saved folder bookmarks to find moved external folders such as an instance template. If a volume is unavailable or a bookmark can't be resolved, reconnect it or choose the folder again. Sheep leaves read-only settings unchanged. If the new location of a Java folder already has its own update history, Sheep keeps both records and leaves the saved location alone. Select the intended folder again in Settings.
+
+Linked copies share selected content with the original. Each copy keeps its
+own top-level folders, including `exports`, and its own generated Minecraft
+JAR. In an older copy where `bin` or `bin/minecraft.jar` links back to
+the original, Sheep builds the temporary JAR in a private directory under
+the game folder. Launch wrappers should read its path from the classpath.
+Sheep removes the generated JAR and extracted natives after post-exit.
+
+Sheep looks for `instgroups.json` in its data directory first. If the file
+is missing at startup, Sheep checks the primary instances folder and copies
+a valid group file into the data directory. The original stays in place.
+Later edits go to the copy.
+
+If some groups are missing, check the file in the data directory. It takes
+precedence even if damaged. Sheep lists the instances and memberships it
+can read and leaves damaged group data untouched. Quit Sheep before
+restoring a backup.
+
+Two names for the same instance folder appear once in the library. If Sheep reports an overlap between saved roots, correct the folder entries in `sheeplauncher.cfg` and choose **Retry**.
+
+If two folders contain an instance with the same directory name, Sheep uses the first folder in the list. A broken or unsupported instance there can hide a valid copy in another folder. Quit Sheep before moving either copy. To make an independent copy with its own shortcut, use **Copy Instance** in Sheep. Duplicating its files in Finder can give two instances the same ID, which blocks creating or opening a shortcut and removing an instance that owns one.
+
+Shortcuts keep the original launcher path. If you move the app, recreate the shortcuts from the instance menu.
+
+## Launch commands and logs
+
+If a wrapper closes its input and exits before starting Minecraft, Sheep
+returns to the library without adding playtime. A successful wrapper exit
+still runs the post-exit command for an ordinary launch. If you selected
+a profiler, Sheep needs a running Java client to attach to. An early exit
+then stops the launch and leaves the profiler selected for your next try.
+
+The console shows the launch method, main class, libraries, game argument
+templates and requested window size. Sheep omits custom environment values
+from this summary. Review JVM arguments and output from games, mods and
+custom commands before sharing a log.
+
 ## Opening Sheep from the command line
 
 Opening Sheep again brings the existing window forward. Each data directory has its own launcher, and you can still play multiple games in one window. Use `--dir PATH` to select a different Sheep data directory.
@@ -48,18 +97,26 @@ Run the executable inside the app bundle, for example `/Applications/SheepLaunch
 
 - `--launch MyInstance` launches by instance folder ID. Add `--profile Alex` for an exact saved profile name or `--offline Guest_1` for a temporary name. Add `--world MyWorld` or `--server localhost`. The server takes priority if both are given.
 - `--import "My Pack.zip"` opens the import dialog. You can also pass files or direct HTTPS archive links as positional arguments. Sheep offers imports one at a time for review. A Modrinth modpack link opens a catalog search.
+- `--show MyInstance` opens that instance’s editor. Add `--show-window` to a launch command to keep the launcher visible for that game without changing your preferences.
+- `--alive` writes `live.check` in the selected data directory when a new launcher finishes opening the engine. The marker identifies the directory and launcher version.
+- `--help` lists the options. `--version` prints the SheepLauncher version. Both exit before opening a window.
 
-Use separate commands for launching and importing. Sheep forwards requests to the running launcher. A successful handoff means Sheep received the request. Check the launcher for the result.
+Use separate commands for launching and importing. Sheep forwards requests to the running launcher. A successful handoff means the running window accepted the request. Check the launcher for the result. If Sheep quits before accepting a request, the command reports a forwarding error.
 
 ## Launching offline and managing accounts
 
 For one session, select an instance and choose **Launch Offline**. Enter a player name with 3–16 letters (A–Z or a–z), digits or underscores. Sheep uses the selected profile’s UUID and discards the temporary name when the session ends. You need a saved account that owns Minecraft Java Edition and the game files already installed. To play again, quit the game and choose **Launch Offline** again.
 
+The **Launch Offline** and **Launch Demo** dialogs also let you select
+**Allow invalid usernames** for a temporary name outside those limits.
+A nonstandard name can prevent you from opening a world or joining a server.
+Sheep clears the option when you close the dialog.
+
 If Sheep can’t find an eligible account at launch, choose **Sign In**. If the saved session has expired, choose **Reauthenticate** and sign in with the same Microsoft account. Launch the instance again after sign-in. Cancelling the prompt leaves the game closed.
 
 Once you sign in with a Microsoft account that owns Minecraft Java Edition, choose **Accounts → Manage Accounts → Add Offline Profile**. Enter a 3–16 character name using A–Z, a–z, 0–9 or underscores and press Return. Creating a profile keeps your current default. Select the new profile from Accounts to use it for offline play.
 
-To manage skins, select a Microsoft profile in **Manage Accounts** and open **Skins**. Use **Import Skin** for a 64×64 or 64×32 PNG, **URL** for a direct HTTPS image link, or **Player** for a Minecraft username. Select a saved skin to rename it or permanently delete its local file. Sheep protects skins in use by saved profiles.
+To manage skins, select a Microsoft profile in **Manage Accounts** and open **Skins**. Use **Import Skin** for a 64×64 or 64×32 PNG, **URL** for a direct HTTPS image link, or **Player** for a Minecraft username. Select a saved skin to rename it or permanently delete its local file. Sheep protects skins in use by saved profiles. If a file changes during a rename, reopen the library and check the original and new names before retrying.
 
 Choose Classic or Slim and preview the result before choosing **Apply**. **Reset skin** restores the default Minecraft skin. Both actions ask for confirmation before changing the online profile and keep your cape.
 
@@ -71,7 +128,9 @@ Search by pack name or sort by Minecraft version or name. Select a pack, edit it
 
 Only import installations you trust. Mods and Java arguments can affect what runs at launch. Sheep warns when it skips unsupported Java arguments or cannot identify the specified loader. Check the instance settings before launching if you see a warning. Imports containing file links or special files are rejected. FTB Legacy packs and private codes are unsupported.
 
-Choose **New Instance → Import** to browse for a Prism, MultiMC, PolyMC, Technic or CurseForge ZIP, or a Modrinth client pack (`.mrpack` or `.zip`). You can also paste an absolute file path, a local `file://` URL or a direct HTTPS download link. Sheep suggests a name from the filename. Edit the name or choose a group, then select **Import Instance**. Only import files from sources you trust. Mods can run code when you launch the game.
+Choose **New Instance → Import** to browse for a Prism, MultiMC, PolyMC, Technic or CurseForge ZIP, or a Modrinth client pack (`.mrpack` or `.zip`). You can paste an absolute file path or a local `file://` URL. For formats other than CurseForge, you can also paste a direct HTTPS download link. Sheep suggests a name from the filename. Edit the name or choose a group, then select **Import Instance**. Only import files from sources you trust. Mods can run code when you launch the game.
+
+Sheep reads ZIPs with stored, Deflate, BZip2, LZMA, XZ, Zstandard or PPMd entries. It rejects encrypted packs. For compatibility with other launchers, Sheep writes Deflate archives.
 
 HTTPS downloads must be direct links up to 2 GiB without redirects. You can cancel during download and while Sheep extracts the archive. If an import fails, correct the path or link and retry.
 
@@ -83,7 +142,9 @@ Instance ZIPs transfer standard Minecraft and loader versions and the selected g
 
 Some local instance ZIPs include a Packwiz installer. Sheep shows the pack host and asks before enabling the installer. Approval lets the bundled JAR run before each game launch and download files. Only approve archives and hosts you trust. Plain HTTP lets others alter those downloads in transit. You can skip setup to keep the included files, but the pack may be incomplete. Sheep discards other imported launch commands.
 
-To share an instance, stop the game, select the instance and choose **Export Instance…**. Choose Instance ZIP, Modrinth (`.mrpack`) or CurseForge ZIP. Select categories, then optionally choose individual files within them. File preview supports up to 5,000 files. Save to a new file outside the instance folder.
+For a managed Modrinth pack, open **Overview → Choose Version…** to review releases. If a lookup fails, choose **Reload Versions** to fetch the installed project’s catalog again. You can also correct a pasted link and choose **Check Link**. Sheep asks before applying the selected release. In **Review Local Changes**, leave a file unchecked to keep your edit or deletion.
+
+To share an instance, stop the game, select the instance and choose **Export Instance…**. Choose Instance ZIP, Modrinth (`.mrpack`) or CurseForge ZIP. Select categories, then optionally choose individual files within them. File preview supports up to 5,000 files. Save to a new file outside the instance folder. If you quit before the ZIP is ready, Sheep removes its unfinished archive. A conflicting file stays in place.
 
 Modrinth and CurseForge exports bundle selected files directly as overrides, including mod JARs. Review private information and redistribution permissions before sharing. Sheep does not look up hosted versions. To reimport a Modrinth archive with bundled mods, open it from disk and confirm that you trust its source. For CurseForge you can include the original references from `curseforge-files.json`. In that case, deselect any corresponding local copies to avoid duplicates.
 
@@ -131,30 +192,23 @@ To add a built-in theme, give it a stable ID and fill in one [palette](launcher/
 
 ## Build and run on macOS
 
+The GPUI workspace and the [Rust engine](launcher/minecraft-workspace/engine/src/lib.rs) run in one SheepLauncher process. The workspace calls the engine directly for accounts, instances, modpacks, settings and game launches. Opening Sheep again forwards the request to the window that owns that data directory. Minecraft still runs in a separate JVM for each game.
+
 Install a current Rust toolchain with Cargo, Xcode with the Metal toolchain, and Homebrew. Run these commands from the repository root.
 
-Sheep's public Microsoft application ID is the [CMake build default](CMakeLists.txt), used by local builds and packaged builds. Set `LAUNCHER_MSA_CLIENT_ID` before configuring to use a different registration, or set it to an empty string to disable Microsoft sign-in. CMake caches the override. To return an existing build to Sheep's default, unset the environment variable and add `-U Launcher_MSA_CLIENT_ID` when configuring. Changing registrations requires signing in again.
+The engine includes Sheep’s public Microsoft application ID by default. Set `LAUNCHER_MSA_CLIENT_ID` before building to use a different registration. Set it to an empty string to disable Microsoft sign-in. Unset it and rebuild to restore Sheep’s default. Changing registrations requires signing in again. For a custom registration, set `SHEEP_MSA_APP_NAME` to the name shown on Microsoft’s consent screen.
 
 For browser sign-in, register `http://localhost` as a **Mobile and desktop applications** redirect URI on the Microsoft app registration. Sheep listens on a temporary local port. Device-code sign-in uses the **Allow public client flows** setting.
 
+To enable screenshot uploads, set `SHEEP_IMGUR_CLIENT_ID` to your Imgur application’s public client ID before building. Leave it unset to keep screenshot browsing, copying and editing available without uploads. These values are compiled into the app. Never supply client secrets.
+
 ```sh
-git submodule update --init libraries/libnbtplusplus
-brew install cmake ninja qtbase qtnetworkauth extra-cmake-modules cmark \
-  qrencode tomlplusplus libarchive pkgconf openjdk@17
-
-export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
-cmake -S . -B build/sheep -G Ninja \
-  -DSHEEP_BACKEND=ON -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix libarchive)" -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build/sheep --target sheep-backend --parallel 6
-
-cargo build --locked --manifest-path launcher/minecraft-workspace/Cargo.toml \
-  --target-dir build/sheep/cargo
-cp build/sheep/cargo/debug/minecraft-workspace build/sheep/SheepLauncher
-./build/sheep/SheepLauncher
+brew install cmake ninja openjdk@17
+tools/build-sheep.sh
+open build/sheep/SheepLauncher.app
 ```
 
-For subsequent launches, run `./build/sheep/SheepLauncher`. Keep `sheep-backend` and its `jars/` directory together. The client looks for the backend beside its own executable unless you set `SHEEP_BACKEND` to the backend’s absolute path.
+The build produces a self-contained development app in `build/sheep`. You can also run `./build/sheep/SheepLauncher` from the command line. Keep `jars/` beside that executable when running outside the app bundle. To use a different JDK for building the helpers, set `SHEEP_BUILD_JDK` to its home directory.
 
 The first macOS Cargo build downloads checksum-pinned Nayuki QR Code Generator and OpenCV sources. To build without network access, set `SHEEP_QR_ARCHIVE_DIR` to an absolute directory containing the [Nayuki v1.8.0 archive](https://codeload.github.com/nayuki/QR-Code-generator/tar.gz/refs/tags/v1.8.0) as `nayuki.tar.gz` and the [OpenCV 4.13.0 archive](https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/4.13.0) as `opencv.tar.gz`.
 
@@ -182,9 +236,11 @@ The PR agent alone owns the local `integration` worktree. Never publish that
 branch or merge the combined snapshot into main. To request a build, name
 the topics to include. The PR agent follows the
 [integration build guide](.agents/skills/integration-build/SKILL.md).
-With the macOS prerequisites installed, a populated Cargo cache, the pinned
-submodule initialized and the public application ID configured, a typical
-run from the tooling checkout looks like this
+Install the macOS prerequisites and populate the Cargo cache first.
+The preview uses the same Rust engine, bundled Java helpers and Microsoft
+application ID as a local Sheep build. Use a tooling checkout that contains
+the Rust launcher changes. The Python script calls the adjacent
+`integration_build.sh` to package the app. From that checkout, run
 
 ```sh
 tool="$PWD/tools/integration_build.py"
@@ -197,9 +253,10 @@ Use the actual local commit IDs. The script requires Git with
 `merge-tree --write-tree --merge-base` support. It uses the local
 `origin/main` snapshot by default. Refresh that ref when needed or pass
 `--base` explicitly. No push, GitHub check or merge is required.
-Each invocation recomputes the requested combination and reuses unchanged
-source files and Ninja and Cargo outputs. The private index leaves the
-integration checkout, staged work and topic branches untouched.
+Each invocation recomputes the requested combination, reuses unchanged
+source files and Cargo outputs, then stages the app in a fresh directory.
+The private index leaves the integration checkout, staged work and topic
+branches untouched.
 
 Open `build/integration/SheepLauncher.app` in the integration worktree
 after a successful build. The adjacent `inputs.json` records exactly what
@@ -215,21 +272,15 @@ From a clean checkout, run the following before pushing. Use the PR's actual tar
 python3 -B .github/scripts/quality.py lint --base origin/main
 ```
 
-The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. The separate native check verifies the full Sheep backend.
+The command checks the committed diff since the merge base for private identifiers, whitespace, conflict markers, workspace comments and formatting. It runs Clippy when the PR would select it and clang-tidy on changed Sheep C++ files and changed lines in shared C++ code. The separate native check verifies the app bundle.
 
-On macOS, install the tools with `rustup component add rustfmt clippy` and `brew install llvm`. For C++ changes, prepare the compilation database and generated headers using the macOS build instructions above. Set `-DBUILD_TESTING=ON` and add `-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON` when configuring CMake, then run
-
-```sh
-cmake --build build/sheep --target Launcher_logic_autogen sheep-backend_autogen LauncherTests_autogen --parallel 4
-```
-
-If you use a separate build directory, set `SHEEP_BUILD_DIR` to that directory when running the lint command.
+On macOS, install the lint tools with `rustup component add rustfmt clippy` and `brew install llvm`. Changes to shared C++ reference sources also require a CMake compilation database. Set `SHEEP_BUILD_DIR` to its directory when running the lint command.
 
 ## GitHub Actions
 
-**CI passed** runs as one Linux job with a three-minute timeout. Each PR and merge group checks the Git privacy scanner, formatting, the source diff and Linux Clippy with `linux-lint`. Dependency files must show that Clippy checked all seven client modules. Failure or timeout blocks the merge. Runner wait time is outside the job timeout.
+**CI passed** runs as one Linux job with a three-minute timeout. Each PR and merge group checks the Git privacy scanner, formatting, the source diff and Linux Clippy with `linux-lint`. Dependency files must show that Clippy checked the GPUI modules and the Rust engine, including account, import, launch and storage code. Failure or timeout blocks the merge. Runner wait time is outside the job timeout.
 
-Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The backend build, tests and Clang-Tidy run locally.
+Pushes to main refresh the Rust cache. Manual dispatch runs the same checks. The native app build and engine tests run locally.
 
 ### Local native verification
 
@@ -239,7 +290,7 @@ On a trusted, clean checkout of the reviewed PR head, follow the [macOS setup](#
 bash .github/scripts/verify-macos.sh
 ```
 
-The script builds and tests the backend, runs Clang-Tidy on Sheep sources and headers, native all-target Clippy and Rust cross-process integration tests, links the GPUI client and verifies the app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
+The script runs all-target Clippy and tests the engine and GUI together in both standard and QA configurations. It builds the Java helpers and verifies the single-executable app bundle. It prints the commit SHA on success. Repeat after any head change. Keep signed-in VM verification separate.
 
 Linux Clippy checks the client through its lint configuration. An ordinary Linux client build only compiles the unsupported-platform message. GitHub cannot enforce this local macOS check or verify native behavior on the combined queue commit. Report native and VM results separately from GitHub CI.
 
@@ -259,9 +310,9 @@ Review sensitive material before pushing because Actions runs after commits reac
 
 ## How it works
 
-- The [Rust GPUI client](launcher/minecraft-workspace) draws the workspace and manages tabs, panes, themes, and keybindings. A [native macOS agent](launcher/minecraft-workspace/src/game_window_agent.m) in each JVM positions the game window and coordinates keyboard focus.
-- The [C++/Qt backend](launcher/sheep) runs Prism’s launcher logic in a separate process without a visible Qt interface. It manages the instance library, Java runtimes, downloads, and game processes.
-- The two processes communicate over a private Unix socket using JSON-RPC 2.0. The backend sends progress, prompts, logs, and exit status to the client.
+- [SheepLauncher](launcher/minecraft-workspace) links its GPUI workspace and [Rust engine](launcher/minecraft-workspace/engine/README.md) into one executable. Background workers handle account operations, library changes, downloads, metadata resolution and launching. The UI receives progress, prompts, logs and exit status in memory.
+- A second invocation forwards a launch, import or activation request to the running copy that owns the selected data directory.
+- Minecraft runs in a separate JVM. A [native macOS agent](launcher/minecraft-workspace/src/game_window_agent.m) in each JVM positions the game window and coordinates keyboard focus. The Java helpers check runtimes and start modern or legacy games.
 
 On macOS, Sheep stores game data under `~/Library/Application Support/SheepLauncher/` by default. Instances live in `instances/` and interface settings, backgrounds and environment definitions live in `workspace/`.
 
@@ -273,4 +324,4 @@ The instance gradients use sRGB stops from [Ruben Hume’s Japanese-inspired set
 
 The launcher code is licensed under [GPL-3.0-only](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream credits and third-party licenses, including work from Prism Launcher, PolyMC, and MultiMC. Prism Launcher’s logo and related assets are licensed under CC BY-SA 4.0.
 
-SheepLauncher ships with its public Microsoft application ID. If you distribute a fork, use your own registration. The CurseForge and Imgur build credentials default to empty. See [CMakeLists.txt](CMakeLists.txt) for the build settings.
+SheepLauncher ships with its public Microsoft application ID. If you distribute a fork, use your own registration. CurseForge support is limited to importing and exporting local ZIP archives.

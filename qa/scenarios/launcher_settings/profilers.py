@@ -7,6 +7,7 @@ import time
 import uuid
 
 from . import open_page
+from ..engine import held_engine
 
 
 def guest(ui, command):
@@ -27,7 +28,7 @@ def fixture(ui, app, tool):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         guard="/private/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard"
+        test -f "$cfg" && test ! -L "$cfg" && test ! -L "$guard" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest(ui, base + r"""
@@ -50,7 +51,7 @@ def fixture(ui, app, tool):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest(ui, base + r"""
-            test -f "$guard/saved" && test ! -L "$guard/saved"
+            test -f "$guard/saved" && test ! -L "$guard/saved" || exit 1
             sed -i '' "/^$key=/d" "$cfg"
             sed -i '' "1r $guard/saved" "$cfg"
             sed -n "/^$key=/p" "$cfg" | cmp -s - "$guard/saved" || exit 88
@@ -92,47 +93,32 @@ def outcome(ax, tool, error=None):
 
 
 def pending(ui, ax, tool):
-    # Hold only the guest fixture backend so the transient disabled state is deterministic.
-    selector = r"""
-        set -eu
-        cd "$HOME/SheepQA"
-        test -f .guest-only
-        exe="$PWD/runtime/SheepLauncher.app/Contents/MacOS/sheep-backend"
-        pid=$(pgrep -x sheep-backend)
-        [[ "$pid" =~ ^[0-9]+$ ]] || exit 80
-        /usr/sbin/lsof -a -p "$pid" -d txt -t "$exe" | grep -qx "$pid" || exit 81
-    """
-    pid = guest(ui, selector + 'echo "$pid"')
-    if not pid.isdecimal():
-        raise RuntimeError("Could not identify the unique fixture backend")
-    guard = selector + f'test "$pid" = {pid} || exit 82\n'
-    try:
-        guest(ui, guard + 'kill -STOP "$pid"')
+    with held_engine(ui):
         press(ax, tool + "-check")
         title = "JProfiler" if tool == "jprofiler" else "VisualVM"
         ax.get_by_id(tool + "-checking", name=f"Checking {title}…").wait_until_visible(3)
         ax.get_by_id(tool + "-check").expect_disabled()
         ax.get_by_id(tool + "-browse").expect_disabled()
         print("Profiler pending and disabled states verified", flush=True)
-    finally:
-        guest(ui, guard + 'kill -CONT "$pid"')
 
 
 def browse(ui, ax, tool, path=None):
     press(ax, tool + "-browse")
-    time.sleep(1)
-    if not path:
-        ui.key("esc")
-        return
-    # Native macOS sheets are outside the GPUI tree.
-    ui.key("meta-shift-g")
-    time.sleep(.4)
-    ui.key("meta-a")
-    ui.type(path)
-    time.sleep(.8)
-    ui.key("enter")
-    time.sleep(.8)
-    ui.key("enter")
+    cancel = ax.get_by_role("AXButton", name="Cancel").wait_until_actionable(20)
+    if path is None:
+        cancel.click()
+    else:
+        # Use the native sheet's Go to Folder shortcut for the tagged path.
+        ui.command_key("shift-g")
+        time.sleep(.4)
+        ui.command_key("a")
+        ui.type(path)
+        time.sleep(.8)
+        ui.key("enter")
+        time.sleep(.8)
+        ui.key("enter")
+    ax.get_by_id("launcher-settings-page", name="Tools").wait_until_visible(20)
+    ax.get_by_id(tool + "-browse", name="Browse").wait_until_actionable(20)
 
 
 def exercise(ui, app, *, tool, mode):
@@ -189,3 +175,28 @@ def exercise(ui, app, *, tool, mode):
         field.run("value", value=expected)
         ui.stop(app, menu=False)
         print("Profiler persisted after restart", flush=True)
+
+
+def save_on_quit(ui, app):
+    from ..engine import quit_during_save
+
+    with fixture(ui, app, "visualvm") as (token, base):
+        _, field = controls(ui, app, "visualvm")
+        field.run("value", value="")
+        final = token + "/jvisualvm17"
+
+        def submit():
+            # Leave the first valid edit queued, then quit on the next edit
+            # before the text field's debounce can trigger another save.
+            field.fill(token + "/wrongname")
+            time.sleep(.8)
+            guest(ui, base + r'''
+                if grep -q "^$key=" "$cfg"; then exit 93; fi
+            ''')
+            field.run("fill", value=final)
+
+        quit_during_save(ui, submit)
+        guest(ui, base + f'grep -Fxq "$key={final}" "$cfg"')
+        _, field = controls(ui, app, "visualvm")
+        field.run("value", value=final)
+        print("The newer launcher edit survived quit with a prior save queued, on disk and after restart.", flush=True)

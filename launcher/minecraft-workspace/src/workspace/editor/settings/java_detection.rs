@@ -1,5 +1,5 @@
 use super::*;
-use crate::backend::{JavaInstallation, JavaInstallations};
+use crate::backend::{Backend, JavaInstallation};
 
 #[derive(Default)]
 pub(super) struct JavaDetection {
@@ -31,7 +31,7 @@ impl Editor {
             return;
         };
         self.settings.java_detection.request = Some(cx.spawn(async move |view, cx| {
-            let result = backend.request("settings.java.detect", json!({})).await;
+            let result = backend.run(Backend::settings_java_detect, ()).await;
             let _ = view.update(cx, |editor, cx| {
                 let detection = &mut editor.settings.java_detection;
                 detection.request = None;
@@ -40,11 +40,7 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|b| Arc::ptr_eq(b, &backend))
                 {
-                    detection.results = Some(result.and_then(|value| {
-                        serde_json::from_value::<JavaInstallations>(value)
-                            .map(|result| result.installations)
-                            .map_err(|error| error.to_string())
-                    }));
+                    detection.results = Some(result);
                 }
                 cx.notify();
             });

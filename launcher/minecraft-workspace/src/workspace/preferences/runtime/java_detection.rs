@@ -5,17 +5,16 @@ use gpui::{
     Stateful, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowKind, div, point,
     prelude::*, px, size,
 };
-use serde_json::json;
 
 use crate::{
     CloseAuxiliaryWindow,
-    backend::{Backend, JavaInstallation, JavaInstallations},
+    backend::{Backend, JavaInstallation},
     workspace::{CloseTab, scrollbar::with_scrollbar, theme},
 };
 
 use super::{
-    PathTarget, Preferences, color, decode, editor, java_installation_label, memory,
-    runtime_status, shell, translate,
+    PathTarget, Preferences, color, editor, java_installation_label, memory, runtime_status, shell,
+    translate,
 };
 
 impl Preferences {
@@ -188,14 +187,13 @@ impl JavaDetectionWindow {
         let target = self.target;
         self.request = Some(cx.spawn(async move |picker, cx| {
             let result = backend
-                .request("settings.java.detect", json!({}))
+                .run(Backend::settings_java_detect, ())
                 .await
-                .and_then(decode::<JavaInstallations>)
                 .map(|mut result| {
                     if let PathTarget::Pinned(major) = target {
-                        result.installations.retain(|java| java.major == major);
+                        result.retain(|java| java.major == major);
                     }
-                    result.installations
+                    result
                 });
             let _ = picker.update(cx, |picker, cx| {
                 picker.request = None;

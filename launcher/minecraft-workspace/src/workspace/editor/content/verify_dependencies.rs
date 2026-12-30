@@ -1,27 +1,8 @@
 use super::*;
+use crate::backend::Backend;
 use crate::workspace::table;
 
-#[derive(Deserialize)]
-struct MissingDependency {
-    name: String,
-    filename: String,
-    version: String,
-}
-
-#[derive(Deserialize)]
-struct CheckedMod {
-    filename: String,
-    version: String,
-}
-
-#[derive(Deserialize)]
-struct Report {
-    checked: usize,
-    #[serde(default, rename = "checkedMods")]
-    checked_mods: Vec<CheckedMod>,
-    unchecked: Vec<String>,
-    missing: Vec<MissingDependency>,
-}
+use sheep_engine::downloads::{Report, Verify};
 
 pub(super) struct DependencyVerification {
     ids: Vec<String>,
@@ -62,20 +43,16 @@ impl Editor {
             return;
         }
         let generation = c.verification_generation;
-        let params = json!({
-            "instanceId": self.instance.id,
-            "section": "mods",
-            "verifyDependencies": verification.ids,
-        });
+        let request = Verify {
+            instance_id: self.instance.id.clone(),
+            filenames: verification.ids.clone(),
+        };
         verification.active = true;
         verification.report = None;
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("instances.downloads", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<Report>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::instances_download_verify, request)
+                .await;
             let _ = view.update(cx, |editor, cx| {
                 if editor.content.verification_generation == generation
                     && let Some(verification) = &mut editor.content.dependency_verification
@@ -99,7 +76,7 @@ impl Editor {
             None if verification.active => Some(("Checking required dependencies…".into(), false)),
             None => None,
             Some(Err(error)) => Some((error.clone(), true)),
-            Some(Ok(report)) if report.checked == 0 => {
+            Some(Ok(report)) if report.checked_mods.is_empty() => {
                 Some(("Modrinth could not verify any of these mods.".into(), true))
             }
             Some(Ok(report)) if report.missing.is_empty() => Some((
@@ -153,7 +130,7 @@ impl Editor {
                 |panel, report| {
                     let text = format!(
                         "{} checked · {} unverified",
-                        report.checked,
+                        report.checked_mods.len(),
                         report.unchecked.len()
                     );
                     panel

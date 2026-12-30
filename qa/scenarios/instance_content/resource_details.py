@@ -3,14 +3,15 @@
 
 from ax import AXError
 
-from ..instance_management.copy import fixture
+from ..instance_management.copy import fixture, game_directory
 from .reset_metadata_resource_packs import open_resource_packs, row
+from .resource_columns import pack_format_cell, text_cell
 from .world_refresh import guest_check
 
 
 def exercise(ui, app):
     with fixture(ui, app, "resource_details", unique=True) as root:
-        base = root + 'test -f "WoolSource/$tag" && cd WoolSource/.minecraft\n'
+        base = game_directory(root)
         guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
                     "Could not enable global data packs for the tagged instance")
         guest_check(ui, base + r'''
@@ -19,7 +20,24 @@ def exercise(ui, app):
             printf '%s' '{"schemaVersion":1,"id":"wooltest","name":"Wool Details","version":"2.4.1","description":"Synthetic mod","authors":["Willow","Juniper"],"license":"MIT"}' > details-fixture/fabric.mod.json
             (cd details-fixture && /usr/bin/zip -q Atlas.jar fabric.mod.json)
             cp details-fixture/Atlas.jar mods/Atlas.jar.disabled
-            mkdir datapacks/Maple
+            (
+                cd details-fixture
+                mkdir -p META-INF/nil
+                printf '%s\n' '[[mods]]' 'modId="qa_forge"' 'displayName="Wool Forge"' \
+                    'version="${file.jarVersion}"' 'authors="Maple"' > META-INF/neoforge.mods.toml
+                printf 'Manifest-Version: 1.0\r\niMpLeMeNtAtIoN-vErSiOn: 3.5.7\r\n\r\n' > META-INF/MANIFEST.MF
+                /usr/bin/zip -q Birch.jar META-INF/neoforge.mods.toml META-INF/MANIFEST.MF
+                printf '%s' '{"modListVersion":2,"modList":[{"modid":"qa_legacy","name":"Wool Legacy","version":"4.2","authorList":["Oak"]}]}' > mcmod.info
+                /usr/bin/zip -q Cedar.jar mcmod.info
+                printf '%s' '{}' > META-INF/nil/mappings.json
+                printf '%s\n' '@nilmod {' 'name: "Wool Nil";' 'version: 5.0;' 'authors: "Pine";' '}' > sample.nilmod.css
+                /usr/bin/zip -q Elm.jar sample.nilmod.css META-INF/nil/mappings.json
+                cp Birch.jar Cedar.jar Elm.jar ../mods/
+            )
+            printf '\nUI/datapacks_Page/ColumnsOverride=true\n' >> ../instance.cfg
+            mkdir datapacks/{Maple,Moss}
+            printf '%s' '{"pack":{"min_format":[15,0],"max_format":[16,0]}}' > details-fixture/range
+            cp details-fixture/range datapacks/Moss/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":16,"description":{"text":"Bold ","bold":true,"extra":[{"text":"Willow","italic":true,"extra":[{"text":" tree","underlined":true}]}]}}}' > datapacks/Maple/pack.mcmeta
             printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic Willow description"}}' > details-fixture/pack.mcmeta
             (cd details-fixture && /usr/bin/zip -q Willow.zip pack.mcmeta)
@@ -89,39 +107,62 @@ EOF
         columns.click()
         ax.get_by_id("installed-resource-sort-version").wait_until_visible()
         # Mods now present metadata in the row and the selected-item export.
-        ui.wait("2.4.1", exact=True)
-        print("Read the displayed mod version visually because the cell has no separate AX ID.", flush=True)
-        ax.get_by_id("mod-metadata-export-open").click()
-        for key in ("version", "authors", "filename"):
-            field = ax.get_by_id("mod-metadata-export-field-" + key)
-            field.click()
-            field.expect_checked()
+        text_cell(ax, "mod", 0, "Version", "2.4.1")
+        def compare_export(expected):
+            ax.get_by_id("mod-metadata-export-open").click()
+            ax.get_by_id("mod-metadata-export-count", name="1 mod").wait_until_visible()
+            for key in ("version", "authors", "filename"):
+                field = ax.get_by_id("mod-metadata-export-field-" + key)
+                field.click()
+                field.expect_checked()
+                ax.get_by_id("mod-metadata-export-copy").wait_until_actionable()
+            ax.get_by_id("mod-metadata-export-format").click()
+            ax.get_by_id("mod-metadata-export-format-text").click()
             ax.get_by_id("mod-metadata-export-copy").wait_until_actionable()
-        ax.get_by_id("mod-metadata-export-format").click()
-        ax.get_by_id("mod-metadata-export-format-text").click()
-        ax.get_by_id("mod-metadata-export-copy").wait_until_actionable()
-        preview = ax.get_by_id("mod-metadata-export-output")
-        before = preview.frame()
-        ax.get_by_id("mod-metadata-export-copy").click()
-        ax.within("mods-status-notification").get_by_id(
-            "mod-metadata-export-status", name="Mod metadata copied."
-        ).wait_until_visible()
-        if preview.frame() != before:
-            raise AssertionError("Copy feedback moved or resized the export preview.")
-        guest_check(ui, base + """test "$(/usr/bin/pbpaste)" = 'Wool Details [2.4.1] by Willow, Juniper (Atlas.jar.disabled)'""",
-                    "Selected mod metadata did not match its manifest")
-        ax.get_by_id("history-back").click()
+            preview = ax.get_by_id("mod-metadata-export-output")
+            before = preview.frame()
+            ax.get_by_id("mod-metadata-export-copy").click()
+            ax.within("mods-status-notification").get_by_id(
+                "mod-metadata-export-status", name="Mod metadata copied."
+            ).wait_until_visible()
+            if preview.frame() != before:
+                raise AssertionError("Copy feedback moved or resized the export preview.")
+            guest_check(ui, base + f"""test "$(/usr/bin/pbpaste)" = '{expected}'""",
+                        "Selected mod metadata did not match its manifest")
+            ax.get_by_id("history-back").click()
+
+        compare_export("Wool Details [2.4.1] by Willow, Juniper (Atlas.jar.disabled)")
+        for index, (name, presentation) in enumerate((
+            ("Wool Forge", "[3.5.7] by Maple (Birch.jar)"),
+            ("Wool Legacy", "[4.2] by Oak (Cedar.jar)"),
+            ("Wool Nil", "[5.0] by Pine (Elm.jar)"),
+        ), start=1):
+            option = ax.get_by_id(f"mod-row/{index}", name=name)
+            option.click()
+            option.expect_selected()
+            compare_export(name + " " + presentation)
         print("Details QA disabled mod", flush=True)
         ax.get_by_id("editor-nav-Texture Packs").expect_absent()
         ax.get_by_id("editor-nav-Data Packs").click()
         selected("Maple", "data-pack", 0)
         value("description", "Bold Willow tree")
         value("pack-format", "Pack format 16")
+        columns = ax.get_by_id("installed-resource-columns", name="Columns")
+        columns.click()
+        pack_format = ax.get_by_id("installed-resource-column-pack-format")
+        pack_format.click()
+        pack_format.expect_checked()
+        columns.click()
+        pack_format_cell(ax, "data-pack", 0, "16 (23w31a - 23w31a)")
+        pack_format_cell(ax, "data-pack", 1, "[15 - 16] (1.20 - 23w31a)")
+        value("pack-format", "Pack format 16")
         print("Details QA styled data pack", flush=True)
         ax.get_by_id("editor-nav-Resource Packs").click()
         willow.wait_until_visible()
         guest_check(ui, base + r'''
+            cmp -s datapacks/Moss/pack.mcmeta details-fixture/range
             cmp -s mods/Atlas.jar.disabled details-fixture/Atlas.jar
+            for jar in Birch Cedar Elm; do cmp -s "mods/$jar.jar" "details-fixture/$jar.jar"; done
             cmp -s details-fixture/sidecar resourcepacks/.index/Zephyr.pw.toml
             test -L resourcepacks/ZLink/pack.mcmeta
             for n in $(seq 10 29); do cmp -s details-fixture/big/large.zip "resourcepacks/Zulu$n.zip"; done

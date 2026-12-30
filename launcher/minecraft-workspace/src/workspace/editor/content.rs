@@ -2,10 +2,16 @@ use super::super::QuickPlay;
 use super::super::view::disabled_control;
 use super::navigation::{card, muted};
 use super::*;
+use crate::backend::Backend;
 use crate::workspace::drag_preview::{DragWithGrab, insertion_line};
 use gpui::AccessibleAction;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::content::{
+    ColumnEdit, ContentFolder, ContentListing, FileEdit, FileSelection, MetadataResult, ModFolders,
+    RelatedChoice, ResetMetadata, ResourceAction, ResourceColumn, ResourceColumnPreferences,
+    ResourceDetails, ResourceEdit, ResourceResult, ResourceToggleResult, SortEdit, WorldAction,
+    WorldSelection,
+};
+use sheep_engine::{ServerEdit, ServerMove, ServerPolicy};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -48,21 +54,26 @@ impl Section {
             Logs => ("Other Logs", "logs"),
         }
     }
-    pub(super) fn key(self) -> &'static str {
-        match self {
-            Mods => "mods",
-            CoreMods => "coremods",
-            NilMods => "nilmods",
-            ResourcePacks => "resourcepacks",
-            TexturePacks => "texturepacks",
-            ShaderPacks => "shaderpacks",
-            DataPacks => "datapacks",
-            Worlds => "worlds",
-            Screenshots => "screenshots",
-            Servers => "servers",
-            Logs => "logs",
-        }
+    fn folder(self) -> Option<ContentFolder> {
+        Some(match self {
+            Mods => ContentFolder::Mods,
+            CoreMods => ContentFolder::CoreMods,
+            NilMods => ContentFolder::NilMods,
+            ResourcePacks => ContentFolder::ResourcePacks,
+            TexturePacks => ContentFolder::TexturePacks,
+            ShaderPacks => ContentFolder::ShaderPacks,
+            DataPacks => ContentFolder::DataPacks(None),
+            Worlds => ContentFolder::Worlds,
+            Screenshots => ContentFolder::Screenshots,
+            Servers | Logs => return None,
+        })
     }
+
+    pub(super) fn key(self) -> &'static str {
+        self.folder()
+            .map_or_else(|| self.info().1, |folder| folder.key())
+    }
+
     fn uses_file_table(self) -> bool {
         self.is_mod() || self.uses_pack_rows()
     }
@@ -107,21 +118,19 @@ impl Section {
     }
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Clone)]
 struct Item {
-    #[serde(default)]
+    log_selection: Option<sheep_engine::LogSelection>,
+    revision: String,
     active: bool,
     id: String,
     name: String,
     path: Option<PathBuf>,
     detail: Option<String>,
     address: Option<String>,
-    resource_policy: Option<String>,
+    resource_policy: ServerPolicy,
     icon_path: Option<PathBuf>,
-    #[serde(default, deserialize_with = "servers::server_icon")]
     server_icon: Option<std::sync::Arc<gpui::Image>>,
-    #[serde(default, alias = "modIcon", deserialize_with = "servers::server_icon")]
     resource_icon: Option<std::sync::Arc<gpui::Image>>,
     seed: Option<String>,
     world_identity: Option<String>,
@@ -129,39 +138,37 @@ struct Item {
     last_played: Option<u64>,
     modified: Option<i64>,
     resource_details: Option<ResourceDetails>,
-    #[serde(default)]
     resource_ranks: Vec<i32>,
-    #[serde(default)]
     resource_cells: Vec<String>,
     kind: String,
-    #[serde(default)]
     can_toggle: bool,
-    #[serde(default)]
     update_locked: bool,
     enabled: bool,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct ResourceDetails {
-    version: Option<String>,
-    description: Option<String>,
-    authors: Option<String>,
-    license: Option<String>,
-    homepage: Option<String>,
-    provider: Option<String>,
-    pack_format: Option<u32>,
+impl Item {
+    fn file_selection(&self) -> FileSelection {
+        FileSelection {
+            id: self.id.clone(),
+            revision: self.revision.clone(),
+        }
+    }
+
+    fn world_selection(&self) -> WorldSelection {
+        WorldSelection {
+            id: self.id.clone(),
+            identity: self.world_identity.clone().unwrap_or_default(),
+        }
+    }
 }
 
-#[derive(Deserialize)]
-struct ResourceColumn {
-    key: String,
-    label: String,
-    hideable: bool,
-    shown: bool,
+trait ColumnLayout {
+    fn control_id(&self, control: &str) -> String;
+    fn available_in(&self, section: Section) -> bool;
+    fn width(&self) -> Pixels;
 }
 
-impl ResourceColumn {
+impl ColumnLayout for ResourceColumn {
     fn control_id(&self, control: &str) -> String {
         format!(
             "{control}-{}",
@@ -176,6 +183,7 @@ impl ResourceColumn {
     fn width(&self) -> Pixels {
         px(match self.key.as_str() {
             "Name" => 184.,
+            "Pack Format" => 224.,
             "Last Modified" | "Minecraft Versions" | "File Name" => 148.,
             "Enable" => 88.,
             _ => 108.,
@@ -183,49 +191,80 @@ impl ResourceColumn {
     }
 }
 
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-struct ResourceSort {
-    column: String,
-    descending: bool,
-    #[serde(default)]
-    manual_order: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ResourceColumnPreferences {
-    #[serde(default)]
-    resource_columns: Vec<ResourceColumn>,
-    #[serde(default)]
-    override_resource_columns: bool,
-    #[serde(default)]
-    resource_sort: Option<ResourceSort>,
-}
-
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 struct Listing {
+    log_folders: Option<sheep_engine::LogFolders>,
+    log_watch_error: Option<String>,
     directory: PathBuf,
-    #[serde(rename = "configDirectory")]
     config_directory: Option<PathBuf>,
     items: Vec<Item>,
-    #[serde(rename = "modFolders")]
     mod_folders: Option<ModFolders>,
-    #[serde(rename = "updateChannel", alias = "modUpdateChannel")]
     update_channel: Option<String>,
-    #[serde(default, rename = "modUpdateChecksEnabled")]
     mod_update_checks_enabled: bool,
-    #[serde(flatten)]
     column_preferences: ResourceColumnPreferences,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-struct ModFolders {
-    coremods: bool,
-    nilmods: bool,
+impl Listing {
+    fn selected_files(&self, ids: &[String]) -> Option<Vec<FileSelection>> {
+        ids.iter()
+            .map(|id| {
+                self.items
+                    .iter()
+                    .find(|item| &item.id == id)
+                    .map(Item::file_selection)
+            })
+            .collect()
+    }
 }
 
-impl ModFolders {
+impl From<ContentListing> for Listing {
+    fn from(list: ContentListing) -> Self {
+        let items = list
+            .items
+            .into_iter()
+            .map(|item| Item {
+                id: item.id,
+                revision: item.revision,
+                name: item.name,
+                path: Some(item.path),
+                detail: item.detail,
+                icon_path: item.icon_path,
+                resource_icon: item.resource_icon.map(|bytes| {
+                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+                }),
+                seed: item.seed,
+                world_identity: item.world_identity,
+                size: Some(item.size),
+                last_played: item.last_played,
+                modified: Some(item.modified),
+                resource_details: item.resource_details,
+                resource_ranks: item.resource_ranks,
+                resource_cells: item.resource_cells,
+                kind: item.kind.into(),
+                can_toggle: item.can_toggle,
+                update_locked: item.update_locked,
+                enabled: item.enabled,
+                ..Default::default()
+            })
+            .collect();
+        Self {
+            directory: list.directory,
+            config_directory: list.config_directory,
+            items,
+            mod_folders: list.mod_folders,
+            update_channel: list.update_channel,
+            mod_update_checks_enabled: list.mod_update_checks_enabled,
+            column_preferences: list.column_preferences,
+            ..Default::default()
+        }
+    }
+}
+
+trait FolderVisibility {
+    fn shows(self, section: Section) -> bool;
+}
+
+impl FolderVisibility for ModFolders {
     fn shows(self, section: Section) -> bool {
         match section {
             CoreMods => self.coremods,
@@ -239,23 +278,6 @@ struct ModRowMenu {
     index: usize,
     generation: u64,
     position: gpui::Point<Pixels>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ResourceToggleResult {
-    #[serde(alias = "modChanges")]
-    resource_changes: Vec<ResourceToggleChange>,
-    filename_order: Vec<String>,
-    #[serde(default)]
-    status_order: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct ResourceToggleChange {
-    from: String,
-    to: String,
-    enabled: bool,
 }
 
 enum ModEditConfirmation {
@@ -282,10 +304,12 @@ struct Draft {
     section: Section,
     action: &'static str,
     id: Option<String>,
+    file_revision: String,
+    world_identity: Option<String>,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
-    policy: String,
-    original: [String; 3],
+    policy: ServerPolicy,
+    original: (String, String, ServerPolicy),
 }
 
 impl Draft {
@@ -437,9 +461,9 @@ impl Content {
     }
     pub(super) fn dirty(&self, cx: &Context<Editor>) -> bool {
         self.draft.as_ref().is_some_and(|d| {
-            d.name.read(cx).value() != d.original[0]
-                || d.address.read(cx).value() != d.original[1]
-                || d.policy != d.original[2]
+            d.name.read(cx).value() != d.original.0
+                || d.address.read(cx).value() != d.original.1
+                || d.policy != d.original.2
         })
     }
 
@@ -448,17 +472,24 @@ impl Content {
             .iter()
             .filter_map(|&i| self.listing.items.get(i))
     }
-    fn params(&self, id: &str) -> Value {
-        if self.launcher_logs {
-            return json!({"section":"logs"});
-        }
-        let mut p = json!({"instanceId":id,"section":self.section.key()});
+    pub(super) fn selected_file(&self, id: &str) -> Option<FileSelection> {
+        self.listing
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(Item::file_selection)
+    }
+
+    fn folder(&self) -> Option<ContentFolder> {
         if self.section == DataPacks
-            && let Some((id, _, _)) = &self.world
+            && let Some((id, _, identity)) = &self.world
         {
-            p["world"] = json!(id);
+            return Some(ContentFolder::DataPacks(Some(WorldSelection {
+                id: id.clone(),
+                identity: identity.clone(),
+            })));
         }
-        p
+        self.section.folder()
     }
     fn resource_count(&self, visible_count: usize, cx: &Context<Editor>) -> String {
         if self.listing.directory.as_os_str().is_empty() {
@@ -738,7 +769,13 @@ fn resource_count_status(text: String) -> Stateful<Div> {
         .aria_label(text)
 }
 
-type ResourceDirectorySnapshot = BTreeMap<String, (u64, Option<SystemTime>)>;
+#[derive(PartialEq, Eq)]
+enum ResourceStamp {
+    Resource(u64, Option<SystemTime>),
+    Screenshot(String),
+}
+
+type ResourceDirectorySnapshot = BTreeMap<String, ResourceStamp>;
 
 fn resource_directory_snapshot(
     path: &Path,
@@ -778,7 +815,12 @@ fn resource_directory_snapshot(
                         .any(|suffix| enabled_name.ends_with(suffix)))
         };
         if (section != Screenshots && metadata.is_dir()) || (metadata.is_file() && supported_file) {
-            files.insert(name, (metadata.len(), metadata.modified().ok()));
+            let stamp = if section == Screenshots {
+                ResourceStamp::Screenshot(sheep_engine::content::revision(&metadata))
+            } else {
+                ResourceStamp::Resource(metadata.len(), metadata.modified().ok())
+            };
+            files.insert(name, stamp);
         }
     }
     Ok(files)
@@ -815,11 +857,11 @@ impl Editor {
                         && let Ok(current) = current
                         && previous.as_ref() != Some(&current)
                     {
-                        let visible_names: BTreeSet<_> = content
+                        let visible: BTreeMap<_, _> = content
                             .listing
                             .items
                             .iter()
-                            .map(|item| item.id.as_str())
+                            .map(|item| (item.id.as_str(), &item.revision))
                             .collect();
                         let changed: Vec<_> = current
                             .iter()
@@ -828,14 +870,16 @@ impl Editor {
                                     previous.as_ref().and_then(|files| files.get(name))
                                 {
                                     old != stamp
+                                } else if let ResourceStamp::Screenshot(revision) = stamp {
+                                    visible.get(name.as_str()).copied() != Some(revision)
                                 } else {
-                                    !visible_names.contains(name.as_str())
+                                    !visible.contains_key(name.as_str())
                                 };
                                 changed.then_some(name.as_str())
                             })
                             .chain(
-                                visible_names
-                                    .iter()
+                                visible
+                                    .keys()
                                     .copied()
                                     .filter(|name| !current.contains_key(*name)),
                             )
@@ -949,7 +993,8 @@ impl Editor {
             cx.notify();
             return;
         };
-        let params = c.params(&self.instance.id);
+        let query = c.folder();
+        let log_source = c.log_source();
         c.loading = true;
         if self.content.resource_directory_watch.is_none() {
             if section == Servers {
@@ -958,16 +1003,21 @@ impl Editor {
                 self.watch_resource_directory(section, cx);
             }
         }
-        let method = if self.content.launcher_logs {
-            "launcher.logs"
-        } else {
-            "instances.content"
-        };
         cx.spawn(async move |view, cx| {
-            let result = backend
-                .request(method, params)
-                .await
-                .and_then(|v| serde_json::from_value::<Listing>(v).map_err(|e| e.to_string()));
+            let result = match query {
+                Some(folder) => backend
+                    .run(Backend::list_content, folder)
+                    .await
+                    .map(Listing::from),
+                None if section == Servers => backend
+                    .run(Backend::list_servers, ())
+                    .await
+                    .map(Listing::from),
+                None => backend
+                    .run(Backend::list_logs, log_source)
+                    .await
+                    .map(Listing::from),
+            };
             let _ = view.update(cx, |e, cx| {
                 let c = &mut e.content;
                 if generation != c.generation {
@@ -994,6 +1044,9 @@ impl Editor {
                             }
                         }
                         c.listing = listing;
+                        if section == Logs {
+                            e.watch_log_folders(cx);
+                        }
                         if check_status {
                             e.load_server_status(generation, cx);
                         }
@@ -1013,39 +1066,31 @@ impl Editor {
         cx.notify();
     }
 
-    fn change_files(&mut self, patch: Value, cx: &mut Context<Self>) {
+    fn change_files(&mut self, edit: FileEdit, cx: &mut Context<Self>) {
         if !self.editable() || self.content.saving || self.content.loading {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let mut params = self.content.params(&self.instance.id);
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
+        let Some(folder) = self.content.folder() else {
+            return;
+        };
+        let finish_draft = matches!(
+            edit,
+            FileEdit::RenameScreenshot { .. }
+                | FileEdit::World(_, WorldAction::Rename(_) | WorldAction::Copy(_))
+        );
         let section = self.content.section;
         let generation = self.content.generation;
         self.content.saving = true;
         self.content.in_place_resource_edit = section.uses_pack_table() || section == Screenshots;
         self.content.notice = None;
-        let method = if self.content.launcher_logs {
-            "launcher.logs.update"
-        } else {
-            "instances.content.update"
-        };
         cx.spawn(async move |view, cx| {
-            let result = backend.request(method, params).await;
+            let result = backend.run(Backend::edit_files, (folder, edit)).await;
             let _ = view.update(cx, |e, cx| {
                 e.content.saving = false;
                 e.content.in_place_resource_edit = false;
-                if section == Logs
-                    && (e.page != Page::Files(Logs) || e.content.generation != generation)
-                {
-                    cx.notify();
-                    return;
-                }
                 if (section.uses_pack_table() || section == Screenshots)
                     && e.content.generation != generation
                 {
@@ -1054,11 +1099,10 @@ impl Editor {
                 }
                 match result {
                     Ok(result) => {
-                        if let Some(path) = result.get("path").and_then(Value::as_str) {
-                            cx.reveal_path(std::path::Path::new(path));
+                        if let Some(path) = result {
+                            cx.reveal_path(&path);
                         }
-                        if e.content.draft_section() == Some(section) && patch.get("name").is_some()
-                        {
+                        if e.content.draft_section() == Some(section) && finish_draft {
                             e.content.draft = None;
                         }
                         if e.content.section == section {
@@ -1103,6 +1147,7 @@ impl Editor {
         for item in &mut c.listing.items {
             if let Some(change) = changed.get(&item.id) {
                 item.id.clone_from(&change.to);
+                item.revision.clone_from(&change.revision);
                 item.enabled = change.enabled;
                 if let Some(path) = &mut item.path {
                     path.set_file_name(&change.to);
@@ -1124,7 +1169,8 @@ impl Editor {
         }
         if c.section == Mods && !changed.is_empty() {
             for change in changed.values() {
-                c.mod_updates.rename_check(&change.from, &change.to);
+                c.mod_updates
+                    .rename_check(&change.from, &change.to, &change.revision);
             }
             self.resume_mod_update_checks(cx);
         }
@@ -1136,16 +1182,14 @@ impl Editor {
         };
         let c = &mut self.content;
         let generation = c.generation;
-        let params = c.params(&self.instance.id);
+        let Some(folder) = c.folder() else { return };
         c.saving = true;
         c.in_place_resource_edit = true;
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("instances.content", params)
+                .run(Backend::list_content, folder)
                 .await
-                .and_then(|value| {
-                    serde_json::from_value::<Listing>(value).map_err(|error| error.to_string())
-                });
+                .map(Listing::from);
             let _ = view.update(cx, |editor, cx| {
                 let c = &mut editor.content;
                 c.saving = false;
@@ -1168,12 +1212,18 @@ impl Editor {
                                 return;
                             }
                         }
-                        let selected: BTreeSet<_> =
-                            c.selection().map(|item| item.id.clone()).collect();
+                        let matches = |old: &Item, item: &Item| {
+                            old.id == item.id
+                                && (c.section != Screenshots || old.revision == item.revision)
+                        };
+                        let selected: BTreeMap<_, _> =
+                            c.selection().map(|item| (&item.id, item)).collect();
                         let anchor = c
                             .anchor
                             .and_then(|index| c.listing.items.get(index))
-                            .map(|item| &item.id);
+                            .and_then(|old| {
+                                listing.items.iter().position(|item| matches(old, item))
+                            });
                         if c.section.is_mod() {
                             let icons: BTreeMap<_, _> = c
                                 .listing
@@ -1190,16 +1240,18 @@ impl Editor {
                                 }
                             }
                         }
-                        c.anchor = anchor
-                            .and_then(|id| listing.items.iter().position(|item| &item.id == id));
                         c.selected = listing
                             .items
                             .iter()
                             .enumerate()
                             .filter_map(|(index, item)| {
-                                selected.contains(&item.id).then_some(index)
+                                selected
+                                    .get(&item.id)
+                                    .is_some_and(|old| matches(old, item))
+                                    .then_some(index)
                             })
                             .collect();
+                        c.anchor = anchor;
                         c.listing = listing;
                         if c.section == Mods && !reset_ids.is_empty() {
                             c.mod_updates
@@ -1219,34 +1271,41 @@ impl Editor {
         .detach();
     }
 
-    fn change_resources(&mut self, patch: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn change_resources(
+        &mut self,
+        ids: Vec<String>,
+        action: ResourceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable() || self.content.saving || self.content.loading {
             return;
         }
         let Some(backend) = self.backend.clone() else {
             return;
         };
-        let mut params = self.content.params(&self.instance.id);
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
+        let Some(folder) = self.content.folder() else {
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
         let section = self.content.section;
         let generation = self.content.generation;
-        let trash = patch["action"] == "trash";
+        let Some(files) = self.content.listing.selected_files(&ids) else {
+            return;
+        };
+        let trash = matches!(action, ResourceAction::Trash);
         let update_resource_rows = section.uses_file_table() && !trash;
         let mut mod_trash_prompt = None;
         let initial_prompt = if trash {
-            let Some(ids) = patch["ids"].as_array().filter(|ids| !ids.is_empty()) else {
-                return;
-            };
             let title = if let [id] = ids.as_slice() {
                 let Some(item) = self
                     .content
                     .listing
                     .items
                     .iter()
-                    .find(|item| id.as_str() == Some(&item.id))
+                    .find(|item| id == &item.id)
                 else {
                     return;
                 };
@@ -1275,16 +1334,16 @@ impl Editor {
         } else {
             None
         };
-        if update_resource_rows
-            && let (Some(ids), Some(enabled)) =
-                (patch["ids"].as_array(), patch["enabled"].as_bool())
-        {
-            self.content.pending_resource_toggles.extend(
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(|id| (id.to_owned(), enabled)),
-            );
+        if update_resource_rows && let ResourceAction::Enable(enabled) = action {
+            self.content
+                .pending_resource_toggles
+                .extend(ids.iter().map(|id| (id.clone(), enabled)));
         }
+        let mut edit = ResourceEdit {
+            files,
+            action,
+            confirmation: None,
+        };
         self.content.saving = true;
         self.content.in_place_resource_edit = section.uses_file_table();
         self.content.notice = None;
@@ -1302,25 +1361,18 @@ impl Editor {
                 }
                 loop {
                     let result = backend
-                        .request("instances.content.update", params.clone())
+                        .run(Backend::edit_resources, (folder.clone(), edit.clone()))
                         .await?;
-                    let Some(confirmation) = result.get("confirmation") else {
-                        return Ok(Some(result));
+                    let ResourceResult::Confirm {
+                        token,
+                        enable,
+                        related,
+                    } = result
+                    else {
+                        return Ok::<_, String>(Some(result));
                     };
-                    let token = confirmation["token"].as_str().ok_or_else(|| {
-                        "The launcher returned an invalid confirmation.".to_string()
-                    })?;
-                    let enable = confirmation["enableRelated"].as_bool() == Some(true);
-                    let related = confirmation["related"].as_array().ok_or_else(|| {
-                        "The launcher returned an invalid list of related mods.".to_string()
-                    })?;
-                    let names = related
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .take(12)
-                        .map(str::to_owned)
-                        .collect();
                     let remaining = related.len().saturating_sub(12);
+                    let names = related.into_iter().take(12).collect();
                     let prompt = view
                         .update(cx, |editor, cx| {
                             if editor.content.generation != generation
@@ -1346,8 +1398,10 @@ impl Editor {
                     let Ok(choice) = prompt.recv().await else {
                         return Ok(None);
                     };
-                    params["confirmationToken"] = json!(token);
-                    params["applyRelated"] = json!(choice == ModEditChoice::ApplyRelated);
+                    edit.confirmation = Some(RelatedChoice {
+                        token,
+                        apply: choice == ModEditChoice::ApplyRelated,
+                    });
                 }
             }
             .await;
@@ -1357,11 +1411,8 @@ impl Editor {
                 editor.content.pending_resource_toggles.clear();
                 if editor.content.generation == generation {
                     match result {
-                        Ok(Some(value)) if update_resource_rows => {
-                            match serde_json::from_value::<ResourceToggleResult>(value) {
-                                Ok(result) => editor.finish_resource_toggle(result, cx),
-                                Err(_) => editor.refresh_resources_in_place(Vec::new(), cx),
-                            }
+                        Ok(Some(ResourceResult::Toggled(result))) if update_resource_rows => {
+                            editor.finish_resource_toggle(result, cx)
                         }
                         Ok(Some(_)) if section.uses_file_table() => {
                             editor.refresh_resources_in_place(Vec::new(), cx)
@@ -1416,7 +1467,14 @@ impl Editor {
         } else {
             None
         };
-        if let (Some(id), Some(message)) = (&error_id, &self.content.notice) {
+        let notice = self.content.notice.as_ref().or_else(|| {
+            self.content
+                .listing
+                .log_watch_error
+                .as_ref()
+                .filter(|_| self.page == Page::Files(Logs))
+        });
+        if let (Some(id), Some(message)) = (&error_id, notice) {
             messages.push(Notification::new(id.clone(), message.clone()));
         }
         if self.page == Page::ModExport
@@ -1495,6 +1553,10 @@ impl Editor {
                     } else if error_id.as_deref() == Some(message.id.as_ref()) {
                         if editor.content.notice.as_deref() == Some(message.text.as_ref()) {
                             editor.content.notice = None;
+                        } else if editor.content.listing.log_watch_error.as_deref()
+                            == Some(message.text.as_ref())
+                        {
+                            editor.content.listing.log_watch_error = None;
                         }
                     } else if message.id == "mod-metadata-export-status" {
                         if let Some(export) = &mut editor.content.mod_export {
@@ -1600,17 +1662,24 @@ impl Editor {
         }
         let generation = self.content.generation;
         let selection_count = ids.len();
-        let mut params = self.content.params(&self.instance.id);
-        params["action"] = json!("resetMetadata");
-        params["ids"] = json!(ids);
+        let Some(folder) = self.content.folder() else {
+            return;
+        };
+        let Some(files) = self.content.listing.selected_files(&ids) else {
+            return;
+        };
+        let mut request = ResetMetadata {
+            files,
+            confirmation: None,
+        };
         self.content.saving = true;
         self.content.in_place_resource_edit = section.uses_file_table();
         self.content.notice = None;
         self.content.metadata_removed = None;
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
-                let mut response = backend.request("instances.content.update", params.clone()).await?;
-                if let Some(token) = response.get("metadataConfirmation").and_then(Value::as_str) {
+                let mut response = backend.run(Backend::reset_resource_metadata,(folder.clone(),request.clone())).await?;
+                if let MetadataResult::Confirm(token)=response {
                     let prompt = cx
                         .update(|window, app| {
                             view.update(app, |editor, cx| {
@@ -1642,13 +1711,13 @@ impl Editor {
                     {
                         return Ok(None);
                     }
-                    params["confirmationToken"] = json!(token);
-                    response = backend.request("instances.content.update", params).await?;
+                    request.confirmation=Some(token);
+                    response=backend.run(Backend::reset_resource_metadata,(folder,request)).await?;
                 }
-                response["metadataRemoved"]
-                    .as_u64()
-                    .map(Some)
-                    .ok_or_else(|| "The launcher returned an invalid metadata reset result.".to_string())
+                match response {
+                    MetadataResult::Removed(count)=>Ok(Some(count)),
+                    MetadataResult::Confirm(_)=>Err("The selected content or update metadata changed. Select the items again.".to_string()),
+                }
             }
             .await;
             let _ = view.update(cx, |editor, cx| {
@@ -1686,7 +1755,7 @@ impl Editor {
 
     fn choose_world_tool(
         &mut self,
-        id: String,
+        world: &Item,
         position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1697,9 +1766,11 @@ impl Editor {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let id = world.id.clone();
+        let selected_world = world.world_selection();
         let generation = self.content.generation;
         cx.spawn_in(window, async move |view, cx| {
-            let result = backend.request("settings.get", json!({})).await;
+            let result = backend.settings().await;
             let _ = cx.update(|window, app| {
                 view.update(app, |editor, cx| {
                     if editor.page != Page::Files(Worlds)
@@ -1709,8 +1780,9 @@ impl Editor {
                         return;
                     }
                     let command_map = match result {
-                        Ok(result) => result["values"]["WorldTools"]
-                            .as_str()
+                        Ok(result) => result
+                            .values
+                            .get("WorldTools")
                             .and_then(|value| {
                                 serde_json::from_str::<BTreeMap<String, String>>(value).ok()
                             })
@@ -1754,7 +1826,10 @@ impl Editor {
                                 && editor.content.current_world(&id, generation)
                             {
                                 editor.change_files(
-                                    json!({"action":"launchTool", "id":id, "tool":names[index]}),
+                                    FileEdit::World(
+                                        selected_world.clone(),
+                                        WorldAction::LaunchTool(names[index].clone()),
+                                    ),
                                     cx,
                                 );
                             }
@@ -1790,7 +1865,7 @@ impl Editor {
                 {
                     let _ = view.update(cx, |editor, cx| {
                         if editor.content.generation == generation {
-                            editor.change_files(json!({"action":"add","paths":paths}), cx);
+                            editor.change_files(FileEdit::Add(paths), cx);
                         }
                     });
                 }
@@ -1811,9 +1886,7 @@ impl Editor {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(paths))) => {
-                        e.change_files(json!({"action":"add","paths":paths}), cx)
-                    }
+                    Ok(Ok(Some(paths))) => e.change_files(FileEdit::Add(paths), cx),
                     Ok(Err(error)) => e.content.notice = Some(error.to_string()),
                     _ => {}
                 }
@@ -1839,7 +1912,7 @@ impl Editor {
             return;
         }
         if !matches!(c.section, Worlds | Screenshots | Servers | Logs) {
-            self.change_resources(json!({"action":"trash","ids":ids}), window, cx);
+            self.change_resources(ids, ResourceAction::Trash, window, cx);
             return;
         }
         let title = if let [id] = ids.as_slice() {
@@ -1850,6 +1923,9 @@ impl Editor {
         } else {
             format!("{} items", ids.len())
         };
+        if c.section == Logs {
+            return self.confirm_log_trash(title, ids, window, cx);
+        }
         let (question, confirm) = if c.section == Servers {
             (format!("Remove {title} from the server list?"), "Remove")
         } else if c.section == Worlds {
@@ -1857,7 +1933,33 @@ impl Editor {
         } else {
             (format!("Move {title} to the Trash?"), "Move to Trash")
         };
-        let screenshot = c.section == Screenshots;
+        enum Removal {
+            Files(FileEdit),
+            Servers(ServerEdit),
+        }
+        let removal = match c.section {
+            Servers => Removal::Servers(ServerEdit::Remove(ids)),
+            Worlds => {
+                let mut worlds = Vec::new();
+                for id in ids {
+                    let Some(item) = c.listing.items.iter().find(|item| item.id == id) else {
+                        return;
+                    };
+                    worlds.push(item.world_selection());
+                }
+                Removal::Files(FileEdit::TrashWorlds(worlds))
+            }
+            Screenshots => {
+                let Some(files) = c.listing.selected_files(&ids) else {
+                    return;
+                };
+                Removal::Files(FileEdit::TrashScreenshots {
+                    files,
+                    allow_permanent_delete: true,
+                })
+            }
+            _ => return,
+        };
         let prompt = window.prompt(
             PromptLevel::Warning,
             &question,
@@ -1877,11 +1979,10 @@ impl Editor {
             if prompt.await == Ok(1) {
                 let _ = view.update(cx, |e, cx| {
                     if generation == e.content.generation {
-                        let mut patch = json!({"action":"trash","ids":ids});
-                        if screenshot {
-                            patch["allowPermanentDelete"] = json!(true);
+                        match removal {
+                            Removal::Files(edit) => e.change_files(edit, cx),
+                            Removal::Servers(edit) => e.change_servers(edit, cx),
                         }
-                        e.change_files(patch, cx);
                     }
                 });
             }
@@ -1899,12 +2000,15 @@ impl Editor {
         let section = self.content.section;
         let item = self.content.selection().next().cloned();
         let policy = if action == "edit" {
-            item.as_ref()
-                .and_then(|i| i.resource_policy.clone())
-                .unwrap_or_else(|| "ask".into())
+            item.as_ref().map(|i| i.resource_policy).unwrap_or_default()
         } else {
-            "ask".into()
+            ServerPolicy::Ask
         };
+        let file_revision = item
+            .as_ref()
+            .map(|item| item.revision.clone())
+            .unwrap_or_default();
+        let world_identity = item.as_ref().and_then(|item| item.world_identity.clone());
         let (id, old, addr) = if action == "add" {
             (None, String::new(), String::new())
         } else if let Some(item) = item {
@@ -1948,11 +2052,13 @@ impl Editor {
         self.content.draft = Some(Draft {
             section,
             id,
+            file_revision,
+            world_identity,
             name,
             address,
             action,
-            policy: policy.clone(),
-            original: [old, addr, policy],
+            policy,
+            original: (old, addr, policy),
         });
         cx.notify();
     }
@@ -1997,6 +2103,7 @@ impl Editor {
                         .id(error_id)
                         .accessibility_id(error_id)
                         .role(Role::Alert)
+                        .aria_label(message.clone())
                         .text_color(color("window.danger"))
                         .child(message.clone())
                 }))
@@ -2018,12 +2125,12 @@ impl Editor {
                         .child("Resource packs")
                         .children(
                             [
-                                ("ask", "Ask"),
-                                ("always", "Always download"),
-                                ("never", "Never download"),
+                                ("ask", "Ask", ServerPolicy::Ask),
+                                ("always", "Always download", ServerPolicy::Always),
+                                ("never", "Never download", ServerPolicy::Never),
                             ]
-                            .map(|(key, label)| {
-                                let selected = d.policy == key;
+                            .map(|(key, label, policy)| {
+                                let selected = d.policy == policy;
                                 self.resource_button(
                                     format!("server-resource-packs/{key}"),
                                     translate(label).to_string(),
@@ -2031,7 +2138,7 @@ impl Editor {
                                     cx,
                                     move |editor, _, cx| {
                                         if let Some(draft) = &mut editor.content.draft {
-                                            draft.policy = key.into();
+                                            draft.policy = policy;
                                             cx.notify();
                                         }
                                     },
@@ -2077,14 +2184,43 @@ impl Editor {
                         cx,
                         |editor, _, cx| {
                             if let Some(draft) = &editor.content.draft {
-                                let patch = json!({
-                                    "action": draft.action,
-                                    "id": draft.id,
-                                    "name": draft.name.read(cx).value(),
-                                    "address": draft.address.read(cx).value(),
-                                    "resourcePolicy": draft.policy,
-                                });
-                                editor.change_files(patch, cx);
+                                if draft.section == Servers {
+                                    let edit = ServerEdit::Save {
+                                        id: draft.id.clone(),
+                                        name: draft.name.read(cx).value().to_string(),
+                                        address: draft.address.read(cx).value().to_string(),
+                                        policy: Some(draft.policy),
+                                    };
+                                    editor.change_servers(edit, cx);
+                                    return;
+                                }
+                                let Some(id) = draft.id.clone() else { return };
+                                let name = draft.name.read(cx).value().to_owned();
+                                let edit = match (draft.section, draft.action) {
+                                    (Worlds, "copy" | "rename") => FileEdit::World(
+                                        WorldSelection {
+                                            id,
+                                            identity: draft
+                                                .world_identity
+                                                .clone()
+                                                .unwrap_or_default(),
+                                        },
+                                        if draft.action == "copy" {
+                                            WorldAction::Copy(name)
+                                        } else {
+                                            WorldAction::Rename(name)
+                                        },
+                                    ),
+                                    (Screenshots, "rename") => FileEdit::RenameScreenshot {
+                                        file: FileSelection {
+                                            id,
+                                            revision: draft.file_revision.clone(),
+                                        },
+                                        name,
+                                    },
+                                    _ => return,
+                                };
+                                editor.change_files(edit, cx);
                             }
                         },
                     )),
@@ -2230,33 +2366,24 @@ impl Editor {
             .resource_sort
             .as_ref()
             .is_some_and(|previous| previous.column == column && !previous.descending);
-        self.save_resource_sort(
-            json!({"action":"sortResources","column":column,"descending":descending}),
-            true,
-            cx,
-        );
+        self.save_resource_sort(SortEdit::Column { column, descending }, true, cx);
     }
 
-    fn save_resource_sort(&mut self, patch: Value, scroll_to_top: bool, cx: &mut Context<Self>) {
+    fn save_resource_sort(&mut self, edit: SortEdit, scroll_to_top: bool, cx: &mut Context<Self>) {
         let c = &mut self.content;
         let Some(backend) = self.backend.clone() else {
             return;
         };
         let generation = c.generation;
-        let mut params = c.params(&self.instance.id);
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
+        let Some(folder) = c.folder() else {
+            return;
+        };
         c.resource_view_saving = true;
         c.notice = None;
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("instances.content.update", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<ResourceSort>(value).map_err(|error| error.to_string())
-                });
+                .run(Backend::save_resource_sort, (folder, edit))
+                .await;
             let _ = view.update(cx, |editor, cx| {
                 let c = &mut editor.content;
                 if c.generation != generation {
@@ -2293,16 +2420,9 @@ impl Editor {
                 return;
             };
             let generation = c.generation;
-            let mut params = c.params(&editor.instance.id);
-            params["columnsOnly"] = json!(true);
+            let Some(folder) = c.folder() else { return };
             cx.spawn(async move |view, cx| {
-                let result = backend
-                    .request("instances.content", params)
-                    .await
-                    .and_then(|value| {
-                        serde_json::from_value::<ResourceColumnPreferences>(value)
-                            .map_err(|error| error.to_string())
-                    });
+                let result = backend.run(Backend::resource_columns, folder).await;
                 let _ = view.update(cx, |editor, cx| {
                     let c = &mut editor.content;
                     if c.generation != generation
@@ -2322,7 +2442,7 @@ impl Editor {
         .detach();
     }
 
-    fn save_resource_columns(&mut self, change: Value, cx: &mut Context<Self>) {
+    fn save_resource_columns(&mut self, change: ColumnEdit, cx: &mut Context<Self>) {
         let c = &mut self.content;
         if !c.section.is_resource()
             || !c.resource_columns_open
@@ -2336,25 +2456,17 @@ impl Editor {
             return;
         };
         let generation = c.generation;
-        let mut params = c.params(&self.instance.id);
-        params["action"] = json!("showResourceColumns");
+        let Some(folder) = c.folder() else { return };
         let section = c.section;
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(change.as_object().unwrap().clone());
+        let visibility = matches!(change, ColumnEdit::Visibility { .. });
         c.resource_view_saving = true;
         c.notice = None;
         cx.spawn(async move |view, cx| {
             let result = backend
-                .request("instances.content.update", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<ResourceColumnPreferences>(value)
-                        .map_err(|error| error.to_string())
-                });
+                .run(Backend::save_resource_columns, (folder, change))
+                .await;
             let _ = view.update(cx, |editor, cx| {
-                if change.get("column").is_some()
+                if visibility
                     && result
                         .as_ref()
                         .is_ok_and(|prefs| !prefs.override_resource_columns)
@@ -2453,7 +2565,7 @@ impl Editor {
                     instance_only,
                     cx,
                     move |editor, _, cx| {
-                        editor.save_resource_columns(json!({"override": !instance_only}), cx)
+                        editor.save_resource_columns(ColumnEdit::Override(!instance_only), cx)
                     },
                 ))
             })
@@ -2472,7 +2584,10 @@ impl Editor {
                             cx,
                             move |editor, _, cx| {
                                 editor.save_resource_columns(
-                                    json!({"column": key, "visible": visible}),
+                                    ColumnEdit::Visibility {
+                                        column: key.clone(),
+                                        visible,
+                                    },
                                     cx,
                                 )
                             },
@@ -2582,7 +2697,8 @@ impl Editor {
             move |editor, window, cx| {
                 if editor.content.generation == generation {
                     editor.change_resources(
-                        json!({"action":"enable","ids":[item_id],"enabled":turn_on}),
+                        vec![item_id.clone()],
+                        ResourceAction::Enable(turn_on),
                         window,
                         cx,
                     );
@@ -2616,7 +2732,12 @@ impl Editor {
             cx,
             move |editor, window, cx| {
                 if editor.content.generation == generation {
-                    editor.change_resources(json!({"action":"trash","ids":[item_id]}), window, cx);
+                    editor.change_resources(
+                        vec![item_id.clone()],
+                        ResourceAction::Trash,
+                        window,
+                        cx,
+                    );
                 }
             },
         )
@@ -2762,9 +2883,9 @@ impl Editor {
         order.insert(target, item);
         let ids: Vec<_> = order
             .into_iter()
-            .map(|index| &self.content.listing.items[index].id)
+            .map(|index| self.content.listing.items[index].id.clone())
             .collect();
-        self.save_resource_sort(json!({"action":"reorderMods","ids":ids}), false, cx);
+        self.save_resource_sort(SortEdit::Manual(ids), false, cx);
     }
 
     fn join_server_row(&self, index: usize, cx: &mut Context<Self>) {
@@ -2802,8 +2923,11 @@ impl Editor {
         }
         let items = &self.content.listing.items;
         if let (Some(source), Some(target)) = (items.get(drag.index), items.get(target)) {
-            self.change_files(
-                json!({"action":"reorder","id":source.id,"target":target.id}),
+            self.change_servers(
+                ServerEdit::Move {
+                    id: source.id.clone(),
+                    direction: ServerMove::To(target.id.clone()),
+                },
                 cx,
             );
         }
@@ -3087,10 +3211,16 @@ impl Editor {
                             match action {
                                 "server-edit" => editor.edit_file("edit", window, cx),
                                 "server-up" | "server-down" => {
-                                    let direction =
-                                        if action == "server-up" { "up" } else { "down" };
-                                    editor.change_files(
-                                        json!({"action":"move","id":item_id,"direction":direction}),
+                                    let direction = if action == "server-up" {
+                                        ServerMove::Up
+                                    } else {
+                                        ServerMove::Down
+                                    };
+                                    editor.change_servers(
+                                        ServerEdit::Move {
+                                            id: item_id.clone(),
+                                            direction,
+                                        },
                                         cx,
                                     );
                                 }
@@ -3145,10 +3275,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         match action {
-            "world-tools" => self.choose_world_tool(world.id.clone(), position, window, cx),
+            "world-tools" => self.choose_world_tool(world, position, window, cx),
             "world-rename" => self.edit_file("rename", window, cx),
             "world-copy" => self.edit_file("copy", window, cx),
-            "world-export" => self.change_files(json!({"action":"export","id":world.id}), cx),
+            "world-export" => self.change_files(
+                FileEdit::World(world.world_selection(), WorldAction::Export),
+                cx,
+            ),
             "world-data-packs" => {
                 self.content.world = Some((
                     world.id.clone(),
@@ -3175,13 +3308,16 @@ impl Editor {
                     &["Cancel", "Reset Icon"],
                     cx,
                 );
-                let id = world.id.clone();
+                let selected_world = world.world_selection();
                 let generation = self.content.generation;
                 cx.spawn(async move |view, cx| {
                     if reply.await == Ok(1) {
                         let _ = view.update(cx, |editor, cx| {
                             if editor.content.generation == generation {
-                                editor.change_files(json!({"action":"resetIcon","id":id}), cx);
+                                editor.change_files(
+                                    FileEdit::World(selected_world, WorldAction::ResetIcon),
+                                    cx,
+                                );
                             }
                         });
                     }
@@ -3573,35 +3709,48 @@ impl Editor {
         div()
             .w_full()
             .child(draft.name.clone())
-            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified() || event.is_held || editor.content.saving {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        editor.content.draft = None;
-                        editor.content.notice = None;
-                        cx.notify();
+            .on_key_down(
+                cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified()
+                        || event.is_held
+                        || editor.content.saving
+                    {
+                        return;
                     }
-                    "enter" => {
-                        if let Some(draft) = &editor.content.draft {
-                            let name = draft.name.read(cx).value().trim();
-                            if !name.is_empty() {
-                                let extension = draft.id.as_deref()
-                                    .and_then(|id| id.rsplit_once('.'))
-                                    .map_or("png", |(_, extension)| extension);
-                                editor.change_files(
-                                    json!({"action": "rename", "id": draft.id, "name": format!("{name}.{extension}")}),
-                                    cx,
-                                );
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            editor.content.draft = None;
+                            editor.content.notice = None;
+                            cx.notify();
+                        }
+                        "enter" => {
+                            if let Some(draft) = &editor.content.draft {
+                                let name = draft.name.read(cx).value().trim();
+                                if !name.is_empty() {
+                                    let extension = draft
+                                        .id
+                                        .as_deref()
+                                        .and_then(|id| id.rsplit_once('.'))
+                                        .map_or("png", |(_, extension)| extension);
+                                    editor.change_files(
+                                        FileEdit::RenameScreenshot {
+                                            file: FileSelection {
+                                                id: draft.id.clone().unwrap_or_default(),
+                                                revision: draft.file_revision.clone(),
+                                            },
+                                            name: format!("{name}.{extension}"),
+                                        },
+                                        cx,
+                                    );
+                                }
                             }
                         }
+                        _ => return,
                     }
-                    _ => return,
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
     }
 
     fn screenshot_layout_control(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -3952,18 +4101,20 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when(
-                                    c.section.uses_pack_rows() && item.resource_icon.is_some(),
-                                    |icon| {
-                                        icon.accessibility_id(
-                                            c.section.resource_accessibility_id(&format!(
-                                                "artwork/{index}"
-                                            )),
-                                        )
-                                        .role(Role::Image)
-                                        .aria_label(translate("Pack artwork"))
-                                    },
-                                )
+                                .when(item.resource_icon.is_some(), |icon| {
+                                    icon.accessibility_id(
+                                        c.section
+                                            .resource_accessibility_id(&format!("artwork/{index}")),
+                                    )
+                                    .role(Role::Image)
+                                    .aria_label(translate(
+                                        if c.section.is_mod() {
+                                            "Mod artwork"
+                                        } else {
+                                            "Pack artwork"
+                                        },
+                                    ))
+                                })
                                 .child(image),
                         )
                     } else {
@@ -3987,7 +4138,35 @@ impl Editor {
                             name
                         };
                     }
-                    cell.child(text).text_color(color("window.mutedText"))
+                    let cell = cell.text_color(color("window.mutedText"));
+                    if matches!(
+                        column.key.as_str(),
+                        "Pack Format"
+                            | "Provider"
+                            | "Side"
+                            | "Loaders"
+                            | "Release Type"
+                            | "Size"
+                            | "Version"
+                    ) {
+                        let key = column.key.to_ascii_lowercase().replace(' ', "-");
+                        let label = if column.key == "Pack Format" {
+                            "Pack format"
+                        } else {
+                            column.label.as_str()
+                        };
+                        let id: SharedString = c
+                            .section
+                            .resource_accessibility_id(&format!("{key}/{index}"))
+                            .into();
+                        return cell.child(
+                            text.id(id.clone())
+                                .accessibility_id(id)
+                                .role(Role::Label)
+                                .aria_label(format!("{label} {value}")),
+                        );
+                    }
+                    cell.child(text)
                 }))
                 .when(c.section.is_mod(), |row| {
                     row.child(self.mod_row_actions(index, cx))
@@ -4094,7 +4273,13 @@ impl Editor {
                     .filter(|address| !address.is_empty())
                     .map(|address| QuickPlay::Server(address.clone())),
                 Screenshots => None,
-                _ => Some(QuickPlay::World(item.id.clone())),
+                _ => item
+                    .world_identity
+                    .as_ref()
+                    .map(|identity| QuickPlay::SelectedWorld {
+                        name: item.id.clone(),
+                        identity: identity.clone(),
+                    }),
             };
             let path = item.path.clone();
             let generation = c.generation;
@@ -4462,7 +4647,8 @@ impl Editor {
                     cx,
                     move |editor, window, cx| {
                         editor.change_resources(
-                            json!({"action":"enable","ids":changed,"enabled":enabled}),
+                            changed.clone(),
+                            ResourceAction::Enable(enabled),
                             window,
                             cx,
                         );
@@ -5033,7 +5219,7 @@ impl Editor {
                     .on_drop(cx.listener(
                         move |e, paths: &gpui::ExternalPaths, _, cx| {
                             if e.content.section == section && !paths.paths().is_empty() {
-                                e.change_files(json!({"action":"add","paths":paths.paths()}), cx);
+                                e.change_files(FileEdit::Add(paths.paths().to_vec()), cx);
                             }
                         },
                     ))
@@ -5083,11 +5269,16 @@ impl Editor {
                 body
             } else if section.is_resource() && replacing_rows {
                 body.child(resource_count_status(text))
-            } else if section == Worlds {
+            } else if section == Worlds || section.uses_pack_rows() {
+                let status_id = if section == Worlds {
+                    "instance-worlds-status"
+                } else {
+                    "installed-resource-empty"
+                };
                 body.child(
                     muted(text.clone())
                         .id("instance-content-status")
-                        .accessibility_id("instance-worlds-status")
+                        .accessibility_id(status_id)
                         .role(Role::Status)
                         .aria_label(text),
                 )

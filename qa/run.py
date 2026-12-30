@@ -202,8 +202,13 @@ def guest(payload, folder, *, accounts=False, enroll=False, vm_name=None, confir
             try:
                 yield ui
             finally:
-                if ui.screen:
-                    ui.screen.disconnect()
+                try:
+                    if accounts:
+                        # Flush fixture cleanup and restored preferences before Tart stops.
+                        ui.shell("/bin/sync", timeout=30)
+                finally:
+                    if ui.screen:
+                        ui.screen.disconnect()
         finally:
             try:
                 if vm.poll() is None:
@@ -225,6 +230,7 @@ class Desktop:
         self.folder = folder
         self.frame = None
         self.process = None
+        self.command_modifier = None
 
     def shell(self, cmd, timeout=15):
         return sp.check_output([*self.remote, cmd], text=True, stderr=sp.PIPE, timeout=timeout).strip()
@@ -258,34 +264,113 @@ class Desktop:
         self.process = sp.Popen([*self.remote, f'exec /bin/bash "$HOME/SheepQA/runtime/guest.sh" {app}'],
                                 stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
-    def stop(self, app, *, menu=True):
+    def request_quit(self, app, *, menu):
         if app != "sheep":
             raise ValueError("Only Sheep is supported")
         if not menu and self.process.poll() is None:
             # Request an ordinary quit on the exact guest app without relying on
             # the focused window's menu bar after a modal settings interaction.
             executable = "SheepLauncher.app/Contents/MacOS/SheepLauncher"
-            self.shell("""osascript -l JavaScript -e '
-                ObjC.import("AppKit");
-                const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-                for (let i = 0; i < apps.count; i++) {
-                    const app = apps.objectAtIndex(i);
-                    if (ObjC.unwrap(app.executableURL.path).endsWith("/SheepQA/runtime/""" + executable + """")) {
-                        app.terminate;
+            command = """osascript -l JavaScript -e '
+                ObjC.import("AppKit")
+                function run() {
+                    const target = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/""" + executable + """"
+                    const apps = $.NSWorkspace.sharedWorkspace.runningApplications
+                    let found
+                    for (let i = 0; i < apps.count; i++) {
+                        const app = apps.objectAtIndex(i)
+                        let path
+                        try { path = ObjC.unwrap(app.executableURL.path) } catch (error) { continue }
+                        if (path !== target) continue
+                        if (found) return "multiple"
+                        found = app
                     }
-                }'""")
+                    if (!found) return "missing"
+                    if (!Number(ObjC.unwrap(found.valueForKey("finishedLaunching")))) return "starting"
+                    return found.terminate ? "requested" : "refused"
+                }'"""
+            deadline = time.monotonic() + 5
+            while self.process.poll() is None:
+                result = self.shell(command)
+                if result == "requested":
+                    break
+                if result not in ("missing", "starting", "refused") or time.monotonic() >= deadline:
+                    reason = result if result in ("missing", "starting", "refused", "multiple") else "unknown"
+                    raise RuntimeError(f"Guest AppKit could not request a normal Sheep quit ({reason}).")
+                time.sleep(.25)
         if menu and self.process.poll() is None:
-            # The app menu follows the Apple menu on this fixed 1x guest display.
-            self.screen.mouseMove(78, 14)
-            self.screen.mousePress(1)
-            time.sleep(.5)
-            self.click("Quit ")
+            self.quit_from_menu()
+
+    def quit_from_menu(self):
+        from scenarios.workspace import pointer_scale
+
+        # The AX driver starts at the focused window, outside the native menu bar.
+        # Only use visual coordinates for the application's own menu on this guest.
+        if self.shell(r'''
+            pid=$(pgrep -x SheepLauncher)
+            if [[ "$pid" =~ ^[0-9]+$ && "$pid" == "$("$HOME/SheepQA/runtime/window-bounds" frontmost)" ]]; then
+                echo active
+            fi
+        ''') != "active":
+            raise RuntimeError("Sheep must be frontmost to use the application menu.")
+        scale = pointer_scale(self)
+        self.screen.mouseMove(68 * scale, 14 * scale)
+        time.sleep(.25)
+        self.screen.mousePress(1)
+        found = False
+        try:
+            time.sleep(.45)
+            frame = self.shell('"$HOME/SheepQA/runtime/window-bounds" app-menu')
+            left, top, width, height = map(int, frame.split()) if frame else (26, 21, 400, 280)
+            region = tuple(value * scale for value in (left, top, left + width, top + height))
+            print(f"Reading the Sheep application menu at {scale}x, measured={bool(frame)}", flush=True)
+            deadline = time.monotonic() + 10
+            commands = set()
+            while time.monotonic() < deadline:
+                time.sleep(.35)
+                words = self.words() + self.enlarged_words(region)
+                menu = [(word.strip().casefold(), x, y) for word, x, y in words
+                        if region[0] <= x < region[2] and region[1] <= y < region[3]]
+                commands.update(term for term in ("settings", "palette", "quit", "workspace")
+                                if any(term in word for word, _, _ in menu))
+                if not frame and not commands.intersection({"palette", "settings", "workspace"}):
+                    continue
+                for word, x, y in menu:
+                    if re.search(r"\bquit\b", word):
+                        self.screen.mouseMove(x, y)
+                        time.sleep(.2)
+                        self.screen.mousePress(1)
+                        found = True
+                        print("Selected Quit in Sheep's native application menu (visual).", flush=True)
+                        return
+            raise TimeoutError(f"Could not identify Quit in Sheep's application menu. Recognized {sorted(commands)}.")
+        finally:
+            if not found:
+                self.key("esc")
+
+    def stop(self, app, *, menu=True, timeout=12):
+        self.request_quit(app, menu=menu)
         if self.process.poll() is None:
             try:
-                self.process.wait(timeout=12)
+                self.process.wait(timeout=timeout)
             except sp.TimeoutExpired:
                 self.capture(f"{app}-quit-failure")
-                raise RuntimeError(f"{app} did not quit")
+                status = self.shell(r"""
+                    cd "$HOME/SheepQA/sheep" || exit 7
+                    test -f ../.guest-only || exit 8
+                    if pgrep -x SheepLauncher >/dev/null; then echo running; else echo absent; fi
+                    if /usr/sbin/lsof -a -c SheepLauncher -t .sheep-frontend.lock >/dev/null 2>&1; then
+                        echo owned
+                    else
+                        echo released
+                    fi
+                    if grep -q '] SheepLauncher stopped$' logs/SheepLauncher-0.log 2>/dev/null; then
+                        echo shutdown
+                    else
+                        echo unfinished
+                    fi
+                """)
+                raise RuntimeError(f"{app} did not quit ({', '.join(status.splitlines())})") from None
         if self.process.returncode:
             raise RuntimeError(f"{app} exited with {self.process.returncode}")
         self.process = None
@@ -328,7 +413,7 @@ class Desktop:
             time.sleep(.35)
         raise TimeoutError("The previous launcher window is still visible")
 
-    def enlarged_words(self, region=None):
+    def enlarged_words(self, region=None, *, light_text=False):
         from PIL import Image, ImageOps
         # Reread small labels from the same frame without capturing or saving another.
         frame = Image.open(io.BytesIO(self.frame)).convert("L")
@@ -336,7 +421,11 @@ class Desktop:
         scale = 2
         if region:
             x0, y0, _, _ = region
-            frame = ImageOps.autocontrast(frame.crop(region), cutoff=1)
+            frame = frame.crop(region)
+            if light_text:
+                frame = frame.point(lambda gray: 255 if gray >= 220 else 0)
+            else:
+                frame = ImageOps.autocontrast(frame, cutoff=1)
             scale = 4
         buffer = io.BytesIO()
         frame.resize((frame.width * scale, frame.height * scale), Image.Resampling.LANCZOS).save(buffer, "PNG")
@@ -376,6 +465,25 @@ class Desktop:
     def key(self, key):
         self.screen.keyPress(key)
         time.sleep(.25)
+
+    def command_key(self, key):
+        # Tart and other VNC servers map Command to different key symbols.
+        if self.command_modifier is None:
+            for symbol in ("alt", "meta", "super"):
+                self.screen.keyDown(symbol)
+                try:
+                    time.sleep(.15)
+                    flags = self.shell("""osascript -l JavaScript -e 'ObjC.import("CoreGraphics");
+                        (Number($.CGEventSourceFlagsState(0)) & 0x1e0000) === 0x100000 ? "command" : "other"'""")
+                finally:
+                    self.screen.keyUp(symbol)
+                    time.sleep(.15)
+                if flags == "command":
+                    self.command_modifier = symbol
+                    break
+            else:
+                raise RuntimeError("The guest did not receive the Command modifier")
+        self.key(f"{self.command_modifier}-{key}")
 
     def type(self, text):
         for char in text:
@@ -454,23 +562,9 @@ def main():
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
                         Path(__file__).with_name("glass-backdrop.m"), "-o", payload / "glass-backdrop"], check=True)
             pack_drops = ("workspace.drop_resource", "modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project")
-            library_bounds = {
-                *pack_drops,
-                "instance_content.console_empty", "launching.console_pane",
-                "workspace.window_geometry",
-                "launcher_settings.toolbar_layout", "launcher_settings.toolbar_behavior",
-                "launcher_settings.toolbar_menu", "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
-                "launcher_settings.environment_routing", "workspace.custom_title_drag", "workspace.window_drag", "workspace.tab_preview", "workspace.reorder_tab", "workspace.pane_float", "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
-                "workspace.quit", "launching.environment_menus", "launching.environment_sharing", "launching.environment_definitions", "launching.environment_library", "launching.environment_players", "launching.console_auto_close", "launching.console_in_game_crash",
-                "instance_management.restore_selection", "instance_management.total_playtime",
-                "launcher_settings.minecraft_use_system_glfw",
-                "instance_management.playtime", "launcher_settings.minecraft_show_total_playtime",
-                "launcher_settings.minecraft_playtime_hours", "launcher_settings.rex_presets",
-                "java.auto_dependencies", "java.global_compatibility_skip", "java.startup_skip_wizard",
-            }
-            if args.account_ui or any(case.id in library_bounds or case.id.startswith(("instance_settings.window_", "instance_settings.maximized")) or case.id in ("instance_management.details", "instance_settings.hide_launcher", "launching.close_after_launch", "launcher_settings.minecraft_hide_launcher", "java.downloader_abort", "java.instance_download_select", "instance_content.notes_edit", "instance_settings.open_global_minecraft", "instance_settings.open_global_java") for case in cases):
-                sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "CoreGraphics",
-                        Path(__file__).with_name("window-bounds.m"), "-o", payload / "window-bounds"], check=True)
+            # Native Quit and titlebar actions share the display scale in every feature group.
+            sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "CoreGraphics",
+                    Path(__file__).with_name("window-bounds.m"), "-o", payload / "window-bounds"], check=True)
             if any(case.id == "workspace.quit" for case in cases):
                 native = Path(__file__).resolve().parents[1] / "launcher/minecraft-workspace/src/macos.m"
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "Carbon", "-framework", "QuartzCore",

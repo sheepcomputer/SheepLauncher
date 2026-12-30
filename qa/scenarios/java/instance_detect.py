@@ -6,7 +6,10 @@ from contextlib import nullcontext
 import subprocess
 import uuid
 
-from .instance_memory_notice import open_java, save
+from ax import AXError
+
+from .instance_memory_notice import open_java
+from ..instance_settings.window_size import wait_for_saved_settings
 from ..instance_management.copy import fixture
 
 
@@ -27,7 +30,7 @@ def exercise(ui, app, mode="select"):
             tag=java-detect-{uuid.uuid4().hex}
         """)
     else:
-        root = fixture(ui, app, "java_detect")
+        root = fixture(ui, app, "java_detect", unique=True)
     with root as commands:
         base = commands + r'''
             sdk="$HOME/.sdkman/candidates/java"
@@ -39,7 +42,7 @@ def exercise(ui, app, mode="select"):
         if not global_or_pin:
             base += r'''
                 cfg=WoolSource/instance.cfg
-                test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+                test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
             '''
         try:
             guest_check(ui, base + r'''
@@ -54,7 +57,16 @@ def exercise(ui, app, mode="select"):
                     touch "$path/$tag"
                     mkdir "$path/bin"
                 done
-                ln -s "$runtime" "$real/bin/java"
+                # The scanner keeps the first path to an executable. The guest's global Java
+                # selection or a different SDKMAN entry can already point at this runtime.
+                cat > "$real/check" <<'EOF'
+#!/bin/bash
+set -eu
+[[ "$#" = 2 && "$1" = -jar && "$2" = */JavaCheck.jar ]] || exit 1
+exec "$HOME/SheepQA/runtime/java17/bin/java" "$@"
+EOF
+                chmod 700 "$real/check"
+                ln -s ../check "$real/bin/java"
                 cat > "$fake/bin/java" <<'EOF'
 #!/bin/bash
 [[ "$#" = 2 && "$1" = -jar && "$2" = */JavaCheck.jar ]] || exit 1
@@ -63,6 +75,23 @@ printf 'os.arch=x86\njava.version=1.8.0_432\njava.vendor=Sheep QA probe\n'
 EOF
                 chmod 700 "$fake/bin/java"
             ''')
+            if mode == "global":
+                guest_check(ui, base + r'''
+                    for build in 9 10 Unknown; do
+                        probe_version="1.8.0_432-ea$build"
+                        if [[ "$build" == Unknown ]]; then probe_version="-unknown"; fi
+                        probe_dir="$sdk/WoolEarly$build-$tag"
+                        mkdir "$probe_dir"
+                        touch "$probe_dir/$tag"
+                        mkdir "$probe_dir/bin"
+                        cat > "$probe_dir/bin/java" <<EOF
+#!/bin/bash
+[[ "\$#" = 2 && "\$1" = -jar && "\$2" = */JavaCheck.jar ]] || exit 1
+printf 'os.arch=aarch64\njava.version=$probe_version\njava.vendor=Sheep QA probe\n'
+EOF
+                        chmod 700 "$probe_dir/bin/java"
+                    done
+                ''')
             if not global_or_pin:
                 guest_check(ui, base + r'''
                     printf 'OverrideJavaLocation=true\nJavaPath=\nAutomaticJava=true\n' >> "$cfg"
@@ -70,6 +99,7 @@ EOF
                 ''')
             real_details, real_path, fake_path = guest_check(ui, base + r'''
                 probe=$("$runtime" -jar "$jar")
+                test "$("$real/bin/java" -jar "$jar")" = "$probe" || exit 69
                 version=$(printf '%s\n' "$probe" | sed -n 's/^java.version=//p')
                 arch=$(printf '%s\n' "$probe" | sed -n 's/^os.arch=//p')
                 test -n "$version" && test -n "$arch" || exit 63
@@ -123,7 +153,11 @@ EOF
             panel.get_by_id("instance-java-detect-cancel").click()
             ax.get_by_id("instance-java-detection").expect_absent()
             path.run("value", value="")
-            ax.get_by_id("save-settings").expect_disabled()
+            ax.get_by_id("save-settings").expect_absent()
+            guest_check(ui, base + r'''
+                ! grep -q '^JavaPath=.' "$cfg" || exit 64
+                grep -iqx 'AutomaticJava=true' "$cfg" || exit 65
+            ''')
 
             detect.click()
             real_choice.wait_until_actionable(30)
@@ -138,9 +172,9 @@ EOF
             fake_choice.click()
             path.run("value", value=fake_path)
             warning.wait_until_visible()
-            guest_check(ui, base + r'''
-                ! grep -q '^JavaPath=.' "$cfg" || exit 64
-                grep -iqx 'AutomaticJava=true' "$cfg" || exit 65
+            wait_for_saved_settings(ui, base, r'''
+                grep -Fxq "JavaPath=$fake/bin/java" "$cfg" || exit 64
+                grep -iqx 'AutomaticJava=false' "$cfg" || exit 65
             ''')
             detect.click()
             real_choice.wait_until_actionable(30)
@@ -153,12 +187,11 @@ EOF
             path.run("value", value=real_path)
             warning.expect_absent()
             print("Java QA warning cleared.", flush=True)
-            save(ax)
-            ui.stop(app, menu=False)
-            guest_check(ui, base + r'''
+            wait_for_saved_settings(ui, base, r'''
                 grep -Fxq "JavaPath=$real/bin/java" "$cfg" || exit 66
                 grep -iqx 'AutomaticJava=false' "$cfg" || exit 67
             ''')
+            ui.stop(app, menu=False)
             ax = open_java(ui, app)
             ax.get_by_id("instance-java-executable").run("value", value=real_path)
             ax.get_by_id("instance-java-override").expect_checked()
@@ -169,13 +202,40 @@ EOF
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
             guest_check(ui, base + r'''
-                for path in "$real" "$fake"; do
+                for path in "$real" "$fake" "$sdk/WoolEarly9-$tag" "$sdk/WoolEarly10-$tag" "$sdk/WoolEarlyUnknown-$tag"; do
                     if [[ -e "$path" || -L "$path" ]]; then
                         test -d "$path" && test ! -L "$path" && test -f "$path/$tag" || exit 68
                         rm -rf -- "$path"
                     fi
                 done
             ''')
+
+
+def _prerelease_order(picker, fake_path):
+    positions = []
+    index = 0
+    for build, version in ((9, "1.8.0_432-ea9"), (10, "1.8.0_432-ea10"), ("Unknown", "-unknown")):
+        path = fake_path.replace("/Wool32-", f"/WoolEarly{build}-")
+        label = f"Java {version} · aarch64 · {path}"
+        print("Checking detected Java probe", build, flush=True)
+        picker.get_by_name(label).wait_until_actionable()
+        while True:
+            identifier = f"java-detected/{index}"
+            index += 1
+            picker.get_by_id(identifier).wait_until_visible(0)
+            row = picker.get_by_id(identifier, name=label)
+            try:
+                info = row.inspect()
+            except AXError as error:
+                if error.reason != "missing":
+                    raise
+                continue
+            if not {"id", "AXPress"}.issubset(info):
+                raise AssertionError("The prerelease Java result is not an identified action.")
+            positions.append(row.frame()[1])
+            break
+    if not positions[0] < positions[1] < positions[2]:
+        raise AssertionError("Expected ea9 before ea10, followed by the unrecognized Java version.")
 
 
 def check_global(ui, app, mode, config, real_details, real_path, fake_path):
@@ -190,21 +250,28 @@ def check_global(ui, app, mode, config, real_details, real_path, fake_path):
     real_choice = picker.get_by_name(f"{real_details} · {real_path}")
     fake_choice = picker.get_by_name(f"Java 1.8.0_432 · x86 · {fake_path}")
     refresh.wait_until_actionable(30)
+    print("Global Java discovery finished.", flush=True)
     select.expect_disabled()
     picker.get_by_name("Automatic").expect_absent()
     real_choice.wait_until_visible()
+    print("Global Java trusted result found.", flush=True)
     warning = picker.get_by_id("java-detect-32-bit-warning")
     if mode == "global":
+        _prerelease_order(picker, fake_path)
         fake_choice.click()
         fake_choice.expect_selected()
         warning.wait_until_visible()
         select.wait_until_actionable()
+        print("Global Java 32-bit selection and warning verified.", flush=True)
         refresh.click()
+        picker.get_by_id("java-detect-loading").wait_until_visible()
+        refresh.expect_disabled()
         refresh.wait_until_actionable(30)
         select.expect_disabled()
         warning.expect_absent()
         real_choice.wait_until_visible()
         fake_choice.wait_until_visible()
+        _prerelease_order(picker, fake_path)
         picker.get_by_id("java-detect-cancel").click()
         ax.get_by_id("java-detection").expect_absent()
         detect.wait_until_actionable()

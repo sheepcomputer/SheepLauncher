@@ -6,24 +6,27 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Context, PromptLevel};
-use serde_json::json;
+use gpui::{Context, Window};
+use sheep_engine::{
+    CreateRequest, CreateSource, CreationOutcome, CreationSettings, GroupChange, ImportRequest,
+    LaunchChoice, LaunchMode, LaunchPlayer, LaunchResponse,
+};
 
 use super::{
-    Dialog, DownloadFailureDialog, DownloadPrompt, Workspace, creation::feedback::PendingCreation,
-    tabs::Direction,
+    Dialog, DownloadFailureDialog, DownloadPrompt, MemoryPrompt, Workspace,
+    creation::feedback::PendingCreation, remote_pack::ImportLocation, tabs::Direction,
 };
 use crate::{
     backend::{self, Backend, Event, LaunchEvent, LaunchState, Library},
     client::{Instance, WorkspaceStore, setting},
-    launch::{self, RunningGame},
+    launch::{self, GameExit, RunningGame},
     macos::TabTarget,
 };
 
 pub(super) mod archive;
 
 #[derive(Default)]
-pub(super) struct Connection {
+pub(super) struct LauncherState {
     pub(super) system_memory_mib: u64,
     pub(super) default_min_mib: u64,
     pub(super) default_max_mib: u64,
@@ -33,6 +36,7 @@ pub(super) struct Connection {
     pub(super) packwiz_prompt: Option<archive::PackwizPrompt>,
     pub(super) archive_download: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) data_override: Option<PathBuf>,
+    pub(super) live_check: bool,
     pub(super) pending_recoveries: VecDeque<(backend::AccountRecovery, String)>,
     pub(super) pending_launches: VecDeque<backend::OpenRequest>,
     pub(super) mods_directory: Option<PathBuf>,
@@ -42,31 +46,85 @@ pub(super) struct Connection {
     backend: Option<Arc<Backend>>,
     profiles: Vec<backend::Account>,
     active_id: String,
+    account_sequence: u64,
+    pub(super) toolbar_selection: u64,
     pub(super) account_error: Option<String>,
     connecting: bool,
     agent: Option<tempfile::TempDir>,
     next_launch: u64,
     discovery: u64,
+    discovering: bool,
     pub(super) discovery_pending: bool,
+    pub(super) changing_group: Option<String>,
     renaming_instance: bool,
     pub(super) library_loaded: bool,
     pub(super) can_undo_trash: bool,
     pub(super) selection_dirty: bool,
-    select_instance: Option<String>,
-    prompts: VecDeque<Prompt>,
+    pub(super) select_instance: Option<String>,
+    prompts: VecDeque<MemoryPrompt>,
     download_failures: VecDeque<DownloadFailureDialog>,
-    pub(super) prompt_open: bool,
 }
 
-struct Prompt {
-    launch_id: String,
-    prompt_id: String,
-    title: String,
-    message: String,
-    choices: Vec<String>,
-}
+impl LauncherState {
+    pub(super) fn open_policy(&self) -> backend::OpenPolicy {
+        if self.backend.is_some() {
+            backend::OpenPolicy::Ready
+        } else if self.connecting {
+            backend::OpenPolicy::Starting
+        } else {
+            backend::OpenPolicy::Failed
+        }
+    }
 
-impl Connection {
+    fn library_load_failed(&mut self) {
+        if !self.pending_launches.is_empty()
+            && let Some(engine) = &self.backend
+        {
+            engine.record_cancelled_requests();
+        }
+        self.pending_launches.clear();
+        self.select_instance = None;
+        self.connecting = false;
+    }
+
+    fn request_discovery(&mut self) -> Option<u64> {
+        if self.discovering
+            || self.renaming_instance
+            || self
+                .creating
+                .as_ref()
+                .is_some_and(|pending| pending.created_id.is_none())
+        {
+            self.discovery_pending = true;
+            return None;
+        }
+        self.discovery_pending = false;
+        self.discovering = true;
+        self.discovery += 1;
+        Some(self.discovery)
+    }
+
+    fn finish_discovery(&mut self, revision: u64) -> bool {
+        self.discovering = false;
+        self.discovery == revision && !self.discovery_pending
+    }
+
+    fn accept_accounts(&mut self, mut accounts: backend::Accounts) -> bool {
+        if accounts.sequence <= self.account_sequence {
+            return false;
+        }
+        for profile in &mut accounts.accounts {
+            if let Some(old) = self.profiles.iter().find(|p| p.id == profile.id) {
+                profile.reuse_face(old);
+            }
+        }
+        self.account_sequence = accounts.sequence;
+        self.account_error = None;
+        self.active_id = accounts.active_id;
+        self.profiles = accounts.accounts;
+        true
+    }
+
     pub(super) fn next_launch(&mut self) -> String {
         self.next_launch += 1;
         format!("workspace-{}", self.next_launch)
@@ -93,29 +151,24 @@ impl Workspace {
             return;
         }
         cx.notify();
-        let support = match WorkspaceStore::application_support() {
-            Ok(root) => root,
+        let setup = || -> Result<_, String> {
+            let support =
+                WorkspaceStore::application_support().map_err(|error| error.to_string())?;
+            let preferences = WorkspaceStore::open(&support)
+                .map_err(|error| format!("Couldn’t open Sheep workspace settings: {error}"))?;
+            let config =
+                backend::Configuration::detect(&support, self.sheep.data_override.as_deref())?;
+            Ok((preferences, config))
+        };
+        let (preferences, config) = match setup() {
+            Ok(result) => result,
             Err(error) => {
-                self.pending_errors.push_back(error.to_string());
+                self.sheep.library_load_failed();
+                self.pending_imports.clear();
+                self.pending_errors.push_back(error);
                 return;
             }
         };
-        let preferences = match WorkspaceStore::open(&support) {
-            Ok(preferences) => preferences,
-            Err(error) => {
-                self.pending_errors
-                    .push_back(format!("Couldn’t open Sheep workspace settings: {error}"));
-                return;
-            }
-        };
-        let config =
-            match backend::Configuration::detect(&support, self.sheep.data_override.as_deref()) {
-                Ok(config) => config,
-                Err(error) => {
-                    self.pending_errors.push_back(error);
-                    return;
-                }
-            };
         if self.launcher.is_none()
             && self.sheep.pending_launches.is_empty()
             && self.pending_imports.is_empty()
@@ -156,24 +209,32 @@ impl Workspace {
             self.restore_workspace_from(&data, cx);
         }
         self.sheep.connecting = true;
-        let start = cx.background_executor().spawn(config.start());
+        let live_check = self.sheep.live_check;
+        let start = cx.background_executor().spawn(async move {
+            let result = config.start().await;
+            if live_check && let Ok((engine, _)) = &result {
+                engine.record_startup();
+            }
+            result
+        });
         cx.spawn(async move |workspace, cx| {
-            let (backend, events, pid) = match start.await {
+            let (backend, events) = match start.await {
                 Ok(connection) => connection,
                 Err(error) => {
                     let _ = workspace.update(cx, |workspace, cx| {
-                        workspace.sheep.connecting = false;
+                        workspace.sheep.library_load_failed();
+                        workspace.pending_imports.clear();
                         workspace.report_error(error, cx);
                     });
                     return;
                 }
             };
             let backend = Arc::new(backend);
-            let accounts = backend.accounts("accounts.list", json!({})).await;
+            let accounts = crate::backend::Accounts::load(&backend).await;
             if workspace
                 .update(cx, |workspace, cx| {
-                    crate::macos::set_backend_pid(Some(pid));
                     workspace.sheep.connecting = false;
+                    workspace.sheep.live_check = false;
                     workspace.sheep.backend = Some(backend.clone());
                     match accounts {
                         Ok(accounts) => workspace.set_accounts(accounts, cx),
@@ -202,20 +263,18 @@ impl Workspace {
         self.launcher.as_ref()
     }
 
+    pub(super) fn library_ready(&self) -> bool {
+        self.sheep.library_loaded && self.sheep_backend().is_some() && !self.busy
+    }
+
     pub(super) fn sheep_backend(&self) -> Option<&Arc<Backend>> {
         self.sheep.backend.as_ref()
     }
 
-    pub(super) fn set_accounts(&mut self, mut accounts: backend::Accounts, cx: &mut Context<Self>) {
-        for profile in &mut accounts.accounts {
-            if let Some(old) = self.sheep.profiles.iter().find(|p| p.id == profile.id) {
-                profile.reuse_face(old);
-            }
+    pub(super) fn set_accounts(&mut self, accounts: backend::Accounts, cx: &mut Context<Self>) {
+        if self.sheep.accept_accounts(accounts) {
+            cx.notify();
         }
-        self.sheep.account_error = None;
-        self.sheep.active_id = accounts.active_id;
-        self.sheep.profiles = accounts.accounts;
-        cx.notify();
     }
 
     pub(super) fn profiles(&self) -> &[backend::Account] {
@@ -228,41 +287,39 @@ impl Workspace {
             .find(|p| p.id == self.sheep.active_id)
     }
 
+    pub(super) fn recheck_launch_lock(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sheep.discovering
+            || self
+                .instances
+                .iter()
+                .any(|instance| instance.id == id && instance.locked)
+        {
+            self.discover_sheep(cx);
+        }
+    }
+
     pub(super) fn discover_sheep(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.sheep;
         let Some(backend) = state.backend.clone() else {
             return;
         };
-        if state
-            .creating
-            .as_ref()
-            .is_some_and(|pending| pending.created_id.is_none())
-        {
-            state.discovery_pending = true;
+        let Some(revision) = state.request_discovery() else {
             return;
-        }
-        if state.renaming_instance {
-            state.discovery_pending = true;
-            return;
-        }
-        state.discovery_pending = false;
-        state.discovery += 1;
-        let revision = state.discovery;
+        };
         cx.spawn(async move |workspace, cx| {
             let instances = backend.instances().await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let state = &mut workspace.sheep;
-                if state.discovery != revision {
-                    return;
-                }
-                if state.renaming_instance {
-                    state.discovery_pending = true;
+                if !state.finish_discovery(revision) {
+                    if state.discovery_pending {
+                        workspace.discover_sheep(cx);
+                    }
                     return;
                 }
                 match instances {
                     Ok(instances) => workspace.set_sheep_instances(instances, cx),
                     Err(error) => {
-                        state.select_instance = None;
+                        state.library_load_failed();
                         if state.creating.is_some() {
                             workspace.creation_refresh_failed(error, cx);
                         } else {
@@ -284,26 +341,6 @@ impl Workspace {
             self.busy = false;
         }
         true
-    }
-
-    pub(super) fn import_from_creation(
-        &mut self,
-        mut params: serde_json::Value,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy {
-            return;
-        }
-        if params["path"].is_string() {
-            params["allowBundledMods"] = json!(false);
-        }
-        self.run_mutation(
-            "instances.import",
-            params,
-            true,
-            self.creation_window.is_some(),
-            cx,
-        );
     }
 
     pub(super) fn begin_instance_rename(
@@ -332,16 +369,13 @@ impl Workspace {
         &mut self,
         id: &str,
         name: &str,
-        result: Result<serde_json::Value, String>,
+        result: Result<String, String>,
         cx: &mut Context<Self>,
     ) -> Result<Instance, String> {
         self.busy = false;
         self.sheep.renaming_instance = false;
-        let updated = result.and_then(|reply| {
-            let new_id = reply["id"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or("The launcher did not return an instance ID.")?;
+        let updated = result.and_then(|saved| {
+            let new_id = saved.as_str();
             let instance = self
                 .instances
                 .iter_mut()
@@ -377,45 +411,80 @@ impl Workspace {
         updated
     }
 
-    pub(super) fn mutate_sheep(
+    pub(super) fn edit_library<T: Send + 'static, I: Send + 'static>(
         &mut self,
-        method: &'static str,
-        params: serde_json::Value,
-        created: bool,
+        source: Option<Instance>,
+        operation: sheep_engine::Operation<T, I>,
+        input: I,
+        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let creating_in_window = self.creation_window.is_some()
-            && (method == "instances.create"
-                || (method == "instances.import" && params["ftbAppPath"].is_string()));
-        self.run_mutation(method, params, created, creating_in_window, cx);
+        if self.busy {
+            return;
+        }
+        let Some(engine) = self.sheep_backend() else {
+            self.report_error("The launcher is still starting.".into(), cx);
+            return;
+        };
+        let editor = source.as_ref().map(|source| engine.for_editor(source));
+        let reply = match editor.as_ref().unwrap_or(engine).queue(operation, input) {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.report_error(error, cx);
+                return;
+            }
+        };
+        self.dialog_error = None;
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |workspace, cx| {
+            let result = reply
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The instance operation was interrupted.".into()));
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.busy = false;
+                match result {
+                    Ok(value) => {
+                        finish(workspace, value, cx);
+                        workspace.discover_sheep(cx);
+                    }
+                    Err(error) => {
+                        workspace.report_error(error, cx);
+                        if workspace.sheep.discovery_pending && workspace.sheep.creating.is_none() {
+                            workspace.discover_sheep(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn run_mutation(
-        &mut self,
-        method: &'static str,
-        params: serde_json::Value,
-        created: bool,
-        creating_in_window: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let interactive = matches!(method, "instances.create" | "instances.import");
+    pub(super) fn create_instance(&mut self, request: CreationRequest, cx: &mut Context<Self>) {
+        let creating_in_window = self.creation_window.is_some();
         let Some(backend) = self.sheep_backend().cloned() else {
             if creating_in_window {
-                self.creation_error("The Sheep backend is unavailable.".into(), cx);
+                self.creation_error("The launcher is still starting.".into(), cx);
             } else {
-                self.report_error("The Sheep backend is unavailable.".into(), cx);
+                self.report_error("The launcher is still starting.".into(), cx);
             }
             return;
         };
-        if self.busy || (created && self.sheep.creating.is_some()) {
+        if self.busy || self.sheep.creating.is_some() {
             return;
         }
-        if method == archive::IMPORT {
+        let importing = !matches!(request, CreationRequest::Create(_));
+        if importing {
             self.sheep.archive_cancelled = false;
         }
         self.dialog_error = None;
         let prompt_window: gpui::AnyWindowHandle = self.home.into();
-        let transfer = if method == "instances.import" && params["url"].is_string() {
+        let transfer = if matches!(
+            request,
+            CreationRequest::Archive(_, ImportLocation::Remote(_))
+        ) {
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             self.sheep.archive_download = Some(cancel.clone());
             Some(cancel)
@@ -423,38 +492,38 @@ impl Workspace {
             None
         };
         let logo = match self.creation_dialog() {
-            Some(Dialog::Add { creation, .. })
-                if method == "instances.create" && params["icon"].is_null() =>
-            {
+            Some(Dialog::Add { creation, .. }) if matches!(&request, CreationRequest::Create(params) if params.settings.icon.is_none()) => {
                 creation
                     .pack_logo_key()
                     .map(|key| (creation.source, key.to_owned()))
             }
             _ => None,
         };
+        let settings = match &request {
+            CreationRequest::Create(params) => &params.settings,
+            CreationRequest::FtbApp(params) => &params.settings,
+            CreationRequest::Archive(settings, _) => settings,
+        };
         let preview = creating_in_window
-            .then(|| self.begin_creation_feedback(&params, cx))
+            .then(|| self.begin_creation_feedback(settings, cx))
             .flatten();
         let creating_in_window = preview.is_some();
         self.busy = !creating_in_window;
         if let Some(preview) = preview {
             self.sheep.discovery += 1;
-            if let Ok(reply) = backend.queue_request("instances.creationPosition", preview) {
+            if let Ok(reply) = backend.queue(Backend::instances_creation_position, preview) {
                 let revision = self.sheep.discovery;
                 cx.spawn(async move |workspace, cx| {
-                    let Ok(Ok(reply)) = reply.recv().await else {
-                        return;
-                    };
-                    let Some(position) = reply["index"].as_u64() else {
+                    let Ok(Ok(position)) = reply.recv().await else {
                         return;
                     };
                     let _ = workspace.update(cx, |workspace, cx| {
                         if workspace.sheep.discovery == revision
                             && let Some(pending) = &mut workspace.sheep.creating
-                            && pending.position != position as usize
+                            && pending.position != position
                         {
-                            pending.position = position as usize;
-                            pending.preview.reveal.set(true);
+                            pending.position = position;
+                            pending.preview.reveal.request();
                             cx.notify();
                         }
                     });
@@ -464,90 +533,89 @@ impl Workspace {
         }
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let group_change = match method {
-                "groups.rename" | "groups.remove" => params["name"].as_str().map(|old| {
-                    (old.to_owned(), params["newName"].as_str().map(str::to_owned))
-                }),
-                _ => None,
-            };
-            let result = if method == archive::IMPORT {
-                archive::ArchiveRequest {
-                    backend,
-                    workspace: workspace.clone(),
-                    prompt_window,
-                }.run(params, transfer, cx).await
-            } else if interactive && params["provider"].is_string() {
-                let result = super::pack_prompt::run(&backend, method, params, workspace.clone(), Some(prompt_window), cx).await;
-                if let (Some((provider, key)), Ok(created)) = (logo, &result)
-                    && created["updated"] != true
-                    && let Some(id) = created["id"].as_str()
-                {
-                    super::creation::install_pack_icon(&backend, id, provider, &key, cx).await;
+            let result = match request {
+                CreationRequest::FtbApp(params) => {
+                    backend.run(Backend::instances_import, params).await
                 }
-                result
-            } else {
-                backend.request(method, params).await
+                CreationRequest::Archive(settings, source) => {
+                    let result = archive::ArchiveRequest {
+                        backend,
+                        workspace: workspace.clone(),
+                        prompt_window,
+                    }
+                    .run(settings, source, transfer, cx)
+                    .await;
+                    match result {
+                        Ok(None) => return,
+                        Ok(Some(outcome)) => Ok(outcome),
+                        Err(error) => Err(error),
+                    }
+                }
+                CreationRequest::Create(params)
+                    if matches!(params.source, CreateSource::Catalog { .. }) =>
+                {
+                    let result = super::pack_prompt::run(
+                        &backend,
+                        Backend::instances_create,
+                        params,
+                        workspace.clone(),
+                        Some(prompt_window),
+                        cx,
+                    )
+                    .await;
+                    if let (Some((provider, key)), Ok(CreationOutcome::Created(created))) =
+                        (logo, &result)
+                    {
+                        super::creation::install_pack_icon(
+                            &backend,
+                            &created.id,
+                            provider,
+                            &key,
+                            cx,
+                        )
+                        .await;
+                    }
+                    result
+                }
+                CreationRequest::Create(params) => {
+                    backend.run(Backend::instances_create, params).await
+                }
             };
-            if matches!(&result, Ok(reply) if reply["downloadClosed"] == true) {
-                return;
-            }
             let _ = workspace.update(cx, |workspace, cx| {
                 if !creating_in_window {
                     workspace.busy = false;
                 }
                 match result {
-                    Ok(result) if (interactive || method == archive::IMPORT) && result["cancelled"] == true => {
+                    Ok(CreationOutcome::Cancelled) => {
                         if creating_in_window {
                             workspace.restore_creation(None, cx);
                         }
-                        if method == archive::IMPORT {
+                        if importing {
                             workspace.sheep.archive_cancelled = true;
                         }
                     }
-                    Ok(result) => {
-                        if method == "instances.remove"
-                            && let Some(token) = result["permanentToken"].as_str()
-                            && let Some(super::Dialog::Remove { permanent_token, .. }) = &mut workspace.dialog
-                        {
-                            *permanent_token = Some(token.to_owned());
-                            cx.notify();
-                            return;
-                        }
-                        if method == "instances.icon"
-                            && let Some(super::Dialog::Icon(picker)) = &workspace.dialog
-                            && let Some(instance) = workspace.instances.iter_mut().find(|instance| instance.id == picker.instance.id)
-                        {
-                            instance.icon_key.clone_from(&picker.selected);
-                        }
+                    Ok(CreationOutcome::Created(result) | CreationOutcome::Updated(result)) => {
                         if !creating_in_window {
                             workspace.close_dialog(cx);
                         }
-                        if let Some((old, new)) = group_change {
-                            workspace.regroup_environments(&old, new, cx);
-                        }
-                        if let Some(warning) = result["warning"].as_str().filter(|s| !s.is_empty()) {
-                            workspace.report_error(warning.to_owned(), cx);
-                        }
-                        if method == "instances.undoTrash" {
-                            workspace.sheep.can_undo_trash = false;
-                            if result["restored"] != true {
-                                workspace.report_error("Some items couldn’t be restored. Check the Trash for the instance or its shortcuts.".into(), cx);
-                            }
+                        if let Some(warning) = result.warning {
+                            workspace.report_error(warning, cx);
                         }
                         if creating_in_window {
-                            if let Some(id) = result["id"].as_str()
-                                && let Some(pending) = &mut workspace.sheep.creating
-                            {
-                                pending.created_id = Some(id.to_owned());
+                            if let Some(pending) = &mut workspace.sheep.creating {
+                                pending.created_id = Some(result.id);
                             } else {
-                                workspace.restore_creation(Some("Sheep did not return an instance ID.".into()), cx);
+                                workspace.restore_creation(
+                                    Some("Sheep did not return an instance ID.".into()),
+                                    cx,
+                                );
                             }
-                        } else if created {
-                            workspace.sheep.select_instance = result["id"].as_str().map(str::to_owned);
+                        } else {
+                            workspace.sheep.select_instance = Some(result.id);
                         }
                         workspace.discover_sheep(cx);
                     }
-                    Err(error) if interactive && error == "Aborted" => {
+                    Err(error) if error == "Aborted" => {
                         if creating_in_window {
                             workspace.restore_creation(None, cx);
                         }
@@ -564,13 +632,120 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn assign_sheep_group(&mut self, id: &str, group: &str, cx: &mut Context<Self>) {
-        self.mutate_sheep(
-            "instances.group",
-            json!({ "instanceId": id, "group": group }),
-            false,
-            cx,
-        );
+    pub(super) fn edit_group(&mut self, change: GroupChange, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(backend) = self.sheep_backend() else {
+            self.report_error("The launcher is still starting.".into(), cx);
+            return;
+        };
+        let old_group = match &change {
+            GroupChange::Rename { from, .. } | GroupChange::Remove(from) => Some(from.trim()),
+            _ => None,
+        };
+        let changing_group = old_group.map(str::to_owned);
+        let queued = if let Some(from) = old_group {
+            if self
+                .creating_environment
+                .as_ref()
+                .is_some_and(|item| item.group == from)
+            {
+                return self.report_error(
+                    "Wait for the environment to finish saving before editing its group.".into(),
+                    cx,
+                );
+            }
+            let members = self
+                .environment_cards
+                .iter()
+                .filter(|env| env.group.as_deref() == Some(from))
+                .cloned()
+                .collect::<Vec<_>>();
+            let directory = match self.environment_directory() {
+                Ok(directory) => directory,
+                Err(error) => return self.report_error(error, cx),
+            };
+            let save = move |change: &GroupChange| {
+                let (from, target) = match change {
+                    GroupChange::Rename { from, to } => (from, Some(to.as_str())),
+                    GroupChange::Remove(from) => (from, None),
+                    _ => return Err("Invalid environment group change.".into()),
+                };
+                super::environments::change_group(&directory, &members, from, target)
+            };
+            backend.queue(Backend::edit_group_and_save, (change, save))
+        } else if let GroupChange::Assign { instance, .. } = &change {
+            let Some(row) = self.instances.iter().find(|row| row.id == *instance) else {
+                self.report_error("Unknown instance.".into(), cx);
+                return;
+            };
+            backend.for_editor(row).queue(Backend::edit_group, change)
+        } else {
+            backend.queue(Backend::edit_group, change)
+        };
+        let reply = match queued {
+            Ok(reply) => reply,
+            Err(error) => return self.report_error(error, cx),
+        };
+        self.sheep.changing_group = changing_group;
+        self.busy = true;
+        self.dialog_error = None;
+        cx.notify();
+        cx.spawn(async move |workspace, cx| {
+            let result = reply
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The launcher closed while saving groups.".to_owned()));
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.sheep.changing_group = None;
+                workspace.busy = false;
+                match result {
+                    Ok(saved) => {
+                        workspace.close_dialog(cx);
+                        workspace.apply_group_change(saved, cx);
+                        workspace.discover_sheep(cx);
+                    }
+                    Err(error) => workspace.report_error(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_group_change(&mut self, change: GroupChange, cx: &mut Context<Self>) {
+        let (old, new) = match change {
+            GroupChange::Create(name) => {
+                self.groups.entry(name).or_insert(false);
+                return;
+            }
+            GroupChange::Assign { instance, group } => {
+                if let Some(row) = self.instances.iter_mut().find(|row| row.id == instance) {
+                    row.group = (!group.is_empty()).then_some(group);
+                }
+                return;
+            }
+            GroupChange::Icon { .. } => return,
+            GroupChange::Rename { from, to } => (from, Some(to)),
+            GroupChange::Remove(name) => (name, None),
+        };
+        if self.settings.move_group_state(&old, new.as_deref()) {
+            self.persist_group_state(cx);
+        }
+        self.groups.remove(&old);
+        if let Some(name) = &new {
+            self.groups
+                .insert(name.clone(), self.settings.collapsed_groups.contains(name));
+        }
+        for row in &mut self.instances {
+            if row.group.as_deref() == Some(&old) {
+                row.group.clone_from(&new);
+            }
+        }
+        if let Err(error) = self.refresh_environment_cards(cx) {
+            self.report_error(error, cx);
+        }
     }
 
     fn set_sheep_instances(
@@ -588,6 +763,7 @@ impl Workspace {
             refresh_after_launch,
             custom_icons,
             show_mod_issues,
+            ..
         }: Library,
         cx: &mut Context<Self>,
     ) {
@@ -619,50 +795,7 @@ impl Workspace {
         let mut ids = HashSet::new();
         self.instances = records
             .into_iter()
-            .filter_map(|record| {
-                if !record.path.is_absolute() || !ids.insert(record.id.clone()) {
-                    return None;
-                }
-                let group = record.group.filter(|group| !group.is_empty());
-                let icon_key = record
-                    .icon
-                    .filter(|icon| !icon.is_empty())
-                    .unwrap_or_else(|| "grass".into());
-                Some(Instance {
-                    uuid: record.uuid,
-                    id: record.id,
-                    name: record.name,
-                    icon_key,
-                    path: record.path,
-                    game_root: record.game_root,
-                    instance_account_id: record.instance_account_id,
-                    quick_play: record.quick_play,
-                    window_size: record.window_size,
-                    launch_maximized: record.launch_maximized,
-                    global_data_packs_enabled: record.global_data_packs_enabled,
-                    supports_resource_packs: record.supports_resource_packs,
-                    supports_texture_packs: record.supports_texture_packs,
-                    supports_demo: record.supports_demo,
-                    locked: record.locked,
-                    max_mib: record.max_mib,
-                    min_mib: record.min_mib,
-                    last_launch: record.last_launch,
-                    play_time: record.playtime_seconds,
-                    play_time_label: record.playtime_label,
-                    show_time: record.show_game_time.unwrap_or(true),
-                    console: record.override_console.then_some([
-                        record.show_console,
-                        record.show_console_on_error,
-                        record.auto_close_console,
-                    ]),
-                    version: record.version,
-                    group,
-                    can_link: record.can_link,
-                    can_hard_link: record.can_hard_link,
-                    can_clone: record.can_clone,
-                    file_system: record.file_system,
-                })
-            })
+            .filter(|record| record.path.is_absolute() && ids.insert(record.id.clone()))
             .collect();
         self.groups = groups
             .into_iter()
@@ -779,7 +912,7 @@ impl Workspace {
     ) {
         let state = &mut self.sheep;
         let Some(backend) = state.backend.clone() else {
-            self.finish_start(key, Err("The Sheep backend is unavailable.".into()), cx);
+            self.finish_start(key, Err("The launcher is still starting.".into()), cx);
             return;
         };
         if options.demo_name.is_none()
@@ -799,65 +932,71 @@ impl Workspace {
             .workspace_store()
             .and_then(|launcher| launcher.read_preferences().ok())
             .unwrap_or_default();
-        launch::console::set_limits(key, &console_defaults);
+        let console = launch::console::writer(key, &console_defaults);
         let mut parameters = backend::launch_parameters(launch_id, instance, tab, &agent);
-        parameters["interactiveDownloads"] = json!(true);
-        if let Some(uuid) = options
+        parameters.interactive_downloads = true;
+        parameters.instance_uuid = options
             .restart
             .map(|restart| restart.uuid.as_str())
             .or(options.expected_uuid)
-        {
-            parameters["instanceUuid"] = json!(uuid);
-        }
-        if options.allow_invalid_username {
-            parameters["allowInvalidUsername"] = json!(true);
-        }
+            .map(str::to_owned);
+        parameters.allow_invalid_username = options.allow_invalid_username;
         if let Some(name) = options.demo_name {
-            parameters["demoName"] = json!(name);
+            parameters.mode = LaunchMode::Demo(name);
         } else {
             if let Some(client) = options.environment {
-                parameters["environmentId"] = json!(client.environment_id);
-                parameters["playerId"] = json!(client.player_id);
-                parameters["profileId"] = json!(client.profile);
+                parameters.player = Some(LaunchPlayer {
+                    environment_id: client.environment_id.clone(),
+                    player_id: client.player_id.clone(),
+                });
+                parameters.profile_id = Some(client.profile.clone());
             } else {
-                parameters["accountId"] =
-                    json!(self.active_account().map_or("", |a| a.id.as_str()));
+                parameters.account_id = Some(
+                    self.active_account()
+                        .map_or_else(String::new, |a| a.id.clone()),
+                );
             }
             if let Some(name) = options.offline_name {
-                parameters["offlineName"] = json!(name);
+                parameters.mode = LaunchMode::Offline(name);
             }
             if let Some(profile) = options
                 .restart
                 .and_then(|restart| restart.preparation.as_ref())
-                .and_then(|launch| launch.profile.as_deref())
+                .and_then(|launch| launch.profile.as_ref())
             {
-                parameters["profileId"] = json!(profile);
+                parameters.profile_id = Some(profile.clone());
             }
             if let Some(request) = options.shortcut {
-                parameters["instanceUuid"] = json!(request.uuid);
+                parameters.instance_uuid = Some(request.uuid.clone());
+                parameters.show_window = request.show_window;
                 if let Some(profile) = &request.profile {
-                    parameters["profileId"] = json!(profile);
+                    parameters.profile_id = Some(profile.clone());
                 }
             }
             if let Some(choice) = options.account_choice {
-                parameters["instanceUuid"] = json!(choice.instance_uuid);
-                parameters["chosenProfileId"] = json!(choice.profile_id);
-                parameters["rememberAccount"] = json!(choice.remember);
+                parameters.instance_uuid = Some(choice.instance_uuid.clone());
+                parameters.chosen_profile_id = Some(choice.profile_id.clone());
+                parameters.remember_account = choice.remember;
             }
-            if let Some(target) = options.target {
-                let (kind, value) = match target {
-                    super::QuickPlay::World(name) => ("world", name),
-                    super::QuickPlay::Server(address) => ("server", address),
-                };
-                parameters["quickPlay"] = json!({"type":kind, "value":value});
-            }
+            parameters.quick_play = options.target;
         }
+        let pending = match backend.queue_launch(parameters, console) {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.finish_start(key, Err(error), cx);
+                return;
+            }
+        };
         let launch_id = launch_id.to_owned();
         let key = key.to_owned();
         cx.spawn(async move |workspace, cx| {
-            match backend.request("launch.start", parameters).await {
-                Ok(result) if result["accountDefaultChanged"] == true => {
-                    let refreshed = backend.accounts("accounts.list", json!({})).await;
+            let result = pending
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The launcher closed during preparation.".into()));
+            match result {
+                Ok(result) if result.account_default_changed => {
+                    let refreshed = crate::backend::Accounts::load(&backend).await;
                     let _ = workspace.update(cx, |workspace, cx| {
                         if !workspace
                             .sheep_backend()
@@ -897,53 +1036,8 @@ impl Workspace {
     fn sheep_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::LibraryChanged => self.discover_sheep(cx),
-            Event::Open(request) => self.receive_open_request(request, cx),
+            Event::Import(progress) => self.receive_archive_progress(progress, cx),
             Event::Launch(event) => self.sheep_launch_event(event, cx),
-            Event::Disconnected(error) => {
-                crate::macos::set_backend_pid(None);
-                let state = &mut self.sheep;
-                state.backend = None;
-                state.pending_recoveries.clear();
-                state.profiles.clear();
-                state.active_id.clear();
-                state.account_error = None;
-                state.discovery += 1;
-                state.discovery_pending = false;
-                let created = state
-                    .creating
-                    .as_ref()
-                    .is_some_and(|pending| pending.created_id.is_some());
-
-                self.instances.clear();
-                self.groups.clear();
-                self.global_play_time = None;
-                self.dialog = None;
-                self.palette = None;
-                state.prompts.clear();
-                state.download_failures.clear();
-                let mut failed = Vec::new();
-                for session in &mut self.sessions {
-                    if session.preparation.environment.is_some() {
-                        session.restart = super::Restart::None;
-                    }
-                    if let Some(game) = &mut session.game {
-                        game.backend_exited(None, Some(error.clone()));
-                    } else {
-                        failed.push(session.key.clone());
-                    }
-                }
-                for key in failed {
-                    self.finish_start(&key, Err(error.clone()), cx);
-                }
-                self.refresh(cx);
-                if created {
-                    self.creation_refresh_failed(error, cx);
-                } else if self.sheep.creating.is_some() {
-                    self.restore_creation(Some(error), cx);
-                } else {
-                    self.report_error(error, cx);
-                }
-            }
         }
     }
 
@@ -961,31 +1055,16 @@ impl Workspace {
             }
             LaunchState::Progress(progress) if session.game.is_none() => {
                 if session.progress.as_ref() != Some(&progress) {
-                    let status = &progress.status;
-                    if session
-                        .progress
-                        .as_ref()
-                        .map(|previous| &previous.status.message)
-                        != Some(&status.message)
-                    {
-                        launch::console::report(&session.key, &status.message);
-                    }
                     session.progress = Some(progress);
                     cx.notify();
                 }
             }
             LaunchState::Progress(_) => {}
-            LaunchState::Started {
-                pid,
-                hide_launcher,
-                quit_after_game_stop,
-            } if pid > 0 && session.game.is_none() => {
+            LaunchState::Started { pid, hide_launcher } if pid > 0 && session.game.is_none() => {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
-                session.quit_after_game_stop =
-                    quit_after_game_stop && session.preparation.environment.is_none();
                 let key = session.key.clone();
-                self.finish_start(&key, Ok(RunningGame { pid, result: None }), cx);
+                self.finish_start(&key, Ok(RunningGame { pid }), cx);
             }
             LaunchState::ProfilerWait {
                 prompt_id,
@@ -1002,21 +1081,14 @@ impl Workspace {
                 });
                 cx.notify();
             }
-            LaunchState::Prompt {
-                prompt_id,
-                title,
-                message,
-                choices,
-            } => {
-                let prompt = Prompt {
+            LaunchState::MemoryPressure { prompt_id, message } => {
+                self.sheep.prompts.push_back(MemoryPrompt {
                     launch_id: event.id,
                     prompt_id,
-                    title: title.unwrap_or_else(|| session.name.clone()),
                     message,
-                    choices,
-                };
-                self.sheep.prompts.push_back(prompt);
-                self.next_sheep_prompt(cx);
+                    focus: cx.focus_handle(),
+                });
+                cx.notify();
             }
             LaunchState::DownloadFailure {
                 prompt_id,
@@ -1043,10 +1115,19 @@ impl Workspace {
             }
             LaunchState::Exited {
                 exit_code,
+                quit_after_game_stop,
                 error,
                 download_failures,
                 account_recovery,
             } => {
+                self.sheep
+                    .prompts
+                    .retain(|prompt| prompt.launch_id != event.id);
+                if matches!(&self.dialog, Some(Dialog::MemoryPressure(prompt)) if prompt.launch_id == event.id)
+                {
+                    self.dialog = None;
+                    self.focus_dialog = true;
+                }
                 self.sheep.download_failures.retain(|failure| {
                     failure
                         .prompt
@@ -1058,12 +1139,21 @@ impl Workspace {
                     self.dialog = None;
                     self.focus_dialog = true;
                 }
-                if let Some(game) = &mut session.game {
-                    game.backend_exited(exit_code, error);
+                let exit = GameExit {
+                    code: exit_code,
+                    error,
+                    quit_after_game_stop,
+                };
+                if session.game.is_some()
+                    || (exit.succeeded()
+                        && account_recovery.is_none()
+                        && download_failures.is_empty())
+                {
+                    session.exit = Some(exit);
                     self.refresh(cx);
                 } else {
                     let key = session.key.clone();
-                    let error = error.unwrap_or_else(|| match exit_code {
+                    let error = exit.error.unwrap_or_else(|| match exit_code {
                         Some(code) => format!(
                             "{} stopped before its game window opened (exit code {code}).",
                             session.name
@@ -1099,60 +1189,139 @@ impl Workspace {
         }
     }
 
-    fn next_sheep_prompt(&mut self, cx: &mut Context<Self>) {
-        let state = &mut self.sheep;
-        let Some(backend) = state.backend.clone() else {
-            return;
-        };
-        if state.prompt_open {
+    pub(super) fn show_memory_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.dialog.is_some() || self.palette.is_some() || self.onboarding.is_some()
+        {
             return;
         }
-        let prompt = loop {
-            let Some(prompt) = state.prompts.pop_front() else {
-                return;
-            };
-            if !self
-                .sessions
-                .iter()
-                .any(|session| session.backend_id == prompt.launch_id)
-            {
-                continue;
-            }
-            if prompt.choices.is_empty() {
-                backend.cancel(&prompt.launch_id);
-                continue;
-            }
-            break prompt;
-        };
-        state.prompt_open = true;
-        let home = self.home;
-        cx.spawn(async move |workspace, cx| {
-            let choice = home.update(cx, |workspace, window, cx| {
-                workspace.publish_launcher_focus();
+        while let Some(prompt) = self.sheep.prompts.pop_front() {
+            if self.sessions.iter().any(|session| {
+                session.backend_id == prompt.launch_id && !session.launch_stop_pending()
+            }) {
+                self.publish_launcher_focus();
                 cx.activate(true);
                 window.activate_window();
-                let labels = prompt.choices.iter().map(|choice| match choice.as_str() {
-                    "continue" => "Continue",
-                    "cancel" => "Cancel",
-                    choice => choice,
-                }).collect::<Vec<_>>();
-                window.prompt(PromptLevel::Warning, &prompt.title, Some(&prompt.message), &labels, cx)
-            }).ok();
-            let selected = match choice {
-                Some(choice) => choice.await.ok().and_then(|index| prompt.choices.get(index)),
-                None => None,
-            };
-            if let Some(response) = selected {
-                let _ = backend.request("launch.respond", json!({ "launchId": prompt.launch_id, "promptId": prompt.prompt_id, "response": response })).await;
-            } else {
-                backend.cancel(&prompt.launch_id);
+                self.show_dialog(Dialog::MemoryPressure(prompt), cx);
+                return;
             }
+        }
+    }
+
+    pub(super) fn answer_memory_prompt(&mut self, choice: LaunchChoice, cx: &mut Context<Self>) {
+        let Some(Dialog::MemoryPressure(prompt)) = self.dialog.take() else {
+            return;
+        };
+        let Some(backend) = self.sheep_backend().cloned() else {
+            return;
+        };
+        let reply = LaunchResponse {
+            launch_id: prompt.launch_id.clone(),
+            prompt_id: prompt.prompt_id,
+            choice,
+        };
+        cx.spawn(async move |workspace, cx| {
+            let result = backend.run(Backend::launch_respond, reply).await;
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.sheep.prompt_open = false;
-                workspace.next_sheep_prompt(cx);
+                if let Err(error) = result
+                    && workspace.sessions.iter().any(|session| {
+                        session.backend_id == prompt.launch_id && !session.launch_stop_pending()
+                    })
+                {
+                    workspace.cancel_launch(prompt.launch_id, cx);
+                    workspace.report_error(error, cx);
+                }
                 workspace.publish_selection();
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
+}
+
+pub(super) enum CreationRequest {
+    Create(CreateRequest),
+    FtbApp(ImportRequest),
+    Archive(CreationSettings, ImportLocation),
+}
+
+#[test]
+fn late_account_replies_cannot_undo_a_newer_selection() {
+    let mut state = LauncherState::default();
+    let snapshot = |sequence, id: &str| {
+        backend::Accounts::from_snapshot(sheep_engine::AccountSnapshot {
+            sequence,
+            configured: true,
+            active_id: id.into(),
+            accounts: vec![sheep_engine::ProfileSummary {
+                id: id.into(),
+                ..Default::default()
+            }],
+            login: None,
+            provider: None,
+        })
+        .unwrap()
+    };
+    assert!(state.accept_accounts(snapshot(2, "new")));
+    assert!(!state.accept_accounts(snapshot(1, "old")));
+    assert_eq!(state.active_id, "new");
+    assert_eq!(state.profiles[0].id, "new");
+    assert!(state.accept_accounts(snapshot(3, "next")));
+    assert_eq!(state.active_id, "next");
+}
+
+#[test]
+fn library_refresh_preserves_one_followup_and_discards_stale_results() {
+    let mut state = LauncherState::default();
+    let first = state.request_discovery().unwrap();
+    for _ in 0..32 {
+        assert_eq!(state.request_discovery(), None);
+    }
+    assert!(!state.finish_discovery(first));
+    assert!(state.discovery_pending);
+    let latest = state.request_discovery().unwrap();
+    assert_eq!(latest, first + 1);
+    assert!(state.finish_discovery(latest));
+    assert!(!state.discovery_pending);
+    let interrupted = state.request_discovery().unwrap();
+    state.renaming_instance = true;
+    state.discovery += 1;
+    assert_eq!(state.request_discovery(), None);
+    assert!(!state.finish_discovery(interrupted));
+    assert_eq!(state.request_discovery(), None);
+    assert!(state.discovery_pending);
+    state.renaming_instance = false;
+    let after_rename = state.request_discovery().unwrap();
+    assert!(state.finish_discovery(after_rename));
+}
+
+#[test]
+fn failed_library_open_discards_commands_before_retry() {
+    use crate::backend::OpenRequest;
+    let mut state = LauncherState {
+        connecting: true,
+        live_check: true,
+        select_instance: Some("Seed".into()),
+        ..Default::default()
+    };
+    state
+        .pending_launches
+        .push_back(OpenRequest::Show { id: "Seed".into() });
+    state.pending_launches.push_back(OpenRequest::Launch {
+        id: "Seed".into(),
+        profile: None,
+        show_window: false,
+        offline: None,
+        world: None,
+        server: None,
+    });
+    assert_eq!(state.open_policy(), backend::OpenPolicy::Starting);
+    state.library_load_failed();
+    assert_eq!(state.open_policy(), backend::OpenPolicy::Failed);
+    assert!(state.live_check);
+    assert!(!state.connecting);
+    assert!(state.pending_launches.is_empty());
+    assert!(state.select_instance.is_none());
+    let retry = state.request_discovery().unwrap();
+    assert!(state.finish_discovery(retry));
+    assert!(state.pending_launches.is_empty());
 }

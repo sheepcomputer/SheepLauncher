@@ -9,13 +9,13 @@ import uuid
 from ax import AXError
 from .instance_detect import guest_check
 from ..launcher_settings import open_page
-from ..launcher_settings.mods_toggles import click_switch
 from ..modpacks.archives import checked
+from ..workspace import pointer_scale
 
 JAVA_KEYS = (
     "JavaPath", "JavaVersion", "JavaArchitecture", "JavaRealArchitecture", "JavaVendor",
     "JavaSignature", "AutomaticJavaSwitch", "AutomaticJavaDownload", "AutomaticJavaUpdate",
-    "IgnoreJavaCompatibility", "IgnoreJavaWizard", "MinMemAlloc", "MaxMemAlloc", "JvmArgs",
+    "IgnoreJavaCompatibility", "IgnoreJavaWizard", "MinMemAlloc", "MaxMemAlloc", "LowMemWarning", "JvmArgs",
 )
 
 
@@ -30,7 +30,7 @@ def isolated_installation(ui, app, **overrides):
         test -f ../.guest-only
         cfg=sheeplauncher.cfg
         guard="/tmp/$token"
-        test -f "$cfg" && test ! -L "$cfg"
+        test -f "$cfg" && test ! -L "$cfg" || exit 1
         test "$(head -1 "$cfg")" = '[General]'
     """
     guest_check(ui, base + r"""
@@ -62,7 +62,7 @@ def isolated_installation(ui, app, **overrides):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         guest_check(ui, base + r"""
-            test -f "$guard/saved" && test ! -L "$guard/saved"
+            test -f "$guard/saved" && test ! -L "$guard/saved" || exit 1
             sed -Ei '' "/$keys/d" "$cfg"
             sed -i '' "1r $guard/saved" "$cfg"
             sed -En "/$keys/p" "$cfg" | cmp -s - "$guard/saved"
@@ -98,6 +98,63 @@ def dismiss_error(ax, message):
     ax.get_by_id("preferences-status-dialog").expect_absent()
 
 
+def limits_and_arguments(ui, app):
+    from .instance_preferences import MEMORY_ERROR, VERSION_ERROR
+
+    def fields(ax, low, high, args, warn):
+        values = []
+        for key, label, value in (("MinMemAlloc", "Minimum memory usage (MiB)", low),
+                                  ("MaxMemAlloc", "Maximum memory usage (MiB)", high),
+                                  ("JvmArgs", "JVM arguments", args)):
+            control = ax.get_by_id(key, name=label).wait_until_visible()
+            if not {"AXTextField", "id"}.issubset(control.inspect()):
+                raise AssertionError("Expected an identified global Java text field")
+            control.run("value", value=value)
+            values.append(control)
+        warning = ax.get_by_id("preferences-toggle/LowMemWarning",
+                               name="Warn when there is not enough free memory").wait_until_actionable()
+        if not {"AXCheckBox", "id", "AXPress"}.issubset(warning.inspect()):
+            raise AssertionError("Expected a global memory warning switch")
+        checked(warning, warn)
+        return (*values, warning)
+
+    with isolated_installation(ui, app, LowMemWarning="true", JvmArgs="-ea") as (base, _):
+        ax = preferences(ui, app)
+        minimum, maximum, args, warning = fields(ax, "64", "512", "-ea", True)
+        dialog = ax.within("preferences-status-dialog")
+        minimum.fill("700")
+        dialog.get_by_id("launcher-memory-warning", name="Maximum memory is below minimum memory.").wait_until_visible()
+        dialog.get_by_id("preferences-status", name="Maximum memory must be greater than or equal to minimum memory.").wait_until_visible()
+        persisted(ui, base, "MinMemAlloc", "64")
+        persisted(ui, base, "MaxMemAlloc", "512")
+        minimum.fill("128")
+        persisted(ui, base, "MinMemAlloc", "128")
+        ax.get_by_id("preferences-status-dialog").expect_absent()
+        maximum.fill("1048576")
+        dialog.get_by_id("launcher-memory-warning", name="Maximum memory allocation meets or exceeds your system memory capacity.").wait_until_visible()
+        maximum.fill("768")
+        persisted(ui, base, "MaxMemAlloc", "768")
+        ax.get_by_id("preferences-status-dialog").expect_absent()
+        warning.click()
+        checked(warning, False)
+        persisted(ui, base, "LowMemWarning", "false")
+        for value, error in (("-Xmx256m", MEMORY_ERROR), ("-version:17", VERSION_ERROR)):
+            args.fill(value)
+            dialog.get_by_id("preferences-status", name=error).wait_until_visible()
+            persisted(ui, base, "JvmArgs", "-ea")
+        args.fill("-Dsheep.qa.heap=valid")
+        persisted(ui, base, "JvmArgs", '"-Dsheep.qa.heap=valid"')
+        ax.get_by_id("preferences-status-dialog").expect_absent()
+        ui.stop(app, menu=False)
+        ax = preferences(ui, app)
+        fields(ax, "128", "768", "-Dsheep.qa.heap=valid", False)
+        ui.stop(app, menu=False)
+        persisted(ui, base, "MinMemAlloc", "128")
+        persisted(ui, base, "MaxMemAlloc", "768")
+        persisted(ui, base, "LowMemWarning", "false")
+        persisted(ui, base, "JvmArgs", '"-Dsheep.qa.heap=valid"')
+
+
 def native_picker(ui, ax, browse, path=None):
     browse.click()
     cancel = ax.get_by_role("AXButton", name="Cancel")
@@ -115,8 +172,8 @@ def native_picker(ui, ax, browse, path=None):
         if path is None:
             cancel.click()
             return
-    ui.key("meta-shift-g")
-    ui.key("meta-a")
+    ui.command_key("shift-g")
+    ui.command_key("a")
     if path.startswith("~"):
         ui.key("shift-`")
         path = path[1:]
@@ -170,6 +227,86 @@ def browse(ui, app):
         persisted(ui, base, "JavaPath", runtime)
         print("Global Java browse cancellation, rejection and persisted selection checked.", flush=True)
 
+    with isolated_installation(ui, app, IgnoreJavaWizard="true") as (base, _):
+        guest_check(ui, base + """sed -Ei '' '/^AutomaticJava(Switch|Download|Update)=/d' "$cfg" """)
+
+        def automatic(ax):
+            ax.get_by_id("java-pin-auto-detect", name="Auto-detect Java version").expect_checked()
+            for setting in ("AutomaticJavaDownload", "AutomaticJavaUpdate"):
+                switch = ax.get_by_id("preferences-toggle/" + setting, name=SWITCHES[setting])
+                switch.wait_until_actionable().expect_checked()
+
+        ax = preferences(ui, app)
+        automatic(ax)
+        native_picker(ui, ax, ax.get_by_id("java-executable/browse", name="Browse"), path)
+        ax.get_by_id("java-executable/reset").wait_until_actionable(30)
+        persisted(ui, base, "JavaPath", runtime)
+        automatic(ax)
+        ui.stop(app, menu=False)
+        ax = preferences(ui, app)
+        automatic(ax)
+        for setting in ("AutomaticJavaSwitch", "AutomaticJavaDownload", "AutomaticJavaUpdate"):
+            persisted(ui, base, setting, "true")
+        ax.get_by_id("java-executable/reset", name="Reset to Automatic").click()
+        ax.get_by_id("java-executable-path", name="Automatic").wait_until_visible(25)
+        persisted(ui, base, "JavaPath", "")
+        automatic(ax)
+        print("First Java selection, restart and reset retained the implicit automatic preferences.", flush=True)
+
+
+def quit_while_testing(ui, app):
+    with isolated_installation(ui, app) as (base, _):
+        fixture = base + r'''
+            test -f "$guard/saved" && test ! -L "$guard" || exit 87
+            probe="$guard/java"
+            marker="$guard/checker"
+        '''
+        try:
+            guest_check(ui, fixture + r'''
+                test ! -e "$probe" && test ! -L "$probe" && test ! -e "$marker" && test ! -L "$marker" || exit 1
+                cat > "$probe" <<'PROBE'
+#!/bin/sh
+set -euC
+case "$*" in *"-jar "*"JavaCheck.jar") ;; *) exit 81 ;; esac
+printf '%s\n' "$$" > "$(dirname "$0")/checker"
+exec /bin/sleep 45
+PROBE
+                chmod 700 "$probe"
+                sed -i '' "s|^JavaPath=$|JavaPath=$probe|" "$cfg"
+                sed -En "/$keys/p" "$cfg" > "$guard/selected"
+            ''')
+            ax = preferences(ui, app)
+            test = ax.get_by_id("test-prism-java", name="Test")
+            test.wait_until_actionable().click()
+            guest_check(ui, fixture + r'''
+                for attempt in {1..80}; do
+                    if test -s "$marker"; then break; fi
+                    sleep .05
+                done
+                pid=$(cat "$marker")
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 82
+                test "$(ps -p "$pid" -o ppid= | tr -d ' ')" = "$(pgrep -x SheepLauncher)" || exit 83
+                kill -0 "$pid"
+            ''')
+            test.expect_disabled()
+            ui.stop(app, menu=False, timeout=20)
+            for restart in (False, True):
+                if restart:
+                    ax = preferences(ui, app)
+                    ax.get_by_id("test-prism-java", name="Test").wait_until_actionable()
+                    ax.get_by_id("java-test-result").expect_absent()
+                guest_check(ui, fixture + r'''
+                    pid=$(cat "$marker")
+                    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 84
+                    if kill -0 "$pid" 2>/dev/null; then exit 85; fi
+                    sed -En "/$keys/p" "$cfg" | cmp -s - "$guard/selected" || exit 86
+                ''')
+            print("Quit reaped the running Java checker and retained the selected settings.", flush=True)
+        finally:
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            guest_check(ui, fixture + 'rm -f "$probe" "$marker" "$guard/selected"')
+
 
 def test_settings(ui, app):
     _, runtime, *_ = trusted_runtime(ui)
@@ -195,6 +332,18 @@ def test_settings(ui, app):
 
 
 def toggle(ui, ax, key, name, *, enabled=True):
+    if key in ("AutomaticJavaDownload", "AutomaticJavaUpdate"):
+        control = ax.get_by_id("preferences-toggle/" + key, name=name).wait_until_visible()
+        traits = set(control.inspect())
+        if not {"AXCheckBox", "id"}.issubset(traits):
+            raise AssertionError("Expected an identified automatic Java switch")
+        if not enabled:
+            control.expect_disabled()
+        else:
+            if "AXPress" not in traits:
+                raise AssertionError("The automatic Java switch lacks a press action")
+            control.click()
+        return control
     control = ax.get_by_role("AXCheckBox", name)
     control.wait_until_visible()
     try:
@@ -203,7 +352,15 @@ def toggle(ui, ax, key, name, *, enabled=True):
         if error.reason not in ("unsupported", "disabled"):
             raise
         print(f"{key} requires a pointer fallback for {name} ({error.reason}).", flush=True)
-        click_switch(ui, name)
+        # The two skip switches expose roles but no AX frames. Their track centers
+        # align with the identified update switch in the same Java Installation card.
+        scale = pointer_scale(ui)
+        _, row = ui.wait(name, exact=True)
+        left, _, width, _ = ax.get_by_id("preferences-toggle/AutomaticJavaUpdate").frame()
+        ui.screen.mouseMove((left + width // 2) * scale, row)
+        time.sleep(.25)
+        ui.screen.mousePress(1)
+        time.sleep(.25)
     else:
         if not enabled:
             raise AssertionError(f"{key} is actionable while its prerequisite is off")

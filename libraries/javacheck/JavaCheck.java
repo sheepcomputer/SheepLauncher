@@ -14,6 +14,13 @@ public final class JavaCheck {
             }
         }
 
+        if ("1".equals(System.getenv("SHEEP_CHECK_JAVA_HOME"))) {
+            String home = System.getProperty("java.home");
+            if (home != null) {
+                System.out.println("java.home=" + home);
+            }
+        }
+
         System.exit(returnCode);
     }
 }

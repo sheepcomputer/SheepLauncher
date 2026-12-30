@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Observe mapped libraries and crash behavior in the disposable real client."""
 
-import re
 import time
 from contextlib import contextmanager
 
@@ -180,68 +179,6 @@ def native_libraries(ui, app):
         ui.stop(app, menu=False)
 
 
-def create_world(ui):
-    # Embedded Minecraft can consume the first press to take focus. Keep
-    # trying the title action while the fresh frame still shows the title.
-    from io import BytesIO
-    from PIL import Image
-    from ..modpacks.import_launch import click
-
-    deadline = time.monotonic() + 60
-    stage = "title"
-    origin = None
-    while time.monotonic() < deadline:
-        words = ui.words() + ui.enlarged_words()
-        if origin is not None:
-            # A fresh client can render small, low-contrast setup labels. Read the
-            # center column of the same framebuffer around the last title button.
-            with Image.open(BytesIO(ui.frame)) as frame:
-                x, y = origin
-                left, right = max(0, x - 350), min(frame.width, x + 350)
-                words.extend(ui.enlarged_words((left, 0, right, frame.height)))
-        labels = [(re.sub(r'[^a-z0-9 ]', '', label.casefold()).strip().replace("worid", "world"), x, y)
-                  for label, x, y in words]
-        def matches(label):
-            return [(x, y) for text, x, y in labels if text == label]
-
-        singleplayer = matches("singleplayer") or matches("single player")
-        if singleplayer and matches("quit game"):
-            origin = singleplayer[0]
-            click(ui, origin)
-            time.sleep(.8)
-            # Move off the button so the next fresh frame is not highlighted.
-            ui.screen.mouseMove(origin[0], max(1, origin[1] - 80))
-            continue
-        cancel = matches("cancel")
-        create = matches("create new world")
-        name = matches("world name") or matches("new world")
-        tab = matches("world")
-        if (name or tab) and (cancel or create):
-            stage = "world setup"
-            # The creation screen has a heading and footer with the same
-            # wording. Use only the footer beside the Cancel control.
-            for x, y in sorted(create, key=lambda point: point[1], reverse=True):
-                if any(x < right and abs(y - row) <= 15 for right, row in cancel):
-                    click(ui, (x, y))
-                    return
-            for center, top in tab:
-                for right, row in cancel:
-                    if 40 < right - center < 260 and row - top > 80:
-                        click(ui, (2 * center - right, row))
-                        return
-            # The footer may read correctly while the Cancel label does not.
-            # Require both the World setup tab/name and a lower creation action.
-            for x, y in sorted(create, key=lambda point: point[1], reverse=True):
-                if any(top + 100 < y for _, top in name) and tab:
-                    click(ui, (x, y))
-                    return
-        elif create and matches("select world"):
-            stage = "world picker"
-            click(ui, max(create, key=lambda point: point[1]))
-        time.sleep(.4)
-    raise TimeoutError(f"Could not submit creation of the disposable world from the {stage} screen.")
-
-
 def crash_client(ui, base):
     guest_check(ui, base + r'''
         test ! -L "$game_dir/saves"
@@ -249,7 +186,7 @@ def crash_client(ui, base):
             test -d "$game_dir/saves" && test -z "$(find "$game_dir/saves" -mindepth 1 -print -quit)" || exit 77
         fi
     ''', "The disposable game unexpectedly had an existing save")
-    create_world(ui)
+    game.create_world(ui)
     game.wait_for(ui, base, r'''
         test -s "$world/level.dat" && grep -q 'joined the game' "$log" &&
         game_owner && test "$pid" = "$(world_owner)"

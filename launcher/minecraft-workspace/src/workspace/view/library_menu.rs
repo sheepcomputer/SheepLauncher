@@ -1,3 +1,4 @@
+use crate::backend::Backend;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -37,9 +38,7 @@ impl Workspace {
         };
         self.busy = true;
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("metadata.clear", serde_json::json!({}))
-                .await;
+            let result = backend.run(Backend::metadata_clear, ()).await;
             let _ = workspace.update(cx, |this, cx| {
                 this.busy = false;
                 if let Err(error) = result {
@@ -54,7 +53,12 @@ impl Workspace {
 
     fn undo_trash(&mut self, cx: &mut Context<Self>) {
         if self.sheep.can_undo_trash {
-            self.mutate_sheep("instances.undoTrash", serde_json::json!({}), false, cx);
+            self.edit_library(None, Backend::instances_undo_trash, (), |workspace, restored, cx| {
+                workspace.sheep.can_undo_trash = false;
+                if !restored {
+                    workspace.report_error("Some items couldn’t be restored. Check the instance group and look in the Trash for the instance or its shortcuts.".into(), cx);
+                }
+            }, cx);
         }
     }
 
@@ -312,7 +316,16 @@ impl Workspace {
         );
     }
 
-    fn rename_environment_dialog(&mut self, id: String, title: String, cx: &mut Context<Self>) {
+    fn rename_environment_dialog(
+        &mut self,
+        env: &super::super::environments::Environment,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.select_environment(env) {
+            Ok(target) => Box::new(target),
+            Err(error) => return self.report_error(error, cx),
+        };
+        let title = env.name.clone();
         let (key, label) = ("environment-rename", "Environment name");
         let name = cx.new(|cx| {
             super::super::input::TextInput::new(title, label, cx)
@@ -320,7 +333,7 @@ impl Workspace {
                 .accessible_label(translate(label))
         });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
-        self.show_dialog(super::super::Dialog::RenameEnvironment { id, name }, cx);
+        self.show_dialog(super::super::Dialog::RenameEnvironment { target, name }, cx);
     }
 
     pub(super) fn environment_menu(
@@ -364,23 +377,25 @@ impl Workspace {
                         match key {
                             "launch" => this.launch_environment(env, w, cx),
                             "edit" => this.edit_environment(env, cx),
-                            "rename" => this.rename_environment_dialog(env.id, env.name, cx),
+                            "rename" => this.rename_environment_dialog(&env, cx),
                             "duplicate" => {
                                 if let Err(error) = this
-                                    .save_environment(&env.duplicate())
+                                    .save_environment(None, &env.duplicate())
                                     .and_then(|()| this.refresh_environment_cards(cx))
                                 {
                                     this.report_error(error, cx);
                                 }
                             }
                             "export" => this.export_environment(env, cx),
-                            "delete" => this.show_dialog(
-                                super::super::Dialog::DeleteEnvironment {
-                                    id: env.id,
-                                    name: env.name,
-                                },
-                                cx,
-                            ),
+                            "delete" => match this.select_environment(&env) {
+                                Ok(target) => this.show_dialog(
+                                    super::super::Dialog::DeleteEnvironment {
+                                        target: Box::new(target),
+                                    },
+                                    cx,
+                                ),
+                                Err(error) => this.report_error(error, cx),
+                            },
                             _ => unreachable!(),
                         }
                     }),

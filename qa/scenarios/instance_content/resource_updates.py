@@ -115,7 +115,7 @@ def apply(ax, count, ui=None, *, resource_packs=False):
         busy = ax.get_by_id("resource-update-status", name="Applying resource updates…")
         busy.wait_until_visible(3)
         ax.get_by_id("editor-nav-Version").expect_disabled()
-        ui.key("meta-w")
+        ui.command_key("w")
         ax.get_by_id("resource-update-panel").wait_until_visible()
         print("Update QA close guard", flush=True)
     ax.get_by_id("resource-update-status", name="No resources were updated." if count == 0 else "Updated 1 resource." if count == 1 else f"Updated {count} resources.").wait_until_visible(120)
@@ -124,8 +124,10 @@ def apply(ax, count, ui=None, *, resource_packs=False):
 def expect_backup(ui, base, old):
     original = shlex.quote(old["sha512"])
     guest_check(ui, base + f'''
+        test -d ../.sheep-resource-backups && test ! -L ../.sheep-resource-backups || exit 67
+        shopt -s nullglob dotglob
         set -- ../.sheep-resource-backups/*
-        test "$#" -eq 1 && test -f "$1"
+        test "$#" -eq 1 && test -f "$1" && test ! -L "$1" || exit 68
         test "$(/usr/bin/shasum -a 512 -- "$1" | cut -d " " -f1)" = {original}
     ''', "The resource update did not preserve a backup of the original bytes")
 
@@ -203,7 +205,7 @@ def type_update(ui, app, kind):
             var = "SheepShaderPackUpdateChannel" if kind == "shader_packs" else "SheepTexturePackUpdateChannel"
             guest_check(ui, base + f"""
                 grep -qx '{var}=release' ../instance.cfg
-                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg
+                ! grep -q '^SheepModUpdateChannel=release' ../instance.cfg || exit 1
                 ! grep -q '^SheepResourcePackUpdateChannel=release' ../instance.cfg
             """, f"{section} update channel did not persist independently")
             ax = open_section(ui, app, section, browse=False)

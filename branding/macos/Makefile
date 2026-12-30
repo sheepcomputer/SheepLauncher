@@ -1,4 +1,5 @@
-# Assemble the local development app with the same backend and JARs as the CLI.
+SHELL = /bin/bash
+# Assemble the local development app with the same executable and JARs as the CLI.
 BUILD ?= $(CURDIR)/../../build/sheep
 CONTENTS = $(BUILD)/SheepLauncher.app/Contents
 PLIST = $(CONTENTS)/Info.plist
@@ -7,10 +8,17 @@ NATIVE = ../../launcher/minecraft-workspace/src
 VERSION := $(shell awk -F '"' '/^version = / {print $$2; exit}' ../../launcher/minecraft-workspace/Cargo.toml)
 
 .PHONY: app
-app: $(BUILD)/SheepLauncher $(BUILD)/sheep-backend dock-plugin
-	mkdir -p "$(CONTENTS)/MacOS/jars" "$(CONTENTS)/Resources"
-	install -m 755 "$(BUILD)/SheepLauncher" "$(BUILD)/sheep-backend" "$(CONTENTS)/MacOS/"
-	install -m 644 "$(BUILD)"/jars/*.jar "$(CONTENTS)/MacOS/jars/"
+app: dock-plugin
+	test -x "$(BUILD)/SheepLauncher"
+	mkdir -p "$(CONTENTS)/MacOS" "$(CONTENTS)/Resources/jars"
+	rm -f "$(CONTENTS)/MacOS/sheep-backend"
+	install -m 755 "$(BUILD)/SheepLauncher" "$(CONTENTS)/MacOS/"
+	install -m 644 "$(BUILD)"/jars/{JavaCheck,NewLaunch,NewLaunchLegacy}.jar "$(CONTENTS)/Resources/jars/"
+	if [ -d "$(CONTENTS)/MacOS/jars" ] && [ ! -L "$(CONTENTS)/MacOS/jars" ]; then \
+	    rm -f "$(CONTENTS)"/MacOS/jars/{JavaCheck,NewLaunch,NewLaunchLegacy}.jar; \
+	    rmdir "$(CONTENTS)/MacOS/jars"; \
+	fi
+	ln -sfn ../Resources/jars "$(CONTENTS)/MacOS/jars"
 	xcrun actool "$(CURDIR)/SheepLauncher.icon" --compile "$(CONTENTS)/Resources" \
 		--output-partial-info-plist "$(PLIST)" --app-icon SheepLauncher \
 		--enable-on-demand-resources NO --target-device mac \

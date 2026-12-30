@@ -106,7 +106,7 @@ impl Workspace {
                             )),
                     )
                     .children(CONTENT.chunks(2).enumerate().map(|(row, pair)| {
-                        let options = pair.iter().enumerate().map(|(column, &(key, label))| {
+                        let options = pair.iter().enumerate().map(|(column, &(key, label, _))| {
                             let index = row * 2 + column;
                             copy_option(
                                 format!("copy-content/{key}"),

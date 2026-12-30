@@ -535,11 +535,20 @@ impl Workspace {
                         window,
                         move |editor: &mut Editor, owner, window, cx| {
                             let workspace = owner.read(cx);
-                            editor.backend = workspace.sheep_backend().cloned();
+                            if let Some(backend) = workspace.sheep_backend() {
+                                if !editor.backend.as_ref().is_some_and(|current| current.is_editor_for(backend)) {
+                                    editor.backend = Some(Arc::new(backend.for_editor(&editor.instance)));
+                                }
+                            } else {
+                                editor.backend = None;
+                            }
                             let Some(current) = workspace
                                 .instances
                                 .iter()
-                                .find(|instance| instance.id == editor.instance.id)
+                                .find(|instance| {
+                                    instance.same_instance(&editor.instance)
+                                        || editor.backend.as_ref().is_some_and(|engine| engine.editing(instance))
+                                })
                             else {
                                 editor.available = false;
                                 if workspace.sheep_backend().is_some()
@@ -586,6 +595,7 @@ impl Workspace {
                             if data_packs_disabled {
                                 editor.hide_global_data_packs(cx);
                             }
+                            editor.resume_download_search(cx);
                             cx.notify();
                         },
                     )
@@ -792,8 +802,8 @@ impl Editor {
                     self.refresh_details(cx);
                 }
             }
-            Page::Downloads
-            | Page::DownloadProject
+            Page::Downloads => self.resume_download_search(cx),
+            Page::DownloadProject
             | Page::DownloadReview
             | Page::ModExport
             | Page::Version
@@ -942,7 +952,13 @@ impl Editor {
         let instance = instance.unwrap_or_default();
         let directory = instance.path.clone();
         let home = owner.read(cx).home;
-        let backend = owner.read(cx).sheep_backend().cloned();
+        let backend = owner.read(cx).sheep_backend().map(|engine| {
+            if launcher_logs {
+                engine.clone()
+            } else {
+                Arc::new(engine.for_editor(&instance))
+            }
+        });
         let navigation_search = cx.new(|cx| {
             TextInput::new("", "Search Settings", cx)
                 .inline()
@@ -962,6 +978,11 @@ impl Editor {
         });
         cx.observe(&notes, |_, _, cx| cx.notify()).detach();
         let log = LogView::new(cx);
+        cx.on_app_quit(|editor: &mut Editor, cx| {
+            editor.finish_instance_edits(cx);
+            std::future::ready(())
+        })
+        .detach();
         let refresh = cx.spawn(async move |editor, cx| {
             loop {
                 cx.background_executor()
@@ -1036,7 +1057,7 @@ impl Editor {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Div, Option<Div>) {
+    ) -> (Div, Option<Div>, Option<Div>) {
         let body = match self.page {
             Page::ArchivedLog(_) => self.log_panel(window, cx),
             _ => self.content_panel(
@@ -1045,7 +1066,11 @@ impl Editor {
                 cx,
             ),
         };
-        (body, self.content_upload_dialog(window, cx))
+        (
+            body,
+            self.content_upload_dialog(window, cx),
+            self.mod_status_notification(cx),
+        )
     }
 
     pub(super) fn reader_search(&self) -> Option<Entity<TextInput>> {

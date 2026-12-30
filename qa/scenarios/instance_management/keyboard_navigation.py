@@ -6,6 +6,8 @@ from ax import AXError
 import json
 import uuid
 
+from ..modpacks.archives import single_pane
+
 
 @contextmanager
 def navigation_fixture(ui, app, *, wrapped=False):
@@ -18,7 +20,9 @@ def navigation_fixture(ui, app, *, wrapped=False):
         guard=".$prefix"
         groups=../instgroups.json
         settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
-        test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings"
+        localcfg="${settings%/*}/library/launcher.cfg"
+        test ! -L "$guard" && test ! -L "$groups" && test ! -L "$settings" || exit 1
+        test -f "$localcfg" && test ! -L "$localcfg" || exit 1
     '''
     def group(*numbers):
         return {"hidden": False, "instances": [prefix + str(number) for number in numbers]}
@@ -33,11 +37,17 @@ def navigation_fixture(ui, app, *, wrapped=False):
     }}, separators=(",", ":"))
     ui.shell(base + r'''
         mkdir "$guard"
+        cp -p "$localcfg" "$guard/localcfg"
         if [[ -f "$groups" ]]; then cp -p "$groups" "$guard/groups"; fi
         if [[ -f "$settings" ]]; then cp -p "$settings" "$guard/settings"; fi
     ''')
     try:
         ui.shell(base + f"""printf '%s\\n' '{groups}' > "$groups"\n""" + r'''
+            if [[ "$count" == 40 ]]; then
+                sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+                printf '\nRestoreWorkspace=true\n' >> "$localcfg"
+                grep -qx 'RestoreWorkspace=true' "$localcfg"
+            fi
             for number in $(seq 1 "$count"); do
                 card="$prefix$number"
                 mkdir "$card"
@@ -55,10 +65,11 @@ def navigation_fixture(ui, app, *, wrapped=False):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         ui.shell(base + r'''
-            test -d "$guard" && test ! -L "$guard"
-            for name in groups settings; do
+            test -d "$guard" && test ! -L "$guard" || exit 1
+            for name in groups settings localcfg; do
                 dest="$groups"
                 if [[ "$name" == settings ]]; then dest="$settings"; fi
+                if [[ "$name" == localcfg ]]; then dest="$localcfg"; test -f "$guard/localcfg"; fi
                 if [[ -f "$guard/$name" ]]; then
                     cp -p "$guard/$name" "$dest"
                     cmp -s "$guard/$name" "$dest"
@@ -70,7 +81,7 @@ def navigation_fixture(ui, app, *, wrapped=False):
             for number in $(seq 1 "$count"); do
                 card="$prefix$number"
                 if [[ -d "$card" ]]; then
-                    test ! -L "$card" && test -f "$card/$prefix"
+                    test ! -L "$card" && test -f "$card/$prefix" || exit 1
                     rm -rf -- "$card"
                 fi
             done
@@ -79,7 +90,7 @@ def navigation_fixture(ui, app, *, wrapped=False):
 
 
 def exercise(ui, app):
-    with navigation_fixture(ui, app, wrapped=True) as (base, prefix):
+    with single_pane(ui, app), navigation_fixture(ui, app, wrapped=True) as (base, prefix):
         ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("instance/" + prefix + "1").wait_until_actionable(45)

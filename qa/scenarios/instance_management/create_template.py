@@ -16,11 +16,11 @@ def template_fixture(ui, app):
         set -eu
         umask 077
         cd "$HOME/SheepQA/sheep"
-        test -f ../.guest-only && test ! -L instances
+        test -f ../.guest-only && test ! -L ../.guest-only && test ! -L instances || exit 1
         prefs=sheeplauncher.cfg
         guard="instances/.$prefix"
         template="$guard/template"
-        test -f "$prefs" && test ! -L "$prefs" && test ! -L "$guard"
+        test -f "$prefs" && test ! -L "$prefs" && test ! -L "$guard" || exit 1
     '''
     ui.shell(base + r'''
         mkdir "$guard"
@@ -39,14 +39,14 @@ def template_fixture(ui, app):
         if ui.process and ui.process.poll() is None:
             ui.stop(app, menu=False)
         ui.shell(base + r'''
-            test -f "$guard/$prefix" && test ! -L "$guard/original"
+            test -f "$guard/$prefix" && test ! -L "$guard/original" || exit 1
             sed -i '' '/^TemplateDir=/d; /^LastUsedInstDirForNewInstance=/d' "$prefs"
             sed -i '' "1r $guard/original" "$prefs"
             sed -n '/^TemplateDir=/p; /^LastUsedInstDirForNewInstance=/p' "$prefs" | cmp -s "$guard/original" - || exit 88
             for suffix in cancel copied blank stale swapped linked; do
                 item="instances/$prefix-$suffix"
                 if [[ -e "$item" || -L "$item" ]]; then
-                    test -d "$item" && test ! -L "$item" && test ! -L "$item/instance.cfg"
+                    test -d "$item" && test ! -L "$item" && test ! -L "$item/instance.cfg" || exit 1
                     grep -Fxq "name=$prefix-$suffix" "$item/instance.cfg"
                     rm -rf -- "$item"
                 fi
@@ -161,11 +161,11 @@ def exercise(ui, app):
             blank="instances/$prefix-blank/minecraft"
             test -f "instances/$prefix-copied/mmc-pack.json"
             test -f "instances/$prefix-blank/mmc-pack.json"
-            test ! -e "instances/$prefix-cancel" && test ! -e "instances/$prefix-stale"
-            test ! -L "$copied/config/qa.txt" && test ! -L "$copied/.wool-hidden"
+            test ! -e "instances/$prefix-cancel" && test ! -e "instances/$prefix-stale" || exit 1
+            test ! -L "$copied/config/qa.txt" && test ! -L "$copied/.wool-hidden" || exit 1
             cmp -s "$template/config/qa.txt" "$copied/config/qa.txt"
             cmp -s "$template/.wool-hidden" "$copied/.wool-hidden"
             test ! "$template/config/qa.txt" -ef "$copied/config/qa.txt"
-            test ! -e "$blank/config/qa.txt" && test ! -e "$blank/.wool-hidden"
+            test ! -e "$blank/config/qa.txt" && test ! -e "$blank/.wool-hidden" || exit 1
         ''')
         print("Template defaults, opt-out, cancellation, and independent files verified.", flush=True)

@@ -35,6 +35,4 @@ if [[ "${2:-}" == reset ]]; then exit 0; fi
 export SHEEP_DATA_DIR="$HOME/SheepQA/sheep"
 export DYLD_FRAMEWORK_PATH="$PWD/lib"
 export DYLD_LIBRARY_PATH="$PWD/lib"
-export QT_PLUGIN_PATH="$PWD/plugins"
-export QT_QPA_PLATFORM_PLUGIN_PATH="$PWD/plugins/platforms"
 exec "$exe"

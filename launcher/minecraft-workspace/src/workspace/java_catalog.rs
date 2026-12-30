@@ -3,8 +3,7 @@ use gpui::{
     AccessibleAction, Context, Div, Entity, Role, ScrollHandle, SharedString, Stateful, div,
     prelude::*, px,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::{JavaBuildRequest, JavaCatalog, JavaCatalogRequest};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::Backend;
@@ -16,29 +15,6 @@ use super::{
     theme::color,
     view::disabled_control,
 };
-
-#[derive(Deserialize)]
-struct Provider {
-    id: String,
-    name: String,
-    key: String,
-}
-
-#[derive(Clone, Deserialize)]
-struct Download {
-    id: String,
-    name: String,
-    version: String,
-    #[serde(rename = "type")]
-    package_type: String,
-    #[serde(default, rename = "released")]
-    released: String,
-}
-
-#[derive(Deserialize)]
-struct Downloads {
-    downloads: Vec<Download>,
-}
 
 #[derive(Clone)]
 pub(super) enum CatalogAction {
@@ -62,21 +38,8 @@ pub(super) struct Catalog {
     pub(super) major: Option<u32>,
     pub(super) loading: bool,
     recommended_only: bool,
-    data: CatalogData,
+    data: JavaCatalog,
     install_notice: Option<&'static str>,
-}
-
-#[derive(Default, Deserialize)]
-pub(super) struct CatalogData {
-    providers: Vec<Provider>,
-    provider: Option<String>,
-    #[serde(default)]
-    majors: Vec<u32>,
-    recommended: Option<Vec<u32>>,
-    pub(super) pinnable: Option<Vec<u32>>,
-    error: Option<String>,
-    #[serde(skip)]
-    downloads: Vec<Download>,
 }
 
 pub(super) struct CatalogView {
@@ -175,13 +138,13 @@ impl CatalogView {
                     .data
                     .providers
                     .iter()
-                    .map(|Provider { id, name, key }| {
+                    .map(|provider| {
                         catalog_choice(
-                            format!("java-catalog-provider/{key}"),
-                            name,
+                            format!("java-catalog-provider/{}", provider.key),
+                            provider.name,
                             ready,
-                            Some(id) == catalog.data.provider.as_ref(),
-                            CatalogAction::Provider(id.clone()),
+                            Some(provider.id) == catalog.data.provider.as_deref(),
+                            CatalogAction::Provider(provider.id.to_owned()),
                             activate,
                             cx,
                         )
@@ -294,13 +257,16 @@ impl CatalogView {
                                     let current = Some(&release.id) == selected.as_ref();
                                     let id: SharedString =
                                         format!("java-catalog-release/{index}").into();
-                                    let label = format!(
-                                        "{} · {} · {} · {}",
-                                        release.version,
-                                        release.name,
-                                        release.released,
-                                        release.package_type
-                                    );
+                                    let label = [
+                                        release.version.as_str(),
+                                        release.name.as_str(),
+                                        release.released.as_str(),
+                                        release.package_type.as_str(),
+                                    ]
+                                    .into_iter()
+                                    .filter(|part| !part.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
                                     let row = bind_action(
                                         div()
                                             .id(id.clone())
@@ -412,7 +378,7 @@ impl Default for Catalog {
             major: None,
             loading: false,
             recommended_only: true,
-            data: CatalogData::default(),
+            data: JavaCatalog::default(),
             install_notice: None,
         }
     }
@@ -453,7 +419,7 @@ impl Catalog {
 
     pub(super) fn complete(
         &mut self,
-        result: Result<CatalogData, String>,
+        result: Result<JavaCatalog, String>,
         preserve_existing_major: bool,
     ) {
         self.loading = false;
@@ -514,31 +480,29 @@ impl Catalog {
 pub(super) struct InstallOperation {
     pub(super) id: String,
     canceling: bool,
+    download: sheep_engine::JavaDownload,
+}
+
+impl Drop for InstallOperation {
+    fn drop(&mut self) {
+        self.download.cancel();
+    }
 }
 
 impl InstallOperation {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(download: sheep_engine::JavaDownload) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
             canceling: false,
+            download,
         }
     }
 
-    pub(super) fn begin_cancel(&mut self) -> Option<String> {
-        if self.canceling {
-            return None;
+    pub(super) fn begin_cancel(&mut self) {
+        if !self.canceling {
+            self.canceling = self.download.cancel();
         }
-        self.canceling = true;
-        Some(self.id.clone())
-    }
-
-    pub(super) fn cancel_failed(&mut self, id: &str) -> bool {
-        if self.id != id {
-            return false;
-        }
-        self.canceling = false;
-        true
     }
 
     pub(super) fn render<T: 'static>(
@@ -572,33 +536,36 @@ pub(super) async fn load_catalog(
     backend: &Backend,
     query: CatalogQuery,
     instance_id: Option<&str>,
-) -> Result<CatalogData, String> {
+) -> Result<JavaCatalog, String> {
     let CatalogQuery {
         provider,
         major,
         refresh,
     } = query;
-    let method = if instance_id.is_some() {
-        "instances.java.catalog"
+    let request = JavaCatalogRequest { provider, refresh };
+    let mut catalog = if let Some(instance_id) = instance_id {
+        backend
+            .run(
+                Backend::instances_java_catalog,
+                (instance_id.to_owned(), request),
+            )
+            .await?
     } else {
-        "settings.java.catalog"
+        backend.run(Backend::settings_java_catalog, request).await?
     };
-    let params = json!({"provider": provider, "refresh": refresh, "instanceId": instance_id});
-    let mut catalog = decode::<CatalogData>(backend.request(method, params).await?)?;
     if let Some(major) = major.filter(|major| catalog.majors.contains(major)) {
-        let data = backend
-            .request(
-                "settings.java.downloads",
-                json!({"provider": catalog.provider, "major": major, "refresh": refresh}),
+        catalog.downloads = backend
+            .run(
+                Backend::settings_java_downloads,
+                JavaBuildRequest {
+                    provider: catalog.provider.clone().unwrap_or_default(),
+                    major,
+                    refresh,
+                },
             )
             .await?;
-        catalog.downloads = decode::<Downloads>(data)?.downloads;
     }
     Ok(catalog)
-}
-
-fn decode<T: serde::de::DeserializeOwned>(data: Value) -> Result<T, String> {
-    serde_json::from_value(data).map_err(|error| error.to_string())
 }
 
 fn catalog_notice(id: &'static str, label: SharedString, error: bool) -> Stateful<Div> {

@@ -7,7 +7,7 @@ def exercise(ui, app):
     with fixture(ui, app, "environment_clear", unique=True) as root:
         base = root + '''
             cfg=WoolSource/instance.cfg
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" || exit 1
         '''
         # QSettings needs the current format marker and a quoted JSON string.
         # Legacy instance migration treats an unversioned Env string as an empty map.

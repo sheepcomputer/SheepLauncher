@@ -549,7 +549,8 @@ impl Workspace {
             if player.is_some() && matches!(action, Profiler | LaunchOffline | LaunchDemo) {
                 continue;
             }
-            if !(player.is_some() && matches!(action, Launch | Stop | Restart))
+            if action != Launch
+                && !(player.is_some() && matches!(action, Stop | Restart))
                 && !self.instance_action_available(instance, action)
                 && !(matches!(action, Stop | Restart)
                     && session.is_some_and(|session| {

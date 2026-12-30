@@ -1,4 +1,5 @@
 use super::{Restart as RestartState, Session, Workspace, editor::Page};
+use crate::backend::Backend;
 use crate::client::Instance;
 use gpui::{Context, Window};
 
@@ -112,10 +113,7 @@ impl Workspace {
         session.canceling_preparation = true;
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            if let Err(error) = backend
-                .request("launch.cancel", serde_json::json!({"launchId": launch_id}))
-                .await
-            {
+            if let Err(error) = backend.run(Backend::launch_cancel, launch_id.clone()).await {
                 let _ = workspace.update(cx, |workspace, cx| {
                     if let Some(session) = workspace
                         .sessions
@@ -151,9 +149,7 @@ impl Workspace {
         session.restart = RestartState::Requesting;
         cx.notify();
         cx.spawn(async move |workspace, cx| {
-            let response = backend
-                .request("launch.cancel", serde_json::json!({"launchId":launch_id}))
-                .await;
+            let response = backend.run(Backend::launch_cancel, launch_id.clone()).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(session) = workspace
                     .sessions

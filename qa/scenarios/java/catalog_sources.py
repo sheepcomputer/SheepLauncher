@@ -67,7 +67,7 @@ def instance_sources(ui, app, case):
         base = root + r"""
             cfg=WoolSource/instance.cfg
             java="$HOME/SheepQA/sheep/java"
-            test -f "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" && test ! -L "$java"
+            test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" && test -f "$cfg" && test ! -L "$cfg" && test ! -L "$java" || exit 1
         """ + INDEX
         guest_check(ui, base + r"""
             printf 'OverrideJavaLocation=true\nJavaPath=\nAutomaticJava=true\n' >> "$cfg"
@@ -132,10 +132,10 @@ def provider_failure(ui, app):
 
     with fixture(ui, app, "java_error", unique=True) as root:
         base = root + r"""
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
             cfg=../../sheeplauncher.cfg
-            test -f "$cfg" && test ! -L "$cfg"
+            test -f "$cfg" && test ! -L "$cfg" || exit 1
             java=../../java
         """ + INDEX
         try:
@@ -169,6 +169,11 @@ MOCK
                 (grep '^MetaURLOverride=' "$cfg" || true) > saved
                 (grep '^JavaPath=' "$cfg" || true) > original-java
                 list_runtimes > before
+                ibm=../../meta/com.ibm.java/index.json
+                if test -f "$ibm"; then
+                    test ! -L "$ibm" && test ! -L ../../meta/com.ibm.java || exit 78
+                    cp "$ibm" cached-index
+                fi
                 printf 'MetaURLOverride=http://127.0.0.1:%s/\n' "$port" > override
                 sed -Ei '' '/^MetaURLOverride=/d' "$cfg"
                 sed -i '' '1r override' "$cfg"
@@ -193,8 +198,27 @@ MOCK
                 raise AssertionError("Expected an accessible catalog error")
             action(panel.get_by_id("java-catalog-provider/ibm", name="IBM Semeru Open")).click()
             refresh.wait_until_actionable(90)
-            panel.get_by_id("java-catalog-provider/ibm", name="IBM Semeru Open, selected").expect_disabled()
-            error.wait_until_visible()
+            ibm = panel.get_by_id("java-catalog-provider/ibm", name="IBM Semeru Open, selected")
+            ibm.expect_disabled()
+            if guest_check(ui, base + 'if test -f cached-index; then echo cached; fi') == "cached":
+                error.expect_absent()
+                common = majors(ui, "com.ibm.java") & majors(ui, "net.minecraft.java")
+                if not common:
+                    raise AssertionError("Expected a cached IBM recommendation")
+                for major in common:
+                    panel.get_by_id(f"java-catalog-major/{major}").wait_until_visible()
+            else:
+                error.wait_until_visible()
+            guest_check(ui, base + "touch hold")
+            refresh.click()
+            refresh.expect_disabled()
+            ibm.expect_disabled()
+            panel.get_by_id("java-catalog-provider/mojang").expect_disabled()
+            guest_check(ui, base + "rm hold")
+            refresh.wait_until_actionable(90)
+            ibm.expect_disabled()
+            if error.wait_until_visible().inspect() != ["AXGroup", "id"]:
+                raise AssertionError("Expected the IBM refresh error on the selected catalog")
             panel.get_by_id("java-catalog-release/0").expect_absent()
             panel.get_by_id("java-catalog-download").expect_disabled()
             ax.get_by_id("history-back", name="Back").click()
@@ -204,7 +228,13 @@ MOCK
                 list_runtimes > after
                 cmp -s before after || exit 82
                 (grep '^JavaPath=' "$cfg" || true) | cmp -s - original-java || exit 83
+                if test -f cached-index; then
+                    cmp -s cached-index ../../meta/com.ibm.java/index.json || exit 85
+                else
+                    test ! -e ../../meta/com.ibm.java/index.json || exit 86
+                fi
             """)
+            print("Both provider refreshes handled HTTP failures and preserved the cache and Java selection.", flush=True)
         finally:
             guest_check(ui, base + "if test -f hold; then rm hold; fi")
             if ui.process and ui.process.poll() is None:
@@ -217,7 +247,7 @@ MOCK
                 fi
                 if ! test -f pid; then exit 0; fi
                 pid=$(cat pid)
-                [[ "$pid" =~ ^[0-9]+$ ]]
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
                 if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
                 ps -p "$pid" -o command= | grep -Fq "/usr/bin/perl $PWD/$tag.pl"
                 kill "$pid"

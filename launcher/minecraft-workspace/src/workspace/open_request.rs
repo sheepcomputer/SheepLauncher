@@ -24,6 +24,8 @@ impl Workspace {
         if !matches!(request, OpenRequest::Activate | OpenRequest::Import { .. })
             || !self.activate_creation_window(cx)
         {
+            crate::macos::cancel_overview_hide();
+            self.overview_dismissed = false;
             let home = self.home;
             cx.defer(move |cx| {
                 let _ = home.update(cx, |_, window, cx| {
@@ -38,7 +40,7 @@ impl Workspace {
                 self.pending_imports.extend(urls);
                 self.handle_resource_open(cx);
             }
-            OpenRequest::Launch { .. } | OpenRequest::Shortcut(_) => {
+            OpenRequest::Launch { .. } | OpenRequest::Shortcut(_) | OpenRequest::Show { .. } => {
                 self.sheep.pending_launches.push_back(request);
                 self.discover_sheep(cx);
             }
@@ -52,22 +54,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (id, shortcut, offline_name) = match request {
-            OpenRequest::Shortcut(request) => {
-                let mut matches = self.instances.iter().filter(|i| i.uuid == request.uuid);
+            OpenRequest::Show { id } => {
+                if !self.instances.iter().any(|instance| instance.id == id) {
+                    return self.report_error("Instance not found.".into(), cx);
+                }
+                self.open_instance_editor(&id, window, cx);
+                return;
+            }
+            OpenRequest::Shortcut(mut request) => {
+                let mut matches = self
+                    .instances
+                    .iter()
+                    .filter(|i| i.uuid.eq_ignore_ascii_case(&request.uuid));
                 let Some(instance) = matches.next() else {
                     return self.report_error(
                         "Shortcut instance not found. It may have been removed.".into(),
                         cx,
                     );
                 };
-                if matches.next().is_some() {
+                if instance.ambiguous_uuid || matches.next().is_some() {
                     return self
                         .report_error("More than one instance has this shortcut ID.".into(), cx);
                 }
+                request.uuid.clone_from(&instance.uuid);
                 (instance.id.clone(), request, None)
             }
             OpenRequest::Launch {
                 id,
+                show_window,
                 profile,
                 world,
                 server,
@@ -95,6 +109,7 @@ impl Workspace {
                     id,
                     ShortcutLaunch {
                         uuid: instance.uuid.clone(),
+                        show_window,
                         profile,
                         world,
                         server,
@@ -205,6 +220,8 @@ pub(super) fn zip_kind(path: &Path) -> Option<ZipKind> {
     let mut zip = zip::ZipArchive::new(file).ok()?;
     let mut kind = None;
     for entry in zip.file_names() {
+        let entry = entry.ok()?;
+        let entry = entry.as_ref();
         if matches!(
             entry,
             "modrinth.index.json" | "instance.cfg" | "bin/modpack.jar" | "bin/version.json"
@@ -234,7 +251,7 @@ pub(super) fn zip_kind(path: &Path) -> Option<ZipKind> {
             kind = Some(ZipKind::Resource);
         }
     }
-    if let Ok(manifest) = zip.by_name("manifest.json") {
+    if let Ok(manifest) = sheep_engine::zip_entry::by_name(&mut zip, "manifest.json") {
         const LIMIT: u64 = 16 * 1024 * 1024;
         if kind.is_none() || manifest.size() > LIMIT {
             return Some(ZipKind::Modpack);

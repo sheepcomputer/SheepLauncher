@@ -30,7 +30,7 @@ def rendered(ui, rgb):
 
 
 def cancel_native_import(ax):
-    ax.get_by_role("AXButton", name="Select a Theme ZIP").wait_until_visible(20)
+    ax.get_by_role("AXButton", name="Open").wait_until_visible(20)
     ax.get_by_role("AXButton", name="Cancel").click()
 
 

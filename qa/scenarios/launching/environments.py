@@ -2,9 +2,13 @@
 """Saved environment definitions and signed-in isolated players."""
 from contextlib import contextmanager
 import time
+import traceback
 
+from ax import AXError
 from .stop import preserve_workspace
 from ..accounts.instance_profile import select_instance
+from ..fixture_files import preserve_workspace as preserve_files
+from ..instance_management.shortcut_game import mark_launch
 from ..workspace import library_menu
 
 @contextmanager
@@ -26,10 +30,31 @@ def environment_fixture(ui, app, *, playable=False):
         try:
             ui.environment_base = base
             yield base
+        except Exception as error:
+            steps = [(frame.f_code.co_name, line) for frame, line in traceback.walk_tb(error.__traceback__)
+                     if "scenarios/launching/" in frame.f_code.co_filename]
+            print("Environment check interrupted", type(error).__name__, steps[-4:], flush=True)
+            if ui.process and ui.process.poll() is None and launcher_active(ui):
+                try:
+                    ui.ax(app).get_by_id("environment-nav-overview").wait_until_visible(0)
+                except AXError:
+                    pass
+                else:
+                    ui.key("esc")
+            raise
         finally:
+            quit_failure = None
             if ui.process and ui.process.poll() is None:
-                ui.stop(app, menu=False)
+                try:
+                    ui.stop(app, menu=False, timeout=35)
+                except RuntimeError as error:
+                    if ui.process.poll() is None:
+                        if launcher_active(ui):
+                            ui.key("esc")
+                        ui.stop(app, menu=False, timeout=35)
+                    quit_failure = error
             ui.shell(base + r'''
+                if pgrep -x SheepLauncher >/dev/null; then exit 71; fi
                 test -f "$envs/$tag" || exit 72
                 for doc in "$envs"/*.json; do
                     test -f "$doc" && test ! -L "$doc" || continue
@@ -48,37 +73,31 @@ def environment_fixture(ui, app, *, playable=False):
                 rm -f -- "$envs/$tag"
                 sync
             ''')
+            if quit_failure:
+                raise quit_failure
 
 
 @contextmanager
-def library_groups(ui, app, base, *, named=False):
+def library_groups(ui, app, base, *, named=False, pin_seed=False):
     # Keep synthetic targets in view even when the VM has many other QA fixtures.
-    groups = base + """
-        file=../instgroups.json
-        original=WoolSource/groups-$tag
-        test ! -L "$file" || exit 82
-    """
-    ui.shell(groups + """
-        if test -f "$file"; then cp -p "$file" "$original"; fi
-    """)
-    try:
-        ui.shell(groups + """
+    with preserve_files(ui, app):
+        ui.shell(base + f"pin_seed={int(pin_seed)}\n" + """
+            [[ -f "WoolSource/$tag" && ! -L WoolSource ]] || exit 82
+            file="WoolSource/groups-$tag.json"
+            [[ ! -e "$file" && ! -L "$file" ]] || exit 82
             printf '%s' '{"formatVersion":"1","groups":{"ZOther":{"hidden":false,"instances":[]}}}' > "$file"
             for item in */instance.cfg; do
                 [[ "$item" != WoolSource/instance.cfg && -f "$item" ]] || continue
+                if [[ $pin_seed == 1 && "$item" == Seed/instance.cfg ]]; then continue; fi
                 plutil -insert groups.ZOther.instances.0 -string "${item%/*}" "$file"
             done
         """ + ("""
             plutil -insert groups.WoolGroup -json '{"hidden":false,"instances":["WoolSource"]}' "$file"
-        """ if named else ""))
-        yield
-    finally:
-        if ui.process and ui.process.poll() is None:
-            ui.stop(app, menu=False)
-        ui.shell(groups + """
-            if test -f "$original"; then cp -p "$original" "$file"; cmp -s "$file" "$original"
-            else rm -f -- "$file"; fi
+        """ if named else "") + """
+            test ! -L ../instgroups.json
+            mv -fh "$file" ../instgroups.json
         """)
+        yield
 
 
 def control(ax, key, label):
@@ -132,7 +151,109 @@ def page(ax, title, *, default=False):
             item.expect_absent()
 
 
-def overview(ax, *, name="Wool QA", group="Ungrouped", running=False, detailed=False):
+def refocus_overview(ax, nav, scale):
+    from ..launcher_settings.environment_routing import windows
+
+    ui = ax.ui
+    x, y, w, h = nav.frame()
+    bounds = windows(ui)
+    targets = [key for key, (left, top, width, height) in bounds.items()
+               if width == 900 and left <= x and top <= y
+               and x + w <= left + width and y + h <= top + height]
+    if not launcher_active(ui) or len(targets) != 1:
+        raise AssertionError("The Overview row is outside the active settings window.")
+    target, = targets
+    print("Overview window depth", list(bounds).index(target), "display scale", scale, flush=True)
+    for _ in bounds:
+        if next(iter(windows(ui)), None) == target:
+            break
+        ui.command_key("`")
+        time.sleep(.3)
+    if next(iter(windows(ui)), None) != target:
+        raise AssertionError("The environment settings window stayed behind the workspace.")
+    nav.wait_until_actionable()
+    ui.screen.disconnect()
+    ui.screen = ui.connect()
+    # AX focus alone does not raise a covered window. Hit-test the real
+    # title bar and the selected Overview row before clicking in either.
+    left, top, width, _ = bounds[target]
+    print("Overview window origin", (left, top), "row", (x, y, w, h),
+          "General", ax.get_by_id("environment-nav-general").frame(), flush=True)
+    for step, points in (
+        ("title bar", [(left + width * part // 4, top + 10) for part in (3, 2, 1)]),
+        ("Overview row", [(x + w // 2, y + h // 2)]),
+    ):
+        for attempt in range(5):
+            a, b = points[attempt % len(points)]
+            ui.screen.mouseMove(a * scale, b * scale)
+            time.sleep(.25)
+            px, py, pressed, window, hit, visible = ui.shell(
+                '"$HOME/SheepQA/runtime/window-bounds" sheep-pointer'
+            ).split()
+            offset = (int(px) - a, int(py) - b)
+            if max(map(abs, offset)) <= 2 and pressed == "0" and int(window) == target:
+                break
+            print("Overview", step, "offset", offset, "button", pressed, "hit", hit,
+                  "top layer", visible, "other Sheep window", int(window) in bounds, flush=True)
+            if pressed != "0" or next(iter(windows(ui)), None) != target:
+                raise AssertionError("The environment editor lost focus before the pointer check")
+            if hit == "sheep-overlay" and ui.shell('"$HOME/SheepQA/runtime/window-bounds" app-menu'):
+                ui.key("esc")
+            time.sleep(.25)
+        else:
+            raise AssertionError(f"The visible editor did not receive the pointer on its {step}")
+        ui.screen.mousePress(1)
+        time.sleep(.35)
+    ui.screen.mouseMove((x + w + 12) * scale, (y + h + 12) * scale)
+    page(ax, "Overview", default=True)
+    time.sleep(.35)
+
+
+def overview_text(frame, bounds, scale):
+    """Read only the label and subtitle beside the synthetic environment icon."""
+    from io import BytesIO
+    from PIL import Image, ImageStat
+
+    left, top, right, bottom = bounds
+    if bottom - top != 48 * scale or right - left < 144 * scale:
+        raise AssertionError("Unexpected Overview navigation geometry")
+    with Image.open(BytesIO(frame)) as image:
+        labels = image.crop((left + 44*scale, top + 8*scale, right - 8*scale, bottom - 8*scale)).convert("L")
+    lines = []
+    for y in (0, 16 * scale):
+        line = labels.crop((0, y, labels.width, y + 16 * scale))
+        background = ImageStat.Stat(line).median[0]
+        contrast = line.point(lambda value: abs(value - background))
+        cutoff = max(18, contrast.getextrema()[1] // 3)
+        mask = contrast.point(lambda value: 255 if value >= cutoff else 0)
+        lines.append(mask)
+    return lines
+
+
+def matching_overview_text(before, after, scale):
+    """Require the same visible glyphs in both lines with at most one point of rounding."""
+    from PIL import ImageChops
+
+    for expected, observed in zip(before, after, strict=True):
+        if expected.size != observed.size:
+            return False
+        for line in (expected, observed):
+            box = line.getbbox()
+            if not box:
+                return False
+            x, y, right, bottom = box
+            if not (20*scale <= right - x <= 105*scale and bottom - y >= 5*scale):
+                return False
+        ink = expected.histogram()[255] + observed.histogram()[255]
+        if not any(
+            ImageChops.difference(expected, ImageChops.offset(observed, dx, dy)).histogram()[255] <= .09 * ink
+            for dx in range(-scale, scale + 1) for dy in range(-scale, scale + 1)
+        ):
+            return False
+    return True
+
+
+def overview(ax, *, name="Wool QA", group="Ungrouped", running=False, detailed=False, reference=None):
     page(ax, "Overview", default=True)
     nav = ax.get_by_id("environment-nav-overview")
     x, y, w, h = nav.frame()
@@ -149,16 +270,44 @@ def overview(ax, *, name="Wool QA", group="Ungrouped", running=False, detailed=F
         return action
     from ..workspace import pointer_scale
     scale = pointer_scale(ax.ui)
-    area = tuple(value*scale for value in (x, y, x+w, y+h))
     status = "Running" if running else "Stopped"
     ax.get_by_id("environment-nav-overview", name=status).wait_until_visible(3)
-    for _ in range(4):
-        ax.ui.words()
-        if any(status.casefold() in word.casefold() for word, _, _ in ax.ui.enlarged_words(area)):
+    for attempt in range(6):
+        if attempt == 2:
+            refocus_overview(ax, nav, scale)
+        x, y, w, h = nav.frame()
+        left, top, right, bottom = (v * scale for v in (x, y, x + w, y + h))
+        margin = (0, 3, 6)[attempt % 3] * scale
+        region = (left - margin, top - margin, right + margin, bottom + margin)
+        words = ax.ui.words() + ax.ui.enlarged_words(region)
+        if attempt >= 2:
+            subtitle = (left + 36*scale, top + h*scale//2, right, bottom)
+            words += ax.ui.enlarged_words(subtitle)
+        in_row = [word.casefold() for word, u, v in words if left <= u <= right and top <= v <= bottom]
+        if any(status.casefold() in word for word in in_row):
+            if reference is not None and status not in reference:
+                reference[status] = overview_text(ax.ui.frame, (left, top, right, bottom), scale)
             break
+        if attempt >= 2 and reference and status in reference:
+            observed = overview_text(ax.ui.frame, (left, top, right, bottom), scale)
+            if matching_overview_text(reference[status], observed, scale):
+                print("Visible Overview title and status matched the OCR-verified rows before restart.", flush=True)
+                break
         time.sleep(.35)
     else:
+        if reference and status in reference:
+            print("Overview text bounds before and after restart",
+                  [line.getbbox() for line in reference[status]], [line.getbbox() for line in observed],
+                  "static navigation label positions",
+                  [(u, v) for word, u, v in words if word.casefold() in ("overview", "general", "accounts")][:12], flush=True)
+        print("Overview subtitle not visible. Launcher active", launcher_active(ax.ui),
+              "row bounds", (x, y, w, h), "detected labels", len(ax.ui.labels),
+              "heading in row", any("overview" in item for item in in_row),
+              "editor headings", any(word.casefold() in ("overview", "general", "accounts") for word, _, _ in words),
+              "status elsewhere", any(status.casefold() in word.casefold() for word, _, _ in words),
+              "native sheet", any(",AXSheet," in item for item in ax.tree()), flush=True)
         raise AssertionError("Wrong Overview status subtitle")
+    x, y, w, h = nav.frame()
     facts = (("accounts", "Accounts 2 of 2"), ("instances", "Instances 1"),
              ("layout", "Layout Primary with sidebar"))
     ax.get_by_id("environment-group", name="Group").click()
@@ -233,6 +382,60 @@ def environment_commands(ax):
     ax.get_by_id("palette-environment-stop").wait_until_actionable()
 
 
+def close_environment_commands(ui, ax):
+    search = ax.get_by_id("palette-command-search")
+    search.run("value", value="environment")
+    try:
+        ax.get_by_id("open-command-palette").click(timeout=2)
+    except AXError as error:
+        if error.reason not in {"missing", "disabled", "unsupported"}:
+            raise
+        from ..workspace import pointer_scale
+        x, y, width, height = search.frame()
+        scale = pointer_scale(ui)
+        ui.screen.mouseMove((x + width//2)*scale, (y + height//2)*scale)
+        ui.screen.mousePress(1)
+        time.sleep(.3)
+        ui.key("esc")
+        print("Used the Command Palette search frame and Escape while the toolbar was unavailable", flush=True)
+    search.expect_absent()
+
+
+def wait_for_environment(ui, ax, base, activation, name="Wool QA"):
+    try:
+        ax.get_by_id("environment-status", name=name).wait_until_visible(30)
+    except AXError as error:
+        def visible(identifier, **fields):
+            try:
+                ax.get_by_id(identifier, **fields).run("visible", 0)
+                return True
+            except AXError:
+                return False
+
+        state = ui.shell(base + r'''
+            set -- "$envs"/*.json
+            test "$#" = 1 && test -f "$1" && test ! -L "$1" || exit 91
+            id=$(plutil -extract environment.id raw -o - "$1")
+            [[ "$id" =~ ^[a-f0-9-]{36}$ && "$1" == "$envs/$id.json" ]] || exit 92
+            if test -d "$clients/$id"; then echo staged; else echo absent; fi
+        ''')
+        issue = "unknown" if visible("launcher-error-dialog") or visible("launcher-error") else "none"
+        if issue == "unknown":
+            for message, reason in [
+                ("Choose an available instance for First.", "instance unavailable"),
+                ("Choose an eligible account for First.", "account unavailable"),
+                ("Choose an available instance for Second.", "second instance unavailable"),
+                ("Choose an eligible account for Second.", "second account unavailable"),
+                ("The launcher is busy or unavailable.", "library busy"),
+            ]:
+                if visible("launcher-error", name=message):
+                    issue = reason
+                    break
+        status = visible("environment-status")
+        raise AssertionError(f"Environment status missing after {activation} ({error.reason}), "
+                             f"status by ID={status}, launcher error={issue}, player copies={state}") from None
+
+
 def library(ui, app):
     from ..workspace import pointer_scale
     from .environment_menus import card_action, visible_card
@@ -296,7 +499,9 @@ def library(ui, app):
             if activation != "double click":
                 ui.stop(app, menu=False)
                 ui.launch(app)
+            source.wait_until_actionable(45)
             card.wait_until_actionable(45)
+            mark_launch(ui, base)
             x, y, w, h = visible_card(ax, card)
             point = ((x + w//2)*scale, (y + h//2)*scale)
 
@@ -318,10 +523,21 @@ def library(ui, app):
                 if not ImageChops.difference(before, after).convert("L").point(lambda p: 255 if p > 12 else 0).getbbox():
                     raise AssertionError("Single click did not visibly focus the environment title")
                 print("Single click focused the title without player data or running status", flush=True)
+                interval = float(ui.shell("""osascript -l JavaScript -e '
+                    ObjC.import("AppKit")
+                    Number($.NSEvent.doubleClickInterval).toFixed(3)
+                '"""))
+                if not 0 < interval <= 5:
+                    raise AssertionError("The guest did not report a valid double-click interval")
+                x, y, w, h = visible_card(ax, card)
+                point = ((x + w//2)*scale, (y + h//2)*scale)
                 ui.screen.mouseMove(*point)
+                time.sleep(.2)
+                started = time.monotonic()
                 ui.screen.mousePress(1)
-                time.sleep(.08)
+                time.sleep(min(interval / 5, .06))
                 ui.screen.mousePress(1)
+                print(f"Double click sent in {time.monotonic()-started:.3f}s, guest interval {interval:.3f}s", flush=True)
             elif activation == "keyboard":
                 ui.screen.mouseMove(*point)
                 ui.screen.mousePress(1)
@@ -329,19 +545,16 @@ def library(ui, app):
                 ax.get_by_id("environment-status").expect_absent()
                 ui.key("enter")
             elif activation == "Overview":
-                ax.get_by_id("instance/WoolSource").wait_until_actionable(45)
                 card_action(ax, "edit")
                 launch = overview(ax)
                 editor_x = position_editor(ui, scale)
                 launch.click()
             elif activation == "context menu":
-                ax.get_by_id("instance/WoolSource").wait_until_actionable(45)
                 card_action(ax, "launch")
             else:
-                ax.get_by_id("instance/WoolSource").wait_until_actionable(45)
                 time.sleep(1)
                 card.click()
-            ax.get_by_id("environment-status", name="Wool QA").wait_until_visible(30)
+            wait_for_environment(ui, ax, base, activation)
             wait_pair(ui, base)
             wait_titles(ui, base, 2)
             if activation == "Overview":
@@ -412,7 +625,7 @@ def open_environments(ui, app):
     return ax
 
 
-def new_pair(ax, *, direct=False):
+def new_pair(ax, *, direct=False, third=False, create_group=False, submit=True):
     if not direct:
         ax.get_by_id("environment-new").click()
     page(ax, "General", default=True)
@@ -423,14 +636,28 @@ def new_pair(ax, *, direct=False):
     control(ax, "environment-icon-use", "Use Icon").click()
     control(ax, "environment-icon-open", "Environment icon: Benibana")
     ax.get_by_id("environment-name").fill("Wool QA")
+    if create_group:
+        control(ax, "environment-group", "Group").click()
+        control(ax, "environment-group-new", "New Group…").click()
+        ax.get_by_id("environment-new-group-name").fill("WoolHill")
+        control(ax, "environment-new-group-create", "Create").click()
+        ax.get_by_id("environment-new-group-name").expect_absent()
+        ax.ui.shell(ax.ui.environment_base + r'''
+            if plutil -extract groups.WoolHill json -o - ../instgroups.json >/dev/null 2>&1; then exit 84; fi
+        ''')
     ax.get_by_id("environment-layout-primary-with-sidebar").click()
     page(ax, "Accounts")
     ax.get_by_id("environment-player-0-name").fill("First")
     ax.get_by_id("environment-add-player").click()
     ax.get_by_id("environment-player-1-name").fill("Second")
+    if third:
+        ax.get_by_id("environment-add-player").click()
+        ax.get_by_id("environment-player-2-name").fill("Third")
     create = control(ax, "environment-create", "Create Environment")
     ax.get_by_id("environment-nav-overview").expect_absent(0)
     ax.ui.shell(ax.ui.environment_base + """test -z "$(find "$envs" -name '*.json')" """)
+    if not submit:
+        return create
     create.click()
     ax.get_by_id("pane/0/library").wait_until_visible()
     ax.get_by_id("environment-new").expect_absent()
@@ -562,23 +789,67 @@ def layout_options(ui, ax, base):
     print("Verified all five layout selections and saved values", flush=True)
 
 
-def close_editor(ui, name, *, keyboard, value="Wool QA Renamed"):
+def keyboard_close(ui, name, base):
+    from ..launcher_settings.environment_routing import windows
+    from ..workspace import pointer_scale
+
+    scale = pointer_scale(ui)
+    name.wait_until_visible()
+    name.run("value", value="Wool QA")
+    x, y, w, h = name.frame()
+    bounds = windows(ui)
+    editor = next(iter(bounds), None)
+    if editor is None or not launcher_active(ui):
+        raise AssertionError("Sheep must be active before closing the environment editor")
+    left, top, width, height = bounds[editor]
+    if width != 900 or w < 80 or not (left <= x < x+w <= left+width and top <= y < y+h <= top+height):
+        raise AssertionError("The environment name is outside the frontmost settings window")
+
+    # As in the library grid, only ignore a screen-sized Dock layer when
+    # the subsequent input can be proved to reach this particular control.
+    a, b = x + w - 18, y + h//2
+    for attempt in range(4):
+        if attempt == 2:
+            ui.screen.disconnect()
+            ui.screen = ui.connect()
+        ui.screen.mouseMove(a * scale, b * scale)
+        time.sleep(.25)
+        px, py, pressed, hit, owner, visible = ui.shell(
+            '"$HOME/SheepQA/runtime/window-bounds" sheep-grid-pointer'
+        ).split()
+        if pressed != "0":
+            raise AssertionError("The mouse button was already pressed before keyboard close")
+        aligned = max(abs(int(px)-a), abs(int(py)-b)) <= 2
+        if aligned and int(hit) == editor:
+            break
+        if next(iter(windows(ui)), None) != editor:
+            raise AssertionError("The environment editor lost focus before the click")
+    else:
+        raise AssertionError(f"Environment pointer aligned={aligned}, hit={owner}, visible={visible}")
+    ui.screen.mousePress(1)
+    time.sleep(.3)
+    if not launcher_active(ui) or next(iter(windows(ui)), None) != editor:
+        raise AssertionError("The environment editor lost focus before keyboard close")
+    ui.command_key("right")
+    for key, expected in (("7", "Wool QA7"), ("bsp", "Wool QA")):
+        ui.key(key)
+        name.run("value", value=expected)
+        time.sleep(.5)
+        ui.shell(base + SAVED.replace("'Wool QA'", f"'{expected}'"))
+    print("Verified typed name and restoration before Command-W, pointer hit:", owner, flush=True)
+    ui.command_key("w")
+    name.expect_absent(15)
+    if editor in windows(ui):
+        raise AssertionError("Command-W left the environment editor open")
+    ui.shell(base + SAVED)
+
+
+def native_close(ui, name, value="Wool QA Renamed"):
     from io import BytesIO
     from PIL import Image
     from ..workspace import pointer_scale
 
     scale = pointer_scale(ui)
-    if keyboard:
-        x, y, _, h = name.frame()
-        ui.screen.mouseMove((x + 18) * scale, (y + h//2) * scale)
-        time.sleep(.25)
-        ui.screen.mousePress(1)
-        time.sleep(.3)
-        # Tart VNC maps Alt to Command.
-        ui.key("alt-w")
-        name.expect_absent()
-        return
-
     x, y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" editor-close').split())
     ui.words()
     image = Image.open(BytesIO(ui.frame)).convert("RGB")
@@ -597,7 +868,7 @@ def close_editor(ui, name, *, keyboard, value="Wool QA Renamed"):
         x, y, w, h = name.frame()
         ui.screen.mouseMove((x+w-18)*scale, (y+h//2)*scale)
         ui.screen.mousePress(1)
-        ui.key("alt-right")
+        ui.command_key("right")
         name.run("value", value=value[:-1])
         time.sleep(.15)
     else:
@@ -625,9 +896,9 @@ def close_checks(ui, ax, base, valid):
         page(ax, "General")
         if mode == "shortcut":
             name.fill("")
-            ui.key("alt-w")
+            ui.command_key("w")
         elif mode == "native":
-            close_editor(ui, name, keyboard=False, value="")
+            native_close(ui, name, value="")
         else:
             # Lock only the disposable definition. A valid edit now reaches
             # atomic replacement, unlike a rejected empty name.
@@ -641,13 +912,13 @@ def close_checks(ui, ax, base, valid):
                 name.fill("Wool QA Recovered")
                 time.sleep(.6)
                 popup(ax, None, dismiss=True)
-                ui.key("alt-w")
+                ui.command_key("w")
                 popup(ax, None, dismiss=True)
                 name.run("value", value="Wool QA Recovered")
                 ui.shell(unchanged)
             finally:
                 ui.shell(lock + 'chflags nouchg "$doc"')
-            ui.key("alt-w")
+            ui.command_key("w")
         name.expect_absent()
         ax.get_by_id("pane/0/library").wait_until_visible()
         if mode == "write failure":
@@ -666,12 +937,15 @@ def close_checks(ui, ax, base, valid):
 
 
 def definitions(ui, app):
+    from ..workspace import pointer_scale
+
+    reference = {}
     with environment_fixture(ui, app) as base:
         ax = open_environments(ui, app)
         new_pair(ax)
         ui.shell(base + SAVED)
         ax.get_by_id("environment-0-edit").click()
-        overview(ax, detailed=True)
+        overview(ax, detailed=True, reference=reference)
         page(ax, "General")
         ax.get_by_id("history-back").click()
         overview(ax)
@@ -680,14 +954,14 @@ def definitions(ui, app):
         navigation(ax)
         layout_options(ui, ax, base)
         name = ax.get_by_id("environment-name")
-        close_editor(ui, name, keyboard=True)
+        keyboard_close(ui, name, base)
         ax.get_by_id("pane/0/library").wait_until_visible()
         manager(ax)
         ax.get_by_id("environment-0-edit").click()
         overview(ax)
         page(ax, "General")
         name.run("value", value="Wool QA")
-        close_editor(ui, name, keyboard=False)
+        native_close(ui, name)
         ax.get_by_id("environment-name").expect_absent()
         ax.get_by_id("pane/0/library").wait_until_visible()
         state = ui.shell(base + """
@@ -715,16 +989,20 @@ def definitions(ui, app):
         ui.key("esc")
         ax.get_by_id("environment-0-edit").wait_until_visible()
         close_checks(ui, ax, base, valid)
+        # Leave the pointer clear of the native window controls during restart.
+        scale = pointer_scale(ui)
+        ui.screen.mouseMove(460 * scale, 320 * scale)
         ui.stop(app, menu=False)
         ui.shell(valid)
         ax = open_environments(ui, app)
         ax.get_by_id("environment-0-edit").click()
-        overview(ax, detailed=True)
+        overview(ax, detailed=True, reference=reference)
         page(ax, "General")
         ax.get_by_id("environment-layout-primary-with-sidebar").expect_selected()
         page(ax, "Overview")
-        overview(ax, detailed=True)
+        overview(ax, detailed=True, reference=reference)
         ui.key("esc")
+        print("Reopened the definition and checked its saved players, layout and overview.", flush=True)
         ax.get_by_id("environment-0-duplicate").click()
         page(ax, "General", default=True)
         ax.get_by_id("environment-name").run("value", value="Wool QA Copy")
@@ -734,6 +1012,7 @@ def definitions(ui, app):
         ax.get_by_id("environment-confirm-delete").click()
         ax.get_by_id("environment-1-edit").expect_absent()
         ui.shell(base + SAVED)
+        print("Removed the copy and verified the original definition.", flush=True)
         ax.get_by_id("environment-0-delete").click()
         ax.get_by_id("environment-cancel").click()
         ui.shell(base + SAVED)
@@ -741,6 +1020,9 @@ def definitions(ui, app):
         ax.get_by_id("environment-confirm-delete").click()
         ax.get_by_id("environment-0-edit").expect_absent()
         ui.shell(base + r'''test -z "$(find "$envs" -name '*.json')" && test -f "WoolSource/$tag"''')
+        print("Confirmed the final deletion and empty environment store.", flush=True)
+        ui.stop(app, menu=False, timeout=35)
+        print("Quit from the empty environment manager.", flush=True)
 
 
 OWNERS = r'''
@@ -831,12 +1113,24 @@ def recover_player(ui, ax, base):
     pair = ui.shell(check + 'owners "$a"; owners "$b"').split()
     if len(pair) != 2 or not all(p.isdigit() for p in pair) or pair[0] == pair[1]:
         raise AssertionError("Expected two tagged game owners")
+    ax.get_by_id("palette-command-search").expect_absent()
     initial = live_frames(ui, pair)
     handle = divider(ax, 0).wait_until_visible()
+    handle.run("visible", role="AXSlider")
     scale = pointer_scale(ui)
     x, y = center(handle.frame())
+    left, right = initial
+    if not (left[0] + left[2] <= x < right[0]
+            and all(top <= y < top + height for _, top, _, height in initial)):
+        raise AssertionError(f"Divider {(x, y)} does not separate the two live game frames {initial}")
+    ui.screen.mouseMove(x * scale, y * scale)
+    time.sleep(.3)
     drag(ui, (x * scale, y * scale), ((x - 75) * scale, y * scale))
-    wait_frames(ui, pair, lambda frames: frames[0][2] < initial[0][2] - 40 and frames[1][2] > initial[1][2] + 40)
+    try:
+        wait_frames(ui, pair, lambda frames: frames[0][2] < initial[0][2] - 40 and frames[1][2] > initial[1][2] + 40)
+    except AssertionError as error:
+        raise AssertionError(f"Divider {(x, y)} moved to {center(handle.frame())} at {scale}x, "
+                             f"initial frames {initial}. {error}") from error
     environment_commands(ax)
     ax.get_by_id("palette-environment-restore-layout").click()
     wait_frames(ui, pair, lambda frames: frames == initial)
@@ -866,30 +1160,253 @@ def recover_player(ui, ax, base):
     ax.get_by_role("AXButton", name="Second · Running").wait_until_visible()
     environment_commands(ax)
     ax.get_by_id("palette-environment-restart-crashed").expect_absent(0)
-    ui.key("esc")
+    close_environment_commands(ui, ax)
     print("Only the crashed game was replaced", flush=True)
 
 
+def reopen_player_copy(ui, app, base):
+    # Sheep saves the pending two-client tab as two Library panes.
+    focus = ui.shell(base + r'''
+        session=../workspace-session-v1.json
+        test -f "$session" && test ! -L "$session" || exit 87
+        read_field() { plutil -extract "$1" raw -o - "$session"; }
+        test "$(read_field selected)" = 1
+        test "$(read_field tabs.0.root.kind)" = library
+        test "$(read_field tabs.1.root.kind)" = split
+        for child in first second; do
+            test "$(read_field "tabs.1.root.$child.kind")" = library
+            test "$(read_field "tabs.1.root.$child.instance")" = WoolSource
+        done
+        read_field tabs.1.focused
+    ''')
+    if focus not in ("0", "1"):
+        raise AssertionError("Invalid saved player pane selection")
+    print("Reopening the interrupted player split as two library panes.", flush=True)
+    ui.launch(app)
+    ax = ui.ax(app)
+    ax.get_by_id("workspace-tab/1").wait_until_visible(45).expect_checked()
+    for pane in (1, 2):
+        ax.get_by_id(f"pane/{pane}/library", name="Installed instances").wait_until_visible()
+        ax.get_by_id(f"pane/{pane}/instance/WoolSource", name="WoolSource").wait_until_actionable()
+    ax.get_by_id(f"pane/{1 + int(focus)}/instance/WoolSource", name="WoolSource").click()
+    ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
+    manager(ax)
+    ax.get_by_id("environment-new").wait_until_visible()
+    return ax
+
+
+def snapshot_quit(ui, app):
+    from ..launcher_settings.sorting import preferences
+
+    with (environment_fixture(ui, app, playable=True) as base, library_groups(ui, app, base),
+          preferences(ui, app, base) as local):
+        ui.shell(local + r'''
+            sed -i '' '/^RestoreWorkspace=/d' "$localcfg"
+            printf '\nRestoreWorkspace=true\n' >> "$localcfg"
+            printf '%s\n' OverrideCommands=true PreLoadCommand=/usr/bin/false >> WoolSource/instance.cfg
+            mkdir WoolSource/.minecraft/copy-check
+            cd WoolSource/.minecraft/copy-check
+            /usr/bin/perl -e '
+                use strict;
+                for my $dir (1..150) {
+                    mkdir $dir or die;
+                    for my $index (1..160) {
+                        open(my $file, ">", "$dir/entry-$index") or die;
+                        print $file "$dir $index" or die;
+                        close $file or die;
+                    }
+                }
+            '
+        ''', timeout=90)
+        print("Opening the source before starting the player copy.", flush=True)
+        ax = open_environments(ui, app)
+        new_pair(ax)
+        source = base + SAVED + OWNERS
+        ui.shell(source + r'''
+            test ! -e "$clients/$id" && test ! -L "$clients/$id" || exit 1
+            mkdir -p "$clients"
+            mkdir "$clients/$id"
+            touch "$clients/$id/$tag"
+            cp "$doc" "WoolSource/doc-$tag"
+            cp WoolSource/instance.cfg "WoolSource/source-$tag"
+        ''')
+        ax.get_by_id("environment-0-launch").click()
+        ui.shell(source + r'''
+            for i in {1..100}; do
+                for stage in "$clients/$id"/*/.snapshot-*; do
+                    if test -d "$stage/.minecraft/copy-check" && test ! -L "$stage"; then exit 0; fi
+                done
+                sleep .05
+            done
+            exit 84
+        ''')
+        ui.stop(app, menu=False, timeout=35)
+        intact = source + r'''
+            cmp -s "$doc" "WoolSource/doc-$tag"
+            cmp -s WoolSource/instance.cfg "WoolSource/source-$tag"
+            test -f "$clients/$id/$tag" && test ! -L "$clients/$id" || exit 1
+            test -z "$(find "$clients/$id" -mindepth 2 -maxdepth 2 -print)"
+            test -z "$(find "$clients/$id" -name '.snapshot-*' -print)"
+            test ! -e WoolSource/.minecraft/logs/latest.log
+            tree=WoolSource/.minecraft/copy-check
+            test -d "$tree" && test ! -L "$tree" || exit 86
+            cd "$tree"
+            test "$(find . -mindepth 1 | wc -l)" -eq 24150
+            /usr/bin/perl -e '
+                use strict;
+                local $/;
+                for my $dir (1..150) {
+                    die unless -d $dir && !-l $dir;
+                    for my $index (1..160) {
+                        my $path = "$dir/entry-$index";
+                        die unless -f $path && !-l $path && (stat $path)[3] == 1;
+                        open(my $file, "<", $path) or die;
+                        die unless <$file> eq "$dir $index";
+                        close $file or die;
+                    }
+                }
+            '
+        '''
+        ui.shell(intact, timeout=90)
+        print("Quit discarded both pending players and preserved every source entry.", flush=True)
+        ax = reopen_player_copy(ui, app, base)
+        control(ax, "environment-0-launch", "Launch")
+        ax.get_by_id("environment-status").expect_absent()
+        ui.stop(app, menu=False)
+        ui.shell(intact, timeout=90)
+        print("Quit mid-copy left no staged or published players, including after reopening.", flush=True)
+
+
+def launcher_active(ui):
+    from ..workspace.pane_regression import WINDOW_BOUNDS
+    return ui.shell(f"{WINDOW_BOUNDS} launcher-active") == "yes"
+
+
+def add_player(ui, ax, name):
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-add-player").click()
+    launch = control(ax, "environment-save", "Launch Player")
+    field = ax.get_by_id("environment-player-0-name", name="Player name").wait_until_visible(20)
+    if not {"AXTextField", "id"}.issubset(field.inspect()):
+        raise AssertionError("Add Player needs an identified, editable player name.")
+    field.run("value", value="Player 3", timeout=15)
+    # Game windows can retry activation briefly after a Command Palette action.
+    time.sleep(.6)
+    if not launcher_active(ui):
+        raise AssertionError("Closing the palette gave focus back to a game instead of Add Player")
+    field.fill(name)
+    time.sleep(.5)
+    if not launcher_active(ui):
+        raise AssertionError("Add Player lost focus during editing")
+    field.run("value", value=name)
+    return launch
+
+
+def restored_player_source(ui, ax, base, roots, identities):
+    saved = identities + r'''
+        set -o pipefail
+        identities | cmp -s - "WoolSource/players-$tag"
+        cmp -s "$doc" "WoolSource/definition-$tag"
+        test "$(cat "$a/saves/$tag")" = first && test "$(cat "$b/saves/$tag")" = second || exit 85
+        test ! -e "WoolSource/.minecraft/saves/$tag" && test ! -e WoolSource/.minecraft/logs/latest.log || exit 86
+        records() {
+            /usr/bin/shasum -a 256 "$doc" WoolSource/instance.cfg "$a/../instance.cfg" "$b/../instance.cfg" \
+                "$a/options.txt" "$b/options.txt" "$a/saves/$tag" "$b/saves/$tag"
+        }
+    '''
+    ui.shell(saved + r'''
+        set -C
+        records > "WoolSource/before-duplicate-$tag"
+    ''' + roots + r'''
+        grep -Fxf "$guard/configured-roots" "$prefs" >/dev/null
+        test ! -e "$extra" && test ! -L "$extra" || exit 87
+        test -d "$guard/held" && test ! -L "$guard/held" && test -f "$guard/held/$prefix" || exit 88
+        copy="$guard/held/$prefix-copy"
+        mkdir "$copy"
+        cp instances/WoolSource/mmc-pack.json "$copy/"
+        printf 'InstanceType=OneSix\nname=Wool Duplicate\nuuid=%s\n' \
+            "$(printf %s "$uuid" | tr a-f A-F)" > "$copy/instance.cfg"
+        mv "$guard/held" "$extra"
+    ''')
+    manager(ax)
+    ax.get_by_id("environment-0-launch").click()
+    wait_for_environment(ui, ax, base, "restored duplicate")
+    for name in ("First", "Second"):
+        failed = ax.get_by_name(f"{name} · Failed · More than one instance has this ID.").wait_until_visible(30)
+        if not {"AXGroup", "id"}.issubset(failed.inspect()):
+            raise AssertionError("Missing accessible player failure status.")
+    wait_pair(ui, base, stopped=True)
+    ui.shell(saved + r'''
+        records | cmp -s - "WoolSource/before-duplicate-$tag"
+    ''' + roots + r'''
+        test -f "$extra/$prefix" && test ! -L "$extra/$prefix-copy" || exit 89
+        test ! -e "$guard/copy" && test ! -L "$guard/copy" || exit 90
+        mv "$extra/$prefix-copy" "$guard/copy"
+    ''')
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-restart-crashed").click()
+    wait_pair(ui, base)
+    wait_titles(ui, base, 2)
+    ui.shell(saved)
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-stop").click()
+    ax.get_by_role("AXButton", name="Continue").click()
+    wait_pair(ui, base, stopped=True)
+    ax.get_by_id("environment-status").expect_absent(30)
+    ui.shell(saved)
+    print("Restored secondary rejected duplicate IDs. Retrying reopened both original players and saves.", flush=True)
+
+
 def pair(ui, app):
-    with environment_fixture(ui, app, playable=True) as base:
+    from ..instance_management.creation_root import configured_root
+
+    with (configured_root(ui, app, "woolplayers") as (roots, _),
+          environment_fixture(ui, app, playable=True) as base):
         # Avoid a HotSpot 17 C2 compiler crash under Tart during the recovery test.
-        ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\n' >> WoolSource/instance.cfg''')
+        ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\nshortcuts=[]\nlinkedInstances=[]\n' >> WoolSource/instance.cfg''')
         ax = open_environments(ui, app)
         new_pair(ax)
         ui.shell(base + SAVED + 'cp WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
+        ui.shell(roots + r'''
+            test -f "$extra/$prefix" && test ! -L "$extra" || exit 83
+            test ! -e "$guard/held" && test ! -L "$guard/held" || exit 84
+            mv "$extra" "$guard/held"
+        ''')
+        mark_launch(ui, base)
         ax.get_by_id("environment-0-launch").click()
-        ax.get_by_id("environment-status", name="Wool QA").wait_until_visible(30)
+        wait_for_environment(ui, ax, base, "pair")
         wait_pair(ui, base)
         wait_titles(ui, base, 2)
         for player in ("First", "Second"):
             ax.get_by_role("AXButton", name=f"{player} · Running").wait_until_visible(90)
         ui.shell(base + SAVED + OWNERS + r'''
-            test -f "$a/../$tag" && test -f "$b/../$tag"
+            test -f "$a/../$tag" && test -f "$b/../$tag" || exit 1
             test ! "$a/options.txt" -ef "$b/options.txt"
             test ! "$a/options.txt" -ef WoolSource/.minecraft/options.txt
             test ! "$b/options.txt" -ef WoolSource/.minecraft/options.txt
             test ! -e WoolSource/.minecraft/logs/latest.log
             cmp -s WoolSource/.minecraft/options.txt "WoolSource/original-$tag"
+        ''')
+        identities = base + SAVED + OWNERS + r'''
+            grep -Fxq 'shortcuts=[]' WoolSource/instance.cfg
+            grep -Fxq 'linkedInstances=[]' WoolSource/instance.cfg
+            player_id() {
+                cfg="$1/../instance.cfg"
+                test -f "$cfg" && test ! -L "$cfg" || exit 88
+                if grep -Eq '^(shortcuts|linkedInstances)=' "$cfg"; then exit 88; fi
+                sed -n 's/^uuid=//p' "$cfg" | tr -d '\r'
+            }
+            alpha=$(player_id "$a")
+            beta=$(player_id "$b")
+            [[ "$alpha" =~ ^[a-f0-9]{32}$ && "$beta" =~ ^[a-f0-9]{32}$ ]] || exit 70
+            [[ "$alpha" != "$uuid" && "$beta" != "$uuid" && "$alpha" != "$beta" ]] || exit 70
+            identities() { printf '%s\n' "$alpha" "$beta"; }
+        '''
+        ui.shell(identities + r'''
+            identities > "WoolSource/players-$tag"
+            mkdir -p "$a/saves" "$b/saves"
+            printf first > "$a/saves/$tag"
+            printf second > "$b/saves/$tag"
         ''')
         environment_commands(ax)
         ax.get_by_id("palette-environment-reconnect-all").expect_absent(0)
@@ -899,20 +1416,33 @@ def pair(ui, app):
             owners "$b" > "$b/qa-owner"
             test -s "$a/qa-owner" && test -s "$b/qa-owner"
         ''')
-        ui.key("esc")
+        close_environment_commands(ui, ax)
         recover_player(ui, ax, base)
         environment_commands(ax)
         ax.get_by_id("palette-environment-restart-all").click()
         ax.get_by_role("AXButton", name="Continue").click()
         wait_pair(ui, base, restarted=True)
+        ui.shell(identities + r'''
+            identities | cmp -s - "WoolSource/players-$tag"
+            test "$(cat "$a/saves/$tag")" = first && test "$(cat "$b/saves/$tag")" = second || exit 1
+            test ! -e "WoolSource/.minecraft/saves/$tag"
+        ''')
+        print("Reopening preserved independent player IDs and save markers without inheriting links.", flush=True)
         wait_titles(ui, base, 2)
         for player in ("First", "Second"):
             ax.get_by_role("AXButton", name=f"{player} · Running").wait_until_visible(90)
-        environment_commands(ax)
         ui.shell(base + SAVED + 'cp "$doc" "WoolSource/definition-$tag"')
-        ax.get_by_id("palette-environment-add-player").click()
-        ax.get_by_id("environment-player-0-name").fill("Third")
-        ax.get_by_id("environment-save", name="Launch Player").click()
+        launch = add_player(ui, ax, "Cancelled")
+        ui.command_key("w")
+        launch.expect_absent()
+        ui.shell(base + SAVED + OWNERS + r"""
+            cmp -s "$doc" "WoolSource/definition-$tag" || exit 88
+            test -d "$clients/$id" && test ! -L "$clients/$id" || exit 89
+            test -f "$a/../$tag" && test -f "$b/../$tag" || exit 89
+            test "$(find "$clients/$id" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2 || exit 89
+        """)
+        print("Add Player kept focus, accepted AX input and discarded the closed draft.", flush=True)
+        add_player(ui, ax, "Third").click()
         ax.get_by_role("AXButton", name="Third · Running").wait_until_visible(120)
         wait_titles(ui, base, 3)
         ui.shell(base + SAVED + r'''
@@ -924,6 +1454,102 @@ def pair(ui, app):
         wait_pair(ui, base, stopped=True)
         ax.get_by_id("environment-status").expect_absent(30)
         ui.shell(base + SAVED + 'cmp -s WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
+        restored_player_source(ui, ax, base, roots, identities)
+
+
+def wrapped_players(ui, app):
+    from ..workspace.pane_regression import WINDOW_BOUNDS, live_frames, near
+
+    with environment_fixture(ui, app, playable=True) as base:
+        ui.shell(base + r'''
+            test -f "$envs/$tag" && test ! -s "$envs/$tag" && test ! -L "$envs/$tag" || exit 83
+            set -C
+            printf 'ledger=%q\n' "$envs/$tag" > WoolSource/nested.sh
+            cat >> WoolSource/nested.sh <<'WRAPPER'
+set -euC
+exec 3<&0
+if test "$1" = outer; then
+    shift
+    test -f "$ledger" && test ! -L "$ledger" || exit 87
+    if test -s "$ledger"; then
+        previous=$(tail -1 "$ledger" | cut -f2)
+        test -f "$previous" || exit 88
+    fi
+    copy=${PWD%/*}
+    player=${copy%/*}
+    printf '%s\t%s\n' "${player##*/}" "$SHEEP_PLAYER_READY" >> "$ledger"
+    printf '%s\n' "$$" > qa-outer
+    /bin/bash "$0" inner "$@" <&3 3<&- &
+else
+    test "$1" = inner
+    shift
+    printf '%s\n' "$$" > qa-inner
+    "$@" <&3 3<&- &
+fi
+wait "$!"
+WRAPPER
+            printf '%s\n' 'OverrideJavaArgs=true' 'JvmArgs=-XX:TieredStopAtLevel=1' \
+                'OverrideCommands=true' 'WrapperCommand=/bin/bash ../nested.sh outer' >> WoolSource/instance.cfg
+        ''')
+        ax = open_environments(ui, app)
+        new_pair(ax, third=True)
+        mark_launch(ui, base)
+        ax.get_by_id("environment-0-launch").click()
+        wait_for_environment(ui, ax, base, "wrapped players")
+        controls = [ax.get_by_role("AXButton", name=name + " · Running") for name in ("First", "Second", "Third")]
+        for control in controls:
+            control.wait_until_actionable(180)
+        wait_titles(ui, base, 3)
+        check = base + SAVED + OWNERS
+        owners = ui.shell(check + r'''
+            test "$(wc -l < "$envs/$tag" | tr -d ' ')" = 3 || exit 85
+            for i in 0 1 2; do
+                test "$(sed -n "$((i+1))p" "$envs/$tag" | cut -f1)" = "$(get players.$i.id)" || exit 86
+                g=$(player_game "$i")
+                test -f "$g/../$tag" || exit 87
+                pid=$(owners "$g")
+                [[ "$pid" =~ ^[0-9]+$ ]] || exit 88
+                test "$(ps -p "$pid" -o ppid= | tr -d ' ')" = "$(cat "$g/qa-inner")" || exit 89
+                test "$(ps -p "$pid" -o pgid= | tr -d ' ')" = "$(cat "$g/qa-outer")" || exit 90
+                echo "$pid"
+            done
+        ''').split()
+        if len(owners) != 3 or len(set(owners)) != 3 or not all(pid.isdecimal() for pid in owners):
+            raise AssertionError("Expected three independent wrapped Java owners.")
+        initial = live_frames(ui, owners)
+        for active in (2, 0, 1, 2):
+            controls[active].click()
+            deadline = time.monotonic() + 12
+            while ui.shell(f"{WINDOW_BOUNDS} frontmost") != owners[active]:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Switching players did not focus the matching Java window.")
+                time.sleep(.2)
+        wait_titles(ui, base, 3)
+        if not all(near(old, current) for old, current in zip(initial, live_frames(ui, owners))):
+            raise AssertionError("Switching players displaced an embedded window.")
+        environment_commands(ax)
+        ax.get_by_id("palette-environment-stop").click()
+        ax.get_by_role("AXButton", name="Continue").click()
+        wait_pair(ui, base, stopped=True)
+        ax.get_by_id("environment-status").expect_absent(30)
+        ui.shell(check + r'''
+            for i in 0 1 2; do
+                g=$(player_game "$i")
+                grep -q 'Stopping!' "$g/logs/latest.log"
+                for layer in qa-inner qa-outer; do
+                    pid=$(cat "$g/$layer")
+                    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 91
+                    if kill -0 "$pid" 2>/dev/null; then exit 92; fi
+                done
+            done
+            test ! -e WoolSource/.minecraft/logs/latest.log
+        ''')
+        print("Three wrapped clients launched in order, switched focus and exited with both wrapper layers.", flush=True)
+
+
+def players(ui, app):
+    pair(ui, app)
+    wrapped_players(ui, app)
 
 
 def remote(ui, app):
@@ -946,11 +1572,12 @@ def remote(ui, app):
         overview(ax, name="Wool QA Remote")
         ax.get_by_id("environment-overview-quick-play-0", name="Player 1 Server · 127.0.0.1:51983").wait_until_visible()
         ui.key("esc")
+        mark_launch(ui, base)
         ax.get_by_id("environment-0-launch").click()
         ax.get_by_id("environment-status", name="Wool QA Remote").wait_until_visible(30)
         command = base + r'''
             set -- "$envs"/*.json
-            test "$#" = 1 && test -f "$1" && test ! -L "$1"
+            test "$#" = 1 && test -f "$1" && test ! -L "$1" || exit 1
             doc=$1
             get() { plutil -extract "environment.$1" raw -o - "$doc"; }
             if get server >/dev/null 2>&1 || get auto_connect >/dev/null 2>&1; then exit 87; fi

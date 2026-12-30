@@ -783,7 +783,12 @@ impl Editor {
                                     "archived-log-bottom",
                                     ready,
                                     cx,
-                                    |editor, _, _| editor.displayed_log().scroll_to_latest(),
+                                    |editor, _, cx| {
+                                        let log = editor.displayed_log_mut();
+                                        log.reveal_pending = false;
+                                        log.scroll_to_latest();
+                                        cx.notify();
+                                    },
                                 ))
                         },
                         |tools| {

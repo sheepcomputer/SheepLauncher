@@ -55,28 +55,15 @@ impl Workspace {
             Some(Dialog::Edit { minimum, maximum, override_memory, .. }) => (
                 None,
                 Some(div().flex().flex_col().gap_2()
-                    .child(palette_action(
-                        palette_row("palette-memory-override", *override_memory)
-                            .role(Role::Button)
-                            .aria_selected(*override_memory)
+                    .child(self.quick_memory_toggle(
+                        palette_row("quick-memory-override", *override_memory)
                             .child("Override Java memory")
                             .child(if *override_memory { "On" } else { "Off" }),
-                        |this, window, cx| {
-                            if let Some(Dialog::Edit { minimum, override_memory, .. }) = &mut this.dialog {
-                                *override_memory = !*override_memory;
-                                if *override_memory {
-                                    window.focus(&minimum.read(cx).focus_handle(), cx);
-                                } else if let Some(palette) = &this.palette {
-                                    window.focus(&palette.editor_focus, cx);
-                                }
-                                cx.notify();
-                            }
-                        },
-                        cx,
+                        *override_memory, cx,
                     ))
                     .when(*override_memory, |form| form
-                        .child(div().child("Minimum memory (MiB)").child(minimum.clone()))
-                        .child(div().child("Maximum memory (MiB)").child(maximum.clone())))),
+                        .child(div().child("Minimum memory (MiB)").child(self.quick_memory_field(minimum,super::super::QUICK_MEMORY_MIN,cx)))
+                        .child(div().child("Maximum memory (MiB)").child(self.quick_memory_field(maximum,super::super::QUICK_MEMORY_MAX,cx))))),
                 "Save Memory",
                 false,
             ),
@@ -85,16 +72,16 @@ impl Workspace {
                 | Dialog::CreateGroup { name }
                 | Dialog::RenameGroup { name, .. },
             ) => (Some(name), None, title, false),
-            Some(Dialog::Remove { name, permanent_token: Some(_), .. }) => (
+            Some(Dialog::Remove { instance, permanent_token: Some(_) }) => (
                 None,
-                Some(div().child(Self::deletion_failure_notice(name))),
+                Some(div().child(Self::deletion_failure_notice(&instance.name))),
                 "Permanently Delete",
                 true,
             ),
-            Some(Dialog::Remove { name, .. }) => (
+            Some(Dialog::Remove { instance, .. }) => (
                 None,
                 Some(div().child(format!(
-                    "Move “{name}” and its worlds, mods, and settings to the Trash?"
+                    "Move “{}” and its worlds, mods, and settings to the Trash?", instance.name
                 ))),
                 "Move to Trash",
                 true,
@@ -112,18 +99,24 @@ impl Workspace {
             _ => return div().into_any_element(),
         };
         let accessible_dialog = match &self.dialog {
+            Some(Dialog::Edit { instance, .. }) => {
+                Some(("quick-memory-dialog", format!("{title}: {}", instance.name)))
+            }
+            Some(Dialog::Copy(copy)) => Some((
+                "copy-instance-dialog",
+                format!("{title}: {}", copy.source.name),
+            )),
             Some(Dialog::Shortcut(_)) => Some(("shortcut-dialog", title.to_owned())),
             Some(Dialog::Remove {
-                name,
+                instance,
                 permanent_token,
-                ..
             }) => Some((
                 if permanent_token.is_some() {
                     "delete-fallback-dialog"
                 } else {
                     "delete-instance-dialog"
                 },
-                format!("{title}: {name}"),
+                format!("{title}: {}", instance.name),
             )),
             _ => None,
         };
@@ -266,6 +259,7 @@ impl Workspace {
             .and_then(|palette| palette.form.as_ref())
             .is_some_and(|form| form.create.has_selection());
         let (action_id, error_id) = match &self.dialog {
+            Some(Dialog::Copy(_)) => ("copy-instance-submit", "copy-instance-error"),
             Some(Dialog::Shortcut(shortcut)) => (
                 if shortcut.created.is_some() {
                     "shortcut-close"
@@ -278,7 +272,8 @@ impl Workspace {
                 permanent_token: Some(_),
                 ..
             }) => ("delete-fallback-confirm", "delete-fallback-error"),
-            Some(Dialog::Remove { .. }) => ("delete-instance-confirm", "palette-form-error"),
+            Some(Dialog::Edit { .. }) => ("quick-memory-submit", "quick-memory-error"),
+            Some(Dialog::Remove { .. }) => ("delete-instance-confirm", "delete-instance-error"),
             Some(Dialog::Add { .. }) if self.palette_archive_import() => {
                 ("creation-import-submit", "creation-error")
             }

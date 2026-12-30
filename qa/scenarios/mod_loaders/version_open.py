@@ -8,7 +8,7 @@ from ..instance_settings.command_variables import guest_check
 def exercise(ui, app):
     with fixture(ui, app, "version_open", unique=True) as root:
         base = root + '''
-            test ! -L WoolSource && test -f "WoolSource/$tag"
+            test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
         '''
         guest_check(ui, base + '''
@@ -34,6 +34,8 @@ JSON
         edit.click()
         version_page = ax.get_by_id("editor-nav-Version", name="Version")
         minecraft_page = ax.get_by_id("editor-nav-Minecraft", name="Minecraft")
+        if not {"AXButton", "id", "AXPress"}.issubset(minecraft_page.wait_until_actionable().inspect()):
+            raise AssertionError("Missing Minecraft navigation action")
         cached = ax.get_by_id("instance-version-component/qa.cached",
                               name="Cached Component, qa.cached, 1.0, Disabled")
         external = ax.get_by_id("instance-version-component/qa.external",
@@ -44,6 +46,7 @@ JSON
         version_page.click()
         cached.wait_until_visible(60)
         minecraft_page.click()
+        ax.get_by_id("editor-nav-Minecraft", name="Minecraft, selected").wait_until_visible()
         cached.expect_absent()
         guest_check(ui, base + 'cp external.json mmc-pack.next && mv mmc-pack.next mmc-pack.json',
                     "Could not write the external component profile.")

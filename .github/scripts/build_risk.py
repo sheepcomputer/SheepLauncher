@@ -47,7 +47,7 @@ RUST_INTEGRATION_PATHS = {
     b"src/workspace/account_window/login.rs",
     b"src/workspace/sheep.rs",
 }
-RUST_INTEGRATION_DIRECTORIES = (b"src/backend/", b"src/launch/")
+RUST_INTEGRATION_DIRECTORIES = (b"engine/src/", b"src/backend/", b"src/launch/")
 RUST_INTEGRATION_SUFFIXES = (
     b".m", b".mm", b".swift", b".metal", b"_bridge.rs", b"_ffi.rs", b"_protocol.rs",
 )

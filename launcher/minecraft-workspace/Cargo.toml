@@ -1,20 +1,35 @@
 [package]
 name = "minecraft-workspace"
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+members = ["engine"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.dependencies]
+zip = { version = "9.10", default-features = false, features = ["deflate", "bzip2", "lzma", "xz", "zstd", "ppmd"] }
+
 [features]
+qa-fixtures = ["sheep-engine/qa-fixtures"]
 linux-lint = [
     "dep:accesskit",
     "dep:async-channel",
+    "dep:async-signal",
     "dep:base64",
     "dep:block2",
+    "dep:futures-lite",
     "dep:image",
     "dep:libc",
     "dep:percent-encoding",
     "dep:raw-window-handle",
     "dep:serde",
     "dep:serde_json",
+    "dep:sheep-engine",
     "dep:tempfile",
     "dep:url",
     "dep:zip",
@@ -27,10 +42,13 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sheep-engine = { path = "engine" }
 accesskit = "0.24"
 async-channel = "2"
+async-signal = "0.2"
 base64 = "0.23"
 block2 = "0.6"
+futures-lite = "2"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2"
 percent-encoding = "2"
@@ -39,13 +57,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"
-zip = { version = "4.6", default-features = false, features = ["deflate"] }
+zip.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+sheep-engine = { path = "engine", optional = true }
 accesskit = { version = "0.24", optional = true }
 async-channel = { version = "2", optional = true }
+async-signal = { version = "0.2", optional = true }
 base64 = { version = "0.23", optional = true }
 block2 = { version = "0.6", features = ["compiler-rt"], optional = true }
+futures-lite = { version = "2", optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
 libc = { version = "0.2", optional = true }
 percent-encoding = { version = "2", optional = true }
@@ -54,7 +75,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 tempfile = { version = "3", optional = true }
 url = { version = "2", optional = true }
-zip = { version = "4.6", default-features = false, features = ["deflate"], optional = true }
+zip = { workspace = true, optional = true }
 
 [build-dependencies]
 cc = "1"

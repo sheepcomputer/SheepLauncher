@@ -22,7 +22,7 @@ def press(ui, locator, label):
 def exercise(ui, app):
     with fixture(ui, app, "resource_count", unique=True) as root:
         base = root + r'''
-            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag"
+            test -d WoolSource && test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource/.minecraft
         '''
         guest_check(ui, base + "printf '\\nGlobalDataPacksEnabled=true\\n' >> ../instance.cfg",
@@ -188,7 +188,7 @@ def exercise(ui, app):
         ax.get_by_id("mod-error").wait_until_visible()
         ax.get_by_id("resource-count").expect_absent()
         guest_check(ui, base + r'''
-            test -f mods && test ! -L mods && test "$(cat mods)" = fixture
+            test -f mods && test ! -L mods && test "$(cat mods)" = fixture || exit 1
             rm -- mods
             mv count-fixture/mods mods
         ''', "Could not restore the tagged resource folder")

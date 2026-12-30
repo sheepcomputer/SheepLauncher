@@ -1,6 +1,7 @@
+use crate::backend::Backend;
 use gpui::{AppContext, Context, Entity, PathPromptOptions, Subscription};
-use serde::Deserialize;
-use serde_json::{Value, json};
+pub(super) use sheep_engine::ShortcutWorld;
+use sheep_engine::{ShortcutDestination, ShortcutOptions, ShortcutRequest, ShortcutTarget};
 
 use super::{Dialog, Workspace, input::TextInput};
 use crate::client::Instance;
@@ -13,14 +14,6 @@ pub(super) enum Destination {
 }
 
 impl Destination {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Applications => "applications",
-            Self::Other => "other",
-        }
-    }
-
     pub(super) fn available(self, options: &ShortcutOptions) -> bool {
         match self {
             Self::Desktop => options.desktop,
@@ -37,28 +30,8 @@ pub(super) enum QuickPlayChoice {
     Server,
 }
 
-#[derive(Deserialize)]
-pub(super) struct ShortcutOptions {
-    desktop: bool,
-    applications: bool,
-    pub(super) worlds: Vec<ShortcutWorld>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ShortcutWorld {
-    pub(super) name: String,
-    pub(super) folder: String,
-}
-
-#[derive(Deserialize)]
-struct CreatedShortcut {
-    path: String,
-}
-
 pub(super) struct ShortcutDialog {
-    pub(super) instance_id: String,
-    instance_name: String,
-    pub(super) instance_icon: String,
+    pub(super) instance: Instance,
     pub(super) name: Entity<TextInput>,
     pub(super) server: Entity<TextInput>,
     pub(super) options: Option<Result<ShortcutOptions, String>>,
@@ -92,7 +65,7 @@ impl ShortcutDialog {
     }
 
     fn suggested_name(&self, cx: &Context<Workspace>) -> String {
-        let name = &self.instance_name;
+        let name = &self.instance.name;
         match self.quick_play {
             QuickPlayChoice::World => {
                 let world = match &self.options {
@@ -116,40 +89,33 @@ impl ShortcutDialog {
         }
     }
 
-    fn parameters(&self, cx: &Context<Workspace>) -> Value {
+    fn request(&self, cx: &Context<Workspace>) -> Option<ShortcutRequest> {
         let name = self.name.read(cx).value().trim();
         let name = if name.is_empty() {
             self.suggested_name(cx)
         } else {
             name.to_owned()
         };
-        let mut params = json!({
-            "instanceId": self.instance_id,
-            "name": name,
-            "destination": self.destination.key(),
-        });
-        if self.destination == Destination::Other {
-            params["directory"] = json!(self.directory);
-        }
-        if let Some(icon) = &self.icon {
-            params["icon"] = json!(icon);
-        }
-        match self.quick_play {
-            QuickPlayChoice::None => {}
-            QuickPlayChoice::World => {
-                params["quickPlay"] = json!({ "type": "world", "value": self.world });
-            }
-            QuickPlayChoice::Server => {
-                params["quickPlay"] = json!({
-                    "type": "server",
-                    "value": self.server.read(cx).value().trim(),
-                });
-            }
-        }
-        if let Some(profile) = &self.profile_id {
-            params["profileId"] = json!(profile);
-        }
-        params
+        let destination = match self.destination {
+            Destination::Desktop => ShortcutDestination::Desktop,
+            Destination::Applications => ShortcutDestination::Applications,
+            Destination::Other => ShortcutDestination::Other(self.directory.as_ref()?.into()),
+        };
+        let quick_play = match self.quick_play {
+            QuickPlayChoice::None => None,
+            QuickPlayChoice::World => Some(ShortcutTarget::World(self.world.clone()?)),
+            QuickPlayChoice::Server => Some(ShortcutTarget::Server(
+                self.server.read(cx).value().trim().to_owned(),
+            )),
+        };
+        Some(ShortcutRequest {
+            instance_id: self.instance.id.clone(),
+            name,
+            destination,
+            icon: self.icon.clone(),
+            quick_play,
+            profile_id: self.profile_id.clone(),
+        })
     }
 }
 
@@ -185,9 +151,7 @@ impl Workspace {
         });
         self.show_dialog(
             Dialog::Shortcut(Box::new(ShortcutDialog {
-                instance_id: instance.id,
-                instance_name: instance.name,
-                instance_icon: instance.icon_key,
+                instance,
                 name,
                 server,
                 options: None,
@@ -216,21 +180,15 @@ impl Workspace {
             return;
         };
         let name = shortcut.name.clone();
-        let instance_id = shortcut.instance_id.clone();
+        let instance_id = shortcut.instance.id.clone();
+        let backend = backend.for_editor(&shortcut.instance);
         shortcut.options = None;
         cx.notify();
 
         cx.spawn(async move |workspace, cx| {
             let result = backend
-                .request(
-                    "instances.shortcutOptions",
-                    json!({ "instanceId": instance_id }),
-                )
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<ShortcutOptions>(value)
-                        .map_err(|_| "The launcher returned invalid shortcut options.".into())
-                });
+                .run(Backend::instances_shortcut_options, instance_id)
+                .await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(shortcut) = workspace.shortcut_dialog_for(&name) else {
                     return;
@@ -342,30 +300,27 @@ impl Workspace {
             return;
         }
         let Some(backend) = self.sheep_backend().cloned() else {
-            self.report_error("The Sheep backend is unavailable.".into(), cx);
+            self.report_error("The launcher is still starting.".into(), cx);
             return;
         };
-        let params = shortcut.parameters(cx);
+        let backend = backend.for_editor(&shortcut.instance);
+        let Some(request) = shortcut.request(cx) else {
+            return;
+        };
         let name = shortcut.name.clone();
         self.busy = true;
         self.dialog_error = None;
         cx.notify();
 
         cx.spawn(async move |workspace, cx| {
-            let result = backend
-                .request("instances.shortcut", params)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<CreatedShortcut>(value)
-                        .map_err(|_| "The launcher returned an invalid shortcut location.".into())
-                });
+            let result = backend.run(Backend::instances_shortcut, request).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(shortcut) = workspace.shortcut_dialog_for(&name) else {
                     return;
                 };
                 match result {
-                    Ok(created) => {
-                        shortcut.created = Some(created.path);
+                    Ok(path) => {
+                        shortcut.created = Some(path.display().to_string());
                         workspace.focus_dialog = true;
                     }
                     Err(error) => workspace.dialog_error = Some(error),

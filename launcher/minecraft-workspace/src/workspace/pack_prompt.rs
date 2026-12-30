@@ -6,8 +6,9 @@ use gpui::{
     Render, Role, ScrollHandle, SharedString, Stateful, Toggled, WeakEntity, Window, WindowHandle,
     WindowKind, div, prelude::*, px, size,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use sheep_engine::{
+    PackAction, PackPrompt as Prompt, PackPromptItem as Item, PackPromptKind as Kind, PackResponse,
+};
 
 use crate::{CloseAuxiliaryWindow, backend::Backend};
 
@@ -26,66 +27,31 @@ struct ActiveOperation(bool);
 
 impl Global for ActiveOperation {}
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Modrinth,
-    Atlauncher,
-    Trust,
-    Duplicate,
-    Overrides,
-}
-
-impl Kind {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Modrinth => "Select Optional Mods",
-            Self::Atlauncher => "Select Mods To Install",
-            Self::Trust => "Easy There!",
-            Self::Overrides => "Review Local Changes",
-            Self::Duplicate => "Similar Modpack Found",
-        }
+fn prompt_title(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Modrinth => "Select Optional Mods",
+        Kind::Atlauncher => "Select Mods To Install",
+        Kind::Trust => "Easy There!",
+        Kind::Overrides => "Review Local Changes",
+        Kind::Duplicate => "Similar Modpack Found",
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-struct Item {
-    name: String,
-    description: Option<String>,
-    selected: bool,
-    #[serde(default, rename = "updateDisabled")]
-    update_disabled: bool,
-    warning: Option<String>,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-struct Prompt {
-    id: String,
-    kind: Kind,
-    items: Vec<Item>,
-    #[serde(default)]
-    busy: bool,
-    error: Option<String>,
-    #[serde(default)]
-    ready: bool,
-}
-
-pub(super) async fn run<T: 'static>(
+pub(super) async fn run<T: 'static, R: Send + 'static, I: Send + 'static>(
     backend: &Arc<Backend>,
-    method: &str,
-    mut params: Value,
+    method: sheep_engine::Operation<R, I>,
+    params: I,
     owner: WeakEntity<T>,
     parent: Option<AnyWindowHandle>,
     cx: &mut AsyncApp,
-) -> Result<Value, String> {
+) -> Result<R, String> {
     let occupied =
         cx.update(|app| std::mem::replace(&mut app.default_global::<ActiveOperation>().0, true));
     if occupied {
         return Err("Another pack installation is in progress.".into());
     }
 
-    params["interactive"] = json!(true);
-    let result = match backend.queue_request(method, params) {
+    let result = match backend.queue(method, params) {
         Ok(reply) => {
             let mut prompts = Prompts::new();
             let result = prompts.poll(backend, reply, owner, parent, cx).await;
@@ -100,8 +66,8 @@ pub(super) async fn run<T: 'static>(
 
 struct Prompts {
     current: Option<(String, WindowHandle<PromptWindow>)>,
-    send: Sender<Value>,
-    actions: Receiver<Value>,
+    send: Sender<PackResponse>,
+    actions: Receiver<PackResponse>,
     error: Option<String>,
 }
 
@@ -122,52 +88,61 @@ impl Prompts {
         }
     }
 
-    async fn poll<T: 'static>(
+    async fn poll<T: 'static, R>(
         &mut self,
         backend: &Backend,
-        reply: Receiver<Result<Value, String>>,
+        reply: Receiver<Result<R, String>>,
         owner: WeakEntity<T>,
         parent: Option<AnyWindowHandle>,
         cx: &mut AsyncApp,
-    ) -> Result<Value, String> {
+    ) -> Result<R, String> {
         let mut response = None;
         loop {
             match reply.try_recv() {
                 Ok(result) => return self.error.take().map_or(result, Err),
                 Err(async_channel::TryRecvError::Closed) => {
-                    return Err("The Sheep backend disconnected.".into());
+                    return Err("The launcher closed before the operation finished.".into());
                 }
                 Err(async_channel::TryRecvError::Empty) => {}
             }
 
             if let Ok(action) = self.actions.try_recv() {
-                let id = action["id"].as_str().unwrap_or_default().to_owned();
-                let result = backend.request("packs.respond", action).await.map(|_| ());
+                let id = action.id.clone();
+                let result = backend.run(Backend::packs_respond, action).await;
                 response = Some((id, result));
             }
 
-            if let Ok(value) = backend.request("packs.prompt", json!({})).await {
-                if let Some(id) = value["id"].as_str().map(str::to_owned) {
+            if let Ok(value) = backend.run(Backend::packs_prompt, ()).await {
+                if let Some(prompt) = value {
+                    let id = prompt.id.clone();
                     let parent_available =
                         parent.is_none_or(|handle| handle.update(cx, |_, _, _| ()).is_ok());
                     if owner.upgrade().is_none() || !parent_available || self.error.is_some() {
                         self.close(cx);
                         let _ = backend
-                            .request("packs.respond", json!({"id": id, "action": "cancel"}))
+                            .run(
+                                Backend::packs_respond,
+                                PackResponse {
+                                    id,
+                                    action: PackAction::Cancel,
+                                },
+                            )
                             .await;
                     } else {
                         let outcome = response.take().and_then(|(response_id, result)| {
                             (response_id == id).then_some(result)
                         });
-                        let result = match serde_json::from_value::<Prompt>(value) {
-                            Ok(prompt) => self.show(prompt, outcome, parent, cx).await,
-                            Err(error) => Err(format!("Couldn’t read the pack decision: {error}")),
-                        };
-                        if let Err(error) = result {
+                        if let Err(error) = self.show(prompt, outcome, parent, cx).await {
                             self.error = Some(error);
                             self.close(cx);
                             let _ = backend
-                                .request("packs.respond", json!({"id": id, "action": "cancel"}))
+                                .run(
+                                    Backend::packs_respond,
+                                    PackResponse {
+                                        id,
+                                        action: PackAction::Cancel,
+                                    },
+                                )
                                 .await;
                         }
                     }
@@ -204,7 +179,7 @@ impl Prompts {
         let id = prompt.id.clone();
         let mut options = cx.update(|app| {
             shell::options(
-                translate(prompt.kind.title()),
+                translate(prompt_title(prompt.kind)),
                 Bounds::centered(None, size(px(670.), px(430.)), app),
                 size(px(630.), px(350.)),
             )
@@ -236,7 +211,7 @@ enum Mode {
 
 struct PromptWindow {
     prompt: Prompt,
-    send: Sender<Value>,
+    send: Sender<PackResponse>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     code: Entity<TextInput>,
@@ -250,10 +225,11 @@ struct PromptWindow {
 impl PromptWindow {
     fn new(
         prompt: Prompt,
-        send: Sender<Value>,
+        send: Sender<PackResponse>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::macos::allow_quit_during_pack_prompt(window);
         let focus = cx.focus_handle();
         let code = cx.new(|cx| {
             TextInput::new("", "Share code", cx)
@@ -308,13 +284,15 @@ impl PromptWindow {
             && (self.prompt.kind != Kind::Trust || self.prompt.ready && self.trusted)
     }
 
-    fn send(&mut self, action: &'static str, mut body: Value, cx: &mut Context<Self>) {
-        if self.responding || (self.prompt.busy && action != "cancel") {
+    fn send(&mut self, action: PackAction, cx: &mut Context<Self>) {
+        if self.responding || (self.prompt.busy && action != PackAction::Cancel) {
             return;
         }
-        body["id"] = json!(self.prompt.id);
-        body["action"] = json!(action);
-        if self.send.try_send(body).is_ok() {
+        let response = PackResponse {
+            id: self.prompt.id.clone(),
+            action,
+        };
+        if self.send.try_send(response).is_ok() {
             self.error = None;
             self.responding = true;
             cx.notify();
@@ -323,18 +301,18 @@ impl PromptWindow {
 
     fn accept(&mut self, cx: &mut Context<Self>) {
         if self.can_accept() {
-            let body = if self.prompt.kind == Kind::Trust {
-                json!({"trusted": true})
-            } else {
-                json!({})
-            };
-            self.send("accept", body, cx);
+            self.send(
+                PackAction::Accept {
+                    trusted: self.trusted,
+                },
+                cx,
+            );
         }
     }
 
     fn back_or_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.mode {
-            Mode::Review => self.send("cancel", json!({}), cx),
+            Mode::Review => self.send(PackAction::Cancel, cx),
             _ => self.review(window, cx),
         }
     }
@@ -358,7 +336,13 @@ impl PromptWindow {
             window.focus(&self.focus, cx);
             cx.notify();
         } else {
-            self.send("toggle", json!({"index": index}), cx);
+            self.send(
+                PackAction::Toggle {
+                    index,
+                    confirmed: false,
+                },
+                cx,
+            );
         }
     }
 
@@ -378,7 +362,7 @@ impl PromptWindow {
             return;
         }
         self.review(window, cx);
-        self.send("share", json!({"code": code}), cx);
+        self.send(PackAction::Share(code), cx);
     }
 
     fn row(&self, index: usize, item: &Item, cx: &Context<Self>) -> Stateful<Div> {
@@ -413,6 +397,52 @@ impl PromptWindow {
         })
     }
 
+    fn feedback(&self) -> Option<Stateful<Div>> {
+        let status = if self.prompt.busy {
+            Some("Loading share code…")
+        } else if self.responding {
+            Some("Applying selection…")
+        } else if self.prompt.kind == Kind::Trust && !self.prompt.ready {
+            Some("Review the listed files before continuing.")
+        } else {
+            None
+        };
+        let error = self.error.as_ref().or(self.prompt.error.as_ref());
+        if self.prompt.kind != Kind::Overrides && status.is_none() && error.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .id("pack-prompt-feedback")
+                .accessibility_id("pack-prompt-feedback")
+                .role(Role::Group)
+                .aria_label(translate("Status"))
+                .flex_none()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .when_some(status, |slot, text| {
+                    slot.child(
+                        message("pack-prompt-status", Role::Status, translate(text)).flex_none(),
+                    )
+                })
+                .when_some(error, |slot, text| {
+                    slot.child(
+                        message("pack-prompt-error", Role::Alert, text.clone())
+                            .flex_none()
+                            .text_color(color("window.danger")),
+                    )
+                }),
+        )
+    }
+
+    fn prompt_list(&self, items: Stateful<Div>) -> Div {
+        with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
+            .rounded_md()
+            .border_1()
+            .border_color(color("controls.divider"))
+    }
+
     fn duplicate_body(&self, cx: &Context<Self>) -> Div {
         let enabled = self.can_respond();
         let items = div()
@@ -437,7 +467,7 @@ impl PromptWindow {
                     id,
                     enabled,
                     cx,
-                    move |view, _, cx| view.send("update", json!({"index": index}), cx),
+                    move |view, _, cx| view.send(PackAction::Update(index), cx),
                 );
                 div()
                     .flex()
@@ -470,21 +500,7 @@ impl PromptWindow {
             .child(translate(
                 "Back up your worlds and settings before updating. Modpack updates can replace configuration files.",
             ))
-            .child(
-                with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color("controls.divider")),
-            )
-            .when_some(
-                self.error.as_ref().or(self.prompt.error.as_ref()),
-                |body, error| {
-                    body.child(
-                        message("pack-prompt-error", Role::Alert, error.clone())
-                            .text_color(color("window.danger")),
-                    )
-                },
-            )
+            .child(self.prompt_list(items))
             .child(
                 div()
                     .flex()
@@ -504,7 +520,7 @@ impl PromptWindow {
                         enabled,
                         true,
                         cx,
-                        |view, _, cx| view.send("separate", json!({}), cx),
+                        |view, _, cx| view.send(PackAction::Separate, cx),
                     )),
             )
     }
@@ -541,7 +557,7 @@ impl PromptWindow {
                         enabled,
                         false,
                         cx,
-                        |view, _, cx| view.send("all", json!({}), cx),
+                        |view, _, cx| view.send(PackAction::All, cx),
                     ))
                     .child(control(
                         "pack-prompt-none",
@@ -549,7 +565,7 @@ impl PromptWindow {
                         enabled,
                         false,
                         cx,
-                        |view, _, cx| view.send("none", json!({}), cx),
+                        |view, _, cx| view.send(PackAction::None, cx),
                     ));
             }
             Kind::Atlauncher => {
@@ -568,7 +584,7 @@ impl PromptWindow {
                         enabled,
                         false,
                         cx,
-                        |view, _, cx| view.send("recommended", json!({}), cx),
+                        |view, _, cx| view.send(PackAction::Recommended, cx),
                     ))
                     .child(control(
                         "pack-prompt-none",
@@ -576,7 +592,7 @@ impl PromptWindow {
                         enabled,
                         false,
                         cx,
-                        |view, _, cx| view.send("none", json!({}), cx),
+                        |view, _, cx| view.send(PackAction::None, cx),
                     ));
             }
             Kind::Trust | Kind::Duplicate => {}
@@ -588,35 +604,6 @@ impl PromptWindow {
         } else {
             "OK"
         };
-        let status = if self.prompt.busy {
-            Some("Loading share code…")
-        } else if self.responding {
-            Some("Applying selection…")
-        } else if trust && !self.prompt.ready {
-            Some("Review the listed files before continuing.")
-        } else {
-            None
-        };
-        let error = self.error.as_ref().or(self.prompt.error.as_ref());
-        let reserve = self.prompt.kind == Kind::Overrides;
-        let feedback = (reserve || status.is_some() || error.is_some()).then(|| {
-            div()
-                .id("pack-prompt-feedback")
-                .flex()
-                .flex_col()
-                .when(reserve, |slot| {
-                    slot.h(px(44.)).flex_none().overflow_y_scroll()
-                })
-                .when_some(status, |slot, text| {
-                    slot.child(message("pack-prompt-status", Role::Status, translate(text)))
-                })
-                .when_some(error, |slot, text| {
-                    slot.child(
-                        message("pack-prompt-error", Role::Alert, text.clone())
-                            .text_color(color("window.danger")),
-                    )
-                })
-        });
         div().flex().flex_col().flex_1().min_h_0().gap_3()
             .when(self.prompt.kind == Kind::Overrides, |body| {
                 body.child(message("pack-prompt-overrides-help", Role::Label, translate(
@@ -624,8 +611,7 @@ impl PromptWindow {
                 )))
             })
             .when(trust, |body| body.child(translate("Review the files this modpack includes before installing it.")))
-            .child(with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
-                .rounded_md().border_1().border_color(color("controls.divider")))
+            .child(self.prompt_list(items))
             .when(self.prompt.kind == Kind::Modrinth, |body| {
                 body.child(translate("Unchecked mods will be disabled."))
             })
@@ -641,7 +627,9 @@ impl PromptWindow {
                         }
                     }))
             })
-            .when_some(feedback, |body, slot| body.child(slot))
+            .when(self.prompt.kind == Kind::Overrides, |body| {
+                body.children(self.feedback().map(|slot| slot.h(px(44.))))
+            })
             .child(footer.child(div().flex_1())
                 .child(control("pack-prompt-cancel", "Cancel", !self.responding, false, cx, Self::back_or_cancel))
                 .child(control("pack-prompt-accept", label, self.can_accept(), true, cx, |view, _, cx| view.accept(cx))))
@@ -683,7 +671,13 @@ impl PromptWindow {
                         cx,
                         move |view, window, cx| {
                             view.review(window, cx);
-                            view.send("toggle", json!({"index": index, "confirmed": true}), cx);
+                            view.send(
+                                PackAction::Toggle {
+                                    index,
+                                    confirmed: true,
+                                },
+                                cx,
+                            );
                         },
                     )),
             )
@@ -730,7 +724,7 @@ impl Render for PromptWindow {
         let (id, title, body) = match self.mode {
             Mode::Review => (
                 "pack-prompt",
-                self.prompt.kind.title(),
+                prompt_title(self.prompt.kind),
                 self.review_body(cx),
             ),
             Mode::Warning(index) => ("pack-prompt-warning", "Warning", self.warning(index, cx)),
@@ -741,6 +735,11 @@ impl Render for PromptWindow {
             ),
         };
         let title = translate(title);
+        let status = if matches!(self.mode, Mode::Review) && self.prompt.kind != Kind::Overrides {
+            self.feedback()
+        } else {
+            None
+        };
         shell::root(&self.focus)
             .on_action(
                 cx.listener(|view, _: &CloseTab, window, cx| view.back_or_cancel(window, cx)),
@@ -760,7 +759,7 @@ impl Render for PromptWindow {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(shell::titled_dialog(id, title, body))
+            .child(shell::titled_dialog_with_status(id, title, status, body))
     }
 }
 

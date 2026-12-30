@@ -1,5 +1,6 @@
+use crate::workspace::account_window::session::AccountAction;
 use gpui::{Context, Div, FontWeight, Role, Stateful, Window, div, prelude::*, px};
-use serde_json::json;
+use sheep_engine::AccountEdit;
 
 use super::{
     AccountsWindow, Page,
@@ -51,7 +52,10 @@ impl AccountsWindow {
             && !self.session.busy
             && offline_name_error(self.session.profiles(), name).is_none()
         {
-            self.request_accounts("accounts.addOffline", json!({"name":name}), cx);
+            self.request_accounts(
+                AccountAction::Edit(AccountEdit::AddOffline(name.to_owned())),
+                cx,
+            );
         }
     }
 

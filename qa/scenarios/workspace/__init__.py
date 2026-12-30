@@ -17,15 +17,18 @@ def quit_with_settings(ui, app):
             ui.launch(app)
             ax.get_by_id("pane/0/library").wait_until_visible(45)
             open_page(ui, app, page)
+            print(f"Quitting from the application menu with {page} open", flush=True)
             ui.stop(app)
         ui.launch(app)
         ax.get_by_id("pane/0/library").wait_until_visible(45)
         open_page(ui, app, "General")
-        ui.screen.mouseMove(*editor_close_position(ui, preferences=True))
+        position = editor_close_position(ui, preferences=True)
+        ui.screen.mouseMove(*position)
         ui.screen.mousePress(1)
         ax.get_by_id("launcher-settings-search").expect_absent(20)
         ax.get_by_id("pane/0/library").wait_until_visible(20)
         open_page(ui, app, "General")
+        print("Quitting after closing and reopening General", flush=True)
         ui.stop(app)
     finally:
         if ui.process and ui.process.poll() is None:
@@ -67,6 +70,31 @@ def pointer_scale(ui):
             if frame.size == (width * scale, height * scale):
                 return scale
     raise RuntimeError("Guest framebuffer does not match the display bounds")
+
+
+def native_control_position(ui, x, y, *, fullscreen=False):
+    from io import BytesIO
+    from PIL import Image
+
+    scale = pointer_scale(ui)
+    ui.screen.mouseMove((x + 92) * scale, (y + 8) * scale)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        time.sleep(.25)
+        ui.words()
+        image = Image.open(BytesIO(ui.frame)).convert("RGB")
+        left, right = (42, 94) if fullscreen else (5, 43)
+        candidates = []
+        for i in range(max(0, (x+left)*scale), min(image.width, (x+right)*scale)):
+            for j in range(max(0, (y+3)*scale), min(image.height, (y+42)*scale)):
+                r,g,b = image.getpixel((i,j))
+                if (g > 130 and g > r+50 and g > b+30) if fullscreen else (r > 175 and r > g+60 and r > b+60):
+                    candidates.append((i,j))
+        if len(candidates) >= 12 * scale * scale:
+            xs, ys = zip(*candidates)
+            if max(xs)-min(xs) <= 19*scale and max(ys)-min(ys) <= 19*scale:
+                return round(sum(xs)/len(xs)), round(sum(ys)/len(ys))
+    raise AssertionError("Could not identify a unique native window control.")
 
 
 def tab_count(ui, expected):
@@ -174,6 +202,21 @@ def library_tab_center(ui):
     return titles[0]
 
 
+def artwork_label(ui, identifier, title):
+    control = ui.ax("sheep").get_by_id(identifier, name=title).wait_until_visible(30)
+    scale = pointer_scale(ui)
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        x, y, w, h = control.frame()
+        region = (x * scale, y * scale, (x + w) * scale, (y + h) * scale)
+        ui.words()
+        for text, col, row in ui.labels + ui.enlarged_words(region):
+            if (title.casefold() in text.casefold()
+                    and region[0] <= col < region[2] and region[1] <= row < region[3]):
+                return round(col / scale), round(row / scale), scale
+    raise TimeoutError("Could not read " + title + " inside the accessible artwork row")
+
+
 def icon_match(ui, light, general=False):
     """Compare only the pixels left of a fixed label. Never save guest frames."""
     from io import BytesIO
@@ -186,12 +229,15 @@ def icon_match(ui, light, general=False):
     if not light:
         paths = paths[::-1]
     if general:
-        x, y = ui.wait("General", exact=True, leftmost=True)
+        x, y, scale = artwork_label(ui, "preferences-navigation/General", "General")
         offsets, sizes = range(26, 61), range(13, 26)
     else:
-        x, y = library_tab_center(ui)
+        tab_count(ui, 1)
+        x, y, scale = artwork_label(ui, "workspace-tab/0", "Sheep Launcher")
         offsets, sizes = range(42, 93), [20]
     frame = Image.open(BytesIO(ui.frame)).convert("L")
+    if scale != 1:
+        frame = frame.resize((frame.width // scale, frame.height // scale), Image.Resampling.LANCZOS)
     if not general:
         brightness = ImageStat.Stat(frame.crop((x-35, y+10, x+35, y+14))).median[0]
         if (brightness > 128) != light:
@@ -267,12 +313,14 @@ def library_icon(ui, app):
         print("Original Sheep workspace preferences restored", flush=True)
 
 
-def plain_glyph(ui, label, center, *, danger=False):
+def plain_glyph(ui, label, center, *, danger=False, scale=1):
     """Inspect the 20px glyph slot in memory. A solid tile must not fill the slot."""
     from io import BytesIO
     from PIL import Image
     x, y = center
     frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+    if scale != 1:
+        frame = frame.resize((frame.width // scale, frame.height // scale), Image.Resampling.LANCZOS)
     area = frame.crop((x-11, y-11, x+11, y+11))
     background = max(area.getcolors(484))[1]
     ink = [rgb for count, rgb in area.getcolors(484)
@@ -287,15 +335,13 @@ def plain_glyph(ui, label, center, *, danger=False):
 
 
 def plain_java(ui, scheme):
-    x, y = ui.wait("Java", exact=True, leftmost=True)
-    plain_glyph(ui, "Java " + scheme, (x-31, y))
+    x, y, scale = artwork_label(ui, "preferences-navigation/Java", "Java")
+    plain_glyph(ui, "Java " + scheme, (x-31, y), scale=scale)
 
 
-def check_download(ui, x, y):
+def check_download(frame, x, y):
     """Compare the visible arrow, shaft and tray to the bundled 17px Lucide download."""
-    from io import BytesIO
     from PIL import Image, ImageDraw
-    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
     crop = frame.crop((x-11, y-11, x+11, y+11))
     bg = max(crop.getcolors(484))[1]
     actual = {(i,j) for i in range(22) for j in range(22)
@@ -415,7 +461,7 @@ def check_sidebar_details(ui, app):
     rows = (
         ("rename", "Rename", "rename-instance-name", "Name"),
         ("group", "Change Group", "instance-overview-group", "Change group"),
-        ("copy", "Copy Instance", "confirm-dialog", "Copy Instance"),
+        ("copy", "Copy Instance", "copy-instance-dialog", "Copy Instance: WoolTest"),
         ("export-instance", "Export Instance…", "export-instance-dialog", "Export Instance: WoolTest"),
         ("create-shortcut", "Create Shortcut", "shortcut-dialog", None),
         ("delete", "Delete", "delete-instance-dialog", "Remove Instance: WoolTest"),
@@ -427,41 +473,56 @@ def check_sidebar_details(ui, app):
         button = sidebar.get_by_id("sidebar-" + key, name=label).wait_until_actionable()
         if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
             raise AssertionError("Missing sidebar button semantics for " + label)
-    x, y = ui.wait("Rename", sidebar=True)
-    # A sixth management row can put Delete below the viewport on compact windows.
-    from io import BytesIO
-    from PIL import Image
-    width, height = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" sheep').split())
-    origin, top = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" fullscreen-control').split())
-    right, lower = origin-54+width, top-15+height
-    print("Glyph sidebar bounds", x, y, right, lower, flush=True)
+    check_sidebar_artwork(ui, ax, sidebar, rows, folders)
+    check_sidebar_actions(ui, app, ax, sidebar, rows)
+
+
+def check_sidebar_artwork(ui, ax, sidebar, rows, folders):
+    from ax import AXError
+    from ..instance_management.grid import frame_in_points
+
+    # Use points for layout and glyph checks. Only guest pointer actions take pixels.
+    x, y, scale = artwork_label(ui, "sidebar-rename", "Rename")
+    left, top, width, height = ax.get_by_id("instance-sidebar").frame()
+    right, lower = left + width, top + height
+    print("Glyph sidebar scale", scale, "bounds", x, y, right, lower, flush=True)
+
+    def move(x, y):
+        ui.screen.mouseMove(x * scale, y * scale)
+
+    def caption(key, label):
+        x, y, current = artwork_label(ui, "sidebar-" + key, label)
+        if current != scale:
+            raise RuntimeError("The guest display scale changed during the sidebar check")
+        return x, y
+
     start_y = y
     for direction in (5, 4):
-        ui.screen.mouseMove(x, y)
+        move(x, y)
         time.sleep(.4)
         ui.words()
-        hover = Image.open(BytesIO(ui.frame)).convert("RGB").getpixel((x+64,y))
+        hover = frame_in_points(ui, scale).getpixel((x+64,y))
         for _ in range(8):
             ui.screen.mousePress(direction)
             time.sleep(.12)
         time.sleep(.5)
-        ui.screen.mouseMove(x-120, y)
+        move(x-120, y)
         time.sleep(.3)
-        x, y = ui.wait("Rename", sidebar=True)
-        resting = Image.open(BytesIO(ui.frame)).convert("RGB").getpixel((x+64,y))
+        x, y = caption("rename", "Rename")
+        resting = frame_in_points(ui, scale).getpixel((x+64,y))
         print("Glyph wheel", direction, "movement", y-start_y, "hover changed", hover != resting, flush=True)
         if y < start_y:
             break
     if y == start_y:
-        ui.screen.mouseMove(right-14, y)
+        move(right-14, y)
         time.sleep(.4)
         ui.screen.mouseDown(1)
         try:
-            ui.screen.mouseDrag(right-14, lower-18, step=5)
+            ui.screen.mouseDrag((right-14) * scale, (lower-18) * scale, step=5 * scale)
         finally:
             ui.screen.mouseUp(1)
         time.sleep(.5)
-        x, y = ui.wait("Rename", sidebar=True)
+        x, y = caption("rename", "Rename")
         print("Glyph drag movement", y-start_y, flush=True)
     if y == start_y:
         try:
@@ -469,13 +530,11 @@ def check_sidebar_details(ui, app):
         except AXError as error:
             print("Glyph focus", error.reason, flush=True)
         time.sleep(.5)
-        x, y = ui.wait("Rename", sidebar=True)
+        x, y = caption("rename", "Rename")
         print("Glyph focus movement", y-start_y, flush=True)
     # Verify the destructive label by its red foreground. Vision sometimes
     # merges the glyph with "Delete", whose full name is asserted via AX.
-    from io import BytesIO
-    from PIL import Image
-    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
+    frame = frame_in_points(ui, scale)
     red_rows = []
     for row in range(y+120, min(y+160, frame.height)):
         reds = sum(r > max(g,b) + 35 for r,g,b in
@@ -484,29 +543,32 @@ def check_sidebar_details(ui, app):
             red_rows.append(row)
     print("Glyph destructive text rows", len(red_rows), "vertical space", frame.height-y, flush=True)
     print("Glyph Rename post-scroll", x, y, "red offsets", [r-y for r in red_rows], flush=True)
-    for label in ("Change Group", "Copy Instance", "Export Instance", "Create Shortcut", "Delete"):
-        print("Glyph", label, "offsets", [(a-x,b-y) for text,a,b in ui.labels+ui.enlarged_words() if label in text and a>850], flush=True)
     if len(red_rows) < 5:
         raise AssertionError("Missing red Delete label")
-    _, bottom = ui.wait("Delete", sidebar=True)
+    _, bottom = caption("delete", "Delete")
     if abs(bottom-y-140)>6 or abs((red_rows[0]+red_rows[-1])/2 - bottom)>5:
         raise AssertionError("Unexpected red Delete text position or sidebar spacing")
-    if not any(abs(b-y-112) <= 5 and a>850 and "Create Shortcut" in text for text,a,b in ui.labels+ui.enlarged_words()):
+    _, shortcut = caption("create-shortcut", "Create Shortcut")
+    if abs(shortcut-y-112) > 5:
         raise AssertionError("Unexpected spacing of sidebar management rows")
     for index, (_, label, _, _) in enumerate(rows):
-        ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5)
+        ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5, scale=scale)
         if label == "Rename":
-            scale = pointer_scale(ui)
             _, top, _, height = sidebar.get_by_id("sidebar-rename").frame()
             rename_center = top + height / 2
             for name in folders:
                 _, top, _, height = sidebar.get_by_id("sidebar-" + name.lower() + "-folder").frame()
-                center = (x-43, round(y + (top + height / 2 - rename_center) * scale))
-                folder = plain_glyph(ui, name + " Folder", center)
+                center = (x-43, round(y + top + height / 2 - rename_center))
+                folder = plain_glyph(ui, name + " Folder", center, scale=scale)
                 if max(abs(a-b) for a, b in zip(ink, folder)) > 15:
                     raise AssertionError(f"{name} Folder ink {folder} differs from Rename {ink}")
         if label == "Export Instance…":
-            check_download(ui, x-42, round(y + index*(bottom-y)/5))
+            check_download(frame, x-42, round(y + index*(bottom-y)/5))
+
+
+def check_sidebar_actions(ui, app, ax, sidebar, rows):
+    from ..instance_management.restore_selection import selected
+
     for key, label, target, name in rows:
         print("Checking sidebar dialog", key, flush=True)
         sidebar.get_by_id("sidebar-" + key, name=label).click()

@@ -12,44 +12,7 @@ use crate::keybindings::TabKeybindings;
 const CONFIG: &str = "launcher.cfg";
 const SETTINGS: &str = "launcher-settings.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "lowercase")]
-pub enum QuickPlay {
-    World(String),
-    Server(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Instance {
-    pub uuid: String,
-    pub id: String,
-    pub name: String,
-    pub icon_key: String,
-    pub path: PathBuf,
-    pub game_root: PathBuf,
-    pub instance_account_id: Option<String>,
-    pub quick_play: Option<QuickPlay>,
-    pub window_size: Option<[u32; 2]>,
-    pub launch_maximized: bool,
-    pub global_data_packs_enabled: bool,
-    pub supports_resource_packs: bool,
-    pub supports_texture_packs: bool,
-    pub supports_demo: bool,
-    pub locked: bool,
-    pub max_mib: Option<u64>,
-    pub min_mib: Option<u64>,
-    pub play_time: u64,
-    pub play_time_label: String,
-    pub show_time: bool,
-    pub last_launch: u64,
-    pub console: Option<[bool; 3]>,
-    pub version: Option<String>,
-    pub group: Option<String>,
-    pub can_link: bool,
-    pub can_hard_link: bool,
-    pub can_clone: bool,
-    pub file_system: String,
-}
+pub use sheep_engine::{Instance, QuickPlay};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
@@ -59,6 +22,42 @@ pub struct LauncherSettings {
     pub instance_sidebar_hidden: bool,
     pub instance_sidebar_components: Option<Vec<String>>,
     pub keybindings: TabKeybindings,
+}
+
+impl LauncherSettings {
+    pub(crate) fn move_group_state(&mut self, old: &str, new: Option<&str>) -> bool {
+        if old.is_empty() || new == Some(old) {
+            return false;
+        }
+        let collapsed = self.collapsed_groups.remove(old);
+        match new.filter(|name| !name.is_empty()) {
+            Some(name) if collapsed => {
+                self.collapsed_groups.insert(name.to_owned());
+                true
+            }
+            Some(name) => self.collapsed_groups.remove(name),
+            None => collapsed,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct BackgroundWrites {
+    closed: std::sync::Arc<std::sync::RwLock<bool>>,
+}
+
+impl BackgroundWrites {
+    pub(crate) fn run(&self, save: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let closed = self.closed.read().unwrap();
+        if *closed {
+            return Err("The launcher is closing.".into());
+        }
+        save()
+    }
+
+    pub(crate) fn close(&self) {
+        *self.closed.write().unwrap() = true;
+    }
 }
 
 #[derive(Clone)]
@@ -158,7 +157,10 @@ impl WorkspaceStore {
         Ok(read_optional(self.data.join(CONFIG))?.unwrap_or_default())
     }
 
-    pub fn save_collapsed_groups(&self, names: &[String]) -> io::Result<()> {
+    pub fn save_collapsed_groups(
+        &self,
+        names: &std::collections::BTreeSet<String>,
+    ) -> io::Result<()> {
         self.save_setting("collapsed_groups", names)
     }
 }
@@ -255,6 +257,62 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_waits_for_background_saves_and_rejects_late_writes() {
+        let writes = BackgroundWrites::default();
+        let writer = writes.clone();
+        let (started, wait) = std::sync::mpsc::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            writer.run(|| {
+                started.send(()).unwrap();
+                release.recv().unwrap();
+                Ok(())
+            })
+        });
+        wait.recv().unwrap();
+        assert!(writes.closed.try_write().is_err());
+        let owner = writes.clone();
+        let close = std::thread::spawn(move || owner.close());
+        finish.send(()).unwrap();
+        close.join().unwrap();
+        thread.join().unwrap().unwrap();
+        assert!(writes.run(|| panic!("late save")).is_err());
+    }
+
+    #[test]
+    fn folded_groups_follow_successful_renames_and_do_not_outlive_deletion() {
+        let support = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::open(support.path()).unwrap();
+        store.save_selected_instance(Some("Seed")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.collapsed_groups = [String::new(), "Pasture".into(), "Other".into()].into();
+        assert!(settings.move_group_state("Pasture", Some("Meadow")));
+        store
+            .save_collapsed_groups(&settings.collapsed_groups)
+            .unwrap();
+        let mut reopened = store.settings().unwrap();
+        assert_eq!(
+            reopened.collapsed_groups,
+            [String::new(), "Meadow".into(), "Other".into()].into()
+        );
+        assert!(reopened.move_group_state("Meadow", None));
+        assert!(!reopened.move_group_state("Meadow", None));
+        assert!(!reopened.move_group_state("Other", Some("Other")));
+        assert!(!reopened.move_group_state("", None));
+        store
+            .save_collapsed_groups(&reopened.collapsed_groups)
+            .unwrap();
+        let mut reopened = store.settings().unwrap();
+        assert_eq!(reopened.selected_instance.as_deref(), Some("Seed"));
+        assert_eq!(
+            reopened.collapsed_groups,
+            [String::new(), "Other".into()].into()
+        );
+        assert!(reopened.move_group_state("Expanded", Some("Other")));
+        assert_eq!(reopened.collapsed_groups, [String::new()].into());
+    }
 
     #[test]
     fn workspace_is_created_under_sheep_and_reused_on_reopen() {

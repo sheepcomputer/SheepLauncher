@@ -5,11 +5,12 @@ from contextlib import contextmanager
 
 from ax import AXError
 
-from . import expect_console_diagnostic, expect_quiet_abort
+from . import expect_console_diagnostic, expect_process_exit, expect_quiet_abort
 from ..accounts.instance_profile import select_instance
 from ..workspace import enable_sidebar_actions
 from ..instance_settings.command_variables import guest_check
-from ..modpacks.archives import held_fixture_backend
+from ..engine import held_engine
+from ..instance_management import shortcut_game as game
 
 
 def wait_for_marker(ui, base, condition, failure, timeout=180):
@@ -28,12 +29,13 @@ def release_command(ui, base):
 
 
 @contextmanager
-def command_fixture(ui, app, script, *, extra_setup=""):
+def command_fixture(ui, app, script, *, extra_setup="", workspace=None):
     from .stop import preserve_workspace
 
-    with preserve_workspace(ui, app) as root:
+    game.wait_before_launch(ui)
+    with (workspace or preserve_workspace)(ui, app) as root:
         base = root + '''
-            test ! -L WoolSource && test -f "WoolSource/$tag"
+            test ! -L WoolSource && test -f "WoolSource/$tag" && test ! -L "WoolSource/$tag" || exit 1
             cd WoolSource
         '''
         guest_check(ui, base + '''
@@ -87,7 +89,7 @@ def focus_surface(ax, surface):
 
 
 def pending_action(ui, ax, surface, restart, cancel, *, restarting):
-    with held_fixture_backend(ui):
+    with held_engine(ui):
         (restart if restarting else cancel).click()
         if surface == "pane":
             action = "Restarting" if restarting else "Canceling"
@@ -116,6 +118,8 @@ exit 72
 {"formatVersion":1,"uid":"net.minecraft","name":"Minecraft","version":"1.20.1","compatibleJavaMajors":[17]}
 JSON
     '''
+    if surface == "pane" and not replacement_failure:
+        setup += "printf '%s\\n' 'LogPrePostOutput=true' >> instance.cfg\n"
     with command_fixture(ui, app, script, extra_setup=setup) as (base, ax):
         if surface == "sidebar":
             enable_sidebar_actions(ax, "restart", "stop")
@@ -127,6 +131,7 @@ JSON
         restart = ax.get_by_id(restart_id, name="Restart Launch")
         cancel = ax.get_by_id(cancel_id, name="Cancel Launch")
         restart.expect_absent()
+        game.mark_launch(ui, base + "\ncd ..\n")
         ax.get_by_id("sidebar-launch", name="Launch").click()
         wait_for_marker(ui, base,
                         'test -s .minecraft/qa-attempts && kill -0 "$(head -1 .minecraft/qa-attempts)" 2>/dev/null',
@@ -174,6 +179,8 @@ JSON
         ax.get_by_id(cancel_id).expect_absent()
         if replacement_failure:
             expect_console_diagnostic(ax, "Pre-Launch command failed with code 72.")
+        elif surface == "pane":
+            expect_process_exit(ax, killed=True)
         else:
             expect_quiet_abort(ax)
         guest_check(ui, base + '''

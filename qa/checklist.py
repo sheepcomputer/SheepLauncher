@@ -65,7 +65,12 @@ def validate():
             if not paths and not source.startswith("—"):
                 errors.append(f"{where} missing source or explicit dash")
             for path in paths:
-                actual = "launcher/" + path.replace("gpui/", "minecraft-workspace/src/", 1)
+                if path.startswith("gpui/"):
+                    actual = "launcher/minecraft-workspace/src/" + path[5:]
+                elif path.startswith("engine/"):
+                    actual = "launcher/minecraft-workspace/engine/src/" + path[7:]
+                else:
+                    actual = "launcher/" + path
                 if reference:
                     mapped.add(str(Path(actual).with_suffix("")))
                 if not (actual in upstream if reference else (ROOT / actual).is_file()):

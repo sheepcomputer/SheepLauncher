@@ -612,20 +612,56 @@ pub(in crate::workspace) fn titled_dialog(
     title: SharedString,
     body: impl IntoElement,
 ) -> Stateful<Div> {
-    page(
-        div()
-            .flex_none()
-            .text_lg()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title.clone()),
-        body,
-    )
-    .id(id)
-    .accessibility_id(id)
-    .role(Role::Dialog)
-    .aria_label(title)
-    .gap_3()
-    .p_4()
+    titled_dialog_with_status(id, title, None, body)
+}
+
+pub(in crate::workspace) fn titled_dialog_with_status(
+    id: &'static str,
+    title: SharedString,
+    status: Option<Stateful<Div>>,
+    body: impl IntoElement,
+) -> Stateful<Div> {
+    let heading = div()
+        .flex_none()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title.clone());
+    page(heading_with_status(heading, status), body)
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Dialog)
+        .aria_label(title)
+        .gap_3()
+        .p_4()
+}
+
+pub(in crate::workspace) fn heading_with_status(
+    heading: impl IntoElement,
+    status: Option<Stateful<Div>>,
+) -> gpui::AnyElement {
+    let Some(status) = status else {
+        return heading.into_any_element();
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(heading)
+        .child(
+            div().relative().flex_1().min_w_0().child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-18.))
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .child(status.w_full().max_h_full().line_height(px(18.))),
+            ),
+        )
+        .into_any_element()
 }
 
 pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement {

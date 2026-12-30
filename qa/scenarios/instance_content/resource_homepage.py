@@ -5,7 +5,7 @@ import shlex
 
 from .online_resource_common import content_fixture, open_section
 from .resource_project_details import browser
-from .world_refresh import guest_check
+from .world_refresh import guest_check, set_filter
 
 
 def exercise(ui, app):
@@ -28,9 +28,15 @@ def exercise(ui, app):
                 cp {name}.jar ../mods/
             """, "Could not create mod manifest")
         ax = open_section(ui, app, "Mods", browse=False)
+        field = ax.get_by_id("instance-content-filter", name="Filter items")
+        previous = ""
         for index, (name, url) in enumerate(fixtures):
+            # A short window may virtualize the final row below the viewport.
+            set_filter(ui, field, previous, name)
+            previous = name
             row = ax.get_by_id(f"mod-row/{index}", name=name)
             row.wait_until_visible(30).focus()
+            print(f"Checking homepage fixture {index + 1}", flush=True)
             ui.key("shift-f10")
             menu = ax.get_by_id("mod-row-menu")
             menu.wait_until_visible()
