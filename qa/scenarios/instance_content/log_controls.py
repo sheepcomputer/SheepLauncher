@@ -537,23 +537,28 @@ def archived_log_search(ui, app):
 
 
 def archived_log_copy(ui, app):
-    text = SAMPLE + "Synthetic λ swatch " + uuid.uuid4().hex + "\n"
+    clean = SAMPLE + "Synthetic λ swatch " + uuid.uuid4().hex + "\n"
+    text = clean + 'new refresh token: "synthetic"\n'
+    masked = clean + 'new refresh token: "<TOKEN>"\n'
     with single_pane(ui, app), _preferences(ui, app), _archive(ui, app, text) as base:
+        guest_check(ui, base + f"printf %s {shlex.quote(masked)} > expected-copy",
+                    "Could not prepare the expected synthetic clipboard")
         ax = _view(ui, app)
         _find(ax, "Between the rows", "Match 1 of 1")
         try:
             action(ax, "console-copy", "Copy Log").click()
             guest_check(ui, base + r'''
                 for attempt in {1..30}; do
-                    if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - expected; then exit 0; fi
+                    if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - expected-copy; then exit 0; fi
                     sleep 0.1
                 done
                 exit 72
-            ''', "Copy Log did not copy the complete synthetic text")
+            ''', "Copy Log did not preserve the complete archive with the synthetic refresh token masked")
             _unchanged(ui, base)
         finally:
             guest_check(ui, base + r'''
-                if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - expected; then
+                if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - expected-copy ||
+                   LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - expected; then
                     printf '' | /usr/bin/pbcopy
                 fi
             ''', "Could not clear the synthetic clipboard entry")

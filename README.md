@@ -86,8 +86,10 @@ then stops the launch and leaves the profiler selected for your next try.
 
 The console shows the launch method, main class, libraries, game argument
 templates and requested window size. Sheep omits custom environment values
-from this summary. Review JVM arguments and output from games, mods and
-custom commands before sharing a log.
+from this summary. **Copy Log** and **Upload Log** mask usernames in common
+home directory paths and recognized session IDs, refresh tokens and device
+codes. Pressing ⌘C copies selected text as displayed. Review JVM arguments
+and output from games, mods and custom commands before sharing a log.
 
 ## Opening Sheep from the command line
 

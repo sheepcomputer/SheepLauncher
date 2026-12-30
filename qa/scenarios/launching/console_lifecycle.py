@@ -174,11 +174,13 @@ def hook_start(ui, app):
 def live_output(ui, app, *, action):
     # Bound each stage with a pipe so checks are independent of rendering speed.
     # The last diagnostic has no newline and must survive the process exiting.
-    script = r'''
+    marker = " (Session ID is WoolFixture)" if action == "console_copy" else ""
+    script = rf'''
 printf '%s\n' 'Wool first checkpoint'
 IFS= read -r release < qa-gate
-printf '%s\n' '!![INFO]!Wool row one' 'Wool row two'
+printf '%s\n' '!![INFO]!Wool row one' 'Wool row two{marker}'
 IFS= read -r release < qa-gate
+''' + r'''
 printf '%s\n' 'Wool paused checkpoint'
 /usr/bin/awk 'BEGIN { for (i=0; i<4000; i++) print "fixture padding to drain the pipe before the next gate" }'
 touch qa-drained
@@ -209,9 +211,10 @@ exit 72
             # in the guest, never return clipboard contents to the host.
             copy.click()
             guest_check(ui, base + r'''
-                printf '%s\n' 'Wool row one' 'Wool row two' > expected-clipboard
+                printf '%s\n' 'Wool row one' 'Wool row two (Session ID is <SESSION_TOKEN>)' > expected-clipboard
                 /usr/bin/pbpaste | cmp -s - expected-clipboard
-            ''', "The clipboard did not contain exactly the two synthetic console lines")
+            ''', "Copy Log did not mask the session in the two synthetic console lines")
+            search_console(ax, "Session ID is WoolFixture", True)
         if action == "console_search":
             ax.get_by_id("console-search").fill("WOOL row")
             for button, index in (("next", 1), ("next", 2), ("next", 1), ("previous", 2)):
