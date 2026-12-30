@@ -268,7 +268,9 @@ impl Preferences {
         self.operation_error = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = backend.run(crate::backend::Backend::metadata_clear, ()).await;
+            let result = backend
+                .run(crate::backend::Backend::metadata_clear, ())
+                .await;
             let _ = view.update(cx, |this, cx| {
                 this.clearing_metadata = false;
                 this.operation_error = result.err();
