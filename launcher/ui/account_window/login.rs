@@ -43,7 +43,7 @@ fn qr_image(link: &str) -> Option<Arc<RenderImage>> {
         image::Rgba([value, value, value, 255])
     });
     let logo = image::load_from_memory_with_format(
-        include_bytes!("../../../../../branding/artwork/noir.png"),
+        include_bytes!("../../../branding/artwork/noir.png"),
         image::ImageFormat::Png,
     )
     .ok()?

@@ -38,7 +38,7 @@ Preparation builds Sheep immediately using Cargo
 offline. Populate its cache once and skip the clone if the stopped base exists.
 
 ```sh
-cargo fetch --locked --manifest-path launcher/minecraft-workspace/Cargo.toml
+cargo fetch --locked --manifest-path launcher/Cargo.toml
 tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest sheep-qa-base
 qa/prepare.sh
 ```

@@ -92,7 +92,7 @@ macro_rules! dock_icon {
         DockIcon {
             id: $name,
             label: $label,
-            png: include_bytes!(concat!("../../../../branding/macos/dock/", $name, ".png")),
+            png: include_bytes!(concat!("../../../branding/macos/dock/", $name, ".png")),
             artwork: dock_preview!($name),
         }
     };
@@ -265,9 +265,9 @@ pub(crate) fn sync(light: bool) {
     let bytes: &[u8] = if let Some(icon) = icon {
         icon.png
     } else if light {
-        include_bytes!("../../../../branding/macos/SheepLauncher.icns")
+        include_bytes!("../../../branding/macos/SheepLauncher.icns")
     } else {
-        include_bytes!("../../../../branding/macos/SheepLauncher-dark.icns")
+        include_bytes!("../../../branding/macos/SheepLauncher-dark.icns")
     };
     let id = icon.map_or("", |icon| icon.id);
     unsafe { mw_set_dock_icon(bytes.as_ptr(), bytes.len(), id.as_ptr(), id.len()) };

@@ -11,6 +11,7 @@ mod launch;
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod macos;
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[path = "../ui/mod.rs"]
 mod workspace;
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]

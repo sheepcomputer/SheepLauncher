@@ -62,12 +62,12 @@ macro_rules! skin {
             filename: None,
             source: Source::Bundled {
                 classic: include_bytes!(concat!(
-                    "../../../resources/skins/textures/",
+                    "../../resources/skins/textures/",
                     $name,
                     "_Classic.png"
                 )),
                 slim: include_bytes!(concat!(
-                    "../../../resources/skins/textures/",
+                    "../../resources/skins/textures/",
                     $name,
                     "_Slim.png"
                 )),

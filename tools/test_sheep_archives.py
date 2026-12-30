@@ -5,7 +5,7 @@ import subprocess
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    manifest = root / "launcher/minecraft-workspace/Cargo.toml"
+    manifest = root / "launcher/Cargo.toml"
     for package, scope in (
         ("sheep-engine", "archive::"),
         ("minecraft-workspace", "backend::integration::archive::"),

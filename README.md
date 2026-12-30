@@ -165,7 +165,7 @@ Modrinth and CurseForge exports bundle selected files directly as overrides, inc
 
 Use **More → Export Theme** and import the ZIP from the corresponding Settings page. Use **Appearance** for color themes and **Icon Themes** for icon packs. Put one theme folder in each ZIP.
 
-- New color themes use `sheep-theme-v2`. The [Midnight example](launcher/minecraft-workspace/examples/themes/Midnight/theme.json) is a complete four-color theme. Existing `sheep-theme-v1` themes retain their original editor and format. Earlier Sheep files with `"launcher": {"version": 1}` also load.
+- New color themes use `sheep-theme-v2`. The [Midnight example](launcher/examples/themes/Midnight/theme.json) is a complete four-color theme. Existing `sheep-theme-v1` themes retain their original editor and format. Earlier Sheep files with `"launcher": {"version": 1}` also load.
 - For an icon pack, put `sheep-icons.json` beside your artwork folders. For example, `{"name":"Meadow","directories":["scalable","instances"],"inherits":["workspace"]}` searches the listed folders in order for SVG or PNG files, then falls back to the built-in workspace icons. Use `scalable/settings.svg` for the settings icon and `instances/grass.png` for the grass instance icon.
 
 Choose the default sheep, a gradient, or your own image by clicking the instance icon in the sidebar. Use the upload button to add an image. Automatic tabs follow the instance artwork.
@@ -188,13 +188,13 @@ Sheep skips Prism widget themes and `index.theme` icon definitions. Existing fil
 | Destructive buttons | Danger surface and danger text |
 | Game logs | Terminal background, selection and log-level colors |
 
-To add a built-in theme, give it a stable ID and fill in one [palette](launcher/minecraft-workspace/src/workspace/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/minecraft-workspace/src/workspace/theme/registry.rs) or add a role and [map it once](launcher/minecraft-workspace/src/workspace/theme/palette.rs) for all themes. Native window buttons, illustration artwork and game assets keep their own colors.
+To add a built-in theme, give it a stable ID and fill in one [palette](launcher/ui/preferences/schemes/presets.rs). To style a new component, reuse a [registered color](launcher/ui/theme/registry.rs) or add a role and [map it once](launcher/ui/theme/palette.rs) for all themes. Native window buttons, illustration artwork and game assets keep their own colors.
 
 </details>
 
 ## Build and run on macOS
 
-The GPUI workspace and the [Rust engine](launcher/minecraft-workspace/engine/src/lib.rs) run in one SheepLauncher process. The workspace calls the engine directly for accounts, instances, modpacks, settings and game launches. Opening Sheep again forwards the request to the window that owns that data directory. Minecraft still runs in a separate JVM for each game.
+The GPUI workspace and the [Rust engine](launcher/engine/src/lib.rs) run in one SheepLauncher process. The workspace calls the engine directly for accounts, instances, modpacks, settings and game launches. Opening Sheep again forwards the request to the window that owns that data directory. Minecraft still runs in a separate JVM for each game.
 
 Install a current Rust toolchain with Cargo, Xcode with the Metal toolchain, and Homebrew. Run these commands from the repository root.
 
@@ -314,9 +314,9 @@ The [feature checklist](qa/FEATURES.md) compares Sheep with a pinned Prism revis
 
 ## How it works
 
-- [SheepLauncher](launcher/minecraft-workspace) links its GPUI workspace and [Rust engine](launcher/minecraft-workspace/engine/README.md) into one executable. Background workers handle account operations, library changes, downloads, metadata resolution and launching. The UI receives progress, prompts, logs and exit status in memory.
+- [SheepLauncher](launcher) links its [GPUI interface](launcher/ui) and [Rust engine](launcher/engine/README.md) into one executable. Background workers handle account operations, library changes, downloads, metadata resolution and launching. The UI receives progress, prompts, logs and exit status in memory.
 - A second invocation forwards a launch, import or activation request to the running copy that owns the selected data directory.
-- Minecraft runs in a separate JVM. A [native macOS agent](launcher/minecraft-workspace/src/game_window_agent.m) in each JVM positions the game window and coordinates keyboard focus. The Java helpers check runtimes and start modern or legacy games.
+- Minecraft runs in a separate JVM. A [native macOS agent](launcher/src/game_window_agent.m) in each JVM positions the game window and coordinates keyboard focus. The Java helpers check runtimes and start modern or legacy games.
 
 On macOS, Sheep stores game data under `~/Library/Application Support/SheepLauncher/` by default. Instances live in `instances/` and interface settings, backgrounds and environment definitions live in `workspace/`.
 

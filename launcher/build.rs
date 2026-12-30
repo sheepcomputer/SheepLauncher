@@ -90,7 +90,7 @@ fn main() {
 }
 
 fn build_dock_previews(out: &Path) {
-    let artwork = Path::new("../../branding/macos/dock");
+    let artwork = Path::new("../branding/macos/dock");
     println!("cargo:rerun-if-changed={}", artwork.display());
     let destination = out.join("dock-previews");
     fs::create_dir_all(&destination).expect("create Dock preview directory");
@@ -151,7 +151,7 @@ fn link_login_qr(out: &Path) {
 }
 
 fn build_login_qr(out: &Path) -> PathBuf {
-    let build = out.join("login-qr");
+    let build = out.join("native/qr");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "arm64",
         Ok("x86_64") => "x86_64",

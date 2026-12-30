@@ -4,8 +4,8 @@ BUILD ?= $(CURDIR)/../../build/sheep
 CONTENTS = $(BUILD)/SheepLauncher.app/Contents
 PLIST = $(CONTENTS)/Info.plist
 DOCK_PLUGIN = $(CONTENTS)/PlugIns/SheepDockTile.docktileplugin
-NATIVE = ../../launcher/minecraft-workspace/src
-VERSION := $(shell awk -F '"' '/^version = / {print $$2; exit}' ../../launcher/minecraft-workspace/Cargo.toml)
+NATIVE = ../../launcher/src
+VERSION := $(shell awk -F '"' '/^version = / {print $$2; exit}' ../../launcher/Cargo.toml)
 
 .PHONY: app
 app: dock-plugin
@@ -26,7 +26,7 @@ app: dock-plugin
 	install -m 644 "$(CURDIR)/SheepLauncher.icns" "$(CONTENTS)/Resources/"
 	install -m 644 "$(CURDIR)/../../THIRD_PARTY_NOTICES.md" "$(CONTENTS)/Resources/"
 	mkdir -p "$(CONTENTS)/Resources/Paper"
-	install -m 644 ../../launcher/minecraft-workspace/background/vendor/LICENSE ../../launcher/minecraft-workspace/background/vendor/NOTICE ../../launcher/minecraft-workspace/background/vendor/REACT-LICENSE "$(CONTENTS)/Resources/Paper/"
+	install -m 644 ../../launcher/background/vendor/LICENSE ../../launcher/background/vendor/NOTICE ../../launcher/background/vendor/REACT-LICENSE "$(CONTENTS)/Resources/Paper/"
 	plutil -insert CFBundlePackageType -string APPL "$(PLIST)"
 	plutil -insert CFBundleExecutable -string SheepLauncher "$(PLIST)"
 	plutil -insert CFBundleIdentifier -string local.sheeplauncher.SheepLauncher "$(PLIST)"

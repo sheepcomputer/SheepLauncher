@@ -31,8 +31,8 @@ build
 # Local SheepLauncher scripts, tests and GPUI build output
 /scripts/
 /tests/
-/launcher/minecraft-workspace/target/
-/launcher/minecraft-workspace/parity/
+/launcher/target/
+/launcher/parity/
 
 # Local environment and Python caches
 .env
