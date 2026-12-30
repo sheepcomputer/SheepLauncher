@@ -379,6 +379,21 @@ pub(super) fn validate(changes: &Edits, values: &Edits) -> Result<(), String> {
 }
 
 impl Preferences {
+    pub(super) fn restore_invalid_fps(&mut self, cx: &mut Context<Self>) {
+        for key in [
+            ACTIVE_INSTANCE_FPS,
+            INACTIVE_INSTANCE_FPS,
+            HIDDEN_INSTANCE_FPS,
+        ] {
+            if let Some((min, max)) = resource_fps_bounds(key)
+                && number(&self.values[key], min..=max).is_none()
+            {
+                let saved = self.initial[key].clone();
+                self.update_value(key, &saved, cx);
+            }
+        }
+    }
+
     pub(super) fn runtime_field_visible(&self, field: Field, cx: &Context<Self>) -> bool {
         match field.label() {
             AUTO_DOWNLOAD
