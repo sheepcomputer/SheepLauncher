@@ -12,7 +12,7 @@ from .instance_management import copy_options, groups, library, creation_flow
 from .instance_management import delete_fallback, keyboard_navigation, creation_root, create_template, creation_icon, custom_icon, copy, group_icon, rename, restore_selection, shortcut, undo_trash
 from .launching import console_upload, console_lifecycle, runtime_arguments, legacy_live, real_game
 from . import settings_scroll
-from .launcher_settings import interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
+from .launcher_settings import custom_background, interface, profilers, playtime, sorting, appearance_packs, theme_controls, mods_toggles, mod_behavior, network_settings, console_settings, runtime_parity, service_settings, notifications
 from .launching import profiler
 from .launcher_settings import environment_routing
 from .launching import environments, environment_menus, environment_sharing
@@ -520,6 +520,7 @@ CASES = (
     Scenario("workspace.library_icon", "Check library and General artwork in light and dark appearances", workspace.library_icon, manages_app=True),
     Scenario("workspace.clear_metadata", "Clear metadata, preserve other caches and reject a linked root", clear_metadata.exercise, manages_app=True),
     Scenario("workspace.library_background_menu", "Open the pane menu, cancel instance creation and persist only a confirmed empty group", library_actions.exercise, manages_app=True),
+    Scenario("launcher_settings.custom_background", "Check GIF playback, focus and the saved pause switch", custom_background.exercise, manages_app=True),
     Scenario("launcher_settings.inactive_pane_opacity", "Verify independent resets for inactive pane opacity", interface.inactive_opacity, manages_app=True),
     Scenario("launcher_settings.pane_active_edges", "Verify active pane highlight settings across restart", interface.active_edges, manages_app=True),
     Scenario("launcher_settings.toolbar_layout", "Switch all toolbar layouts, reopen collapsed rails and retain the layout",

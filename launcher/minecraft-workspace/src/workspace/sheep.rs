@@ -136,6 +136,9 @@ impl Workspace {
             self.tab_icon_preferences = super::tab_icons::Preferences::from_config(&config);
             self.toolbar_buttons = super::toolbar::Buttons::from_config(&config);
             self.set_toolbar_preferences(super::toolbar::Preferences::from_config(&config), cx);
+            self.pause_animated_backgrounds =
+                crate::client::setting(&config, super::background::PAUSE_KEY)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true") || value == "1");
             let animation = crate::client::setting(&config, super::pane_animation::KEY);
             self.pane_motion
                 .set_style(super::pane_animation::Style::from_value(

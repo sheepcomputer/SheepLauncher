@@ -1,5 +1,5 @@
 "use strict";
-const { shaders, createRoot, createElement, Suspense } = window.paper;
+const { shaders, processors, createRoot, createElement, Suspense } = window.paper;
 const picture = document.getElementById("picture");
 const root = createRoot(picture);
 const photo = document.getElementById("photo");
@@ -41,11 +41,30 @@ function composite(canvas) {
 const sampleSurface = document.createElement("canvas");
 const sampleContext = sampleSurface.getContext("2d", { willReadFrequently: true });
 
-function sampleFrame(id, elapsed) {
+async function sampleFrame({ id, elapsed, gifFrame }) {
   if (id !== latestId) return;
   const canvas = picture.querySelector("canvas");
   const mount = canvas?.parentElement?.paperShaderMount;
   if (!mount || !sampleContext) throw new Error("Shader unavailable");
+  if (gifFrame) {
+    const next = new Image();
+    const process = processors[current.effect];
+    const result = process ? await process(gifFrame) : null;
+    if (id !== latestId) return;
+    const url = result && URL.createObjectURL(result.blob ?? result.pngBlob);
+    next.src = url || gifFrame;
+    try {
+      await next.decode();
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
+    if (id !== latestId) return;
+    if (current.overlay) {
+      current.photo = next;
+    } else {
+      mount.setTextureUniform("u_image", next);
+    }
+  }
   mount.setFrame(current.frame + elapsed * current.speed);
   const scale = Math.min(1, 800 / Math.max(canvas.width, canvas.height));
   const width = Math.max(1, Math.round(canvas.width * scale));
@@ -55,7 +74,7 @@ function sampleFrame(id, elapsed) {
     sampleSurface.height = height;
   }
   sampleContext.clearRect(0, 0, width, height);
-  if (current.overlay) sampleContext.drawImage(photo, 0, 0, width, height);
+  if (current.overlay) sampleContext.drawImage(current.photo, 0, 0, width, height);
   sampleContext.globalAlpha = current.overlay ? overlayOpacity : 1;
   sampleContext.drawImage(canvas, 0, 0, width, height);
   sampleContext.globalAlpha = 1;
@@ -114,7 +133,8 @@ async function renderBackground({ id, effect, params, source, imageFilter }) {
   current.frame = params.frame ?? 0;
   current.speed = params.speed ?? 0;
   current.overlay = overlay;
-  const processed = ["heatmap", "gemSmoke", "liquidMetal"].includes(effect);
+  current.photo = photo;
+  const processed = Boolean(processors[effect]);
   const shader = createElement(Shader, {
     ...params, key: current.key, image: image || undefined,
     ...(processed ? { suspendWhenProcessingImage: true } : {}),
@@ -153,11 +173,9 @@ async function renderBackground({ id, effect, params, source, imageFilter }) {
 }
 window.drawBackground = request => {
   if (request.elapsed !== undefined) {
-    try {
-      sampleFrame(request.id, request.elapsed);
-    } catch {
-      publish(request.id, "", "Couldn’t animate this filter.");
-    }
+    sampleFrame(request).catch(() => {
+      if (request.id === latestId) publish(request.id, "", "Couldn’t animate this filter.");
+    });
     return;
   }
   renderBackground(request).catch(() => {

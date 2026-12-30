@@ -211,7 +211,7 @@ impl Workspace {
             items.len() - 1 - usize::from(has_undo),
             MenuItem {
                 key: "customize-background".into(),
-                label: "Customize Background",
+                label: "Customize background",
                 icon: Some("appearance"),
                 action: Rc::new(move |workspace, _, cx| {
                     if let Err(error) = workspace.open_background_editor(pane, cx) {

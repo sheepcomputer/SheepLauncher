@@ -1,4 +1,7 @@
+mod gif;
 mod picker;
+
+use gif::Gif;
 
 use super::{
     Tab, Workspace,
@@ -33,8 +36,9 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) const PAUSE_KEY: &str = "PauseAnimatedBackgrounds";
 const CONTROL_WIDTH: f32 = 204.;
-const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=10.;
+const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=5.;
 const HTML: &str = include_str!("../../background/editor.html");
 const VENDOR: &str = include_str!("../../background/vendor/paper.js");
 const EDITOR: &str = include_str!("../../background/editor.js");
@@ -51,6 +55,8 @@ struct Record {
     id: Uuid,
     name: String,
     photo: bool,
+    #[serde(default)]
+    gif: bool,
     effect: String,
     preset: usize,
     params: Value,
@@ -108,10 +114,12 @@ impl Background {
         let image = fs::read(path.join("active.png"))
             .ok()
             .and_then(|bytes| decode(&bytes));
-        let playback = if active.animated() {
-            Playback::new(cx.weak_entity(), cx).ok().inspect(|player| {
-                player.draw(active, path, true);
-            })
+        let playback = if active.animated() || active.gif {
+            Playback::new(cx.weak_entity(), active.effect != "none", cx)
+                .ok()
+                .inspect(|player| {
+                    player.draw(active, path, true, None, cx);
+                })
         } else {
             None
         };
@@ -284,30 +292,48 @@ impl Record {
 }
 
 struct Playback {
-    preview: PaperPreview,
+    owner: WeakEntity<Workspace>,
+    preview: Option<PaperPreview>,
+    gif: RefCell<Option<Arc<Gif>>>,
+    gif_load: RefCell<Option<gpui::Task<()>>>,
+    gif_index: Cell<usize>,
     revision: Cell<u64>,
     pending: Cell<bool>,
     timer: RefCell<Option<gpui::Task<()>>>,
     animated: Cell<bool>,
+    shader_motion: Cell<bool>,
     elapsed: Cell<Duration>,
     image: RefCell<Option<Arc<RenderImage>>>,
 }
 
 impl Playback {
-    fn new(owner: WeakEntity<Workspace>, cx: &mut gpui::App) -> io::Result<Rc<Self>> {
-        let html = HTML
-            .replace("/*VENDOR*/", VENDOR)
-            .replace("/*EDITOR*/", EDITOR);
+    fn new(owner: WeakEntity<Workspace>, shader: bool, cx: &mut gpui::App) -> io::Result<Rc<Self>> {
         let (send, recv) = async_channel::unbounded();
+        let preview = if shader {
+            let html = HTML
+                .replace("/*VENDOR*/", VENDOR)
+                .replace("/*EDITOR*/", EDITOR);
+            Some(PaperPreview::new(&html, send)?)
+        } else {
+            None
+        };
         let player = Rc::new(Self {
-            preview: PaperPreview::new(&html, send)?,
+            owner: owner.clone(),
+            preview,
+            gif: RefCell::new(None),
+            gif_load: RefCell::new(None),
+            gif_index: Cell::new(0),
             revision: Cell::new(0),
             pending: Cell::new(false),
             timer: RefCell::new(None),
             animated: Cell::new(false),
+            shader_motion: Cell::new(false),
             elapsed: Cell::new(Duration::ZERO),
             image: RefCell::new(None),
         });
+        if !shader {
+            return Ok(player);
+        }
         let weak = Rc::downgrade(&player);
         cx.spawn(async move |cx| {
             while let Ok(response) = recv.recv().await {
@@ -333,17 +359,7 @@ impl Playback {
                 player.pending.set(false);
                 if frame.as_ref().is_some_and(|frame| frame.width != 0) {
                     if let Some(image) = image {
-                        let _ = owner.update(cx, |workspace, cx| {
-                            if let Some(previous) = player.image.replace(Some(image)) {
-                                cx.drop_image(previous, None);
-                            }
-                            if let Some((_, editor)) = &workspace.background_editor {
-                                gpui::App::notify(cx, editor.entity_id());
-                            }
-                            if workspace.background.playback.is_some() {
-                                cx.notify();
-                            }
-                        });
+                        player.show_frame(image, cx);
                     } else {
                         player.animated.set(false);
                         player.timer.take();
@@ -381,12 +397,74 @@ impl Playback {
         Ok(player)
     }
 
-    fn draw(&self, record: &Record, path: &Path, source_changed: bool) {
+    fn show_frame(&self, image: Arc<RenderImage>, cx: &mut gpui::AsyncApp) {
+        let _ = self.owner.update(cx, |workspace, cx| {
+            if let Some(previous) = self.image.replace(Some(image)) {
+                cx.drop_image(previous, None);
+            }
+            if let Some((_, editor)) = &workspace.background_editor {
+                gpui::App::notify(cx, editor.entity_id());
+            }
+            if workspace.background.playback.is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    fn draw(
+        self: &Rc<Self>,
+        record: &Record,
+        path: &Path,
+        source_changed: bool,
+        imported: Option<Arc<Gif>>,
+        cx: &mut gpui::App,
+    ) {
         let revision = self.revision.get() + 1;
         self.revision.set(revision);
-        self.pending.set(true);
-        self.animated.set(record.animated());
+        self.pending.set(self.preview.is_some());
+        let shader_motion = record.animated();
+        self.shader_motion.set(shader_motion);
+        self.animated.set(shader_motion || record.gif);
         self.elapsed.set(Duration::ZERO);
+        self.gif_index.set(0);
+        if source_changed || !record.gif {
+            self.gif_load.take();
+            self.gif.replace(imported);
+        }
+        if let Some(gif) = self.gif.borrow().as_ref() {
+            self.animated.set(shader_motion || gif.animated());
+        } else if record.gif && self.gif_load.borrow().is_none() {
+            let file = path.join(format!("{}.gif", record.id));
+            let weak = Rc::downgrade(self);
+            let load = cx.spawn(async move |cx| {
+                let gif = cx
+                    .background_executor()
+                    .spawn(async move { Gif::read(&file).and_then(|bytes| Gif::decode(&bytes)) })
+                    .await;
+                let Some(player) = weak.upgrade() else { return };
+                match gif {
+                    Ok(gif) => {
+                        player.elapsed.set(Duration::ZERO);
+                        if player.preview.is_none() {
+                            player.show_frame(gif.frame(0), cx);
+                        }
+                        player.animated.set(
+                            player.animated.get() && (player.shader_motion.get() || gif.animated()),
+                        );
+                        if !player.animated.get() {
+                            player.timer.take();
+                        }
+                        player.gif.replace(Some(Arc::new(gif)));
+                    }
+                    Err(_) => {
+                        player.animated.set(false);
+                        player.timer.take();
+                    }
+                }
+            });
+            self.gif_load.replace(Some(load));
+        }
+        let Some(preview) = &self.preview else { return };
         let mut request = json!({
             "id": revision,
             "effect": record.effect,
@@ -401,7 +479,7 @@ impl Playback {
                 .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
             request["source"] = json!(source);
         }
-        self.preview.draw(&request);
+        preview.draw(&request);
     }
 
     fn play(self: &Rc<Self>, visible: bool, cx: &mut Context<Workspace>) {
@@ -416,20 +494,56 @@ impl Playback {
         let timer = cx.spawn(async move |_, cx| {
             let mut previous = Instant::now();
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(66))
-                    .await;
+                let wait = weak
+                    .upgrade()
+                    .and_then(|player| {
+                        if player.preview.is_some() {
+                            return None;
+                        }
+                        let gif = player.gif.borrow();
+                        gif.as_ref().map(|gif| gif.remaining(player.elapsed.get()))
+                    })
+                    .unwrap_or(Duration::from_millis(66));
+                cx.background_executor().timer(wait).await;
                 let Some(player) = weak.upgrade() else { break };
                 let now = Instant::now();
                 player
                     .elapsed
                     .set(player.elapsed.get() + now.duration_since(previous));
                 previous = now;
-                if !player.pending.replace(true) {
-                    player.preview.draw(&json!({
-                        "id": player.revision.get(),
-                        "elapsed": player.elapsed.get().as_secs_f64() * 1000.,
-                    }));
+                if player.pending.get() {
+                    continue;
+                }
+                let gif = player.gif.borrow().clone();
+                let mut request = json!({
+                    "id": player.revision.get(),
+                    "elapsed": player.elapsed.get().as_secs_f64() * 1000.,
+                });
+                if let Some(gif) = gif {
+                    let index = gif.index(player.elapsed.get());
+                    if player.gif_index.replace(index) != index {
+                        if player.preview.is_none() {
+                            player.show_frame(gif.frame(index), cx);
+                            continue;
+                        }
+                        let revision = player.revision.get();
+                        let png = cx
+                            .background_executor()
+                            .spawn(
+                                async move { gif.png(index).map(|bytes| STANDARD.encode(bytes)) },
+                            )
+                            .await;
+                        if player.revision.get() != revision {
+                            continue;
+                        }
+                        if let Ok(png) = png {
+                            request["gifFrame"] = json!(format!("data:image/png;base64,{png}"));
+                        }
+                    }
+                }
+                if let Some(preview) = &player.preview {
+                    player.pending.set(true);
+                    preview.draw(&request);
                 }
             }
         });
@@ -783,6 +897,7 @@ impl BackgroundEditor {
             id,
             name: format!("Background {}", self.library.records.len() + 1),
             photo: false,
+            gif: false,
             effect: "none".into(),
             preset: 0,
             params: json!({}),
@@ -925,6 +1040,15 @@ impl BackgroundEditor {
     }
 
     fn draw(&mut self, source_changed: bool, cx: &mut Context<Self>) {
+        self.draw_source(source_changed, None, cx);
+    }
+
+    fn draw_source(
+        &mut self,
+        source_changed: bool,
+        imported: Option<Arc<Gif>>,
+        cx: &mut Context<Self>,
+    ) {
         self.notice = None;
         let Some(record) = self.library.active() else {
             return;
@@ -948,11 +1072,21 @@ impl BackgroundEditor {
             } else {
                 Vec::new()
             };
+            if record.gif
+                && let Ok(player) = Playback::new(self.owner.clone(), false, cx)
+            {
+                player.draw(record, &self.path, true, imported, cx);
+                self.preview = Some(player);
+            }
             self.apply_frame(&bytes, cx);
             return;
         }
-        if self.preview.is_none() {
-            match Playback::new(self.owner.clone(), cx) {
+        if self
+            .preview
+            .as_ref()
+            .is_none_or(|player| player.preview.is_none())
+        {
+            match Playback::new(self.owner.clone(), true, cx) {
                 Ok(player) => self.preview = Some(player),
                 Err(error) => {
                     self.notice = Some(error.to_string());
@@ -963,13 +1097,17 @@ impl BackgroundEditor {
         }
         self.pending = true;
         if let Some(player) = &self.preview {
-            player.draw(record, &self.path, source_changed);
+            player.draw(record, &self.path, source_changed, imported, cx);
         }
         cx.notify();
     }
 
     fn receive(&mut self, frame: Option<Frame>, cx: &mut Context<Self>) {
         if !self.pending {
+            if let Some(frame) = frame.filter(|frame| !frame.error.is_empty()) {
+                self.notice = Some(frame.error);
+                cx.notify();
+            }
             return;
         }
         self.pending = false;
@@ -1084,30 +1222,35 @@ impl BackgroundEditor {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let image = image::open(file)?.resize(
-                        2048,
-                        2048,
-                        image::imageops::FilterType::Lanczos3,
-                    );
-                    let mut data = std::io::Cursor::new(Vec::new());
-                    image.write_to(&mut data, image::ImageFormat::Png)?;
-                    Ok::<_, image::ImageError>(data.into_inner())
+                    let (bytes, gif) = gif::import(&file)?;
+                    let poster = gif.as_ref().map(|gif| gif.png(0)).transpose()?;
+                    Ok::<_, io::Error>((bytes, poster, gif))
                 })
                 .await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.library.active != Some(id) {
                     return;
                 }
-                match result
-                    .map_err(io::Error::other)
-                    .and_then(|data| write(&editor.path.join(format!("{id}.png")), &data))
-                {
-                    Ok(()) => {
+                let gif_path = editor.path.join(format!("{id}.gif"));
+                let png_path = editor.path.join(format!("{id}.png"));
+                match result.and_then(|(data, poster, gif)| {
+                    if let Some(poster) = poster {
+                        write(&gif_path, &data)?;
+                        write(&png_path, &poster)?;
+                        Ok(gif)
+                    } else {
+                        write(&png_path, &data)?;
+                        let _ = fs::remove_file(&gif_path);
+                        Ok(None)
+                    }
+                }) {
+                    Ok(gif) => {
                         if let Some(record) = editor.active_mut() {
                             record.photo = true;
+                            record.gif = gif.is_some();
                         }
                         editor.library.enabled = true;
-                        editor.draw(true, cx);
+                        editor.draw_source(true, gif, cx);
                     }
                     Err(error) => {
                         editor.notice = Some(error.to_string());
@@ -1120,8 +1263,12 @@ impl BackgroundEditor {
     }
 
     pub(super) fn hide_preview(&self) {
-        if let Some(preview) = &self.preview {
-            preview.preview.hide();
+        if let Some(preview) = self
+            .preview
+            .as_ref()
+            .and_then(|player| player.preview.as_ref())
+        {
+            preview.hide();
         }
     }
 }
@@ -1759,6 +1906,7 @@ impl BackgroundEditor {
                             if let Some(id) = editor.library.active {
                                 editor.library.records.retain(|record| record.id != id);
                                 let _ = fs::remove_file(editor.path.join(format!("{id}.png")));
+                                let _ = fs::remove_file(editor.path.join(format!("{id}.gif")));
                                 if let Some(record) = editor.library.records.first() {
                                     editor.select(Some(record.id), cx);
                                 } else {
@@ -1817,8 +1965,13 @@ impl Render for BackgroundEditor {
             .as_ref()
             .and_then(|player| player.image.borrow().clone())
             .or_else(|| self.image.clone());
-        let show_live_preview =
-            self.preview.is_some() && image.is_none() && !picker_open && !self.minimized;
+        let show_live_preview = self
+            .preview
+            .as_ref()
+            .is_some_and(|player| player.preview.is_some())
+            && image.is_none()
+            && !picker_open
+            && !self.minimized;
         let (label, icon) = if self.minimized {
             ("Restore background editor", "chevron-right")
         } else {
@@ -1852,7 +2005,7 @@ impl Render for BackgroundEditor {
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(translate("Customize Background")),
+                        .child(translate("Customize background")),
                 )
                 .child(
                     div()
@@ -1873,7 +2026,7 @@ impl Render for BackgroundEditor {
             .id("background-editor")
             .accessibility_id("background-editor")
             .role(Role::Dialog)
-            .aria_label("Customize Background")
+            .aria_label("Customize background")
             .absolute()
             .bottom_0()
             .w_full()
@@ -1934,12 +2087,14 @@ impl Render for BackgroundEditor {
                             canvas(
                                 |bounds, _, _| bounds,
                                 move |bounds, _, window, _| {
-                                    preview.preview.position(
-                                        window,
-                                        bounds,
-                                        show_live_preview,
-                                        preview_radius,
-                                    )
+                                    if let Some(preview) = &preview.preview {
+                                        preview.position(
+                                            window,
+                                            bounds,
+                                            show_live_preview,
+                                            preview_radius,
+                                        );
+                                    }
                                 },
                             )
                             .absolute()

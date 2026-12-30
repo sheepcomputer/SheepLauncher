@@ -610,7 +610,7 @@ impl Workspace {
         let layout = WorkspaceLayout::new(self.tabs.layout(w, h), [w, h], self.pane_appearance);
         let split = layout.split.panes.len() > 1;
         let reduced_motion = macos::reduce_motion();
-        let animate_background = window.is_window_active()
+        let animate_background = (!self.pause_animated_backgrounds || window.is_window_active())
             && self.pane_motion.enabled(reduced_motion)
             && layout
                 .split

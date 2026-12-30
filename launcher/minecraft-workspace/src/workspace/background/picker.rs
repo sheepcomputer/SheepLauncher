@@ -171,20 +171,16 @@ fn palette(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
             })
     };
     let shades = [950, 900, 800, 700, 600, 500, 400, 300, 200, 100, 50];
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(
-            [stone, red, orange, yellow, green, cyan, blue, purple, pink]
-                .into_iter()
-                .enumerate()
-                .map(|(row, family)| {
-                    div().flex().gap_1().children(shades.map(|shade| {
-                        palette_swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
-                    }))
-                }),
-        )
+    div().flex().flex_col().gap_1().children(
+        [stone, red, orange, yellow, green, cyan, blue, purple, pink]
+            .into_iter()
+            .enumerate()
+            .map(|(row, family)| {
+                div().flex().gap_1().children(shades.map(|shade| {
+                    palette_swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
+                }))
+            }),
+    )
 }
 
 fn sliders(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
