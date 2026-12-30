@@ -605,8 +605,13 @@ impl Workspace {
         };
         let section_height = px(24.);
         let section_gap = px(10.);
-        // Padding and border, title, one line of help, Done, and three gaps.
-        let chrome_height = px(18. + 20. + 20. + 29. + 3. * 8.)
+        let picker_padding_and_border = px(18.);
+        let header_and_help = px(20. + 20.);
+        let footer = px(29.);
+        let chrome_height = picker_padding_and_border
+            + header_and_help
+            + footer
+            + px(3. * 8.)
             + section_height * sections.len() as f32
             + section_gap * (sections.len() - 1) as f32;
         let columns = if available >= px(440.)
