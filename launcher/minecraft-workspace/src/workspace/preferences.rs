@@ -22,7 +22,7 @@ use gpui::{
 use super::{
     Workspace,
     account_window::hint_below,
-    editor,
+    command_variables, editor,
     environment_window::{EditorTarget, EnvironmentWindow},
     input::TextInput,
     notification::{self, Notification},
@@ -1049,6 +1049,8 @@ impl Preferences {
                         matches(field.label())
                             || matches!(field, Field::Folder("InstanceDir", ..))
                                 && matches("Additional Instance Folders")
+                            || matches!(field, Field::Custom(command_variables::TITLE))
+                                && command_variables::matches(matches)
                     })
             };
             let mut destination = page;
@@ -1295,6 +1297,7 @@ impl Preferences {
                         | "QuitAfterGameStop"
                         | "ShowConsole"
                         | "ShowConsoleOnError"
+                        | "LogPrePostOutput"
                         | "AutoCloseConsole"
                         | "OnlineFixes"
                         | "UseNativeGLFW"

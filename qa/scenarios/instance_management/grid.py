@@ -72,12 +72,18 @@ def grid_icon(ui, scale, item):
     if size > 121:
         raise AssertionError(f"Grid artwork exceeded the 120-point cap: {size} points")
 
-    # Compare the sheep against the tile, since dark themes can match its background.
-    pane = region.getpixel((0, 0))
-    if any(max(abs(a - b) for a, b in zip(region.getpixel((u, v)), pane)) > 8
-           for u in (1, size - 2) for v in (1, size - 2)):
-        raise AssertionError("Expected rounded grid icon corners")
+    # Sample the pane outside the icon so a square image cannot be its own reference.
+    pane = image.getpixel((x - 3, y + size // 2))
     tile = region.getpixel((size // 2, 0))
+    if max(abs(a - b) for a, b in zip(tile, pane)) <= 45:
+        raise AssertionError("Expected the grid icon to contrast with the light pane")
+    corners = [max(abs(a - b) for a, b in zip(region.getpixel((u, v)), pane))
+               for u in (1, size - 2) for v in (1, size - 2)]
+    if max(corners) > 8:
+        raise AssertionError(
+            f"Expected rounded grid icon corners (scale {scale}, tile {size}, "
+            f"inset {(x - left, y - top)}, width {width}, differences {corners})"
+        )
     ink = ImageChops.difference(region, Image.new("RGB", region.size, tile)).convert("L")
     inset = size // 8
     center = ink.crop((inset, inset, size - inset, size - inset))
@@ -88,11 +94,25 @@ def grid_icon(ui, scale, item):
 
 
 def verify_selection(ui, app, root):
+    from ..launcher_settings.sorting import preferences
+
+    # Use a contrasting pane and put the measured tile after the pinned seed,
+    # clear of the window's left-edge shading. Restore both settings on exit.
+    with preferences(ui, app, root) as base:
+        ui.shell(base + r"""
+            sed -Ei '' '/^(ColorScheme|LightTheme|Theme|IconTheme|InterfaceStyle|InstSortMode)=/d' "$localcfg"
+            printf '\n%s\n' ColorScheme=light LightTheme=bright Theme=bright IconTheme=workspace \
+                InterfaceStyle=classic InstSortMode=Name >> "$localcfg"
+            sed -i '' '/^InstSortMode=/d' ../sheeplauncher.cfg
+        """)
+        verify_grid(ui, app, root)
+
+
+def verify_grid(ui, app, root):
     from PIL import ImageChops
     from ..launcher_settings.environment_routing import windows
 
-    # Sort the fixture near the start, away from the rightmost scrollbar.
-    label = "000 Azalea Valley Orchard With Snowy Mountain Peaks"
+    label = "ZZZ Azalea Valley Orchard With Snowy Mountain Peaks"
     ui.shell(root + f"""test -f "WoolSource/$tag" && sed -i '' 's/^name=WoolSource$/name={label}/' WoolSource/instance.cfg""")
     ui.launch(app)
     ax = ui.ax(app)
