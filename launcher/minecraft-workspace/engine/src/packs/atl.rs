@@ -6,7 +6,7 @@ mod optional;
 mod tests;
 
 use super::*;
-use crate::order::natural_cmp;
+use crate::{metadata::Profile, order::natural_cmp};
 
 pub(super) use optional::{apply_share, change_selection, valid_share_code};
 
@@ -152,7 +152,9 @@ fn catalog(
         )
     });
     match sort {
-        "game-version" => packs.sort_by(|a, b| natural_cmp(b.versions[0].1, a.versions[0].1)),
+        "game-version" => {
+            packs.sort_by(|a, b| Profile::compare_versions(b.versions[0].1, a.versions[0].1))
+        }
         "name" => packs.sort_by(|a, b| natural_cmp(a.name, b.name)),
         _ => packs.sort_by_key(|pack| pack.position),
     }
@@ -180,6 +182,10 @@ impl Engine {
                 return Err("Choose a supported ATLauncher sort.".into());
             }
             _ => {}
+        }
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(rows) = fixture::sort_catalog(self, request)? {
+            return catalog(&self.packs, &rows, request, false);
         }
         #[cfg(feature = "qa-fixtures")]
         if let Some(fixture) = fixture::for_catalog(self, request)? {

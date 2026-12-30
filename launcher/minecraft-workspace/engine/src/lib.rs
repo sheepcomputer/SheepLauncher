@@ -119,6 +119,8 @@ pub const MSA_CLIENT_ID: &str = match option_env!("LAUNCHER_MSA_CLIENT_ID") {
 pub struct Engine {
     state: Arc<State>,
     editor: Option<Arc<library::EditorBinding>>,
+    // Only the launch's private Engine clone records failed metadata and Java requests.
+    launch_failure: Option<Arc<Mutex<Option<DownloadFailure>>>>,
 }
 
 #[derive(Default)]
@@ -216,6 +218,7 @@ impl Engine {
         let qa_recovery = qa_recovery::Recovery::open(&data, &home)?;
         let engine = Self {
             editor: None,
+            launch_failure: None,
             state: Arc::new(State {
                 #[cfg(feature = "qa-fixtures")]
                 qa_recovery,
@@ -317,6 +320,7 @@ impl Engine {
         Self {
             state: self.state.clone(),
             editor: Some(Arc::new(library::EditorBinding::from(instance))),
+            launch_failure: None,
         }
     }
 

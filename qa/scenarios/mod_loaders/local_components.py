@@ -325,12 +325,14 @@ def _check_added(ui, base, uid, name, version):
 def import_component(ui, app):
     with _fixture(ui, app, catalog=True) as (base, tag):
         check(ui, base + r'''
-            printf '%s\n' '{"formatVersion":1,"uid":"qa.imported","name":"Imported Patch","version":"2.4","libraries":[]}' > "$source/input.json"
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.imported","name":"Imported Patch","version":"2.4","libraries":[],"+jvmArgs":["-Dtest=true"]}' > "$source/input.json"
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.badargs","name":"Bad arguments","version":"1","+jvmArgs":"-Dtest=true"}' > "$source/arguments.json"
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.badargs","name":"Bad arguments","version":"1","+jvmArgs":[false]}' > "$source/argument-type.json"
             printf '%s\n' '{"formatVersion":1,"uid":"qa.invalid","name":"Invalid Patch","version":"1","libraries":[{"name":"qa:bad:1","MMC-filename":"../outside.jar"}]}' > "$source/invalid.json"
             printf '%s\n' '{"formatVersion":1,"uid":"qa.bad","name":"Bad","version":"1","requires":[{}]}' > "$source/requires.json"
             printf '%s\n' '{"formatVersion":1,"uid":"qa.bad","name":"Bad","version":"1","conflicts":[{"uid":"qa.other","equals":1}]}' > "$source/conflicts.json"
             printf '{"formatVersion":1,"uid":"qa.%s","name":"Stock ID","version":"1"}\n' "$tag" > "$source/reserved.json"
-            for file in requires conflicts reserved; do cp "$source/$file.json" "$file.json"; done
+            for file in requires conflicts arguments argument-type reserved; do cp "$source/$file.json" "$file.json"; done
             cp "$source/input.json" original.json
             cp "$source/invalid.json" rejected.json
         ''', "Could not prepare synthetic component JSON")
@@ -342,7 +344,7 @@ def import_component(ui, app):
         _picker(ui, ax, *args, f"/private/tmp/{tag}/invalid.json")
         _notice(ax, _PATCH_ERROR)
         _unchanged(ui, base)
-        for filename in ("requires", "conflicts", "reserved"):
+        for filename in ("requires", "conflicts", "arguments", "argument-type", "reserved"):
             _picker(ui, ax, *args, path.replace("input.json", f"{filename}.json"))
             _notice(ax, _RESERVED if filename == "reserved" else "Sheep could not validate this component.")
             _unchanged(ui, base)
@@ -358,7 +360,7 @@ def import_component(ui, app):
         check(ui, base + r'''
             cmp -s original.json "$source/input.json"
             cmp -s rejected.json "$source/invalid.json"
-            for file in requires conflicts reserved; do cmp -s "$file.json" "$source/$file.json" || exit 83; done
+            for file in requires conflicts arguments argument-type reserved; do cmp -s "$file.json" "$source/$file.json" || exit 83; done
             cmp -s catalog.json "$catalog/index.json"
             cmp -s original.json patches/qa.imported.json
         ''', "An import changed its input or did not retain the exact JSON bytes")

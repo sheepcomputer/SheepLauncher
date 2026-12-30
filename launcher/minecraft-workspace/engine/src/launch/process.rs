@@ -603,7 +603,21 @@ impl Job {
         }
     }
 
-    fn profile(&self) -> Result<(Profile, Java), String> {
+    pub(super) fn profile(&mut self) -> Result<(Profile, Java), String> {
+        self.engine.launch_failure = Some(Arc::default());
+        let result = self.resolve_profile();
+        if result.is_err()
+            && !self.cancelled()
+            && let Some(mut failure) = self.engine.take_launch_failure()
+        {
+            self.censor_download_failure(&mut failure);
+            self.failures.push(failure);
+        }
+        self.engine.launch_failure = None;
+        result
+    }
+
+    fn resolve_profile(&self) -> Result<(Profile, Java), String> {
         if self.cancelled() {
             return Err("Aborted".into());
         }
@@ -611,6 +625,7 @@ impl Job {
         self.engine.log("Launch phase: components");
         self.progress("Resolving components…", 0, -1);
         self.update_minecraft_version()?;
+        self.engine.take_launch_failure();
         let profile = self
             .engine
             .profile_cancellable(&self.path, self.account.network_offline, &|| {
@@ -618,9 +633,7 @@ impl Job {
             })
             .map_err(|error| self.component_failure(error))?;
         let current = text(&profile.minecraft["version"]);
-        if matches!(self.params.mode, LaunchMode::Demo(_))
-            && !super::options::supports_demo(current)
-        {
+        if matches!(self.params.mode, LaunchMode::Demo(_)) && !supports_demo(current) {
             return Err("This instance's Minecraft version does not support demo mode.".into());
         }
         self.engine.log("Launch phase: java");
@@ -651,29 +664,32 @@ impl Job {
         Ok((profile, java))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn pressure_level(&self) -> Option<u32> {
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(level @ (b'1' | b'2' | b'4')) =
+            self.engine.qa_instance_flag(&self.path, "pressure")
+        {
+            return Some((level - b'0').into());
+        }
+        let mut level = 0u32;
+        let mut size = std::mem::size_of_val(&level);
+        let status = unsafe {
+            libc::sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                (&mut level as *mut u32).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (status == 0).then_some(level)
+    }
+
     fn check_memory(&mut self) -> Result<(), String> {
         #[cfg(target_os = "macos")]
-        {
-            #[cfg(feature = "qa-fixtures")]
-            if let Some(level @ (b'1' | b'2' | b'4')) =
-                self.engine.qa_instance_flag(&self.path, "pressure")
-            {
-                return self.memory_pressure((level - b'0').into());
-            }
-            let mut level = 0u32;
-            let mut size = std::mem::size_of_val(&level);
-            let status = unsafe {
-                libc::sysctlbyname(
-                    c"kern.memorystatus_vm_pressure_level".as_ptr(),
-                    (&mut level as *mut u32).cast(),
-                    &mut size,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            if status == 0 {
-                return self.memory_pressure(level);
-            }
+        if let Some(level) = self.pressure_level() {
+            return self.memory_pressure(level);
         }
         Ok(())
     }

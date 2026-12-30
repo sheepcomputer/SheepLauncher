@@ -584,6 +584,101 @@ fn native_script_and_console_preserve_options_without_exposing_session() {
 }
 
 #[test]
+fn uncached_component_http_failure_is_launch_scoped_and_redacted() {
+    use std::io::{BufRead, BufReader, Write};
+    let (_temp, mut job, _) = fixture();
+    let manifest = json!({"formatVersion":1,"components":[
+        {"uid":"net.minecraft","version":"1.20.1","important":true}
+    ]})
+    .to_string();
+    fs::write(job.path.join("mmc-pack.json"), &manifest).unwrap();
+    let cache = job.engine.data.join("meta/net.minecraft");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("index.json"), json!({
+        "formatVersion":1,"uid":"net.minecraft","versions":[{"version":"1.20.1","releaseTime":"2025-01-01"}]
+    }).to_string()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut global = job.engine.global().unwrap();
+    global.insert(
+        "MetaURLOverride".into(),
+        format!("{base}/fixture-game-token/"),
+    );
+    crate::write_config(&job.engine.data.join("sheeplauncher.cfg"), &global).unwrap();
+    let other = job.engine.clone();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = String::new();
+        let mut reader = BufReader::new(&stream);
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+        }
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    let error = job.profile().err().unwrap();
+    server.join().unwrap();
+    assert!(error.contains("HTTP 403 Forbidden"));
+    assert_eq!(
+        job.failures,
+        [DownloadFailure {
+            file: "1.20.1.json".into(),
+            url: format!("{base}/<ACCESS TOKEN>/net.minecraft/1.20.1.json"),
+            reason: "HTTP 403 Forbidden".into(),
+            error_code: "403".into(),
+        }]
+    );
+    assert!(other.take_launch_failure().is_none());
+    assert!(job.engine.take_launch_failure().is_none());
+    assert!(!cache.join("1.20.1.json").exists());
+    assert_eq!(
+        fs::read_to_string(job.path.join("mmc-pack.json")).unwrap(),
+        manifest
+    );
+    job.failures.clear();
+    job.account.network_offline = true;
+    assert!(job.profile().is_err());
+    assert!(job.failures.is_empty());
+    job.session.stop();
+    assert_eq!(job.profile().err().unwrap(), "Aborted");
+    assert!(job.failures.is_empty());
+}
+
+#[test]
+fn demo_versions_use_the_same_comparator_in_listing_and_launch() {
+    let (_temp, job, _) = fixture();
+    for (version, supported) in [
+        ("1.2.5", false),
+        ("1.3.1-pre1", false),
+        ("1.3.1", true),
+        ("24w33a", true),
+        ("1.20-pre1", true),
+    ] {
+        fs::write(
+            job.path.join("mmc-pack.json"),
+            json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":version}]})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            job.engine.load_library().unwrap().instances[0].supports_demo,
+            supported
+        );
+        let mut params = LaunchRequest::new("demo", "Seed");
+        params.mode = LaunchMode::Demo("Demo".into());
+        let result = job
+            .engine
+            .launch_options(&job.path, &job.settings, &mut params);
+        if supported {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().contains("does not support demo mode"));
+        }
+    }
+}
+
+#[test]
 fn synthetic_auth_recovery_and_validation_precede_java() {
     let (_temp, job, events) = fixture();
     let engine = job.engine.clone();

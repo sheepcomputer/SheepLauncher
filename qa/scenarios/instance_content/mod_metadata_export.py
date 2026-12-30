@@ -9,13 +9,15 @@ from ..accounts.instance_profile import select_instance
 from ..engine import held_engine
 from ..instance_management.copy import fixture, game_directory
 from ..zip_fixtures import encoded_zip
-from .world_refresh import guest_check
+from .resource_columns import text_cell
+from .world_refresh import guest_check, set_filter
 
 
 def check_fallbacks(ui, app):
     with fixture(ui, app, "mod_export_fallbacks", unique=True) as root:
         base = game_directory(root)
         guest_check(ui, base + r'''
+            printf '\nUI/mods_Page/ColumnsOverride=true\nUI/mods_Page/ColumnsVisibility={"Version":true}\n' >> ../instance.cfg
             mkdir -p export-fixture/META-INF mods/.index
             cd export-fixture
             printf opaque > Base.jar
@@ -24,14 +26,21 @@ def check_fallbacks(ui, app):
             zip -q Legacy.jar mcmod.info
             printf '%s\n' 'displayURL = "example.invalid/forge"' '[[mods]]' 'modId = "forge"' 'version = "2"' > META-INF/mods.toml
             zip -q Forge.jar META-INF/mods.toml
-            printf '%s\n' '[{"modid":"unsafe","url":"user@example.invalid"}]' > mcmod.info
+            printf '%s\n' '[{"modid":"unsafe","name":"Example Mod","url":"user@example.invalid"}]' > mcmod.info
             zip -q Unsafe.jar mcmod.info
+            /usr/bin/perl -e 'print qq|{"id":"long","name":"|, "n" x 300, qq|","version":"|, "v" x 320, qq|"}|' > fabric.mod.json
+            zip -q Long.jar fabric.mod.json
             printf '%s\n' 'name = "Tracked"' 'filename = "Base.jar"' '[download]' 'mode = "url"' \
                 '[update.modrinth]' 'mod-id = "base"' 'version = "v123"' > base.pw.toml
             cp base.pw.toml ../mods/.index/
             cp *.jar Other.jar.disabled ../mods/
-            printf '%s\n' 'Tracked,v123,https://modrinth.com/mod/base' 'Other,,' 'legacy,,http://example.invalid/project' \
-                'forge,2,http://example.invalid/forge' 'unsafe,,' | LC_ALL=C sort > expected
+            # A missing or placeholder Forge display name uses the filename
+            # stem in exports and the enabled archive name in the table.
+            printf '%s\n' 'Tracked,Tracked,v123,https://modrinth.com/mod/base' 'Other,Other,,' \
+                'Legacy,legacy,,http://example.invalid/project' 'Forge,forge,2,http://example.invalid/forge' \
+                'Unsafe,unsafe,,' > expected
+            /usr/bin/perl -e 'print "n" x 300, ",long,", "v" x 320, ",\n"' >> expected
+            LC_ALL=C sort -o expected expected
         ''', "Could not seed tracked, disabled and legacy mods")
         ax = select_instance(ui, app)
         ax.get_by_id("sidebar-overview").click()
@@ -40,23 +49,37 @@ def check_fallbacks(ui, app):
         def control(key, name=None):
             return ax.get_by_id(f"mod-metadata-export-{key}", name=name)
 
+        # The table renders only visible rows. Filtering by the archive
+        # makes each row visible without relying on the saved sort order.
+        field = ax.get_by_id("instance-content-filter").wait_until_visible()
+        previous = ""
+        for index, archive in ((1, "Forge.jar"), (2, "Legacy.jar"), (5, "Unsafe.jar"), (3, "Long.jar")):
+            print("Checking export source row", archive, flush=True)
+            set_filter(ui, field, previous, archive)
+            previous = archive
+            ax.get_by_id(f"mod-row/{index}").wait_until_visible()
+            if archive != "Long.jar":
+                ax.get_by_id(f"mod-row/{index}", name=archive).wait_until_visible()
+        ax.get_by_id("mod-row/3", name="n" * 255 + "…").wait_until_visible()
+        text_cell(ax, "mod", 3, "Version", "v" * 255 + "…")
+        set_filter(ui, field, previous, "")
         control("open", "Export").click(30)
-        control("count", "5 mods").wait_until_visible()
+        control("count", "6 mods").wait_until_visible()
         control("format", "Format").click()
         control("format-custom", "Custom Template").click()
         control("copy", "Copy").wait_until_actionable()
-        control("template", "Export template").fill("{mod_id},{version},{url}")
+        control("template", "Export template").fill("{name},{mod_id},{version},{url}")
         control("copy", "Copy").expect_disabled()
         control("preview", "Refresh Preview").click()
         control("copy", "Copy").click()
         control("status", "Mod metadata copied.").wait_until_visible()
         guest_check(ui, base + r'''
-            /usr/bin/pbpaste | LC_ALL=C sort | cmp -s - export-fixture/expected
-            cmp -s mods/.index/base.pw.toml export-fixture/base.pw.toml
-            for jar in Base.jar Other.jar.disabled Legacy.jar Forge.jar Unsafe.jar; do
-                cmp -s "mods/$jar" "export-fixture/$jar"
+            /usr/bin/pbpaste | LC_ALL=C sort | cmp -s - export-fixture/expected || exit 61
+            cmp -s mods/.index/base.pw.toml export-fixture/base.pw.toml || exit 62
+            for jar in Base.jar Other.jar.disabled Legacy.jar Forge.jar Unsafe.jar Long.jar; do
+                cmp -s "mods/$jar" "export-fixture/$jar" || exit 63
             done
-        ''', "Export lost fallback identifiers or versions, exposed an unsafe link or changed installed mods")
+        ''', "Export lost full metadata or fallback names, exposed an unsafe link or changed installed mods")
         ui.stop(app, menu=False)
 
 

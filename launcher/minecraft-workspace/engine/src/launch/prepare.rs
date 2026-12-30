@@ -499,6 +499,45 @@ fn download_error_code(reason: &str) -> &str {
     }
 }
 
+impl Engine {
+    pub(crate) fn record_launch_failure(&self, url: &str, reason: &str) {
+        let Some(slot) = &self.launch_failure else {
+            return;
+        };
+        let code = download_error_code(reason);
+        if !code.bytes().all(|b| b.is_ascii_digit()) && code != "TimeoutError" {
+            return;
+        }
+        let url = display_url(url);
+        if url.is_empty() {
+            return;
+        }
+        let file = url.rsplit('/').next().unwrap_or_default().to_owned();
+        *slot.lock().unwrap() = Some(DownloadFailure {
+            file,
+            url,
+            reason: if code == "TimeoutError" {
+                "The request timed out.".into()
+            } else {
+                reason.to_owned()
+            },
+            error_code: code.to_owned(),
+        });
+    }
+
+    pub(crate) fn take_launch_failure(&self) -> Option<DownloadFailure> {
+        self.launch_failure.as_ref()?.lock().unwrap().take()
+    }
+}
+
+impl Job {
+    pub(super) fn censor_download_failure(&self, failure: &mut DownloadFailure) {
+        for field in [&mut failure.url, &mut failure.reason, &mut failure.file] {
+            *field = self.censor(field);
+        }
+    }
+}
+
 enum Progress<'a> {
     Launch(&'a mut Job),
     Download(&'a Download, &'a File, GameDirectory),
@@ -699,9 +738,7 @@ impl Progress<'_> {
             details.sort_by(|a, b| a.file.cmp(&b.file));
             if let Self::Launch(job) = self {
                 for detail in &mut details {
-                    for field in [&mut detail.url, &mut detail.reason, &mut detail.file] {
-                        *field = job.censor(field);
-                    }
+                    job.censor_download_failure(detail);
                 }
                 if job.params.interactive_downloads {
                     job.prompt(PromptKind::Download, |prompt_id| {

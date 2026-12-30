@@ -4,7 +4,6 @@ use crate::{
     content::{ModMetadataSave, ResourceExport},
     storage::documents::Directory,
 };
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
@@ -13,41 +12,89 @@ const INVALID: &str = "Choose a writable folder and a regular file you own, up t
 const LIMIT: usize = 2 * 1024 * 1024;
 const TOO_LARGE: &str = "The metadata export is too large. Select fewer mods or fields.";
 
-fn html(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+#[derive(Default)]
+struct Output(Vec<u8>);
 
-fn markdown(input: &str) -> String {
-    let mut output = String::new();
-    for c in input.chars() {
-        if "\\\x60*_{}[]<>()#+-.!|".contains(c) {
-            output.push('\\');
+impl Output {
+    fn push(&mut self, text: &str) -> Reply<()> {
+        std::io::Write::write_all(self, text.as_bytes()).map_err(|_| TOO_LARGE.into())
+    }
+
+    fn escaped(&mut self, format: &str, text: &str) -> Reply<()> {
+        if !matches!(format, "html" | "markdown" | "csv") {
+            return self.push(text);
         }
-        output.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
+        let mut start = 0;
+        for (offset, ch) in text.char_indices() {
+            let replacement = match (format, ch) {
+                ("html", '&') => "&amp;",
+                ("html", '<') => "&lt;",
+                ("html", '>') => "&gt;",
+                ("html", '"') => "&quot;",
+                ("markdown", '\n' | '\r') => " ",
+                ("markdown", ch) if "\\\x60*_{}[]<>()#+-.!|".contains(ch) => {
+                    self.push(&text[start..offset])?;
+                    self.push("\\")?;
+                    start = offset;
+                    continue;
+                }
+                ("csv", '"') => "\"\"",
+                _ => continue,
+            };
+            self.push(&text[start..offset])?;
+            self.push(replacement)?;
+            start = offset + ch.len_utf8();
+        }
+        self.push(&text[start..])
     }
-    output
+
+    fn csv(&mut self, input: &str) -> Reply<()> {
+        let quoted = input.contains([',', '"', '\r', '\n']);
+        if quoted {
+            self.push("\"")?;
+        }
+        if input.starts_with(['\r', '\n', '\t'])
+            || input
+                .trim()
+                .nfkc()
+                .next()
+                .is_some_and(|c| "=+-@".contains(c))
+        {
+            self.push("'")?;
+        }
+        self.escaped("csv", input)?;
+        if quoted {
+            self.push("\"")?;
+        }
+        Ok(())
+    }
 }
 
-fn csv(input: &str) -> String {
-    let mut value = input.to_owned();
-    if input.starts_with(['\r', '\n', '\t'])
-        || input
-            .trim()
-            .nfkc()
-            .next()
-            .is_some_and(|c| "=+-@".contains(c))
-    {
-        value.insert(0, '\'');
+impl std::io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > LIMIT - self.0.len() {
+            return Err(std::io::Error::other(TOO_LARGE));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
-    if value.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
+}
+
+#[derive(serde::Serialize)]
+struct JsonLine<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authors: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filename: Option<&'a str>,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
 }
 
 fn homepage(resource: &Resource) -> String {
@@ -64,145 +111,160 @@ fn homepage(resource: &Resource) -> String {
         .unwrap_or_default()
 }
 
-fn fallback_id(resource: &Resource, index: Option<&metadata::Index>) -> String {
+fn fallback_name<'a>(resource: &'a Resource, index: Option<&'a metadata::Index>) -> &'a str {
     if let Some(index) = index
         && !index.name.is_empty()
     {
-        return metadata::display(&index.name, 256);
+        return &index.name;
     }
     let mut name = resource.id.as_str();
     if !resource.directory {
         name = enabled_name(name);
-        for extension in [".jar", ".zip", ".nilmod", ".litemod"] {
-            if let Some(stem) = name.strip_suffix(extension) {
-                name = stem;
-                break;
-            }
+        if let Some((stem, _)) = name.rsplit_once('.') {
+            return stem;
         }
     }
-    metadata::display(name, 256)
+    name
 }
 
 fn line(
+    output: &mut Output,
     resource: &Resource,
     index: Option<&metadata::Index>,
     format: &str,
     fields: u64,
     template: &str,
-) -> String {
+) -> Reply<()> {
     let url = homepage(resource);
-    let name = &resource.name;
-    let fallback_version;
-    let version = if resource.version.is_empty()
-        && let Some(index) = index
-    {
-        fallback_version = metadata::display(&index.file_id, 256);
-        &fallback_version
+    let fallback = metadata::without_controls(fallback_name(resource, index));
+    let name = if resource.name.is_empty() {
+        &fallback
+    } else {
+        &resource.name
+    };
+    let version = metadata::without_controls(if resource.version.is_empty() {
+        index.map_or("", |index| index.file_id.as_str())
     } else {
         &resource.version
-    };
-    let authors = resource.authors.join(", ");
+    });
     let id = &resource.id;
+    if format == "json" {
+        let row = JsonLine {
+            authors: (fields & 1 != 0
+                && (!resource.authors.is_empty() && resource.authors.as_slice() != [""]))
+            .then_some(resource.authors.as_slice()),
+            filename: (fields & 8 != 0).then_some(id),
+            name,
+            url: (fields & 2 != 0 && !url.is_empty()).then_some(&url),
+            version: (fields & 4 != 0 && !version.is_empty()).then_some(&version),
+        };
+        return serde_json::to_writer(output, &row).map_err(|_| TOO_LARGE.into());
+    }
+    let authors = if (format != "custom" && fields & 1 != 0)
+        || (format == "custom" && template.contains("{authors}"))
+    {
+        let separator = if format == "csv" { "," } else { ", " };
+        let length = resource.authors.iter().map(String::len).sum::<usize>()
+            + resource.authors.len().saturating_sub(1) * separator.len();
+        if length > LIMIT - output.0.len() {
+            return Err(TOO_LARGE.into());
+        }
+        resource.authors.join(separator)
+    } else {
+        String::new()
+    };
     if format == "custom" {
-        let fallback;
         let mod_id = if resource.mod_id.is_empty() {
-            fallback = fallback_id(resource, index);
             &fallback
         } else {
             &resource.mod_id
         };
-        let mut out = String::new();
         let mut input = template;
         while let Some((prefix, next)) = input.split_once('{') {
-            out.push_str(prefix);
+            output.push(prefix)?;
             if let Some((key, tail)) = next.split_once('}') {
                 let value = match key {
                     "name" => Some(name),
                     "mod_id" => Some(mod_id),
                     "url" => Some(&url),
-                    "version" => Some(version),
+                    "version" => Some(&version),
                     "authors" => Some(&authors),
                     "filename" => Some(id),
                     _ => None,
                 };
                 if let Some(value) = value {
-                    out.push_str(value);
+                    output.push(value)?;
                     input = tail;
-                } else {
-                    out.push('{');
-                    input = next;
+                    continue;
                 }
-            } else {
-                out.push('{');
-                input = next;
-                break;
             }
-            if out.len() > LIMIT {
-                break;
-            }
+            output.push("{")?;
+            input = next;
         }
-        out.push_str(input);
-        return out;
-    }
-    if format == "json" {
-        let mut out = json!({"name":name});
-        if fields & 1 != 0 && !authors.is_empty() {
-            out["authors"] = json!(resource.authors);
-        }
-        if fields & 2 != 0 && !url.is_empty() {
-            out["url"] = json!(url);
-        }
-        if fields & 4 != 0 && !version.is_empty() {
-            out["version"] = json!(version);
-        }
-        if fields & 8 != 0 {
-            out["filename"] = json!(id);
-        }
-        return out.to_string();
+        return output.push(input);
     }
     if format == "csv" {
-        let mut data = vec![csv(name)];
-        if fields & 2 != 0 {
-            data.push(csv(&url));
+        output.csv(name)?;
+        for (flag, value) in [(2, &url), (4, &version), (1, &authors), (8, id)] {
+            if fields & flag != 0 {
+                output.push(",")?;
+                output.csv(value)?;
+            }
         }
-        if fields & 4 != 0 {
-            data.push(csv(version));
-        }
-        if fields & 1 != 0 {
-            data.push(csv(&resource.authors.join(",")));
-        }
-        if fields & 8 != 0 {
-            data.push(csv(id));
-        }
-        return data.join(",");
+        return Ok(());
     }
-    let escape = |text: &str| match format {
-        "html" => html(text),
-        "markdown" => markdown(text),
-        _ => text.to_owned(),
-    };
-    let mut output = escape(name);
-    if fields & 2 != 0 && !url.is_empty() {
-        output = match format {
-            "html" => format!("<a href=\"{}\">{output}</a>", html(&url)),
-            "markdown" => format!("[{output}](<{url}>)"),
-            _ => format!("{output} ({url})"),
-        };
+    let linked = fields & 2 != 0 && !url.is_empty();
+    match format {
+        "html" => {
+            output.push("\t<li>")?;
+            if linked {
+                output.push("<a href=\"")?;
+                output.escaped(format, &url)?;
+                output.push("\">")?;
+            }
+        }
+        "markdown" => {
+            output.push("- ")?;
+            if linked {
+                output.push("[")?;
+            }
+        }
+        _ => {}
+    }
+    output.escaped(format, name)?;
+    if linked {
+        match format {
+            "html" => output.push("</a>")?,
+            "markdown" => {
+                output.push("](<")?;
+                output.push(&url)?;
+                output.push(">)")?;
+            }
+            _ => {
+                output.push(" (")?;
+                output.push(&url)?;
+                output.push(")")?;
+            }
+        }
     }
     if fields & 4 != 0 && !version.is_empty() {
-        output.push_str(&format!(" [{}]", escape(version)));
+        output.push(" [")?;
+        output.escaped(format, &version)?;
+        output.push("]")?;
     }
     if fields & 1 != 0 && !authors.is_empty() {
-        output.push_str(&format!(" by {}", escape(&authors)));
+        output.push(" by ")?;
+        output.escaped(format, &authors)?;
     }
     if fields & 8 != 0 {
-        output.push_str(&format!(" ({})", escape(id)));
+        output.push(" (")?;
+        output.escaped(format, id)?;
+        output.push(")")?;
     }
-    match format {
-        "html" => format!("\t<li>{output}</li>"),
-        "markdown" => format!("- {output}"),
-        _ => output,
+    if format == "html" {
+        output.push("</li>")?;
     }
+    Ok(())
 }
 
 pub(super) fn write(
@@ -243,36 +305,74 @@ pub(super) fn write(
     if items.is_empty() {
         return Err("There are no installed mods to export.".into());
     }
-    items.sort_by_key(|r| (&r.name, &r.id));
-    let mut output = match format {
+    items.sort_by_key(|r| {
+        let name = if r.name.is_empty() {
+            fallback_name(r, None)
+        } else {
+            &r.name
+        };
+        (name, &r.id)
+    });
+    let mut output = Output::default();
+    output.push(match format {
         "html" => "<html><body><ul>\n",
         "json" => "[\n  ",
         _ => "",
-    }
-    .to_owned();
+    })?;
     let by_name: HashMap<_, _> = indexes
         .iter()
         .map(|index| (enabled_name(&index.filename), index))
         .collect();
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
-            output.push_str(if format == "json" { ",\n  " } else { "\n" });
+            output.push(if format == "json" { ",\n  " } else { "\n" })?;
         }
         let metadata = by_name.get(enabled_name(&item.id)).copied();
-        output.push_str(&line(item, metadata, format, fields, template));
-        if output.len() > LIMIT {
-            return Err(TOO_LARGE.into());
-        }
+        line(&mut output, item, metadata, format, fields, template)?;
     }
-    output.push_str(match format {
+    output.push(match format {
         "html" => "\n</ul></body></html>",
         "json" => "\n]\n",
         _ => "",
-    });
-    if output.len() > LIMIT {
-        return Err(TOO_LARGE.into());
-    }
+    })?;
+    let output = String::from_utf8(output.0).map_err(|_| error)?;
     Ok((output, items.len() as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_metadata_and_escaping_respect_the_remaining_export_budget() {
+        let mut item = Resource {
+            id: "Example.jar".into(),
+            name: "é".repeat(LIMIT / 8),
+            ..Default::default()
+        };
+        let mut request = ResourceExport {
+            ids: Vec::new(),
+            format: "custom".into(),
+            fields: 0,
+            template: "{name}".repeat(4),
+        };
+        let export = |item: &Resource, request: &ResourceExport| {
+            write(std::slice::from_ref(item), &[], request)
+        };
+        assert_eq!(export(&item, &request).unwrap().0.len(), LIMIT);
+        request.template.push_str("{name}");
+        assert_eq!(export(&item, &request).unwrap_err(), TOO_LARGE);
+        request.template = "{name}".repeat(4) + "!";
+        assert_eq!(export(&item, &request).unwrap_err(), TOO_LARGE);
+        item.name = "\"".repeat(LIMIT / 2);
+        for format in ["html", "csv", "json"] {
+            request.format = format.into();
+            assert_eq!(export(&item, &request).unwrap_err(), TOO_LARGE);
+        }
+        item.name = "*".repeat(LIMIT / 2);
+        request.format = "markdown".into();
+        assert_eq!(export(&item, &request).unwrap_err(), TOO_LARGE);
+    }
 }
 
 impl Engine {

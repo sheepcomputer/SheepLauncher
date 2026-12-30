@@ -266,17 +266,6 @@ pub(super) fn capabilities(source: &Path, target: &Path) -> (String, bool, bool,
     (fs, link, link && same_device, clone)
 }
 
-fn supports_demo(version: &str) -> bool {
-    let mut parts = version
-        .split('.')
-        .map(|v| v.parse::<u32>().unwrap_or_default());
-    (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-    ) >= (1, 3, 1)
-}
-
 impl Engine {
     pub fn instances_creation_position(&self, (name, group): (String, String)) -> Reply<usize> {
         let name = name.trim();
@@ -384,7 +373,7 @@ impl Engine {
                 game_root: game.unwrap_or_default(),
                 group: (!group.is_empty()).then(|| group.to_owned()),
                 last_launch: number(&values, "lastLaunchTime"),
-                supports_demo: supports_demo(&profile.version),
+                supports_demo: crate::launch::supports_demo(&profile.version),
                 version: Some(profile.version),
                 supports_resource_packs: resource,
                 supports_texture_packs: texture,

@@ -5,6 +5,54 @@ use std::fs;
 const LIST_LIMIT: usize = 1024;
 const ARGUMENT_LIMIT: usize = 128;
 
+#[cfg(target_os = "macos")]
+fn pressure_name(level: Option<u32>) -> &'static str {
+    match level {
+        Some(1) => "Green",
+        Some(2) => "Yellow",
+        Some(4) => "Red",
+        _ => "Unknown",
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_text(key: &std::ffi::CStr) -> Option<String> {
+    let mut buffer = [0u8; 512];
+    let mut size = buffer.len();
+    let status = unsafe {
+        libc::sysctlbyname(
+            key.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let value = std::ffi::CStr::from_bytes_until_nul(&buffer)
+        .ok()?
+        .to_str()
+        .ok()?
+        .trim();
+    (!value.is_empty() && !value.chars().any(char::is_control)).then(|| value.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn cpu_model() -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = fs::File::open("/proc/cpuinfo").ok()?;
+    BufReader::new(file.take(8192))
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == "model name" && !value.trim().is_empty())
+                .then(|| value.trim().to_owned())
+        })
+}
+
 fn argument_label(arg: &str) -> &str {
     match arg {
         "--username"
@@ -50,6 +98,49 @@ fn argument_label(arg: &str) -> &str {
 }
 
 impl Job {
+    fn log_system_info(&self) {
+        let system = rustix::system::uname();
+        #[cfg(target_os = "macos")]
+        let os = sysctl_text(c"kern.osproductversion")
+            .map_or_else(|| "macOS".to_owned(), |version| format!("macOS {version}"));
+        #[cfg(not(target_os = "macos"))]
+        let os = std::env::consts::OS;
+        self.log(
+            "LAUNCHER",
+            &format!(
+                "OS: {os} | {} | {}",
+                system.sysname().to_string_lossy(),
+                system.release().to_string_lossy()
+            ),
+        );
+
+        #[cfg(target_os = "macos")]
+        let cpu = sysctl_text(c"machdep.cpu.brand_string");
+        #[cfg(target_os = "linux")]
+        let cpu = cpu_model();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let cpu: Option<String> = None;
+        self.log(
+            "LAUNCHER",
+            &format!("CPU: {}", cpu.as_deref().unwrap_or(std::env::consts::ARCH)),
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            let pressure = pressure_name(self.pressure_level());
+            self.log("LAUNCHER", &format!("Memory pressure level: {pressure}"));
+            objc2::rc::autoreleasepool(|_| {
+                use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+                for device in MTLCopyAllDevices().to_vec() {
+                    let name = device.name().to_string();
+                    if !name.is_empty() && !name.chars().any(char::is_control) {
+                        self.log("LAUNCHER", &format!("GPU: {name}"));
+                    }
+                }
+            });
+        }
+    }
+
     fn diagnostic_label<'a>(&self, value: &'a str) -> &'a str {
         let identifier = value.strip_prefix("feature:").unwrap_or(value);
         if identifier.is_empty()
@@ -203,6 +294,8 @@ impl Job {
         if self.cancelled() {
             return Err("Aborted".into());
         }
+        self.log("LAUNCHER", "");
+        self.log_system_info();
         self.log("LAUNCHER", "");
         self.log(
             "LAUNCHER",
@@ -405,6 +498,25 @@ mod tests {
             .push(job.path.join("libraries/fixture-game-token.jar"));
         job.log_launch_info(&profile, &artifacts).unwrap();
         let output = lines(&events);
+        let kernel = rustix::system::uname();
+        assert!(output.contains(&format!(
+            " | {} | {}\nCPU: ",
+            kernel.sysname().to_string_lossy(),
+            kernel.release().to_string_lossy()
+        )));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(output.contains("OS: macOS"));
+            assert!(output.contains("Memory pressure level: "));
+            assert_eq!(pressure_name(Some(1)), "Green");
+            assert_eq!(pressure_name(Some(2)), "Yellow");
+            assert_eq!(pressure_name(Some(4)), "Red");
+            assert_eq!(pressure_name(None), "Unknown");
+            use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+            for device in MTLCopyAllDevices().to_vec() {
+                assert!(output.contains(&format!("GPU: {}", device.name())));
+            }
+        }
         for expected in [
             "Launcher: legacy\nMain class: example.Loader",
             "Mods:\n  [✔] Alpha-1.0\n  [✔] [redacted]\n  [✘] zeta (disabled)",

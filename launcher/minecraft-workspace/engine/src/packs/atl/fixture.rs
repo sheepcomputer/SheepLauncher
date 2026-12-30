@@ -4,6 +4,21 @@ use std::time::Duration;
 const ID: &str = "2147483647";
 const INVALID: &str = "Invalid ATLauncher pack fixture.";
 
+pub(super) fn sort_catalog(engine: &Engine, request: &PackQuery) -> Reply<Option<Value>> {
+    if !matches!(request, PackQuery::Search { query, .. } if query == "Wool Sort Fixture") {
+        return Ok(None);
+    }
+    check_guest(engine)?;
+    Ok(Some(json!([
+        {"id":2147483646,"name":"Wool Sort Fixture Preview","position":1,"type":"public",
+            "versions":[{"version":"1","minecraft":"1.20-pre1"},{"version":"2","minecraft":"1.21"}]},
+        {"id":2147483645,"name":"Wool Sort Fixture Release","position":2,"type":"public",
+            "versions":[{"version":"1","minecraft":"1.20"}]},
+        {"id":2147483644,"name":"Wool Sort Fixture Patch","position":3,"type":"public",
+            "versions":[{"version":"1","minecraft":"1.20.1"}]}
+    ])))
+}
+
 pub(super) struct Fixture<'a> {
     engine: &'a Engine,
     port: u16,
@@ -47,6 +62,16 @@ fn for_match(
     let Some(port) = port.filter(|_| matches) else {
         return Ok(None);
     };
+    check_guest(engine)?;
+    let port = port
+        .to_str()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port >= 1024)
+        .ok_or(INVALID)?;
+    Ok(Some(Fixture { engine, port }))
+}
+
+fn check_guest(engine: &Engine) -> Reply<()> {
     let root = engine.home.join("SheepQA");
     if engine.data != root.join("sheep")
         || root.is_symlink()
@@ -58,12 +83,7 @@ fn for_match(
     {
         return Err(INVALID.into());
     }
-    let port = port
-        .to_str()
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|port| *port >= 1024)
-        .ok_or(INVALID)?;
-    Ok(Some(Fixture { engine, port }))
+    Ok(())
 }
 
 #[test]

@@ -5051,6 +5051,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "percent-encoding",
  "quick-xml",
  "rand 0.10.5",

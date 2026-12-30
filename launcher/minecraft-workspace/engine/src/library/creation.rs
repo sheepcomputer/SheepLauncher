@@ -208,6 +208,17 @@ impl Engine {
         import: Option<&crate::archive::Operation>,
         populate: impl FnOnce(&Path) -> Reply<Option<String>>,
     ) -> Reply<InstalledInstance> {
+        self.stage_instance_with_icon(settings, import, |path| {
+            populate(path).map(|warning| (warning, None))
+        })
+    }
+
+    pub(crate) fn stage_instance_with_icon(
+        &self,
+        settings: &CreationSettings,
+        import: Option<&crate::archive::Operation>,
+        populate: impl FnOnce(&Path) -> Reply<(Option<String>, Option<image::DynamicImage>)>,
+    ) -> Reply<InstalledInstance> {
         let (name, group) = Self::creation_labels(settings)?;
         let (id, warning) = self.publish_instance(
             Destination {
@@ -227,7 +238,7 @@ impl Engine {
         &self,
         destination: Destination<'_>,
         import: Option<&crate::archive::Operation>,
-        populate: impl FnOnce(&Path) -> Reply<T>,
+        populate: impl FnOnce(&Path) -> Reply<(T, Option<image::DynamicImage>)>,
     ) -> Reply<(String, T)> {
         let Destination {
             name,
@@ -279,7 +290,7 @@ impl Engine {
         }
         let temporary = StagedInstance::new(&staging)?;
         let path = temporary.temp.path();
-        let result = populate(path)?;
+        let (result, bundled_icon) = populate(path)?;
         check()?;
         if !temporary.directory.current_directory() {
             return Err(ROOT_ERROR.into());
@@ -362,15 +373,33 @@ impl Engine {
             }
             Ok(())
         };
-        let published = temporary.publish(&destination, || {
-            if update_group {
-                update.save_then(save_preferences)
-            } else {
-                save_preferences()
-            }
+        let installed_icon = bundled_icon
+            .filter(|_| icon == "default")
+            .and_then(|image| self.register_bundled_icon(&image).ok());
+        let save_icon = if let Some(artwork) = &installed_icon {
+            config.insert("iconKey".into(), artwork.key.clone());
+            write_config(&path.join("instance.cfg"), &config)
+        } else {
+            Ok(())
+        };
+        let published = save_icon.and_then(|()| {
+            temporary.publish(&destination, || {
+                if update_group {
+                    update.save_then(save_preferences)
+                } else {
+                    save_preferences()
+                }
+            })
         });
         self.changed();
-        published?;
+        if let Err(error) = published {
+            if let Some(artwork) = installed_icon {
+                artwork.rollback().map_err(|rollback| {
+                    format!("{error} Could not remove the new pack icon. {rollback}")
+                })?;
+            }
+            return Err(error);
+        }
         Ok((id, result))
     }
 
@@ -658,7 +687,8 @@ impl Engine {
                 text.push('\n');
                 write_atomic(&allowed, text.as_bytes())?;
             }
-            write_config(&stage.join("instance.cfg"), &config)
+            write_config(&stage.join("instance.cfg"), &config)?;
+            Ok(((), None))
         })?;
         Ok(created)
     }

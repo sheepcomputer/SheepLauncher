@@ -376,7 +376,7 @@ impl Engine {
         install: &ModrinthInstall,
         path: &Path,
         file: &Path,
-    ) -> Reply<Option<String>> {
+    ) -> Reply<(Option<String>, Option<image::DynamicImage>)> {
         let operation = Operation::default();
         let mut pack = import::Archive::downloaded(file, &operation)?;
         pack.modrinth(self, install, path, &operation)

@@ -17,6 +17,7 @@ def component_warnings(ui, app):
 {"uid":"qa.warning","version":"1.0","cachedName":"Warning Patch"},
 {"uid":"qa.error","version":"1.0","cachedName":"Error Patch","disabled":true},
 {"uid":"qa.broken","version":"1.0","cachedName":"Broken Patch","disabled":true},
+{"uid":"qa.badargs","version":"1.0","cachedName":"Bad arguments","disabled":true},
 {"uid":"qa.uncached","version":"1.0","cachedName":"Absent Patch","disabled":true},
 {"uid":"qa.dependent","version":"1.0","cachedName":"Dependent Patch","disabled":true}]}
 JSON
@@ -35,6 +36,7 @@ JSON
  "conflicts":[{"uid":"qa.healthy"}]}
 JSON
             printf '%s' '{' > patches/qa.broken.json
+            printf '%s\n' '{"formatVersion":1,"uid":"qa.badargs","version":"1.0","name":"Bad arguments","+jvmArgs":"-Dtest=true"}' > patches/qa.badargs.json
             shasum -a 256 mmc-pack.json patches/*.json > original
         ''')
         ax = select_instance(ui, app)
@@ -91,6 +93,12 @@ JSON
         broken.expect_selected()
         ax.within(details).get_by_id(first, name="Error: Could not read component metadata.").wait_until_visible()
         print("Component malformed metadata verified.", flush=True)
+        arguments = ax.get_by_id("instance-version-component/qa.badargs")
+        arguments.click()
+        arguments.expect_selected()
+        ax.get_by_id(details, name="Issues with Bad arguments").wait_until_visible()
+        ax.within(details).get_by_id(first, name="Error: Could not read component metadata.").wait_until_visible()
+        print("Invalid JVM arguments in an existing patch were reported.", flush=True)
         filter_field.fill("uncached")
         unavailable = ax.get_by_id("instance-version-component/qa.uncached")
         unavailable.click()

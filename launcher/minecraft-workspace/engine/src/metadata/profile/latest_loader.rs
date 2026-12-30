@@ -30,7 +30,7 @@ fn cached_file(path: &Path, bytes: &str) {
         .unwrap();
 }
 
-fn serve(routes: [(String, String); 3]) -> (String, std::thread::JoinHandle<()>) {
+fn serve<const N: usize>(routes: [(String, String); N]) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -160,6 +160,68 @@ impl Fixture {
             .unwrap()
             .0
     }
+}
+
+#[test]
+fn picker_repairs_corrupt_loader_index_and_reuses_validated_cache() {
+    let uid = "net.fabricmc.fabric-loader";
+    let fixture = Fixture::new(uid, false);
+    let engine = &fixture.engine;
+    let index = fixture.loader.join("index.json");
+    let valid = catalog(uid, json!([loader_entry("0.16.14", OLD)]));
+    let packages = json!({"formatVersion":1,"packages":[
+        {"uid":uid, "sha256":hex::encode(Sha256::digest(&valid))}
+    ]});
+    fs::write(engine.data.join("meta/index.json"), "{").unwrap();
+    fs::write(&index, "{").unwrap();
+    let (url, server) = serve([
+        ("index.json".into(), packages.to_string()),
+        (format!("{uid}/index.json"), valid.clone()),
+        ("index.json".into(), packages.to_string()),
+        (format!("{uid}/index.json"), valid.clone()),
+    ]);
+    crate::write_config(
+        &engine.data.join("sheeplauncher.cfg"),
+        &crate::Config::from([
+            ("MetaURLOverride".into(), url),
+            ("RequestTimeout".into(), "5".into()),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        engine
+            .metadata_list_cancellable(uid, false, &|| true)
+            .unwrap_err(),
+        "Aborted"
+    );
+    assert_eq!(fs::read_to_string(&index).unwrap(), "{");
+    let choices = engine.component_catalog(uid, OLD, false).unwrap();
+    assert_eq!(choices[0].version, "0.16.14");
+    assert_eq!(fs::read_to_string(&index).unwrap(), valid);
+    // A first visit to a loader may have only a malformed, recent parent.
+    fs::remove_file(&index).unwrap();
+    let parent = engine.data.join("meta/index.json");
+    fs::write(&parent, r#"{"formatVersion":1,"packages":false}"#).unwrap();
+    assert_eq!(
+        engine.component_catalog(uid, OLD, false).unwrap()[0].version,
+        "0.16.14"
+    );
+    server.join().unwrap();
+    assert_eq!(fs::read_to_string(&parent).unwrap(), packages.to_string());
+    assert_eq!(fs::read_to_string(&index).unwrap(), valid);
+    assert_eq!(
+        fixture
+            .restart()
+            .component_catalog(uid, OLD, false)
+            .unwrap()[0]
+            .version,
+        "0.16.14"
+    );
+    // A structurally invalid cache also needs recovery. A failed repair
+    // must not replace the local file with an unverified response.
+    fs::write(&index, "{}").unwrap();
+    assert!(engine.component_catalog(uid, OLD, false).is_err());
+    assert_eq!(fs::read_to_string(&index).unwrap(), "{}");
 }
 
 #[test]

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise cold Java download errors and continued use of an installed runtime."""
 from contextlib import contextmanager
+import hashlib
+import json
+import shlex
 
 from . import automatic
 from .instance_detect import guest_check
@@ -8,6 +11,7 @@ from .instance_memory_notice import open_java
 from ..instance_management import shortcut_game
 from ..launcher_settings.console_settings import search_console
 from ..launching import expect_console_diagnostic
+from ..launching.download_failures import local_downloads, terminal_network_error
 from ..modpacks.archives import action
 
 
@@ -163,6 +167,70 @@ def launch(ui, app, base, message, *, installed):
     """))
 
 
+def http_failure(ui, app, base, *, file, installed=False):
+    shortcut_game.wait_before_launch(ui)
+    # Each case starts a new server in this same tagged instance. Do not
+    # consume the previous server's port or append to its request count.
+    guest_check(ui, base + r'''
+        test -f "$instance/$tag" && test ! -L "$instance" || exit 88
+        cd "$instance"
+        for output in download-port download-counts java-manifest; do
+            test ! -L "$output" || exit 88
+            if test -f "$output"; then rm -- "$output"; fi
+        done
+    ''')
+    with local_downloads(ui, base + "cd instances\n") as (fixture, _, url):
+        manifest = json.dumps({"files": {"bin/java": {
+            "type": "file", "executable": True,
+            "downloads": {"raw": {"url": url + "/runtime.jar?synthetic-private=file#hidden", "sha1": "a" * 40}},
+        }}})
+        before = "$instance/qa-before-java17"
+        guest_check(ui, base + f'''
+            test -f "$list/$tag" && test ! -L "$list/java17.json" && test ! -e "{before}" || exit 88
+            cp "$list/java17.json" "{before}"
+        ''')
+        try:
+            if file:
+                guest_check(ui, fixture + f"printf %s {shlex.quote(manifest)} > java-manifest")
+            guest_check(ui, base + f'''
+                plutil -replace runtimes.0.downloadType -string manifest "$list/java17.json"
+                plutil -replace runtimes.0.checksum.hash -string {hashlib.sha256(manifest.encode()).hexdigest()} "$list/java17.json"
+                plutil -insert runtimes.0.url -string '{url}/manifest.jar?synthetic-private=manifest#hidden' "$list/java17.json"
+                plutil -convert json "$list/java17.json"
+            ''')
+            if installed:
+                launch(ui, app, base, "Unable to update Java. Using the installed runtime. HTTP 404 Not Found",
+                       installed=True)
+            else:
+                guest_check(ui, base + r'''
+                    rm -f "$game/qa-preload" "$game/qa-prelaunch-start" "$game/qa-checked"
+                    test ! -e "$target" && test ! -L "$target" || exit 90
+                ''')
+                ax = automatic.open_for_launch(ui, app)
+                automatic.launch_to_marker(ui, ax, base, "qa-preload", timeout=180)
+                terminal_network_error(ui, ax, url + ("/runtime.jar" if file else "/manifest.jar"))
+                ui.stop(app, menu=False)
+                guest_check(ui, base + r'''
+                    test ! -e "$game/qa-prelaunch-start" && test ! -e "$game/qa-checked"
+                    test ! -e "$game/qa-wrapper-reached" && test ! -e "$game/logs/latest.log"
+                    test ! -e "$target" && test ! -L "$target"
+                    test -z "$(find "$java" -name '.sheep-java-*')"
+                    grep -Fxq JavaPath=instances/WoolSource/qa-first "$cfg"
+                    if grep -q '^AutomaticJavaHashes=' "$cfg" || grep -Eq "$selection" "$local_cfg"; then exit 89; fi
+                ''')
+            expected = "manifest.jar\nruntime.jar" if file else "manifest.jar"
+            guest_check(ui, fixture + f"test \"$(cat download-counts)\" = {shlex.quote(expected)}")
+            print("Verified Java HTTP failure at", "runtime file" if file else "manifest",
+                  "with installed fallback" if installed else "during first installation", flush=True)
+        finally:
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            guest_check(ui, base + f'''
+                test -f "$list/$tag" && test ! -L "$list/java17.json" && test -f "{before}" || exit 88
+                mv "{before}" "$list/java17.json"
+            ''')
+
+
 def rejected_manifest(ui, app, base, warning, *, broken):
     shortcut_game.wait_before_launch(ui)
     # Both manifests are verified. Only the second includes a checksum
@@ -252,6 +320,8 @@ PERL
 def exercise(ui, app):
     with automatic._fixture(ui, app, download=True) as root, catalog(ui, app, root) as base:
         build_choice(ui, app, base)
+        http_failure(ui, app, base, file=False)
+        http_failure(ui, app, base, file=True)
         launch(ui, app, base, "Could not download Java. Missing Java download checksum.", installed=False)
         guest_check(ui, base + r"""
             sed -i '' 's/"downloadType":"archive"/"downloadType":"unsupported"/' "$list/java17.json"
@@ -272,6 +342,7 @@ def exercise(ui, app):
             sed -i '' 's/"downloadType":"unsupported"/"downloadType":"archive"/' "$list/java17.json"
         """)
         launch(ui, app, base, warning + "Missing Java download checksum.", installed=True)
+        http_failure(ui, app, base, file=True, installed=True)
         guest_check(ui, base + 'test -f "$java/$tag" && test ! -L "$java" && chmod u-w "$java"')
         try:
             launch(ui, app, base, warning + "Could not create a temporary Java download directory.", installed=True)

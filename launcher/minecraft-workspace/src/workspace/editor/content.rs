@@ -4101,18 +4101,20 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when(
-                                    c.section.uses_pack_rows() && item.resource_icon.is_some(),
-                                    |icon| {
-                                        icon.accessibility_id(
-                                            c.section.resource_accessibility_id(&format!(
-                                                "artwork/{index}"
-                                            )),
-                                        )
-                                        .role(Role::Image)
-                                        .aria_label(translate("Pack artwork"))
-                                    },
-                                )
+                                .when(item.resource_icon.is_some(), |icon| {
+                                    icon.accessibility_id(
+                                        c.section
+                                            .resource_accessibility_id(&format!("artwork/{index}")),
+                                    )
+                                    .role(Role::Image)
+                                    .aria_label(translate(
+                                        if c.section.is_mod() {
+                                            "Mod artwork"
+                                        } else {
+                                            "Pack artwork"
+                                        },
+                                    ))
+                                })
                                 .child(image),
                         )
                     } else {
@@ -4137,16 +4139,31 @@ impl Editor {
                         };
                     }
                     let cell = cell.text_color(color("window.mutedText"));
-                    if column.key == "Pack Format" {
+                    if matches!(
+                        column.key.as_str(),
+                        "Pack Format"
+                            | "Provider"
+                            | "Side"
+                            | "Loaders"
+                            | "Release Type"
+                            | "Size"
+                            | "Version"
+                    ) {
+                        let key = column.key.to_ascii_lowercase().replace(' ', "-");
+                        let label = if column.key == "Pack Format" {
+                            "Pack format"
+                        } else {
+                            column.label.as_str()
+                        };
                         let id: SharedString = c
                             .section
-                            .resource_accessibility_id(&format!("pack-format/{index}"))
+                            .resource_accessibility_id(&format!("{key}/{index}"))
                             .into();
                         return cell.child(
                             text.id(id.clone())
                                 .accessibility_id(id)
                                 .role(Role::Label)
-                                .aria_label(format!("Pack format {value}")),
+                                .aria_label(format!("{label} {value}")),
                         );
                     }
                     cell.child(text)

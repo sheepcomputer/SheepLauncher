@@ -51,6 +51,11 @@ while (my $socket = $listener->accept()) {
         $body = -f "accept-index"
             ? '{"map_to_resources":true,"objects":{}}' . "\n"
             : '{"virtual":true,"objects":{"../escape":{"hash":"1111111111111111111111111111111111111111"}}}';
+    } elsif ($file eq "manifest.jar" && -f "java-manifest") {
+        open my $manifest, "<", "java-manifest" or die;
+        $code = "200 OK";
+        $body = do { local $/; <$manifest> };
+        close $manifest;
     } elsif ($file eq "accepted.jar") {
         ($code, $body) = ("200 OK", "fixture");
     } elsif ($file eq "blocked.jar") {
@@ -133,6 +138,86 @@ MOCK
         guest_check(ui, cleanup, "Could not clean up the tagged launch download fixture")
 
 
+def terminal_network_error(ui, ax, url):
+    dialog_id = "launch-download-failure-dialog"
+    ax.get_by_id(dialog_id, name="Network Error").wait_until_visible(120)
+    dialog = ax.within(dialog_id)
+    dialog.get_by_id("launch-download-row-0").expect_selected()
+    dialog.get_by_id("launch-download-row-1").expect_absent()
+    dialog.get_by_id("launch-download-url-0", name=url).wait_until_visible()
+    dialog.get_by_id("launch-download-reason-0", name="404").wait_until_visible()
+    dialog.get_by_id("launch-download-retry").expect_absent()
+    dialog.get_by_id("launch-download-copy-report", name="Copy Report").click()
+    guest_check(ui, f'''
+        set -eu
+        report=$(/usr/bin/pbpaste)
+        printf '%s\n' "$report" | grep -Fqx {shlex.quote(url)}
+        printf '%s\n' "$report" | grep -Fqx 'HTTP 404 Not Found'
+        if printf '%s\n' "$report" | grep -Fq synthetic-private; then exit 72; fi
+        printf '' | /usr/bin/pbcopy
+    ''', "The terminal download report omitted the URL or response, or exposed the query")
+    dialog.get_by_id("launch-download-failure-close", name="Done").click()
+    ax.get_by_id(dialog_id).expect_absent()
+    ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
+    ax.get_by_id("console-copy").expect_absent()
+    expect_quiet_abort(ax)
+
+
+def uncached_component(ui, app, root, fixture, tag, base_url):
+    game.wait_before_launch(ui)
+    uid = f"qa.downloads.{tag}"
+    base = fixture + f"uid={uid}\n" + r'''
+        cfg=../../sheeplauncher.cfg
+        meta="../../meta/$uid"
+        test ! -L ../../meta && test ! -L "$meta" && test ! -L "$cfg" || exit 81
+        test -f "$tag" && test -f "$cfg" && test "$(head -1 "$cfg")" = '[General]' || exit 82
+    '''
+    guest_check(ui, base + r'''
+        test ! -e "$meta" && test ! -e metadata-before || exit 83
+        mkdir -p "$meta"
+        touch "$meta/$tag"
+        (grep '^MetaURLOverride=' "$cfg" || true) > metadata-before
+    ''', "Could not isolate the uncached component and metadata server preference")
+    try:
+        guest_check(ui, base + f'''
+            rm -- download-hold
+            : > download-counts
+            printf '%s\n' 'MetaURLOverride={base_url}/' > metadata-override
+            sed -Ei '' '/^MetaURLOverride=/d' "$cfg"
+            sed -i '' '1r metadata-override' "$cfg"
+            printf '%s\n' '{{"formatVersion":1,"uid":"{uid}","versions":[{{"version":"1","releaseTime":"2025-01-01"}}]}}' > "$meta/index.json"
+            plutil -insert components.1 -json '{{"uid":"{uid}","version":"1"}}' mmc-pack.json
+            plutil -convert json mmc-pack.json
+            cp mmc-pack.json profile-before
+        ''', "Could not configure the uncached component fixture")
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance/WoolSource").click(45)
+        launch = ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable()
+        game.mark_launch(ui, root)
+        launch.click()
+        terminal_network_error(ui, ax, f"{base_url}/{uid}/1.json")
+        ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            test "$(wc -l < download-counts)" -eq 1
+            test ! -e "$meta/1.json" && test ! -e .minecraft/logs/latest.log
+            cmp -s mmc-pack.json profile-before
+            cmp -s patches/net.minecraft.json patch-before
+        ''', "The failed metadata request changed a saved profile, populated its cache or started Minecraft")
+        print("Verified the terminal uncached component error with both console settings off.", flush=True)
+    finally:
+        if ui.process and ui.process.poll() is None:
+            ui.stop(app, menu=False)
+        guest_check(ui, base + r'''
+            test -f metadata-before && test ! -L metadata-before && test -f "$meta/$tag" || exit 84
+            sed -Ei '' '/^MetaURLOverride=/d' "$cfg"
+            sed -i '' '1r metadata-before' "$cfg"
+            (grep '^MetaURLOverride=' "$cfg" || true) | cmp -s - metadata-before
+            rm -- "$meta/$tag" "$meta/index.json"
+            rmdir "$meta"
+        ''', "Could not verify restoration of the original metadata server preference and cache")
+
+
 def exercise(ui, app):
     with preserve_workspace(ui, app) as root:
         with local_downloads(ui, root) as (fixture, tag, base_url):
@@ -176,24 +261,27 @@ def exercise(ui, app):
             dialog.get_by_id("launch-download-copy-report", name="Copy Report").click()
             guest_check(ui, fixture + r'''
                 set -o pipefail
-                /usr/bin/pbpaste > download-report
-                grep -Fqx WoolSource download-report
-                grep -Fqx blocked.jar download-report
-                grep -Fqx missing.jar download-report
+                for attempt in {1..30}; do
+                    report=$(/usr/bin/pbpaste)
+                    if grep -Fqx WoolSource <<< "$report"; then break; fi
+                    sleep 0.1
+                done
+                grep -Fqx WoolSource <<< "$report" || exit 61
+                grep -Fqx blocked.jar <<< "$report" || exit 62
+                grep -Fqx missing.jar <<< "$report" || exit 63
                 server="http://127.0.0.1:$(cat download-port)"
-                grep -Fqx "$server/blocked.jar" download-report
-                grep -Fqx "$server/missing.jar" download-report
-                grep -Fq 'Forbidden' download-report
-                grep -Fq 'Not Found' download-report
-                if grep -Eq 'accepted\.jar|synthetic-private' download-report; then exit 72; fi
-                test "$(grep -Fxc missing.jar download-counts)" = 1
-                grep -Fqx blocked.jar download-counts
-                test "$(cat "../../${cache#../}/accepted/1/accepted-1.jar")" = fixture
-                test ! -e "../../${cache#../}/blocked/1/blocked-1.jar"
-                test ! -e "../../${cache#../}/missing/1/missing-1.jar"
-                cmp -s patches/net.minecraft.json patch-before
-                test ! -e .minecraft/logs/latest.log
-                rm -- download-report
+                grep -Fqx "$server/blocked.jar" <<< "$report" || exit 64
+                grep -Fqx "$server/missing.jar" <<< "$report" || exit 65
+                grep -Fq 'Forbidden' <<< "$report" || exit 66
+                grep -Fq 'Not Found' <<< "$report" || exit 67
+                if grep -Eq 'accepted\.jar|synthetic-private' <<< "$report"; then exit 72; fi
+                test "$(grep -Fxc missing.jar download-counts)" = 1 || exit 73
+                grep -Fqx blocked.jar download-counts || exit 74
+                test "$(cat "../$cache/accepted/1/accepted-1.jar")" = fixture || exit 75
+                test ! -e "../$cache/blocked/1/blocked-1.jar" || exit 76
+                test ! -e "../$cache/missing/1/missing-1.jar" || exit 77
+                cmp -s patches/net.minecraft.json patch-before || exit 78
+                test ! -e .minecraft/logs/latest.log || exit 79
             ''', "The copied reasons, library cache or saved instance did not match the failure")
             guest_check(ui, fixture + ": > download-counts", "Could not reset the retry counter")
             dialog.get_by_id("launch-download-retry", name="Retry").click()
@@ -237,3 +325,4 @@ def exercise(ui, app):
             guest_check(ui, fixture + "cmp -s patches/net.minecraft.json patch-before; test ! -e .minecraft/logs/latest.log",
                         "Cancellation changed the saved instance or started Minecraft")
             ui.stop(app, menu=False)
+            uncached_component(ui, app, root, fixture, tag, base_url)

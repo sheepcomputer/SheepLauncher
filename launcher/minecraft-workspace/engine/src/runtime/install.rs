@@ -234,7 +234,7 @@ fn link(root: &Path, path: &Path, target: &str) -> Result<(), String> {
 }
 
 fn manifest(
-    agent: &ureq::Agent,
+    download: &impl Fn(&str, &Path, &str) -> Reply<()>,
     file: &Path,
     dest: &Path,
     cancelled: &dyn Fn() -> bool,
@@ -261,7 +261,7 @@ fn manifest(
                 if hash.len() != 40 || !valid_checksum(hash) {
                     return Err("Missing or invalid Java manifest file checksum.".into());
                 }
-                files::download(agent, text(&raw["url"]), &path, hash, cancelled)?;
+                download(text(&raw["url"]), &path, hash)?;
                 if entry["executable"] == true {
                     executable(&path)?;
                 }
@@ -744,9 +744,13 @@ impl Engine {
             return Err("Missing Java download checksum.".into());
         }
         let agent = self.http()?;
-        files::download(&agent, text(&runtime["url"]), &file, hash, cancelled)?;
+        let download = |url: &str, path: &Path, hash: &str| {
+            files::download(&agent, url, path, hash, cancelled)
+                .inspect_err(|reason| self.record_launch_failure(url, reason))
+        };
+        download(text(&runtime["url"]), &file, hash)?;
         match text(&runtime["downloadType"]) {
-            "manifest" => manifest(&agent, &file, &dest, cancelled)?,
+            "manifest" => manifest(&download, &file, &dest, cancelled)?,
             "archive" => archive(&file, &dest, cancelled)?,
             _ => return Err("The selected Java download has an unsupported format.".into()),
         }
@@ -864,6 +868,9 @@ mod tests {
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
         fs::write(&binary, b"cached file").unwrap();
         let agent = ureq::Agent::new_with_defaults();
+        let download = |url: &str, path: &Path, hash: &str| {
+            files::download(&agent, url, path, hash, &|| false)
+        };
         let spec = |hash: Value| {
             json!({"files":{"bin/java":{"type":"file","executable":true,
                 "downloads":{"raw":{"url":"invalid","sha1":hash}}}}})
@@ -877,20 +884,20 @@ mod tests {
         ] {
             fs::write(&manifest_file, spec(hash).to_string()).unwrap();
             assert_eq!(
-                manifest(&agent, &manifest_file, &dest, &|| false).unwrap_err(),
+                manifest(&download, &manifest_file, &dest, &|| false).unwrap_err(),
                 "Missing or invalid Java manifest file checksum."
             );
             assert!(!super::super::java::executable(&binary));
             assert_eq!(fs::read(&binary).unwrap(), b"cached file");
             assert_eq!(
-                manifest(&agent, &manifest_file, &dest, &|| true).unwrap_err(),
+                manifest(&download, &manifest_file, &dest, &|| true).unwrap_err(),
                 "Aborted"
             );
         }
         use sha1::{Digest, Sha1};
         let hash = hex::encode(Sha1::digest(b"cached file"));
         fs::write(&manifest_file, spec(json!(hash)).to_string()).unwrap();
-        manifest(&agent, &manifest_file, &dest, &|| false).unwrap();
+        manifest(&download, &manifest_file, &dest, &|| false).unwrap();
         assert!(super::super::java::executable(&binary));
         assert_eq!(fs::read(&binary).unwrap(), b"cached file");
     }

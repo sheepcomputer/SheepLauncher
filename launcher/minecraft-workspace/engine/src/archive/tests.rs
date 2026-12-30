@@ -810,6 +810,142 @@ fn only_complete_manifests_are_eligible_for_local_duplicate_updates() {
 }
 
 #[test]
+fn modrinth_catalog_artwork_prefers_user_then_root_then_overrides() {
+    let (root, engine) = engine();
+    let path = root.path().join("artwork.mrpack");
+    let art = |color| {
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+        crate::icons::encode(&pixels.into(), image::ImageFormat::Png).unwrap()
+    };
+    let root_art = art([255, 0, 0, 255]);
+    let override_art = art([0, 0, 255, 255]);
+    let prior = engine.data.join("icons/Modrinth-0123456789abcdef.png");
+    fs::create_dir_all(prior.parent().unwrap()).unwrap();
+    fs::write(&prior, &override_art).unwrap();
+    let install = ModrinthInstall {
+        source: ModrinthSource::VerifiedCatalog,
+        ..Default::default()
+    };
+    let create = |name: &str, choice: Option<&str>| {
+        let mut settings = settings(name);
+        settings.icon = choice.map(str::to_owned);
+        let instance = engine
+            .stage_instance_with_icon(&settings, None, |stage| {
+                engine.stage_modrinth(&install, stage, &path)
+            })
+            .unwrap();
+        let folder = engine.instance(&instance.id).unwrap();
+        crate::read_config(&folder.join("instance.cfg")).unwrap()["iconKey"].clone()
+    };
+    fs::write(
+        &path,
+        zip(&[
+            ("modrinth.index.json", MODRINTH),
+            ("icon.png", &root_art),
+            ("overrides/icon.png", &override_art),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(create("Explicit", Some("grass")), "grass");
+    assert_eq!(
+        create("Existing", Some("Modrinth-0123456789abcdef")),
+        "Modrinth-0123456789abcdef"
+    );
+    let key = create("Root", None);
+    assert!(key.starts_with("Modrinth-"));
+    assert_eq!(
+        engine.icon_image(&key).unwrap().to_rgba8(),
+        image::load_from_memory(&root_art).unwrap().to_rgba8()
+    );
+    let imported = created(
+        engine
+            .instances_import(archive_request(&path, "Portable"))
+            .unwrap(),
+    );
+    let folder = engine.instance(&imported.id).unwrap();
+    assert_eq!(
+        crate::read_config(&folder.join("instance.cfg")).unwrap()["iconKey"],
+        "grass"
+    );
+    let update = root.path().join("update");
+    fs::create_dir(&update).unwrap();
+    let (_, icon) = engine
+        .stage_modrinth(
+            &ModrinthInstall {
+                updating: true,
+                source: ModrinthSource::VerifiedCatalog,
+                ..Default::default()
+            },
+            &update,
+            &path,
+        )
+        .unwrap();
+    assert!(icon.is_none());
+    for (name, bytes) in [("Override", None), ("InvalidRoot", Some(&b"bad"[..]))] {
+        let mut files = vec![
+            ("modrinth.index.json", MODRINTH),
+            ("overrides/icon.png", override_art.as_slice()),
+        ];
+        if let Some(bytes) = bytes {
+            files.push(("icon.png", bytes));
+        }
+        fs::write(&path, zip(&files)).unwrap();
+        let key = create(name, None);
+        assert_eq!(
+            engine.icon_image(&key).unwrap().to_rgba8(),
+            image::load_from_memory(&override_art).unwrap().to_rgba8()
+        );
+        let folder = engine.instance(name).unwrap();
+        assert_eq!(
+            fs::read(folder.join("minecraft/icon.png")).unwrap(),
+            override_art
+        );
+    }
+    fs::write(
+        &path,
+        zip(&[("modrinth.index.json", MODRINTH), ("icon.png", b"bad")]),
+    )
+    .unwrap();
+    assert_eq!(create("Fallback", None), "grass");
+    assert_eq!(engine.custom_icons().len(), 4);
+    assert_eq!(fs::read(prior).unwrap(), override_art);
+}
+
+#[test]
+fn cancelled_modrinth_catalog_creation_leaves_no_bundled_icon() {
+    let (root, engine) = engine();
+    let path = root.path().join("cancel.mrpack");
+    let art = crate::icons::encode(
+        &image::DynamicImage::new_rgba8(2, 2),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        zip(&[("modrinth.index.json", MODRINTH), ("icon.png", &art)]),
+    )
+    .unwrap();
+    let operation = Operation::default();
+    let result =
+        engine.stage_instance_with_icon(&settings("Cancelled"), Some(&operation), |stage| {
+            let staged = engine.stage_modrinth(
+                &ModrinthInstall {
+                    source: ModrinthSource::VerifiedCatalog,
+                    ..Default::default()
+                },
+                stage,
+                &path,
+            )?;
+            assert!(staged.1.is_some());
+            operation.cancelled.store(true, Ordering::Release);
+            Ok(staged)
+        });
+    assert_eq!(result.unwrap_err(), CANCELLED);
+    assert!(engine.instance("Cancelled").is_err());
+    assert!(engine.custom_icons().is_empty());
+}
+
+#[test]
 fn modrinth_overrides_and_technic_metadata() {
     let (root, engine) = engine();
     let path = root.path().join("sample.mrpack");

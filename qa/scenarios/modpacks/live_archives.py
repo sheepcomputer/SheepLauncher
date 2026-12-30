@@ -41,7 +41,7 @@ def sample(ui, app, provider):
 
 
 @contextmanager
-def catalog_fixture(ui, app, provider):
+def catalog_fixture(ui, app, provider, *, mock_artwork=False):
     key = "wool" + uuid.uuid4().hex[:12]
     base = f"key={key}\nprovider={provider}\nartwork={LABEL[provider]}\n" + r'''
         set -euo pipefail
@@ -62,7 +62,12 @@ def catalog_fixture(ui, app, provider):
         fi
     ''',"Guard new catalog paths")
     try:
-        ui.launch(app)
+        if mock_artwork:
+            command = 'SHEEP_MODRINTH_ARTWORK_FIXTURE=1 /bin/bash "$HOME/SheepQA/runtime/guest.sh" sheep'
+            ui.app = app
+            ui.process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            ui.launch(app)
         ax = ui.ax(app)
         ax.get_by_id("pane/0/library").wait_until_visible(60)
         yield ax, base, key
@@ -371,7 +376,102 @@ PERL
 """
 
 
+def verify_modrinth_artwork(ui, base):
+    # The catalog can supply artwork through either archive path or the project logo.
+    # Check the selected release before deciding which result should have persisted.
+    result = guest(ui, base, r'''
+        icon=$(sed -n 's/^iconKey=//p' "$key/instance.cfg")
+        [[ "$icon" =~ ^Modrinth-[a-f0-9]{16}$ ]] || exit 70
+        cd "$dir"
+        fetch() {
+            local attempt status limit=${3:-8388608} seconds=${4:-30}
+            for attempt in 1 2 3; do
+                if /usr/bin/curl --proto '=https' --http1.1 -fsS --connect-timeout 8 --max-time "$seconds" \
+                    --max-filesize "$limit" -A 'SheepLauncher QA' --output "$2" "$1"; then
+                    return 0
+                else
+                    status=$?
+                fi
+                # Retry interrupted connections only, never an HTTP rejection.
+                case "$status" in
+                    18|28|52|55|56) sleep "$attempt" ;;
+                    *) return "$status" ;;
+                esac
+            done
+            return "$status"
+        }
+        fetch https://api.modrinth.com/v2/version/3H4vNHWe release.json
+        /usr/bin/perl -MJSON::PP -e '
+            my $release = decode_json(do {local $/; <>});
+            die unless $release->{project_id} eq "Jkb29YJU" && $release->{id} eq "3H4vNHWe";
+            my @files = @{$release->{files}};
+            my ($pack) = grep { $_->{primary} } @files;
+            $pack //= $files[-1];
+            die unless $pack->{url} =~ m{^https://cdn[.]modrinth[.]com/data/Jkb29YJU/versions/3H4vNHWe/[^/]+[.]mrpack$}
+                && $pack->{hashes}{sha512} =~ /^[a-f0-9]{128}$/
+                && $pack->{size} =~ /^[1-9][0-9]*$/ && $pack->{size} <= 2147483648;
+            print "$pack->{url}\n$pack->{hashes}{sha512}\n$pack->{size}\n";
+        ' release.json > source
+        # Use the published byte count, bounded by Sheep's pack archive limit.
+        size=$(tail -1 source)
+        fetch "$(head -1 source)" release.mrpack "$size" 90
+        [[ "$(stat -f %z release.mrpack)" == "$size" ]] || exit 75
+        [[ "$(shasum -a 512 release.mrpack | cut -d' ' -f1)" == "$(sed -n '2p' source)" ]] || exit 71
+        for file in icon.png overrides/icon.png; do
+            if unzip -p release.mrpack "$file" > bundled.png 2>/dev/null &&
+                sips -g format bundled.png | grep -q 'format: png'; then
+                installed="$HOME/SheepQA/sheep/icons/$icon.png"
+                for image in bundled.png "$installed"; do
+                    sips -s format png "$image" --out "${image##*/}.normalized.png" >/dev/null
+                done
+                cmp -s bundled.png.normalized.png "$icon.png.normalized.png" || exit 72
+                printf 'Verified bundled Modrinth artwork from %s.' "$file"
+                exit 0
+            fi
+        done
+        fetch https://api.modrinth.com/v2/project/Jkb29YJU project.json
+        logo=$( /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
+            my $project = decode_json(do {local $/; <>});
+            die unless $project->{id} eq "Jkb29YJU" && $project->{icon_url} =~ m{^https://cdn[.]modrinth[.]com/};
+            print substr(sha256_hex($project->{icon_url}), 0, 16);
+        ' project.json )
+        [[ "$icon" == "Modrinth-$logo" ]] || exit 73
+        printf 'Verified the Modrinth provider logo fallback for a release without bundled artwork.'
+    ''', "Verify persisted artwork against the checksum-verified release and project logo", timeout=480)
+    print(result, flush=True)
+
+
+def bundled_modrinth_artwork(ui, app):
+    with preserve_import_settings(ui, app, config=True):
+        guest(ui, "", r'''
+            set -euo pipefail
+            cd "$HOME/SheepQA/sheep"
+            [[ -f ../.guest-only && ! -L ../.guest-only && -f sheeplauncher.cfg && ! -L sheeplauncher.cfg ]]
+            sed -i '' '/^DownloadGameFilesDuringInstanceCreation=/d' sheeplauncher.cfg
+            printf '\nDownloadGameFilesDuringInstanceCreation=false\n' >> sheeplauncher.cfg
+        ''', "Disable game prefetch for the synthetic artwork fixture")
+        with catalog_fixture(ui, app, "modrinth", mock_artwork=True) as (ax, base, key):
+            install(ui, ax, key, "modrinth", "#WoolIcon", "Wool Artwork")
+            ui.stop(app, menu=False)
+            guest(ui, base, r'''
+                grep -Fxq "name=$key" "$key/instance.cfg"
+                grep -Fxq 'ManagedPackID=WoolIcon' "$key/instance.cfg"
+                grep -Fxq 'ManagedPackVersionID=WoolArt1' "$key/instance.cfg"
+                icon=$(sed -n 's/^iconKey=//p' "$key/instance.cfg")
+                [[ "$icon" =~ ^Modrinth-[a-f0-9]{16}$ ]] || exit 70
+                file="../icons/$icon.png"
+                [[ -s "$file" && ! -L "$file" && ! -L ../icons ]] || exit 71
+                ! grep -Fxq "$file" "$dir/prior-icons" || exit 72
+                cmp -s "$file" "$key/minecraft/expected.png" || exit 73
+                [[ -s "$key/minecraft/icon.png" && ! -L "$key/minecraft/icon.png" ]] || exit 74
+                ! cmp -s "$file" "$key/minecraft/icon.png" || exit 74
+                sips -g format "$file" | grep -q 'format: png'
+            ''', "The installed icon must match the bundled root artwork and differ from overrides/icon.png")
+            print("Verified that the installed Modrinth icon matches the root image over the override.", flush=True)
+
+
 def cobbleverse(ui, app):
+    bundled_modrinth_artwork(ui, app)
     with sample(ui, app, "modrinth") as (ax, base, key):
         install(ui, ax, key, "modrinth", "#Jkb29YJU", "COBBLEVERSE - Pokemon Adventure [Cobblemon]")
         ui.stop(app, menu=False)
@@ -394,6 +494,7 @@ def cobbleverse(ui, app):
         ''', "COBBLEVERSE catalog fixture changed or the version ID failed to persist. Expected first version 1.8.1 (3H4vNHWe)")
         print(guest(ui, base, COBBLEVERSE_CONTENTS,
                     "Verify persisted Minecraft and Fabric versions, bundled mod, and indexed downloads"), flush=True)
+        verify_modrinth_artwork(ui, base)
 
 
 COMPARE = r"""

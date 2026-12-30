@@ -543,6 +543,45 @@ fn custom_patch_import_keeps_exact_bytes_and_rejects_unsafe_references() {
 }
 
 #[test]
+fn reject_invalid_component_arguments_before_saving_or_launching() {
+    let f = Fixture::new();
+    let source = f.engine.home.join("args.json");
+    let original = f.profile();
+    let target = f.root.join("patches/local.args.json");
+    let mut patch = json!({"formatVersion":1,"uid":"local.args","name":"Arguments","version":"1"});
+    for key in ["+jvmArgs", "+traits", "+tweakers"] {
+        for invalid in [json!("-Dtest=true"), json!([42]), json!(null)] {
+            patch[key] = invalid;
+            fs::write(&source, patch.to_string()).unwrap();
+            assert!(f.update(ImportJson(source.clone())).is_err());
+            assert_eq!(f.profile(), original);
+            assert!(!target.exists());
+            assert_eq!(problems(&patch)[0].severity, ProblemSeverity::Error);
+        }
+        patch[key] = json!([]);
+    }
+    for (key, value) in [
+        ("compatibleJavaMajors", json!(["17"])),
+        ("compatibleJavaMajors", json!([17.5])),
+        ("+jarMods", json!([false])),
+        ("+agents", json!([null])),
+    ] {
+        patch[key] = value;
+        fs::write(&source, patch.to_string()).unwrap();
+        assert!(f.update(ImportJson(source.clone())).is_err());
+        assert_eq!(f.profile(), original);
+        assert!(!target.exists());
+        assert_eq!(problems(&patch)[0].severity, ProblemSeverity::Error);
+        patch[key] = json!([]);
+    }
+    patch["compatibleJavaMajors"] = json!([17, 21]);
+    patch["+jvmArgs"] = json!(["-Dtest=true"]);
+    fs::write(&source, patch.to_string()).unwrap();
+    f.update(ImportJson(source.clone())).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), fs::read(target).unwrap());
+}
+
+#[test]
 fn invalid_component_relationships_leave_pack_and_patches_unchanged() {
     let f = Fixture::new();
     let file = f.engine.home.join("patch.json");

@@ -5,7 +5,7 @@ from ax import AXError
 
 from ..instance_management.copy import fixture, game_directory
 from .reset_metadata_resource_packs import open_resource_packs, row
-from .resource_columns import pack_format_cell
+from .resource_columns import pack_format_cell, text_cell
 from .world_refresh import guest_check
 
 
@@ -107,8 +107,7 @@ EOF
         columns.click()
         ax.get_by_id("installed-resource-sort-version").wait_until_visible()
         # Mods now present metadata in the row and the selected-item export.
-        ui.wait("2.4.1", exact=True)
-        print("Read the displayed mod version visually because the cell has no separate AX ID.", flush=True)
+        text_cell(ax, "mod", 0, "Version", "2.4.1")
         def compare_export(expected):
             ax.get_by_id("mod-metadata-export-open").click()
             ax.get_by_id("mod-metadata-export-count", name="1 mod").wait_until_visible()

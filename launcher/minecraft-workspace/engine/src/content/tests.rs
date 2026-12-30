@@ -1041,6 +1041,65 @@ fn installed_pack_columns_map_ranges_and_sort_by_numeric_format() {
 }
 
 #[test]
+fn mod_exports_preserve_full_metadata_and_unindexed_stems_without_expanding_gui_rows() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    fs::create_dir_all(&mods).unwrap();
+    let name = "Long name ".repeat(40);
+    let version = "1234567890".repeat(40);
+    let descriptor = json!({"id":"long","name":name,"version":version});
+    zip(
+        &mods.join("Long.jar"),
+        &[("fabric.mod.json", descriptor.to_string().as_bytes())],
+    );
+    fs::write(mods.join("Example.jar.disabled"), b"opaque").unwrap();
+    let rows = list(&engine, Mods).items;
+    assert_eq!(rows[0].name, "Example.jar");
+    assert_eq!(rows[1].name, format!("{}…", &name[..255]));
+    assert_eq!(rows[1].resource_cells[2], format!("{}…", &version[..255]));
+    let export = |id: &str, format: &str| {
+        editor(&engine)
+            .export_mod_metadata((
+                Mods,
+                ResourceExport {
+                    ids: vec![id.to_owned()],
+                    format: format.into(),
+                    fields: 4,
+                    template: "{name}|{mod_id}|{version}".into(),
+                },
+            ))
+            .unwrap()
+            .0
+    };
+    assert_eq!(export("Example.jar.disabled", "custom"), "Example|Example|");
+    assert_eq!(
+        export("Long.jar", "custom"),
+        format!("{name}|long|{version}")
+    );
+    let data: serde_json::Value = serde_json::from_str(&export("Long.jar", "json")).unwrap();
+    assert_eq!(data[0]["name"], name);
+    assert_eq!(data[0]["version"], version);
+    for (filename, descriptor) in [
+        ("Legacy.jar", br#"[{"modid":"child"}]"#.as_slice()),
+        (
+            "Sample.jar.disabled",
+            br#"[{"modid":"child","name":"Example Mod"}]"#.as_slice(),
+        ),
+    ] {
+        zip(&mods.join(filename), &[("mcmod.info", descriptor)]);
+        let archive = filename.trim_end_matches(".disabled");
+        let stem = archive.trim_end_matches(".jar");
+        assert_eq!(export(filename, "custom"), format!("{stem}|child|"));
+        let row = list(&engine, Mods)
+            .items
+            .into_iter()
+            .find(|row| row.id == filename)
+            .unwrap();
+        assert_eq!(row.name, archive);
+    }
+}
+
+#[test]
 fn mod_exports_preserve_fallback_ids_versions_and_safe_forge_homepages() {
     let (_temp, engine, game) = fixture();
     let mods = game.join("mods");
@@ -1444,7 +1503,7 @@ fn screenshot_edits_validate_the_entire_selection_before_changing_files() {
 }
 
 #[test]
-fn hide_installed_counts_only_unambiguous_local_modrinth_projects() {
+fn hide_installed_includes_duplicate_copies_but_updates_require_a_unique_archive() {
     let (_temp, engine, game) = fixture();
     let projects = || engine.installed_modrinth_projects("Seed").unwrap();
     assert!(projects().is_empty());
@@ -1502,10 +1561,22 @@ fn hide_installed_counts_only_unambiguous_local_modrinth_projects() {
     fs::write(index.join("broken.pw.toml"), b"[").unwrap();
     assert_eq!(
         projects(),
-        ["Ash", "Birch", "Fir", "Oak"].map(String::from).into()
+        ["Ash", "Birch", "Elm", "Fir", "Oak"]
+            .map(String::from)
+            .into()
     );
+    for name in ["Elm.jar", "Elm.jar.disabled"] {
+        assert!(
+            engine
+                .installed_resource("Seed", "mods", None, name)
+                .is_err()
+        );
+    }
     fs::remove_file(mods.join("Oak.jar")).unwrap();
-    assert_eq!(projects(), ["Ash", "Birch", "Fir"].map(String::from).into());
+    assert_eq!(
+        projects(),
+        ["Ash", "Birch", "Elm", "Fir"].map(String::from).into()
+    );
     engine
         .settings_update(crate::Config::from([(
             "ModMetadataDisabled".into(),
@@ -2139,6 +2210,33 @@ fn unsafe_sources_and_protected_settings_leave_files_untouched() {
     let invalid = editor.update_servers(server_save(None, "Test", "example.invalid", None));
     assert_eq!(invalid.err().unwrap(), "Could not read servers.dat.");
     assert_eq!(fs::read(path).unwrap(), b"bad nbt");
+}
+
+#[test]
+fn unindexed_resource_columns_use_provider_defaults_and_keep_embedded_metadata() {
+    let (_temp, engine, game) = fixture();
+    let mods = game.join("mods");
+    fs::create_dir_all(&mods).unwrap();
+    zip(
+        &mods.join("Example.jar"),
+        &[(
+            "fabric.mod.json",
+            br#"{"id":"example","environment":"client","version":"1.2"}"#,
+        )],
+    );
+    let rows = list(&engine, Mods).items;
+    let cells = &rows[0].resource_cells;
+    assert_eq!(cells[2], "1.2");
+    assert_eq!(cells[4], "Unknown");
+    assert_eq!(cells[6], "both");
+    assert_eq!(cells[7], "");
+    assert_eq!(cells[9], "Unknown");
+    assert_eq!(rows[0].resource_details.as_ref().unwrap().provider, None);
+    let packs = game.join("resourcepacks");
+    fs::create_dir_all(&packs).unwrap();
+    fs::write(packs.join("Example.zip"), b"opaque").unwrap();
+    let rows = list(&engine, ResourcePacks).items;
+    assert_eq!(rows[0].resource_cells[5], "Unknown");
 }
 
 #[test]

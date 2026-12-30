@@ -269,6 +269,7 @@ def missing_metadata(ui, app):
 
 def open_menu(ui, ax):
     card = ax.get_by_id("instance/WoolSource")
+    menu = ax.get_by_id("pane/0/instance-context-menu")
     try:
         card.focus(1)
     except AXError as error:
@@ -290,7 +291,31 @@ def open_menu(ui, ax):
         else:
             raise AssertionError("The synthetic card did not scroll into view")
     ui.key("shift-f10")
-    ax.get_by_id("pane/0/instance-context-menu").wait_until_visible()
+    try:
+        menu.wait_until_visible(3)
+    except AXError as error:
+        if error.reason != "missing":
+            raise
+        # A recently dismissed sidebar picker can retain keyboard focus.
+        # Target this fixture's card and still check the actual menu via AX.
+        try:
+            card.run("show-menu", timeout=1)
+        except AXError as unsupported:
+            if unsupported.reason != "unsupported":
+                raise
+            print("Card AXShowMenu unavailable. Using the labelled instance frame.", flush=True)
+            left, top, width, height = ax.get_by_id("pane/0/library").frame()
+            x, y, w, h = card.frame()
+            x += w // 2
+            y += h // 2
+            if not (left < x < left + width and top < y < top + height):
+                raise AssertionError("Synthetic card is outside the library")
+            scale = pointer_scale(ui)
+            ui.screen.mouseMove(x * scale, y * scale)
+            ui.screen.mousePress(3)
+        menu.wait_until_visible()
+    ax.within("pane/0/instance-context-menu").get_by_role("AXMenuItem", name="Launch").wait_until_visible()
+    return menu
 
 
 def demo_dialog(ui, ax):
@@ -545,8 +570,33 @@ JSON
             ui.key("meta-alt-o")
             ax.get_by_id("launch-demo-dialog").expect_absent()
             ui.stop(app, menu=False)
-            ui.shell(base + """test ! -e "$log" && sed -i '' 's/1.2.5/1.20.1/g' WoolSource/mmc-pack.json""")
             print("Demo unavailable for 1.2.5", flush=True)
+            for version in ("24w33a", "1.20-pre1"):
+                guest_check(ui, base + f"""
+                    test ! -e "$log"
+                    plutil -replace components.1.version -string '{version}' WoolSource/mmc-pack.json
+                    plutil -convert json WoolSource/mmc-pack.json
+                    cp WoolSource/mmc-pack.json WoolSource/before-demo
+                """, f"Could not prepare the {version} demo eligibility check")
+                ax = select_instance(ui, app)
+                button(ax, "sidebar-launch-demo", "Launch Demo").click()
+                scope = dialog(ax, "launch-demo-dialog", "Launch Demo")
+                button(scope, "launch-demo-cancel", "Cancel").click()
+                ax.get_by_id("launch-demo-dialog").expect_absent()
+                ui.key("meta-alt-o")
+                scope = dialog(ax, "launch-demo-dialog", "Launch Demo")
+                button(scope, "launch-demo-cancel", "Cancel").click()
+                ax.get_by_id("launch-demo-dialog").expect_absent()
+                ui.stop(app, menu=False)
+                guest_check(ui, base + """
+                    test ! -e "$log"
+                    cmp -s WoolSource/mmc-pack.json WoolSource/before-demo
+                """, f"Cancelling the {version} demo prompt changed its profile or started Minecraft")
+                print("Demo sidebar and shortcut available for", version, flush=True)
+            ui.shell(base + """
+                plutil -replace components.1.version -string 1.20.1 WoolSource/mmc-pack.json
+                plutil -convert json WoolSource/mmc-pack.json
+            """)
         else:
             ui.shell(base + r"""
                 cd WoolSource

@@ -634,7 +634,9 @@ pub(super) fn list(
     location: &Path,
     section: &str,
 ) -> Reply<ContentListing> {
-    let Scan { config, items, .. } = scan(engine, instance, location, section, false)?;
+    let Scan {
+        config, mut items, ..
+    } = scan(engine, instance, location, section, ScanPurpose::Display)?;
     let mut view = ContentListing {
         directory: location.to_owned(),
         column_preferences: columns::preferences(engine, &config, section)?,
@@ -642,7 +644,7 @@ pub(super) fn list(
     };
     let mut rows = Vec::new();
     let mut budget = 768 * 1024;
-    for item in &items {
+    for item in &mut items {
         let meta = location
             .join(&item.id)
             .symlink_metadata()
@@ -659,17 +661,17 @@ pub(super) fn list(
         if !item.issue.is_empty() {
             row.detail = Some(item.issue.clone());
         }
-        if let Some(icon) = &item.icon
+        if let Some(icon) = item.icon.take()
             && icon.len() <= budget
         {
-            if icon.len() <= 24 * 1024 {
-                row.resource_icon = Some(icon.clone());
-            }
             budget -= icon.len();
+            if icon.len() <= 24 * 1024 {
+                row.resource_icon = Some(icon);
+            }
         }
         rows.push(row);
     }
-    columns::cells(&mut rows, &items, section);
+    columns::cells(engine, instance, &mut rows, &items, section);
     view.items = rows;
     let global = engine.effective_global()?;
     if section == "mods" || is_pack(section) {
@@ -753,13 +755,21 @@ struct Scan {
     indexes: Vec<metadata::Index>,
 }
 
+#[derive(PartialEq)]
+enum ScanPurpose {
+    Display,
+    Reset,
+    Export,
+}
+
 fn scan(
     engine: &Engine,
     instance: &Path,
     location: &Path,
     section: &str,
-    reset: bool,
+    purpose: ScanPurpose,
 ) -> Reply<Scan> {
+    let reset = purpose == ScanPurpose::Reset;
     if !MODS.contains(&section) && !super::PACKS.contains(&section) {
         return Err(INVALID.into());
     }
@@ -805,6 +815,11 @@ fn scan(
         if !reset {
             let index = index_by_name.get(base).copied();
             metadata::inspect(&mut item, section, location, index, version);
+            if purpose == ScanPurpose::Display {
+                metadata::limit_display(&mut item);
+            } else {
+                item.name.retain(|c| !c.is_control() || c == '\n');
+            }
             if section == "mods"
                 && let Some(locked) = locks[enabled_name(&item.id)].as_bool()
             {
@@ -910,7 +925,7 @@ impl Engine {
         (folder, request): (ContentFolder, ResourceEdit),
     ) -> Reply<ResourceResult> {
         self.modify_content(&folder, false, |instance, location, section| {
-            let assets = scan(self, instance, location, section, false)?;
+            let assets = scan(self, instance, location, section, ScanPurpose::Display)?;
             edit(location, section, &request, &assets.items, &assets.indexes)
         })
     }
@@ -920,7 +935,7 @@ impl Engine {
         (folder, request): (ContentFolder, ResetMetadata),
     ) -> Reply<MetadataResult> {
         self.modify_content(&folder, false, |instance, location, section| {
-            let assets = scan(self, instance, location, section, true)?;
+            let assets = scan(self, instance, location, section, ScanPurpose::Reset)?;
             reset_metadata(location, section, &request, &assets.items, &assets.indexes)
         })
     }
@@ -935,7 +950,7 @@ impl Engine {
         }
         let instance = self.instance(self.editor_id()?)?;
         let location = self.content_path(&instance, section, None, false)?;
-        let assets = scan(self, &instance, &location, section, false)?;
+        let assets = scan(self, &instance, &location, section, ScanPurpose::Export)?;
         export::write(&assets.items, &assets.indexes, &request)
     }
 
@@ -959,7 +974,12 @@ impl Engine {
             let Some(Some(index)) = by_filename.get(base) else {
                 continue;
             };
-            if !index.curseforge && unique_resource(&location, "mods", &name) {
+            if !index.curseforge
+                && location
+                    .join(&name)
+                    .symlink_metadata()
+                    .is_ok_and(|meta| allowed("mods", &name, &meta))
+            {
                 installed.insert(index.project.clone());
             }
         }

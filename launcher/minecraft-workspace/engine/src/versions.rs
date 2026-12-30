@@ -3,7 +3,7 @@ use crate::{
     library::read_file,
     metadata::{
         LOADERS, Loader, MAX_COMPONENTS, array, enabled, loader_supported, text, toggleable,
-        uid_ok, valid_relationships,
+        uid_ok, valid_component_arrays, valid_relationships,
     },
     safe_name,
     storage::documents::Directory,
@@ -276,9 +276,7 @@ fn problems(data: &Value) -> Vec<ComponentProblem> {
             .iter()
             .any(|key| data.get(key).is_some_and(|v| !v.is_string()))
         || !valid_relationships(data, ["requires", "conflicts"])
-        || ["libraries", "+libraries", "jarMods", "+agents"]
-            .iter()
-            .any(|key| data.get(key).is_some_and(|v| !v.is_array()))
+        || !valid_component_arrays(data)
     {
         return vec![error("Could not read component metadata.")];
     }

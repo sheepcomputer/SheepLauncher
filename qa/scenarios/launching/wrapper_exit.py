@@ -9,6 +9,7 @@ from . import expect_console_diagnostic, expect_process_exit
 from .runtime_arguments import empty_asset_index
 from .stop import preserve_workspace
 from ..accounts.instance_profile import select_instance
+from ..engine import instance_flag
 from ..instance_management import shortcut_game as game
 from ..instance_settings.command_variables import guest_check
 from ..instance_settings.window_size import launcher_bounds
@@ -96,11 +97,29 @@ SCRIPT
     ''', "Could not prepare the local launcher and closed-input wrapper")
 
 
-def check_launch_info(ax):
+def check_launch_info(ui, ax):
     # Both the regular and native library headings match this search.
     ax.get_by_id("console-search").fill("Libraries:")
     ax.get_by_id("console-next").click()
     ax.get_by_id("console-search-status", name="Match 1 of 2").wait_until_visible()
+    system = ui.shell('printf "OS: macOS %s | %s | %s" "$(sw_vers -productVersion)" "$(uname -s)" "$(uname -r)"')
+    cpu = ui.shell('sysctl -n machdep.cpu.brand_string').strip()
+    search_console(ax, system, True)
+    search_console(ax, "CPU: " + cpu, True)
+    search_console(ax, "Memory pressure level: Green", True)
+    # The guest may not have a Metal device. Check its advertised count
+    # without copying device identifiers or the console out of the VM.
+    count = int(ui.shell("""/usr/bin/osascript -l JavaScript -e '
+        ObjC.import("Metal")
+        ObjC.bindFunction("MTLCopyAllDevices", ["id", []])
+        $.MTLCopyAllDevices().count
+    '""").strip())
+    if count > 1:
+        ax.get_by_id("console-search").fill("GPU: ")
+        ax.get_by_id("console-next").click()
+        ax.get_by_id("console-search-status", name=f"Match 1 of {count}").wait_until_visible()
+    else:
+        search_console(ax, "GPU: ", count == 1)
     for text in (
         "Launcher: standard", "Main class: fixture.Main", "Traits:", "FirstThreadOnMacOS",
         "client.jar", "Native libraries:", "Natives path:", "natives/",
@@ -215,6 +234,7 @@ def exercise(ui, app):
                 ax.get_by_id("pane/1/instance/WoolSource", name="WoolSource").click()
                 ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource").wait_until_visible()
                 original_size = launcher_bounds(ui, root)
+                instance_flag(ui, root, "pressure", 1)
             game.mark_launch(ui, root)
             ax.get_by_id("sidebar-launch", name="Launch").click()
             game.wait_for(ui, root + f"\nlog=WoolSource/.minecraft/qa-wrapper-{trial}\n",
@@ -234,7 +254,7 @@ def exercise(ui, app):
                 expect_process_exit(ax, killed=False)
                 search_console(ax, "stopped before its game window opened", False)
                 search_console(ax, "Game crashed.", False)
-                check_launch_info(ax)
+                check_launch_info(ui, ax)
             else:
                 expect_console_diagnostic(ax, "Game crashed.")
                 search_console(ax, "Process exited with code 71.", True)

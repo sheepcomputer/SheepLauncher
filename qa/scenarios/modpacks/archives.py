@@ -614,11 +614,53 @@ def checked(element, expected):
     raise AssertionError("Unexpected checked category")
 
 
-def open_export(ax):
+def open_export_dialog(ax):
     action(ax, "sidebar-export-instance", "Export Instance…").click()
     ax.get_by_id("export-instance-dialog", name="Export Instance: WoolSource").wait_until_visible()
-    dialog = ax.within("export-instance-dialog")
+    return ax.within("export-instance-dialog")
+
+
+def open_export(ax):
+    dialog = open_export_dialog(ax)
     dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
+    return dialog
+
+
+def retry_export_preview(ui, ax, base):
+    check(ui, base + r'''
+        test -f "WoolSource/$tag" && test ! -L "$src/bin" || exit 70
+        test ! -e "$dir/held" && test ! -L "$dir/held" || exit 71
+        mv "$src/bin/modpack.jar" "$dir/held"
+        ln -s "$dir/held" "$src/bin/modpack.jar"
+    ''', "Could not seed the unavailable file list")
+    try:
+        dialog = open_export_dialog(ax)
+        dialog.get_by_id("export-instance-error", name=(
+            "A selected Minecraft content file is linked or is not a regular file."
+        )).wait_until_visible()
+        retry = action(dialog, "export-retry", "Retry file list")
+        retry.wait_until_actionable()
+        dialog.get_by_id("export-refresh").expect_absent()
+        dialog.get_by_id("export-file-tree").expect_absent()
+    finally:
+        check(ui, base + r'''
+            test "$(readlink "$src/bin/modpack.jar")" = "$dir/held" || exit 72
+            test "$(cat "$dir/held")" = "$tag" || exit 73
+            unlink "$src/bin/modpack.jar"
+            mv "$dir/held" "$src/bin/modpack.jar"
+        ''', "Could not restore the tagged bin file for Retry")
+    with held_engine(ui):
+        retry.click()
+        dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
+        retry.expect_absent()
+        dialog.get_by_id("export-instance-confirm").expect_disabled()
+    dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
+    dialog.get_by_id("export-instance-error").expect_absent()
+    retry.expect_absent()
+    action(dialog, "export-refresh", "Refresh file list").wait_until_actionable()
+    check(ui, base + 'test ! -e "$homezip" && test "$(cat "$src/bin/modpack.jar")" = "$tag"',
+          "Retry changed the source or published a ZIP")
+    print("Recovered an unavailable initial file list using Retry", flush=True)
     return dialog
 
 
@@ -746,7 +788,7 @@ def export(ui, app, *, selection):
                 mkdir "$src/config/empty"
                 dd if=/dev/urandom of="$src/mods/payload" bs=1m count=96 2>/dev/null
             ''', "Could not prepare synthetic export contents before preview")
-            dialog = open_export(ax)
+            dialog = retry_export_preview(ui, ax, base)
         names = ("asm", "bin", "config", "datapacks", "fancymenu_data", "mods",
                  "resourcepacks", "resources", "shaderpacks", "options.txt", "saves")
         for name in names:
@@ -809,6 +851,9 @@ def export(ui, app, *, selection):
             ''', "Linked bin entry left a ZIP or changed source")
             print("Rejected a linked selected bin file with no partial output", flush=True)
             check(ui, base + 'mv "$src/config/$key" "$dir/held"', "Could not hold a default-selected file")
+            refresh = action(dialog, "export-refresh", "Refresh file list")
+            search = dialog.get_by_id("export-file-search")
+            selected = dialog.get_by_role("AXCheckBox", name=f"config/{key}")
             try:
                 save.click()
                 ax.get_by_role("AXButton", name="Save").click()
@@ -818,8 +863,27 @@ def export(ui, app, *, selection):
                 save.wait_until_actionable()
                 check(ui, base + 'test ! -e "$homezip" && test ! -L "$homezip"',
                       "A stale default selection left a ZIP")
+                search.fill(key)
+                selected.expect_checked()
+                with held_engine(ui):
+                    refresh.click()
+                    dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
+                    refresh.expect_disabled()
+                    search.expect_disabled()
+                    save.expect_disabled()
+                refresh.wait_until_actionable()
+                dialog.get_by_id("export-instance-error").expect_absent()
+                search.run("value", value=key)
+                selected.expect_absent()
             finally:
                 check(ui, base + 'mv "$dir/held" "$src/config/$key"', "Could not restore the previewed file")
+            refresh.click()
+            selected.wait_until_actionable()
+            checked(selected, False)
+            selected.click()
+            selected.expect_checked()
+            search.fill("")
+            dialog.get_by_id("export-preview").expect_absent()
             check(ui, base + r'''
                 printf unseen > "$src/config/added-after-preview"
             ''', "Could not seed a file outside the original preview")

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Persist resource columns and verify a scoped global change with disposable instances."""
 
+from ..accounts.instance_profile import select_instance
+from ..engine import instance_flag
 from ..instance_management.copy import destination, fixture
 from ..instance_management.create_template import unchecked
 from .reset_metadata_resource_packs import open_resource_packs, row
@@ -28,6 +30,9 @@ def exercise(ui, app):
             printf '%s' '{"pack":{"min_format":[15,0],"max_format":16}}' > WoolSource/range-original
             cp WoolSource/range-original WoolSource/.minecraft/resourcepacks/Yarrow/pack.mcmeta
             mkdir "$peer/.minecraft/resourcepacks/Meadow"
+            dd if=/dev/zero of="$peer/.minecraft/resourcepacks/Zinnia.zip" bs=1500 count=1 2>/dev/null
+            cp "$peer/.minecraft/resourcepacks/Zinnia.zip" WoolSource/size-original
+            cp WoolSource/size-original WoolSource/.minecraft/resourcepacks/Zinnia.zip
             for target in WoolSource/.minecraft/resourcepacks/Willow "$peer/.minecraft/resourcepacks/Meadow"; do
                 printf '%s' '{"pack":{"pack_format":15,"description":"Synthetic columns"}}' > "$target/pack.mcmeta"
             done
@@ -57,6 +62,15 @@ def pack_format_cell(ax, section, index, value):
     traits = cell.inspect()
     if not {"id", "AXStaticText"}.issubset(traits) or "AXPress" in traits:
         raise AssertionError("The pack format must be exposed as read-only text")
+    return cell
+
+
+def text_cell(ax, section, index, label, value):
+    key = label.lower().replace(" ", "-")
+    cell = ax.get_by_id(f"{section}-{key}/{index}", name=f"{label} {value}").wait_until_visible()
+    traits = cell.inspect()
+    if not {"id", "AXStaticText"}.issubset(traits) or "AXPress" in traits:
+        raise AssertionError(f"The {label} column must be exposed as read-only text")
     return cell
 
 
@@ -111,11 +125,24 @@ def check_columns(ui, app, base, peer):
     unchecked(version)
     version.click()
     version.expect_checked()
+    provider = ax.get_by_id("installed-resource-column-provider")
+    provider.click()
+    provider.expect_checked()
+    columns.click()
+    text_cell(ax, "resource-pack", 0, "Provider", "Unknown")
+    columns.click()
+    provider.click()
+    unchecked(provider)
     ui.stop(app, menu=False)
 
-    ax = open_resource_packs(ui, app)
+    ax = select_instance(ui, app)
+    instance_flag(ui, base, "size-fr", 1)
+    ax.get_by_id("sidebar-overview").click()
+    ax.get_by_id("editor-nav-Resource Packs").click()
     version_header.wait_until_visible()
     row(ax, 0, "Willow").wait_until_visible()
+    text_cell(ax, "resource-pack", 2, "Size", "1,5 ko")
+    print("Verified 1,5 ko using the process-local French size formatter.", flush=True)
     ui.stop(app, menu=False)
 
     ui.launch(app)
@@ -125,6 +152,7 @@ def check_columns(ui, app, base, peer):
     ax.get_by_id("sidebar-overview").click()
     ax.get_by_id("editor-nav-Resource Packs").click()
     row(ax, 0, "Meadow").wait_until_visible()
+    text_cell(ax, "resource-pack", 1, "Size", "1.5 kB")
     version_header.expect_absent()
     columns.click()
     override.expect_absent()
@@ -134,4 +162,6 @@ def check_columns(ui, app, base, peer):
         test "$(cat WoolSource/.minecraft/resourcepacks/check)" = original
         cmp -s WoolSource/range-original WoolSource/.minecraft/resourcepacks/Yarrow/pack.mcmeta
         cmp -s WoolSource/.minecraft/resourcepacks/Willow/pack.mcmeta "$peer/.minecraft/resourcepacks/Meadow/pack.mcmeta"
+        cmp -s WoolSource/size-original "$peer/.minecraft/resourcepacks/Zinnia.zip"
+        cmp -s WoolSource/size-original WoolSource/.minecraft/resourcepacks/Zinnia.zip
     ''', "Expected persisted shared columns and unchanged pack files")

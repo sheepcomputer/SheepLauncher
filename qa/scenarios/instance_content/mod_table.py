@@ -3,6 +3,7 @@
 
 from .online_resource_common import content_fixture, exact_file, expect_absent, open_section, search
 from .resource_dependencies import dependency_project, verify_any_candidate
+from .resource_columns import text_cell
 from .resource_optional_dependencies import unchecked
 from .world_refresh import guest_check, set_filter
 
@@ -83,16 +84,45 @@ EOF
 
 
 def installed(ui, app):
+    import io
+    import json
+    import zipfile
+
+    from PIL import Image
+
+    from ..instance_management.grid import frame_in_points
+    from ..workspace import pointer_scale
+    from ..zip_fixtures import encoded_zip
+
+    def solid(size, color):
+        buffer = io.BytesIO()
+        Image.new("RGB", (size, size), color).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def archive(descriptor, data, color):
+        return encoded_zip([
+            (descriptor, json.dumps(data), zipfile.ZIP_DEFLATED),
+            ("small.png", solid(16, (255, 0, 0)), zipfile.ZIP_DEFLATED),
+            ("large.png", solid(128, color), zipfile.ZIP_DEFLATED),
+        ])
+
+    willow = archive("fabric.mod.json", {
+        "schemaVersion": 1, "id": "qa_willow", "name": "Willow.jar", "version": "1.10",
+        "environment": "client", "icon": {"16": "small.png", "128": "large.png"},
+    }, (0, 255, 0))
+    yarrow = archive("quilt.mod.json", {
+        "schema_version": 1, "quilt_loader": {
+            "id": "qa_yarrow", "version": "1.9",
+            "metadata": {"name": "Yarrow.jar", "icon": {"16x16": "small.png", "128x128": "large.png"}},
+        },
+    }, (0, 0, 255))
     with content_fixture(ui, app, "list_mods", fabric=True) as base:
-        guest_check(ui, base + """
+        guest_check(ui, base + f"willow={willow}\nyarrow={yarrow}\n" + """
             printf '\nUI/mods_Page/ColumnsOverride=true\nUI/mods_Page/ColumnsVisibility={"Version":true}\n' >> ../instance.cfg
             mkdir versions
-            for entry in Willow:1.10 Yarrow:1.9; do
-                name=${entry%:*}
-                printf '{"schemaVersion":1,"id":"qa_%s","name":"%s.jar","version":"%s"}' "$name" "$name" "${entry#*:}" > versions/fabric.mod.json
-                (cd versions && zip -q "$name.jar" fabric.mod.json)
-                cp "versions/$name.jar" mods/
-            done
+            printf %s "$willow" | /usr/bin/base64 -D > versions/Willow.jar
+            printf %s "$yarrow" | /usr/bin/base64 -D > versions/Yarrow.jar
+            cp versions/*.jar mods/
         """, "Could not prepare tagged mod rows")
         ax = open_section(ui, app, "Mods", browse=False)
         first = ax.get_by_id("mod-select/0")
@@ -103,6 +133,16 @@ def installed(ui, app):
             if not {"AXCheckBox", "AXPress", "id"}.issubset(control.inspect()):
                 raise AssertionError("Missing accessible Mods checkbox")
         lock = ax.get_by_id("mod-update-lock/0")
+        for index, color in enumerate(((0, 255, 0), (0, 0, 255))):
+            icon = ax.get_by_id(f"mod-artwork/{index}", name="Mod artwork")
+            icon.run("visible", role="AXImage")
+            x, y, width, height = icon.frame()
+            scale = pointer_scale(ui)
+            frame = frame_in_points(ui, scale)
+            pixel = frame.getpixel((x + width // 2, y + height // 2))
+            if any(abs(a - b) > 12 for a, b in zip(pixel, color)):
+                raise AssertionError("The installed mod did not show its largest icon")
+        print("Verified the Fabric and Quilt artwork colors in memory using AX image frames.", flush=True)
         print("Mods QA lock toggle", flush=True)
         lock.wait_until_actionable(20).click()
         lock.expect_checked()
@@ -165,6 +205,25 @@ def installed(ui, app):
             cmp -s versions/Yarrow.jar mods/Yarrow.jar
             grep -Fq 'SortColumn=Version ^' ../instance.cfg
         """, "Sorting changed a mod or lost the version preference")
+        columns = ax.get_by_id("installed-resource-columns")
+        for keys in (("Provider", "Side"), ("Loaders", "Release Type")):
+            columns.click()
+            for label in keys:
+                key = label.lower().replace(" ", "-")
+                option = ax.get_by_id("installed-resource-column-" + key)
+                option.click()
+                option.expect_checked()
+            columns.click()
+            values = {"Provider": "Unknown", "Side": "both", "Loaders": "—", "Release Type": "Unknown"}
+            for label in keys:
+                text_cell(ax, "mod", 0, label, values[label])
+            columns.click()
+            for label in keys:
+                key = label.lower().replace(" ", "-")
+                option = ax.get_by_id("installed-resource-column-" + key)
+                option.click()
+                unchecked(option)
+            columns.click()
 
 
 def choose(ui, ax, query, version, before="", *, auto_select=False):

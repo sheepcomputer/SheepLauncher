@@ -1,6 +1,7 @@
 use crate::{
     CustomIcon, Engine, Reply,
     library::{move_to_trash, read_file},
+    storage::documents::{Directory, Revision},
 };
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use std::{
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const BAD_IMAGE: &str = "Could not read the image. Choose a supported image no larger than 4096 × 4096 pixels and 16 MiB.";
 const BAD_FOLDER: &str = "The configured icon directory is unavailable or uses a symbolic link.";
 const DUPLICATE: &str = "An icon with this name already exists. Rename the image and retry.";
@@ -126,7 +127,7 @@ fn svg_image(file: fs::File) -> Result<DynamicImage, String> {
     image::load_from_memory(&png).map_err(|_| BAD_IMAGE.into())
 }
 
-fn image_input(path: &Path) -> Result<DynamicImage, String> {
+pub(crate) fn image_input(path: &Path) -> Result<DynamicImage, String> {
     if !path.is_absolute()
         || !stem(path).is_some_and(valid_key)
         || !extension(path).is_some_and(|ext| supported(&ext.to_ascii_lowercase()))
@@ -137,7 +138,11 @@ fn image_input(path: &Path) -> Result<DynamicImage, String> {
     if extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
         return svg_image(file);
     }
-    let mut reader = ImageReader::new(BufReader::new(file))
+    decode_image(BufReader::new(file))
+}
+
+pub(crate) fn decode_image(source: impl std::io::BufRead + std::io::Seek) -> Reply<DynamicImage> {
+    let mut reader = ImageReader::new(source)
         .with_guessed_format()
         .map_err(|_| BAD_IMAGE)?;
     let mut limits = Limits::default();
@@ -161,7 +166,33 @@ pub(crate) fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8
     Ok(buffer.into_inner())
 }
 
+pub(crate) struct BundledIcon {
+    pub(crate) key: String,
+    directory: Directory,
+    revision: Revision,
+}
+
+impl BundledIcon {
+    pub(crate) fn rollback(self) -> Reply<()> {
+        self.directory
+            .remove(&format!("{}.png", self.key), &self.revision)
+    }
+}
+
 impl Engine {
+    pub(crate) fn register_bundled_icon(&self, image: &DynamicImage) -> Reply<BundledIcon> {
+        let directory = Directory::open(&self.icons_dir(true)?, STALE, BAD_FOLDER)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let key = format!("Modrinth-{}", &id[..16]);
+        let png = encode(image, ImageFormat::Png)?;
+        let revision = directory.publish(&format!("{key}.png"), None, &png)?;
+        Ok(BundledIcon {
+            key,
+            directory,
+            revision,
+        })
+    }
+
     fn icons_dir(&self, create: bool) -> Result<PathBuf, String> {
         let config = self.effective_global()?;
         let path = self.data.join(&config["IconsDir"]);

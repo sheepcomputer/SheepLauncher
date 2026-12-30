@@ -150,6 +150,36 @@ pub(crate) fn valid_relationships(row: &Value, keys: [&str; 2]) -> bool {
     })
 }
 
+// Local patches must pass the same checks in the editor and during launch.
+pub(crate) fn valid_component_arrays(data: &Value) -> bool {
+    let valid = |key: &str, member: fn(&Value) -> bool| {
+        data.get(key).is_none_or(|value| {
+            value
+                .as_array()
+                .is_some_and(|items| items.iter().all(member))
+        })
+    };
+    ["+jvmArgs", "+traits", "+tweakers"]
+        .iter()
+        .all(|key| valid(key, Value::is_string))
+        && [
+            "libraries",
+            "+libraries",
+            "mavenFiles",
+            "jarMods",
+            "+jarMods",
+            "mods",
+            "+agents",
+        ]
+        .iter()
+        .all(|key| valid(key, Value::is_object))
+        && valid("compatibleJavaMajors", |item| {
+            item.as_f64().is_some_and(|major| {
+                major.fract() == 0.0 && (i32::MIN as f64..=i32::MAX as f64).contains(&major)
+            })
+        })
+}
+
 pub(crate) fn document(path: &Path) -> Reply<Value> {
     let data = fs::read(path).map_err(|e| e.to_string())?;
     serde_json::from_slice(&data).map_err(|e| e.to_string())
@@ -168,6 +198,12 @@ fn validate_index(data: &Value, uid: &str) -> Result<(), String> {
         return Err("Invalid metadata index.".into());
     }
     Ok(())
+}
+
+fn parse_index(bytes: &[u8], uid: &str) -> Reply<Value> {
+    let data = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    validate_index(&data, uid)?;
+    Ok(data)
 }
 
 fn lookup<'a>(list: &'a Value, version: &str) -> Option<&'a Value> {
@@ -218,6 +254,19 @@ fn release_time(entry: &Value) -> String {
         .unwrap_or_else(|| date.to_owned())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexMode {
+    Cached,
+    Repair,
+    Refresh,
+}
+
+impl IndexMode {
+    fn normal(refresh: bool) -> Self {
+        if refresh { Self::Refresh } else { Self::Cached }
+    }
+}
+
 impl Engine {
     fn metadata_fetch(
         &self,
@@ -236,6 +285,7 @@ impl Engine {
         files::bytes(&self.http()?, url.as_str(), hash, MAX_METADATA, &|| {
             self.stopping() || cancelled()
         })
+        .inspect_err(|reason| self.record_launch_failure(url.as_str(), reason))
     }
 
     pub(crate) fn stale_metadata_list(&self, uid: &str) -> bool {
@@ -262,6 +312,15 @@ impl Engine {
         refresh: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Reply<Value> {
+        self.load_metadata_list(uid, IndexMode::normal(refresh), cancelled)
+    }
+
+    fn load_metadata_list(
+        &self,
+        uid: &str,
+        mode: IndexMode,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Reply<Value> {
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
@@ -272,12 +331,18 @@ impl Engine {
         let relative = format!("{uid}/index.json");
         let path = files::child(&root, &relative)?;
         fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        if !refresh && path.is_file() {
-            let data = document(&path)?;
-            validate_index(&data, uid)?;
-            return Ok(data);
+        let mut parent_mode = mode;
+        if mode != IndexMode::Refresh && path.is_file() {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let cached = parse_index(&bytes, uid);
+            if cached.is_ok() || mode != IndexMode::Repair {
+                return cached;
+            }
+            // The online loader catalog needs a fresh parent digest before
+            // it can replace a damaged version list.
+            parent_mode = IndexMode::Refresh;
         }
-        self.download_metadata_list(uid, &path, refresh, cancelled)
+        self.download_metadata_list(uid, &path, parent_mode, cancelled)
     }
 
     fn linked_component_version(
@@ -318,7 +383,8 @@ impl Engine {
             }
         }
         fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let catalog = self.download_metadata_list(uid, &path, refresh_parent, cancelled)?;
+        let catalog =
+            self.download_metadata_list(uid, &path, IndexMode::normal(refresh_parent), cancelled)?;
         compatible_component(&catalog, minecraft)
             .map(str::to_owned)
             .ok_or_else(missing)
@@ -328,7 +394,7 @@ impl Engine {
         &self,
         uid: &str,
         path: &Path,
-        refresh: bool,
+        mode: IndexMode,
         cancelled: &dyn Fn() -> bool,
     ) -> Reply<Value> {
         let index = self.data.join("meta/index.json");
@@ -337,12 +403,19 @@ impl Engine {
                 .duration_since(t)
                 .is_ok_and(|d| d < Duration::from_secs(3600))
         });
-        let packages = if !refresh && fresh {
-            document(&index)?
+        let cached = match mode {
+            IndexMode::Cached if fresh => Some(document(&index)?),
+            IndexMode::Repair if fresh => {
+                let bytes = fs::read(&index).map_err(|e| e.to_string())?;
+                parse_index(&bytes, "").ok()
+            }
+            _ => None,
+        };
+        let packages = if let Some(packages) = cached {
+            packages
         } else {
             let bytes = self.metadata_fetch("index.json", "", cancelled)?;
-            let data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            validate_index(&data, "")?;
+            let data = parse_index(&bytes, "")?;
             write_atomic(&index, &bytes)?;
             data
         };
@@ -355,8 +428,7 @@ impl Engine {
             text(&package["sha256"]),
             cancelled,
         )?;
-        let data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        validate_index(&data, uid)?;
+        let data = parse_index(&bytes, uid)?;
         write_atomic(path, &bytes)?;
         Ok(data)
     }
@@ -526,7 +598,12 @@ impl Engine {
         if !loader_supported(uid, base) {
             return Ok(Vec::new());
         }
-        let list = self.metadata_list(uid, refresh)?;
+        let mode = if refresh {
+            IndexMode::Refresh
+        } else {
+            IndexMode::Repair
+        };
+        let list = self.load_metadata_list(uid, mode, &|| self.stopping())?;
         Ok(sorted(&list)
             .into_iter()
             .filter(|row| !text(&row["version"]).is_empty() && supports_minecraft(row, base))

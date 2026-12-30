@@ -175,11 +175,15 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-pub(super) fn display(input: &str, max: usize) -> String {
-    let value = input
+pub(super) fn without_controls(input: &str) -> String {
+    input
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
-        .collect::<String>();
+        .collect()
+}
+
+pub(super) fn display(input: &str, max: usize) -> String {
+    let value = without_controls(input);
     if value.encode_utf16().count() <= max {
         return value;
     }
@@ -407,7 +411,11 @@ fn json_mod(resource: &mut Resource, kind: &str, bytes: &[u8]) -> Option<String>
     if resource.mod_id.trim().is_empty() {
         return None;
     }
-    if resource.name.is_empty() || (kind == "forge" && resource.name == "Example Mod") {
+    // A missing or placeholder Forge name falls back to the index or
+    // filename. Fabric and Quilt use the mod ID as their default name.
+    if kind == "forge" && resource.name == "Example Mod" {
+        resource.name.clear();
+    } else if kind != "forge" && resource.name.is_empty() {
         resource.name = resource.mod_id.clone();
     }
     resource.version = text(&info["version"]);
@@ -485,7 +493,18 @@ fn json_mod(resource: &mut Resource, kind: &str, bytes: &[u8]) -> Option<String>
     resource.side = text(&info["environment"]);
     let mut icon = metadata["icon"]
         .as_str()
-        .or_else(|| metadata["icon"].as_object()?.values().next_back()?.as_str())
+        .or_else(|| {
+            let icons = metadata["icon"].as_object()?;
+            icons
+                .iter()
+                .filter_map(|(key, path)| {
+                    let width = key.split('x').next()?.parse::<u32>().ok()?;
+                    (width > 0).then_some((width, path.as_str()?))
+                })
+                .max_by_key(|(width, _)| *width)
+                .map(|(_, path)| path)
+                .or_else(|| icons.values().find_map(Value::as_str))
+        })
         .unwrap_or_default()
         .to_owned();
     if kind == "forge" && icon.is_empty() {
@@ -732,6 +751,12 @@ pub(super) fn inspect(
             );
         }
     }
+    if resource.homepage.encode_utf16().count() > 8192 {
+        resource.homepage.clear();
+    }
+}
+
+pub(super) fn limit_display(resource: &mut Resource) {
     if resource.name.is_empty() {
         resource.name = enabled_name(&resource.id).to_owned();
     }
@@ -740,9 +765,6 @@ pub(super) fn inspect(
     resource.version = display(&resource.version, 256);
     resource.license = display(&resource.license, 256);
     resource.issue = display(&resource.issue, 2048);
-    if resource.homepage.encode_utf16().count() > 8192 {
-        resource.homepage.clear();
-    }
 }
 
 pub(super) fn details(resource: &Resource) -> ResourceDetails {
@@ -778,7 +800,40 @@ mod tests {
             ..Default::default()
         };
         inspect(&mut item, "mods", root.path(), None, "");
+        limit_display(&mut item);
         item
+    }
+
+    #[test]
+    fn multi_size_fabric_and_quilt_icons_use_the_largest_numeric_dimension() {
+        let solid = |width, color| {
+            let icon = image::RgbImage::from_pixel(width, width, image::Rgb(color));
+            crate::icons::encode(&icon.into(), image::ImageFormat::Png).unwrap()
+        };
+        let small = solid(16, [255, 0, 0]);
+        let large = solid(128, [0, 255, 0]);
+        for (descriptor, data) in [
+            (
+                "fabric.mod.json",
+                json!({"id":"fixture","icon":{"16":"small.png","128":"large.png"}}),
+            ),
+            (
+                "quilt.mod.json",
+                json!({"schema_version":1,"quilt_loader":{"id":"fixture","metadata":{
+                    "icon":{"16x16":"small.png","128x128":"large.png","other":"small.png"}
+                }}}),
+            ),
+        ] {
+            let item = mod_file(&[
+                (descriptor, data.to_string().as_bytes()),
+                ("small.png", &small),
+                ("large.png", &large),
+            ]);
+            let icon = image::load_from_memory(&item.icon.unwrap())
+                .unwrap()
+                .to_rgb8();
+            assert_eq!(icon.get_pixel(0, 0).0, [0, 255, 0]);
+        }
     }
 
     #[test]

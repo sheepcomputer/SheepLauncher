@@ -635,6 +635,7 @@ impl Engine {
             Ok(index) => super::majors(&index),
             Err(_) if cancelled() || self.stopping() => return Err("Aborted".into()),
             Err(error) if present => {
+                self.take_launch_failure();
                 report(
                     "WARNING",
                     &format!("Unable to check for Java updates. {error}"),
@@ -660,6 +661,7 @@ impl Engine {
             ) {
                 Ok(list) if list["runtimes"].is_array() => list,
                 _ => {
+                    self.take_launch_failure();
                     lookup_failure.get_or_insert(*major);
                     continue;
                 }
@@ -670,7 +672,8 @@ impl Engine {
                 match install(runtime, present)? {
                     AutomaticRuntime::Ready(path) => return Ok(Some(path)),
                     AutomaticRuntime::DownloadFailed(reason) => {
-                        failure.get_or_insert(reason);
+                        let details = self.take_launch_failure();
+                        failure.get_or_insert((reason, details));
                     }
                 }
             }
@@ -678,8 +681,11 @@ impl Engine {
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
-        if let Some(error) = failure {
+        if let Some((error, details)) = failure {
             if !present {
+                if let Some(slot) = &self.launch_failure {
+                    *slot.lock().unwrap() = details;
+                }
                 return Err(format!("Could not download Java. {error}"));
             }
             report(

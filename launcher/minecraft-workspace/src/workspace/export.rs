@@ -62,6 +62,21 @@ impl Selection {
             .collect();
     }
 
+    fn refresh(&mut self, preview: ArchivePreview) {
+        let mut next = Self::new(preview);
+        // New files haven't been reviewed. Keep only the user's existing
+        // selections, even when the new files would be selected by default.
+        self.selected.retain(|path| next.sizes.contains_key(path));
+        self.expanded.retain(|path| {
+            next.nodes
+                .binary_search_by(|(node, _)| node.cmp(path))
+                .is_ok()
+        });
+        next.selected = std::mem::take(&mut self.selected);
+        next.expanded = std::mem::take(&mut self.expanded);
+        *self = next;
+    }
+
     pub(super) fn visible(&self, path: &str) -> bool {
         path.trim_end_matches('/')
             .match_indices('/')
@@ -192,6 +207,20 @@ impl Workspace {
         self.preview_export(cx);
     }
 
+    pub(super) fn reset_export_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.busy
+            && let Some(Dialog::Export(export)) = &mut self.dialog
+            && let Some(selection) = &mut export.selection
+        {
+            selection.reset();
+            export
+                .search
+                .update(cx, |search, cx| search.set_value(String::new(), cx));
+            self.dialog_error = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn preview_export(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -203,15 +232,6 @@ impl Workspace {
         let Some(Dialog::Export(export)) = &mut self.dialog else {
             return;
         };
-        if let Some(selection) = &mut export.selection {
-            selection.reset();
-            export
-                .search
-                .update(cx, |search, cx| search.set_value(String::new(), cx));
-            self.dialog_error = None;
-            cx.notify();
-            return;
-        }
         let id = export.id.clone();
         self.busy = true;
         self.dialog_error = None;
@@ -224,7 +244,10 @@ impl Workspace {
                 if let Some(Dialog::Export(export)) = &mut workspace.dialog {
                     export.loading = false;
                     match result {
-                        Ok(preview) => export.selection = Some(Selection::new(preview)),
+                        Ok(preview) => match &mut export.selection {
+                            Some(selection) => selection.refresh(preview),
+                            None => export.selection = Some(Selection::new(preview)),
+                        },
                         Err(error) => workspace.dialog_error = Some(error),
                     }
                 }
@@ -368,6 +391,39 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_export_keeps_reviewed_files_and_expansion_without_adding_files() {
+        let mut selection = Selection::new(ArchivePreview {
+            files: ["config/keep", "config/skip", "mods/stale", "options.txt"]
+                .map(str::to_owned)
+                .into(),
+            sizes: vec![1, 2, 3, 4],
+        });
+        selection
+            .expanded
+            .extend(["config/".into(), "mods/".into()]);
+        selection.selected.remove("config/skip");
+        selection.selected.insert("options.txt".into());
+        selection.refresh(ArchivePreview {
+            files: ["config/new", "options.txt", "config/skip", "config/keep"]
+                .map(str::to_owned)
+                .into(),
+            sizes: vec![10, 40, 20, 11],
+        });
+        assert_eq!(
+            selection.selected,
+            BTreeSet::from(["config/keep".into(), "options.txt".into()])
+        );
+        assert_eq!(selection.expanded, BTreeSet::from(["config/".into()]));
+        assert_eq!(selection.sizes["config/keep"], 11);
+        assert!(!selection.sizes.contains_key("mods/stale"));
+        assert!(selection.changed());
+        selection.reset();
+        assert!(!selection.changed());
+        assert!(selection.selected.contains("config/new"));
+        assert!(!selection.selected.contains("options.txt"));
+    }
 
     #[test]
     fn export_debug_display_settings_independently_of_options_and_nested_config() {

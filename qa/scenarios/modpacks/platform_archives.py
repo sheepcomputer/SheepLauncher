@@ -217,13 +217,26 @@ def platform(ui, app, *, mode):
                 if [[ -d "$key/.minecraft" ]]; then game="$key/.minecraft"; fi
             """
             check(ui, move + 'mv "$game/config/$key" "$dir/held"','Could not pause selected file')
+            refresh = action(dialog, "export-refresh", "Refresh file list")
             try:
                 save.click()
                 ax.get_by_role("AXButton",name="Save").click()
                 dialog.get_by_id("export-instance-error",name="Some selected files are no longer available. Refresh the file list and try again.").wait_until_visible()
                 check(ui,base+'test ! -e "$out"', "Stale selection created an archive")
+                refresh.click()
+                dialog.get_by_id("export-file-selection-count", name="0 of 1 files selected").wait_until_visible()
+                checked(dialog.get_by_id("export-file-1", name="alternate"), False)
+                dialog.get_by_id("export-instance-error").expect_absent()
             finally:
                 check(ui,move+'mv "$dir/held" "$game/config/$key"', "Could not restore selected synthetic file")
+            refresh.click()
+            dialog.get_by_id("export-file-selection-count", name="0 of 2 files selected").wait_until_visible()
+            checked(dialog.get_by_id("export-file-1", name="alternate"), False)
+            restored = action(dialog, "export-file-2", key, "AXCheckBox")
+            checked(restored, False)
+            restored.click()
+            restored.expect_checked()
+            dialog.get_by_id("export-file-selection-count", name="1 of 2 files selected").wait_until_visible()
         save.click()
         print("QA saving archive",flush=True)
         with held_engine(ui):

@@ -225,6 +225,16 @@ def sort(ui, app, provider):
             field.run("value", value=query)
             if provider == "modrinth":
                 _modrinth_order(ui, key)
+            if provider == "atlauncher" and key == "game-version":
+                field.fill("Wool Sort Fixture")
+                _ready(panel)
+                for index, suffix in enumerate(("Patch", "Release", "Preview")):
+                    _result(panel, index, title=f"Wool Sort Fixture {suffix}", timeout=15)
+                print("Verified 1.20.1, 1.20 and 1.20-pre1 using each pack's first game version.", flush=True)
+                field.fill(query)
+                panel.get_by_id("pack-result/0", name="Wool Sort Fixture Patch").expect_absent(90)
+                _ready(panel)
+                field.run("value", value=query)
             menu.click()
             popup.wait_until_visible()
             choice.expect_checked()

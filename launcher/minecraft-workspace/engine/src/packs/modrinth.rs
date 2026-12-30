@@ -490,7 +490,7 @@ impl Engine {
         &self,
         install: &CatalogInstall,
         root: &Path,
-    ) -> Reply<Option<String>> {
+    ) -> Reply<(Option<String>, Option<image::DynamicImage>)> {
         let project = self.modrinth_project(install.project_id)?;
         let id = text(&project["id"]);
         let release = self

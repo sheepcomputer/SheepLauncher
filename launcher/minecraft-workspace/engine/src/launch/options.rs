@@ -1,14 +1,7 @@
 use super::*;
 
-pub(super) fn supports_demo(version: &str) -> bool {
-    let mut parts = version
-        .split('.')
-        .map(|v| v.parse::<u32>().unwrap_or_default());
-    (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-    ) >= (1, 3, 1)
+pub(crate) fn supports_demo(version: &str) -> bool {
+    !crate::metadata::Profile::compare_versions(version, "1.3.1").is_lt()
 }
 
 fn valid_name(name: &str, allow_invalid: bool) -> bool {

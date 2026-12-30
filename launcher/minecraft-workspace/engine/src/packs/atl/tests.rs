@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn game_version_sort_places_releases_above_prereleases() {
+    let source = json!([
+        {"id":1,"name":"Preview","position":1,"type":"public","versions":[
+            {"version":"1","minecraft":"1.20-pre1"},{"version":"2","minecraft":"1.21"}]},
+        {"id":2,"name":"Release","position":2,"type":"public","versions":[{"version":"1","minecraft":"1.20"}]},
+        {"id":3,"name":"Patch","position":3,"type":"public","versions":[{"version":"1","minecraft":"1.20.1"}]}
+    ]);
+    let results = catalog(
+        &PackState::default(),
+        &source,
+        &PackQuery::Search {
+            query: String::new(),
+            sort: "game-version".into(),
+            offset: 0,
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        results
+            .projects
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["3", "2", "1"]
+    );
+}
+
+#[test]
 fn catalog_filters_invalid_entries_and_searches_by_project_or_name() {
     let source = json!([
         {"id":1,"name":"Fixture 2","position":2,"type":"public","versions":[{"version":"1.0","minecraft":"1.9.4"}]},

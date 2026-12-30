@@ -410,21 +410,7 @@ impl Engine {
             .any(|key| data.get(key).is_some())
             || !data.is_object()
             || !super::valid_relationships(&data, ["requires", "conflicts"])
-            || [
-                "libraries",
-                "+libraries",
-                "+jvmArgs",
-                "+traits",
-                "mavenFiles",
-                "jarMods",
-                "+jarMods",
-                "mods",
-                "+agents",
-                "+tweakers",
-                "compatibleJavaMajors",
-            ]
-            .iter()
-            .any(|k| data.get(k).is_some_and(|v| !v.is_array()))
+            || !super::valid_component_arrays(&data)
         {
             return Err(format!("Invalid component metadata for {uid}."));
         }

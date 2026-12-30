@@ -24,6 +24,7 @@ mod extract;
 mod linked;
 mod logs;
 mod options;
+pub(crate) use options::supports_demo;
 mod player;
 mod prepare;
 mod process;
@@ -944,8 +945,7 @@ impl Engine {
         outcome.code = job.exit_code;
         outcome.quit_after_game_stop = flag(&job.settings, "QuitAfterGameStop");
         if !job.failures.is_empty() && !session.cancelled() {
-            outcome.failures = job.failures;
-            return Err("Minecraft could not download all required files.".into());
+            outcome.failures = std::mem::take(&mut job.failures);
         }
         result.map_err(|e| job.censor(&e))
     }

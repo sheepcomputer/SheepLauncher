@@ -18,6 +18,8 @@ use url::Url;
 mod atl;
 mod ftb;
 mod modrinth;
+#[cfg(feature = "qa-fixtures")]
+mod modrinth_artwork_fixture;
 mod prompts;
 mod technic;
 mod updates;
@@ -566,6 +568,10 @@ impl Engine {
     }
 
     pub(crate) fn modrinth_json(&self, path: &str, query: &[(&str, &str)]) -> Reply<Value> {
+        #[cfg(feature = "qa-fixtures")]
+        if modrinth_artwork_fixture::active(self)? {
+            return modrinth_artwork_fixture::response(path);
+        }
         let mut url = https(&format!("https://api.modrinth.com/v2/{path}"))?;
         if !url.path().starts_with("/v2/") {
             return Err("Invalid Modrinth path.".into());
@@ -577,6 +583,18 @@ impl Engine {
     }
 
     fn pack_file(&self, url: &str, hash: &str, limit: u64) -> Result<NamedTempFile, String> {
+        #[cfg(feature = "qa-fixtures")]
+        if modrinth_artwork_fixture::active(self)? {
+            let bytes = modrinth_artwork_fixture::download(url)?;
+            return stage_download(
+                PackRequest::File,
+                bytes.as_slice(),
+                hash,
+                limit,
+                None,
+                &|| self.stopping(),
+            );
+        }
         self.pack_file_cancellable(url, hash, limit, &|| self.stopping())
     }
 
@@ -721,8 +739,14 @@ impl Engine {
         {
             return Ok(result);
         }
+        if provider == "modrinth" {
+            return self
+                .stage_instance_with_icon(&request.settings, None, |root| {
+                    self.install_modrinth(&install, root)
+                })
+                .map(CreationOutcome::Created);
+        }
         self.stage_instance(&request.settings, None, |root| match provider {
-            "modrinth" => self.install_modrinth(&install, root),
             "atlauncher" => self.install_atl(&install, root),
             "ftb" => self.install_ftb(&install, root),
             "technic" => self.install_technic(&install, root),

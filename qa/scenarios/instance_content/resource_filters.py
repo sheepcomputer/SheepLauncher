@@ -49,6 +49,18 @@ META
         hide.click()
         result.wait_until_actionable(35)
         ax.get_by_id("download-status").expect_absent()
+        guest_check(ui, base + """
+            set -C
+            cp mods/qa-hidden.jar.disabled mods/qa-hidden.jar
+            cp mods/qa-hidden.jar ../original-mods/qa-hidden.jar
+        """, "Could not seed the second copy of the tracked mod")
+        hide.click()
+        hide.expect_checked()
+        result.expect_absent(35)
+        ax.get_by_id("download-status").expect_absent()
+        hide.click()
+        result.wait_until_actionable(35)
+        print("Hide installed suppressed the tracked project with both archive copies.", flush=True)
         fabric = ax.get_by_id("download-filter/loader/fabric")
         fabric.expect_checked(35)
         forge = ax.get_by_id("download-filter/loader/forge")

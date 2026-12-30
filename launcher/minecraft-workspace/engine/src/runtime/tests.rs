@@ -594,6 +594,96 @@ fn java_index(folder: &Path, majors: &[u64]) {
 }
 
 #[test]
+fn auto_java_http_failure_reports_only_the_terminal_manifest_or_file() {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, BufReader, Write};
+    let platform = install::platform();
+    if platform.is_empty() {
+        return;
+    }
+    for (file, installed) in [(false, false), (true, false), (true, true)] {
+        let (_temp, mut engine) = fixture();
+        engine.launch_failure = Some(Arc::default());
+        let meta = engine.data.join("meta").join(MOJANG);
+        fs::create_dir_all(&meta).unwrap();
+        java_index(&meta, &[17]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let manifest = json!({"files":{"bin/java":{"type":"file","executable":true,
+            "downloads":{"raw":{"url":format!("{base}/runtime?private=file#fragment"),"sha1":"a".repeat(40)}}}}})
+            .to_string();
+        let runtime = json!({"name":"fixture","runtimeOS":platform,"downloadType":"manifest",
+            "url":format!("{base}/manifest?private=manifest#fragment"),
+            "checksum":{"hash":hex::encode(Sha256::digest(manifest.as_bytes()))}});
+        fs::write(
+            meta.join("java17.json"),
+            json!({
+                "formatVersion":1,"uid":MOJANG,"version":"java17","runtimes":[runtime]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let root = engine.java_dir().unwrap();
+        if installed {
+            let target = fake_runtime(&root);
+            fs::write(target.join(".sheep-installed"), b"").unwrap();
+            engine
+                .save_runtime_hash("fixture", None, Some(&"b".repeat(40)))
+                .unwrap();
+        }
+        let server = std::thread::spawn(move || {
+            for index in 0..=usize::from(file) {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut head = String::new();
+                let mut reader = BufReader::new(&stream);
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                }
+                if file && index == 0 {
+                    write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{manifest}", manifest.len()).unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+            }
+        });
+        let result = engine.launch_runtime(
+            &selection_profile(),
+            true,
+            false,
+            &|| false,
+            &|_, _| {},
+            |runtime, present| engine.automatic_runtime(runtime, present, &|| false, |_| panic!()),
+        );
+        server.join().unwrap();
+        if installed {
+            assert_eq!(result.unwrap(), Some(root.join("fixture/bin/java")));
+            assert!(engine.take_launch_failure().is_none());
+            assert_eq!(
+                fs::read(root.join("fixture/bin/java")).unwrap(),
+                b"fixture only"
+            );
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "Could not download Java. HTTP 404 Not Found"
+            );
+            let name = if file { "runtime" } else { "manifest" };
+            assert_eq!(
+                engine.take_launch_failure().unwrap(),
+                crate::DownloadFailure {
+                    file: name.into(),
+                    url: format!("{base}/{name}"),
+                    reason: "HTTP 404 Not Found".into(),
+                    error_code: "404".into(),
+                }
+            );
+            assert!(!root.join("fixture").exists());
+        }
+        assert_eq!(fs::read_dir(root).unwrap().count(), usize::from(installed));
+    }
+}
+
+#[test]
 fn failed_java_major_uses_the_next_compatible_runtime_or_the_configured_path() {
     let (_temp, engine) = fixture();
     let mut profile = selection_profile();

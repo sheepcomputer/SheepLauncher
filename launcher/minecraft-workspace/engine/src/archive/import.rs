@@ -316,6 +316,7 @@ impl Archive {
                 ..Default::default()
             };
             self.modrinth(engine, &install, staging, operation)
+                .map(|(warning, _)| warning)
         } else if curse {
             self.curse(staging, manifest.as_ref().unwrap(), operation)
         } else if technic {
@@ -397,12 +398,25 @@ impl Archive {
         install: &super::ModrinthInstall,
         staging: &Path,
         operation: &Operation,
-    ) -> Reply<Option<String>> {
+    ) -> Reply<(Option<String>, Option<image::DynamicImage>)> {
         let unpacked = tempfile::tempdir().map_err(|_| "Could not prepare the modpack.")?;
         self.unpack_modrinth(unpacked.path(), operation, &|| engine.stopping())?;
         let cancelled = || operation.check().is_err() || engine.stopping();
         engine.import_modrinth_pack(install, staging, unpacked.path(), None, &cancelled)?;
-        engine.prepare_created_instance(staging, None, cancelled)
+        let warning = engine.prepare_created_instance(staging, None, cancelled)?;
+        let icon = if install.source == super::ModrinthSource::VerifiedCatalog && !install.updating
+        {
+            self.metadata("icon.png", crate::icons::MAX_BYTES as usize)
+                .ok()
+                .flatten()
+                .and_then(|bytes| crate::icons::decode_image(std::io::Cursor::new(bytes)).ok())
+                .or_else(|| {
+                    crate::icons::image_input(&unpacked.path().join("overrides/icon.png")).ok()
+                })
+        } else {
+            None
+        };
+        Ok((warning, icon))
     }
 
     fn unpack_modrinth(

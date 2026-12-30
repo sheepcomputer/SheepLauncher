@@ -281,20 +281,7 @@ pub(super) fn save_columns(
     preferences(engine, &config, section)
 }
 
-fn size(bytes: u64) -> String {
-    let mut value = bytes as f64;
-    let units = ["bytes", "kB", "MB", "GB", "TB", "PB", "EB"];
-    let mut unit = 0;
-    while value >= 1000.0 && unit + 1 < units.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} bytes")
-    } else {
-        format!("{value:.1} {}", units[unit])
-    }
-}
+mod size;
 
 fn stamp(timestamp: i64) -> String {
     let seconds = timestamp.div_euclid(1000);
@@ -345,7 +332,13 @@ fn size_key(item: &Resource, row: &ContentItem) -> (bool, u64) {
     (false, count as u64)
 }
 
-pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str) {
+pub(super) fn cells(
+    engine: &Engine,
+    instance: &std::path::Path,
+    rows: &mut [ContentItem],
+    items: &[Resource],
+    section: &str,
+) {
     let columns = headings(section);
     let mut ranks = vec![vec![0; columns.len()]; rows.len()];
     let mut values = vec![Vec::new(); rows.len()];
@@ -354,6 +347,7 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
         .zip(rows.iter())
         .map(|(item, row)| size_key(item, row))
         .collect::<Vec<_>>();
+    let formatter = size::Formatter::new(engine, instance);
     let requirements = super::relations(items, true);
     let dependents = super::relations(items, false);
     for (column, &name) in columns.iter().enumerate() {
@@ -368,16 +362,20 @@ pub(super) fn cells(rows: &mut [ContentItem], items: &[Resource], section: &str)
                 }
                 .into(),
                 "Version" => item.version.clone(),
+                "Provider" if item.provider.is_empty() => "Unknown".into(),
                 "Provider" => item.provider.clone(),
                 "Last Modified" => stamp(rows[index].modified),
                 "Size" => match sizes[index] {
-                    (true, bytes) => size(bytes),
+                    (true, bytes) => formatter.format(bytes),
                     (false, 1) => "1 item".into(),
                     (false, count) => format!("{count} items"),
                 },
+                "Side" if item.provider.is_empty() => "both".into(),
                 "Side" => item.side.clone(),
+                "Loaders" if item.provider.is_empty() => String::new(),
                 "Loaders" => item.loaders.clone(),
                 "Minecraft Versions" => item.supported.clone(),
+                "Release Type" if item.provider.is_empty() => "Unknown".into(),
                 "Release Type" => item.release.clone(),
                 "Requires" => requirements
                     .get(&item.dependency_id())

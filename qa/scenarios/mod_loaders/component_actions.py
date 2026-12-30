@@ -272,6 +272,45 @@ def choose_loader_version(ui, app, *, refresh=False):
         ax.get_by_id("instance-version-component/" + FABRIC).expect_absent()
         ui.stop(app, menu=False)
         _unchanged(ui, base)
+        if refresh:
+            _recover_loader_index(ui, app, base)
+
+
+def _recover_loader_index(ui, app, base):
+    from ..instance_management import creation_flow as catalogs
+
+    # Hold the original guest catalog outside the runtime and use a loopback
+    # server so the recovery must return exactly the reviewed version list.
+    with catalogs.creation_data(ui, app, group=False, refresh=True) as (guard, _):
+        version = "47.2.0"
+        document = catalogs.catalog(catalogs.FORGE, [
+            catalogs.release(version, "2023-09-21", game="1.20.1"),
+        ])
+        catalogs.serve_catalogs(ui, guard, catalogs.MINECRAFT_CATALOG, document)
+        for damaged in ("loader", "parent"):
+            if damaged == "loader":
+                catalogs.guest(ui, guard + "printf '{' > meta/net.minecraftforge/index.json")
+            else:
+                catalogs.guest(ui, guard + r'''
+                    test ! -L meta/net.minecraftforge && test ! -L meta/net.minecraftforge/index.json || exit 70
+                    test ! -L meta/index.json && cmp -s "$guard/root.json" meta/index.json || exit 71
+                    cmp -s "$guard/forge.json" meta/net.minecraftforge/index.json || exit 72
+                    rm -- meta/net.minecraftforge/index.json
+                    printf '{' > meta/index.json
+                ''')
+            ax = _picker(ui, app)
+            ax.get_by_id("instance-loader-choice/" + catalogs.FORGE).click(45)
+            _choose(ax, version)
+            ax.get_by_id("apply-component-version", name="Install").wait_until_actionable()
+            _back(ax)
+            ax.get_by_id("instance-version-component/" + catalogs.FORGE).expect_absent()
+            ui.stop(app, menu=False)
+            catalogs.guest(ui, guard + r'''
+                cmp -s "$guard/root.json" meta/index.json
+                cmp -s "$guard/forge.json" meta/net.minecraftforge/index.json
+            ''')
+            _unchanged(ui, base)
+            print(f"Picker repaired the {damaged} index without a manual refresh or installation.", flush=True)
 
 
 def change_minecraft(ui, app):
