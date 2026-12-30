@@ -1195,6 +1195,20 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> AnyElement {
         let value = self.get(key, cx);
+        let editable = self.resource_control_enabled(key, cx);
+        let field = if editable {
+            self.inputs[key].clone().into_any_element()
+        } else {
+            super::view::disabled_control(
+                shell::environment_cell(value.clone())
+                    .id(key)
+                    .accessibility_id(key)
+                    .role(Role::TextInput)
+                    .aria_label(translate(label))
+                    .aria_value(value.clone()),
+            )
+            .into_any_element()
+        };
         shell::NumberStepper {
             id: key,
             label,
@@ -1202,9 +1216,9 @@ impl Preferences {
             fallback: self.initial.get(key).map_or("", String::as_str),
             bounds: (minimum, maximum),
             step: if key == "ConsoleMaxLines" { 10_000 } else { 1 },
-            editable: true,
+            editable,
         }
-        .render(self.inputs[key].clone(), cx, move |this, value, cx| {
+        .render(field, cx, move |this, value, cx| {
             this.set(key, &value.to_string(), cx);
         })
         .into_any_element()
@@ -1358,13 +1372,21 @@ impl Preferences {
                         | super::background::PAUSE_KEY
                         | super::restoration::KEY
                 ) {
+                    let resource_enabled = self.resource_control_enabled(key, cx);
                     let enabled = !matches!(
                         key,
                         "DownloadsDirWatchRecursive" | "MoveModsFromDownloadsDir"
-                    );
+                    ) && resource_enabled;
                     let control = shell::launcher_toggle(key, translate(label), on, enabled);
                     return shell::setting_row()
-                        .child(div().min_w_0().child(translate(label)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(!resource_enabled, |label| {
+                                    label.opacity(theme::DISABLED_OPACITY)
+                                })
+                                .child(translate(label)),
+                        )
                         .child(shell::action(
                             control,
                             format!("preferences-toggle/{key}"),
@@ -1553,8 +1575,28 @@ impl Preferences {
                 .into_any_element()
             }
         };
+        let enabled =
+            !matches!(field, Field::Number(key, ..) if !self.resource_control_enabled(key, cx));
+        let title = div()
+            .min_w_0()
+            .when(!enabled, |label| label.opacity(theme::DISABLED_OPACITY))
+            .child(translate(label));
         shell::setting_row()
-            .child(div().min_w_0().child(translate(label)))
+            .child(
+                if matches!(field, Field::Number(runtime::ACTIVE_INSTANCE_FPS, ..)) {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(title)
+                        .child(section_notice(
+                            "active-instance-fps",
+                            "Active FPS to 0 uses Minecraft's own limit",
+                        ))
+                } else {
+                    title
+                },
+            )
             .child(control)
             .into_any_element()
     }
