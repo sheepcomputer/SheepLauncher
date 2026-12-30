@@ -3101,7 +3101,9 @@ impl Workspace {
         let icon_dialog = matches!(dialog, Dialog::Icon(_));
         let export_dialog = matches!(dialog, Dialog::Export(_));
         let create_group = matches!(dialog, Dialog::CreateGroup { .. });
-        let show_backdrop_and_footer_border = !create_group
+        let memory_warning = matches!(dialog, Dialog::MemoryPressure(_));
+        let show_footer_border = !memory_warning
+            && !create_group
             && !flat_launch_dialog
             && !download_failure
             && !export_dialog
@@ -3483,9 +3485,6 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p_4()
-            .when(show_backdrop_and_footer_border, |layer| {
-                layer.bg(color("window.modalBackdrop"))
-            })
             .occlude()
             .child(
                 div()
@@ -3580,7 +3579,7 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .when(show_backdrop_and_footer_border, |footer| {
+                            .when(show_footer_border, |footer| {
                                 footer.border_t_1().border_color(color("window.border"))
                             })
                             .when_some(form_dialog.zip(footer_error), |footer, ((id, _), error)| {
@@ -3664,11 +3663,7 @@ impl Workspace {
                                 };
                                 let can_close = ready
                                     && !matches!(dialog, Dialog::Icon(picker) if picker.loading);
-                                let mut close = if create_group {
-                                    add::control(close_id, label, can_close)
-                                } else {
-                                    control(close_id, label, can_close)
-                                };
+                                let mut close = control(close_id, label, can_close);
                                 if let Some(width) = footer_button_width
                                     && confirm.is_some()
                                 {
@@ -3689,16 +3684,12 @@ impl Workspace {
                                 }
                             })
                             .when_some(confirm, |footer, (label, enabled, danger)| {
-                                let mut submit = if create_group {
-                                    add::primary(submit_id, label, enabled)
+                                let style = if danger {
+                                    Style::Danger
                                 } else {
-                                    let style = if danger {
-                                        Style::Danger
-                                    } else {
-                                        Style::Primary
-                                    };
-                                    button(submit_id, label, enabled, style)
+                                    Style::Primary
                                 };
+                                let mut submit = button(submit_id, label, enabled, style);
                                 if let Some(width) = footer_button_width {
                                     submit.element = submit.element.w(width);
                                 }
@@ -4141,82 +4132,16 @@ fn control(id: impl Into<SharedString>, label: &'static str, enabled: bool) -> B
 }
 
 fn button(id: impl Into<SharedString>, label: &'static str, enabled: bool, style: Style) -> Button {
-    button_with_hover(id, label, enabled, style, true)
-}
-
-fn button_with_hover(
-    id: impl Into<SharedString>,
-    label: &'static str,
-    enabled: bool,
-    style: Style,
-    interactive: bool,
-) -> Button {
-    let (fill, text, border) = match style {
-        Style::Control => (
-            color("window.control"),
-            color("window.text"),
-            Some(color("window.border")),
-        ),
-        Style::Primary => (color("window.accent"), color("controls.primaryText"), None),
-        Style::Danger => (
-            color("controls.dangerButton"),
-            color("window.danger"),
-            Some(color("controls.dangerBorder")),
-        ),
-    };
-    let label = super::preferences::translate(label);
     let id = id.into();
-    let element = div()
-        .id(id.clone())
-        .when(interactive, |button| {
-            button
-                .accessibility_id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .when(!enabled, disabled_control)
-        })
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(pane_units(30.))
-        .rounded_full()
-        .text_color(text)
-        .when(matches!(style, Style::Control), |b| {
-            b.when_some(super::theme::role_color("ButtonText"), |b, color| {
-                b.text_color(color)
-            })
-        })
-        .when(!matches!(style, Style::Control), |button| {
-            button.font_weight(FontWeight::SEMIBOLD)
-        })
-        .when_some(border, |button, border| {
-            button
-                .border_1()
-                .border_color(border)
-                .bg(fill)
-                .px_2()
-                .when(enabled && interactive, |button| style.interactive(button))
-                .child(label.clone())
-        })
-        .when(border.is_none(), |button| {
-            const GROUP: &str = "primary-button";
-            button.group(GROUP).p(px(1.)).child(
-                div()
-                    .id("primary-button-face")
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_2()
-                    .rounded_full()
-                    .bg(fill)
-                    .when(enabled && interactive, |face| {
-                        face.group_hover(GROUP, |style| style.bg(color("controls.primaryHover")))
-                            .group_active(GROUP, |style| style.bg(color("controls.primaryPressed")))
-                    })
-                    .child(label),
-            )
-        });
+    let element = match style {
+        Style::Control => super::editor::button(id.clone(), label, enabled),
+        Style::Primary => super::editor::primary(id.clone(), label, enabled),
+        Style::Danger => super::editor::styled_button(id.clone(), label, enabled, style)
+            .bg(color("controls.dangerButton"))
+            .text_color(color("window.danger"))
+            .border_color(color("controls.dangerBorder")),
+    }
+    .accessibility_id(id)
+    .when(!enabled, disabled_control);
     Button::new(element, enabled)
 }

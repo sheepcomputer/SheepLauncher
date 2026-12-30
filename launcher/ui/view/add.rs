@@ -347,17 +347,11 @@ fn radio(
 }
 
 pub(super) fn control(id: &'static str, label: &'static str, enabled: bool) -> Button {
-    let element = super::super::editor::button(id, label, enabled)
-        .accessibility_id(id)
-        .when(!enabled, disabled_control);
-    Button::new(element, enabled)
+    super::control(id, label, enabled)
 }
 
 pub(super) fn primary(id: &'static str, label: &'static str, enabled: bool) -> Button {
-    let element = super::super::editor::primary(id, label, enabled)
-        .accessibility_id(id)
-        .when(!enabled, disabled_control);
-    Button::new(element, enabled)
+    super::button(id, label, enabled, super::Style::Primary)
 }
 
 fn refresh_button(id: &'static str, loading: bool, enabled: bool) -> Button {
