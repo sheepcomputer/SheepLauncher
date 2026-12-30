@@ -1066,11 +1066,15 @@ impl Workspace {
                 }
             }
             LaunchState::Progress(_) => {}
-            LaunchState::Started { pid, hide_launcher } if pid > 0 && session.game.is_none() => {
+            LaunchState::Started {
+                pid,
+                identity,
+                hide_launcher,
+            } if pid > 0 && session.game.is_none() => {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
                 let key = session.key.clone();
-                self.finish_start(&key, Ok(RunningGame { pid }), cx);
+                self.finish_start(&key, Ok(RunningGame { pid, identity }), cx);
             }
             LaunchState::ProfilerWait {
                 prompt_id,

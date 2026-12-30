@@ -1035,7 +1035,7 @@ CASES = (
              interface.toolbar_behavior, manages_app=True, game=True),
     Scenario("launcher_settings.toolbar_menu", "Customize toolbar and pane controls from the GPUI toolbar menu", interface.toolbar_menu, manages_app=True),
     Scenario("launcher_settings.interface_persistence", "Verify pane, toolbar, animation and header choices across restart", interface.settings, manages_app=True),
-    Scenario("launcher_settings.icon_persistence", "Verify all icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
+    Scenario("launcher_settings.icon_persistence", "Verify the account display toggle, icon count and color choices with restart and keyboard adjustment", interface.icon_settings, manages_app=True),
     Scenario("launcher_settings.compact_split", "Verify split pane AX controls and keyboard resizing in Compact", interface.compact_split, manages_app=True),
     Scenario("workspace.launcher_log", "Filter and view launcher logs, follow updates, cancel upload and trash a synthetic archive", launcher_logs.exercise, manages_app=True),
     Scenario("workspace.launcher_log_severity", "Check warning and error colors on emitted launcher lines before and after rotation",

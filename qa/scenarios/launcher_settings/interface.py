@@ -391,10 +391,15 @@ def inactive_opacity(ui, app):
 
 def icon_settings(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        ui.shell(base + """sed -i '' '/^TabUseMinecraftUsername=/d' "$localcfg" """)
         ax = start(ui, app)
         open_page(ui, app, "Interface")
         ax.get_by_id("launcher-settings-search").fill("tab icon")
         ax.get_by_id("preferences-navigation/Interface").click()
+        title_toggle = ax.get_by_id("preferences-toggle/TabUseMinecraftUsername")
+        title_toggle.click()
+        title_toggle.expect_checked()
+        saved(ui, base, "TabUseMinecraftUsername", "true")
         for value in ("active-panes", "active-tabs", "always", "never"):
             ax.get_by_id("TabIconColor").click()
             ax.get_by_id("TabIconColor/" + value).click()
@@ -410,6 +415,10 @@ def icon_settings(ui, app):
         open_page(ui, app, "Interface")
         ax.get_by_id("launcher-settings-search").fill("tab icon")
         ax.get_by_id("preferences-navigation/Interface").click()
+        saved(ui, base, "TabUseMinecraftUsername", "true")
+        title_toggle.expect_checked()
+        title_toggle.click()
+        saved(ui, base, "TabUseMinecraftUsername", "false")
         saved(ui, base, "TabIconColor", "never")
         slider.focus()
         ui.key("right")

@@ -127,7 +127,7 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
     icon: "game-windows",
     sections: &[
         Group {
-            label: "Tab icons",
+            label: "Tabs",
             fields: &[
                 Field::Custom("tab-icon-preview"),
                 Field::AppearanceSlider(tab_icons::COUNT),
@@ -136,6 +136,11 @@ pub(super) static INTERFACE_SETTINGS: PageSpec = PageSpec {
                     "Use color for tab icons",
                     "always",
                     tab_icons::Color::OPTIONS,
+                ),
+                Field::Toggle(
+                    tab_icons::USERNAME_KEY,
+                    "Use Minecraft username and skin for tabs",
+                    false,
                 ),
             ],
         },

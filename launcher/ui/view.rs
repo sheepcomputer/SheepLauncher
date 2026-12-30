@@ -2419,10 +2419,23 @@ impl Workspace {
         div()
             .flex_none()
             .size(size)
-            .child(rounded_icon(self.tab_artwork(pane), px(3.)).size_full())
+            .child(rounded_icon(self.pane_artwork(pane), px(3.)).size_full())
     }
 
     pub(super) fn tab_artwork(&self, pane: &Tab) -> ImageSource {
+        if let Some(identity) = self.tab_identity(pane)
+            && let Some(face) = self
+                .profiles()
+                .iter()
+                .find(|profile| profile.id == identity.profile_id)
+                .and_then(|profile| profile.face())
+        {
+            return ImageSource::Render(face);
+        }
+        self.pane_artwork(pane)
+    }
+
+    fn pane_artwork(&self, pane: &Tab) -> ImageSource {
         if matches!(pane, Tab::Console(_)) {
             return crate::icons::CONSOLE_TAB_ARTWORK.into();
         }
