@@ -5,14 +5,19 @@ use super::{
     AccountsWindow,
     chrome::{Symbol, tool},
     preview,
-    skins::{self, BUNDLED, Model, Skin},
+    skins::{self, Model, Skin},
     stage,
     view::{account_button, control},
 };
 use crate::{
     backend::{Account, Backend},
     icons::glyph,
-    workspace::{preferences::translate, scrollbar::with_scrollbar, theme::color},
+    workspace::{
+        TextInput,
+        preferences::{shell, translate},
+        scrollbar::with_scrollbar,
+        theme::color,
+    },
 };
 use actions::{Action, Prompt};
 use gpui::{
@@ -28,6 +33,11 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
+
+enum SkinPickerFolder {
+    Downloads,
+    Skins,
+}
 
 const THUMBNAIL_YAW: f32 = 0.28;
 const DRAG_SENSITIVITY: f32 = 0.018;
@@ -139,7 +149,6 @@ impl Capes {
 }
 
 pub(super) struct Wardrobe {
-    gallery: Vec<Tile>,
     imported: Vec<(usize, Tile)>,
     next_import_id: usize,
     loading_imports: bool,
@@ -154,6 +163,7 @@ pub(super) struct Wardrobe {
     model_override: Option<Model>,
     capes: bool,
     cape_gallery: Capes,
+    search: gpui::Entity<TextInput>,
     scroll: ScrollHandle,
     orbit: Orbit,
     drag: Option<(Point<Pixels>, Orbit)>,
@@ -167,9 +177,20 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(cx: &mut Context<AccountsWindow>) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new("", translate("Search skins"), cx)
+                .inline()
+                .accessible_id("skin-search")
+                .accessible_label("Search skins")
+        });
+        cx.observe(&search, |this, _, cx| {
+            this.wardrobe.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        })
+        .detach();
         Self {
-            gallery: BUNDLED.into_iter().map(Tile::new).collect(),
+            search,
             imported: Vec::new(),
             next_import_id: 0,
             loading_imports: false,
@@ -249,6 +270,8 @@ impl Wardrobe {
             return;
         }
         if changed_account {
+            self.search
+                .update(cx, |input, cx| input.set_value(String::new(), cx));
             self.profile_id = Some(profile.id.clone());
             self.prompt = None;
             self.selection = None;
@@ -273,7 +296,7 @@ impl Wardrobe {
         self.selection.as_ref().unwrap_or_else(|| {
             self.profile_tile
                 .as_ref()
-                .map_or(&self.gallery[0].skin, |tile| &tile.skin)
+                .map_or(&skins::FALLBACK, |tile| &tile.skin)
         })
     }
 
@@ -347,11 +370,6 @@ impl Wardrobe {
                 self.imported
                     .drain(..)
                     .filter_map(|(_, tile)| tile.thumbnail),
-            )
-            .chain(
-                self.gallery
-                    .iter_mut()
-                    .filter_map(|tile| tile.thumbnail.take()),
             )
         {
             cx.drop_image(frame, None);
@@ -516,7 +534,6 @@ impl AccountsWindow {
             .cloned();
         let preview = self.doll(&skin, model, cape_png.as_ref(), window, cx);
         let library = self.library(&skin, model, selected_cape.as_deref(), profile, compact, cx);
-        let picker = self.wardrobe.picker_directory.is_some();
         let can_reset = self.wardrobe.orbit != self.wardrobe.default_orbit();
         let panel = div()
             .w(relative(0.46))
@@ -529,32 +546,6 @@ impl AccountsWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .h(px(55.))
-                    .pl(px(19.))
-                    .pr_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(skin.name.to_string()),
-                    )
-                    .child(control(
-                        tool("save-skin", "Save Skin", Symbol::Download, true, picker),
-                        "save-skin",
-                        picker,
-                        cx,
-                        move |this, _, cx| this.save_skin(skin.clone(), model, cx),
-                    )),
-            )
             .child(preview)
             .child(
                 div()
@@ -791,7 +782,9 @@ impl AccountsWindow {
                             "import-skin",
                             available,
                             cx,
-                            |this, window, cx| this.browse_skin(window, cx),
+                            |this, window, cx| {
+                                this.browse_skin(window, SkinPickerFolder::Skins, cx)
+                            },
                         )),
                 )
             })
@@ -876,7 +869,7 @@ impl AccountsWindow {
                 .map(|cape| cape.id.clone());
             let no_cape = gallery.thumbnail(None, skin, model, cx);
             tiles.push(
-                tile(
+                cape_tile(
                     0,
                     &translate("No Cape"),
                     no_cape,
@@ -895,7 +888,7 @@ impl AccountsWindow {
                 let image = gallery.thumbnail(Some(&cape.id), skin, model, cx);
                 let enabled = image.is_some();
                 tiles.push(
-                    tile(
+                    cape_tile(
                         index + 1,
                         &cape.name,
                         image,
@@ -924,15 +917,15 @@ impl AccountsWindow {
                         .imported
                         .iter()
                         .map(|(id, tile)| (format!("skin-saved/{id}"), tile)),
-                )
-                .chain(
-                    self.wardrobe
-                        .gallery
-                        .iter()
-                        .enumerate()
-                        .map(|(id, tile)| (format!("skin-bundled/{id}"), tile)),
                 );
+            let query = self.wardrobe.search.read(cx).value().trim().to_lowercase();
+            if query.is_empty() {
+                tiles.push(self.add_skin_tile(cx));
+            }
             for (index, (id, entry)) in entries.enumerate() {
+                if !query.is_empty() && !entry.skin.name.to_lowercase().contains(&query) {
+                    continue;
+                }
                 let choice = entry.skin.clone();
                 let selected = skin == &choice;
                 let enabled = !self.wardrobe.working && !self.session.busy;
@@ -984,6 +977,7 @@ impl AccountsWindow {
             .flex()
             .flex_col()
             .when(tiles.len() > 9, |grid| grid.pr(px(12.)));
+        let no_matches = tiles.is_empty() && !self.wardrobe.loading_imports;
         let mut tiles = tiles.into_iter();
         while tiles.len() > 0 {
             grid = grid.child(
@@ -998,6 +992,13 @@ impl AccountsWindow {
                     .h(relative(1. / 3.))
                     .pb(px(9.))
                     .children(tiles.by_ref().take(3)),
+            );
+        }
+        if no_matches {
+            grid = grid.child(
+                div()
+                    .text_color(color("window.mutedText"))
+                    .child(translate("No matching skins")),
             );
         }
         if self.wardrobe.capes && capes.is_empty() {
@@ -1017,18 +1018,19 @@ impl AccountsWindow {
             .pt(px(3.))
             .child(self.library_toolbar(compact, cx))
             .when(!self.wardrobe.capes, |ui| {
-                ui.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .flex_wrap()
-                        .child(self.skin_action(Action::Url, cx))
-                        .child(self.skin_action(Action::Player, cx))
-                        .child(div().flex_1())
-                        .child(self.skin_action(Action::Rename, cx))
-                        .child(self.skin_action(Action::Delete, cx)),
-                )
+                ui.child(shell::search_field(self.wardrobe.search.clone()).flex_none())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .flex_wrap()
+                            .child(self.skin_action(Action::Url, cx))
+                            .child(self.skin_action(Action::Player, cx))
+                            .child(div().flex_1())
+                            .child(self.skin_action(Action::Rename, cx))
+                            .child(self.skin_action(Action::Delete, cx)),
+                    )
             })
             .child(with_scrollbar(
                 "appearance-scroll",
@@ -1037,12 +1039,42 @@ impl AccountsWindow {
             ))
     }
 
-    fn browse_skin(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn add_skin_tile(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let enabled = self.wardrobe.picker_directory.is_some()
+            && !self.wardrobe.working
+            && !self.session.busy;
+        let label = translate("Add New Skin");
+        let button = tile_frame("add-new-skin", label.clone(), enabled)
+            .role(Role::Button)
+            .when(enabled, |tile| {
+                tile.hover(|d| d.bg(color("controls.navHover")))
+            })
+            .border_dashed()
+            .border_color(color("window.mutedText").opacity(0.5))
+            .justify_center()
+            .text_color(color("window.mutedText"))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!enabled, |tile| {
+                tile.opacity(crate::workspace::theme::DISABLED_OPACITY)
+            })
+            .child(glyph("new-tab", color("window.mutedText").into()).size(px(24.)))
+            .child(label);
+        control(button, "add-new-skin", enabled, cx, |this, window, cx| {
+            this.browse_skin(window, SkinPickerFolder::Downloads, cx)
+        })
+    }
+
+    fn browse_skin(&mut self, window: &Window, start: SkinPickerFolder, cx: &mut Context<Self>) {
         let revision = self.wardrobe.revision;
         let Some(folder) = &self.wardrobe.picker_directory else {
             return;
         };
-        let prompt = match crate::macos::pick_files_in(window, folder, false) {
+        let picker = match start {
+            SkinPickerFolder::Downloads => crate::macos::pick_download_file(window),
+            SkinPickerFolder::Skins => crate::macos::pick_files_in(window, folder, false),
+        };
+        let prompt = match picker {
             Ok(prompt) => prompt,
             Err(error) => {
                 self.wardrobe.notice = Some(error.to_string());
@@ -1069,31 +1101,6 @@ impl AccountsWindow {
             return;
         }
         self.edit_skin_with_prompt(SkinAction::Import(path), None, cx);
-    }
-
-    fn save_skin(&mut self, skin: Skin, model: Model, cx: &mut Context<Self>) {
-        let (Some(backend), Some(directory)) = (
-            self.session.backend.clone(),
-            &self.wardrobe.picker_directory,
-        ) else {
-            return;
-        };
-        let name = format!("{}-{}.png", skin.name, model.label());
-        let prompt = cx.prompt_for_new_path(directory, Some(&name));
-        cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(path))) = prompt.await else {
-                return;
-            };
-            let result = skins::export(&backend, &skin, model, path).await;
-            let _ = view.update(cx, |this, cx| {
-                this.wardrobe.notice = Some(match result {
-                    Ok(()) => translate("Saved a copy of the skin.").to_string(),
-                    Err(error) => error.to_string(),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn doll(
@@ -1293,22 +1300,19 @@ impl AccountsWindow {
     }
 }
 
-fn tile(
-    index: usize,
-    label: &str,
-    image: Option<Arc<RenderImage>>,
-    selected: bool,
+fn tile_frame(
+    id: impl Into<gpui::ElementId>,
+    label: gpui::SharedString,
     interactive: bool,
 ) -> gpui::Stateful<Div> {
     div()
-        .id(("appearance-item", index))
+        .id(id)
         .role(if interactive {
             Role::Button
         } else {
             Role::Image
         })
-        .aria_label(label.to_owned())
-        .aria_selected(selected)
+        .aria_label(label)
         .relative()
         .min_w_0()
         .min_h_0()
@@ -1327,50 +1331,76 @@ fn tile(
             d.cursor_pointer()
                 .focusable()
                 .tab_stop(true)
-                .when(!selected, |d| d.hover(|d| d.bg(color("controls.navHover"))))
                 .focus_visible(|d| d.border_color(color("window.accent")))
         })
-        .when(selected, |d| {
-            d.bg(color("controls.selectedItem"))
-                .border(px(1.5))
-                .border_color(color("window.accent"))
-        })
-        .child(
+}
+
+fn tile(
+    index: usize,
+    label: &str,
+    image: Option<Arc<RenderImage>>,
+    selected: bool,
+    interactive: bool,
+) -> gpui::Stateful<Div> {
+    tile_frame(
+        ("appearance-item", index),
+        label.to_owned().into(),
+        interactive,
+    )
+    .aria_selected(selected)
+    .when(interactive && !selected, |d| {
+        d.hover(|d| d.bg(color("controls.navHover")))
+    })
+    .when(selected, |d| {
+        d.bg(color("controls.selectedItem"))
+            .border(px(1.5))
+            .border_color(color("window.accent"))
+    })
+    .child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .relative()
+            .when_some(image, |d, image| {
+                d.child(stage::thumbnail_shadow())
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
+            }),
+    )
+    .child(
+        div()
+            .truncate()
+            .max_w_full()
+            .flex_none()
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.))
+            .child(label.to_owned()),
+    )
+}
+
+fn cape_tile(
+    index: usize,
+    label: &str,
+    image: Option<Arc<RenderImage>>,
+    selected: bool,
+    interactive: bool,
+) -> gpui::Stateful<Div> {
+    tile(index, label, image, selected, interactive).when(selected, |d| {
+        d.child(
             div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .absolute()
+                .right(px(5.))
+                .top(px(5.))
+                .rounded_full()
+                .size(px(19.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .relative()
-                .when_some(image, |d, image| {
-                    d.child(stage::thumbnail_shadow())
-                        .child(img(image).size_full().object_fit(ObjectFit::Contain))
-                }),
+                .bg(color("window.accent"))
+                .child(glyph("check", color("controls.primaryText").into()).size(px(18.))),
         )
-        .child(
-            div()
-                .truncate()
-                .max_w_full()
-                .flex_none()
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.))
-                .child(label.to_owned()),
-        )
-        .when(selected, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .right(px(5.))
-                    .top(px(5.))
-                    .rounded_full()
-                    .size(px(19.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(color("window.accent"))
-                    .child(glyph("check", color("controls.primaryText").into()).size(px(18.))),
-            )
-        })
+    })
 }

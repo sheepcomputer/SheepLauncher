@@ -212,8 +212,11 @@ def model_is_slim(ax):
     role(ax.get_by_id("skin-slim", name="Slim"), "AXRadioButton", "id", "AXPress").expect_checked()
 
 
-def picker(ui, ax, path=None):
-    button(ax, "import-skin", "Import Skin").click()
+def picker(ui, ax, path=None, *, tile=False):
+    if tile:
+        button(ax, "add-new-skin", "Add New Skin").click()
+    else:
+        button(ax, "import-skin", "Import Skin").click()
     cancel = ax.get_by_role("AXButton", "Cancel")
     try:
         cancel.wait_until_actionable(3)
@@ -247,7 +250,7 @@ def file_import(ui, ax, base, original, path, *, invalid):
         picker(ui, ax)
         library_state(ui, base, "absent")
         unchanged_index(ui, base)
-    picker(ui, ax, path)
+    picker(ui, ax, path, tile=not invalid)
     if invalid:
         notice(ax, "Choose a 64 × 64 or 64 × 32 Minecraft PNG skin.")
         library_state(ui, base, "absent")
@@ -319,79 +322,6 @@ def rejected_input(ui, ax, base, *, player):
     ax.get_by_id("skin-prompt").expect_absent()
     library_state(ui, base, "absent")
     unchanged_index(ui, base)
-
-
-def export_skin(ui, ax, base, original):
-    item = skin_item(ax, original)
-    item.click()
-    item.expect_checked()
-    model_is_slim(ax)
-    classic = role(ax.get_by_id("skin-classic", name="Classic"), "AXRadioButton", "id", "AXPress")
-    classic.click()
-    classic.expect_checked()
-    ax.get_by_id("skin-slim").click()
-    model_is_slim(ax)
-    output = base + r'''
-        destination="$HOME/$original-export"
-        copy="$destination/$original-Slim.png"
-    '''
-    previous_guard = ui.qa_fixture_blocked
-    ui.qa_fixture_blocked = True
-    guest(ui, output + 'absent "$destination" && mkdir "$destination"\n',
-          "Could not reserve a synthetic skin export folder.")
-    output += 'test -d "$destination" && test ! -L "$destination" || exit 67\n'
-    save = button(ax, "save-skin", "Save Skin")
-
-    def panel():
-        save.click()
-        cancel = ax.get_by_role("AXButton", "Cancel")
-        try:
-            cancel.wait_until_actionable(3)
-        except AXError as error:
-            if error.reason not in ("missing", "unsupported", "window"):
-                raise
-            ui.wait("Cancel", exact=True)
-            return None
-        return cancel
-
-    try:
-        cancel = panel()
-        if cancel is None:
-            print("Used native Save dialog keyboard cancellation", flush=True)
-            ui.key("esc")
-        else:
-            cancel.click()
-        save.wait_until_actionable()
-        guest(ui, output + 'absent "$copy"', "Cancelling Save created a PNG.")
-        library_state(ui, base, "original")
-        panel()
-        print("Using native Go to Folder navigation in the Save dialog", flush=True)
-        ui.command_key("shift-g")
-        time.sleep(.4)
-        ui.command_key("a")
-        ui.key("shift-`")
-        ui.type("/" + original + "-export/")
-        time.sleep(.8)
-        ui.key("enter")
-        time.sleep(.8)
-        ui.key("enter")
-        notice(ax, "Saved a copy of the skin.")
-        guest(ui, output + 'owned "$copy"', "Exported PNG differs from the selected synthetic skin.")
-        library_state(ui, base, "original")
-        unchanged_index(ui, base)
-        stop(ui)
-        ax = open_skins(ui)
-        skin_item(ax, original).click()
-        model_is_slim(ax)
-        guest(ui, output + 'owned "$copy"', "Exported PNG changed after restart.")
-        library_state(ui, base, "original")
-        unchanged_index(ui, base)
-    finally:
-        guest(ui, output + r'''
-            if ! absent "$copy"; then owned "$copy" || exit 67; rm -- "$copy"; fi
-            rmdir "$destination"
-        ''', "Could not safely remove the synthetic export.")
-        ui.qa_fixture_blocked = previous_guard
 
 
 def rename_quit(ui, ax, base, original, renamed):
@@ -581,7 +511,20 @@ def preview(ui, app):
         ax = open_skins(ui)
         guest(ui, base + APPEARANCE + 'appearance_digest > "$guard/appearance"\n',
               "Could not capture the profile appearance inside the guest.")
+        add = button(ax, "add-new-skin", "Add New Skin")
+        ax.get_by_id("save-skin").expect_absent(0)
+        ax.get_by_id("skin-bundled/0").expect_absent(0)
+        search = role(ax.get_by_id("skin-search", name="Search skins"), "AXTextField", "id")
         item = skin_item(ax, original)
+        search.fill("no-matching-skin-" + original)
+        item.expect_absent()
+        add.expect_absent()
+        search.fill(original.upper())
+        item.wait_until_actionable()
+        search.focus()
+        ui.command_key("a")
+        ui.key("bsp")
+        add.wait_until_actionable()
         item.click()
         item.expect_checked()
         model_is_slim(ax)
@@ -589,6 +532,9 @@ def preview(ui, app):
         image.run("visible", role="AXImage", timeout=25)
         scale = pointer_scale(ui)
         x, y, width, height = image.frame()
+        tab_top = ax.get_by_id("skin-tab").frame()[1]
+        if abs(tab_top - y) > 6:
+            raise AssertionError("Unexpected gap above the skin preview")
         if width < 80 or height < 100:
             raise AssertionError("The synthetic skin preview is too small to inspect")
         box = tuple(value * scale for value in (x + 8, y + 8, x + width - 8, y + height - 8))
@@ -727,7 +673,7 @@ def account_cancel(ui, ax, base, original, *, reset):
 def exercise(ui, app, *, case):
     if app != "sheep" or not getattr(ui, "_default_profile_guard", None):
         raise RuntimeError("Skin checks require the signed-in Sheep preflight.")
-    seeded = case in {"rename", "rename_quit", "delete", "export", "apply_cancel", "reset_cancel"}
+    seeded = case in {"rename", "rename_quit", "delete", "apply_cancel", "reset_cancel"}
     use_picker = case in {"file", "file_invalid"}
     with fixture(ui, seeded=seeded, use_picker=use_picker,
                  invalid=case == "file_invalid") as (base, original, renamed, path):
@@ -736,8 +682,6 @@ def exercise(ui, app, *, case):
             file_import(ui, ax, base, original, path, invalid=case == "file_invalid")
         elif case in {"url_invalid", "player_invalid"}:
             rejected_input(ui, ax, base, player=case == "player_invalid")
-        elif case == "export":
-            export_skin(ui, ax, base, original)
         elif case == "rename_quit":
             rename_quit(ui, ax, base, original, renamed)
         elif case in {"rename", "delete"}:

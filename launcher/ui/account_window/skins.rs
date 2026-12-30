@@ -1,7 +1,7 @@
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
 pub(super) use sheep_engine::SkinModel as Model;
-use sheep_engine::{LocalSkin, SkinDelete, SkinDownload, SkinExport, SkinRename, SkinSelection};
+use sheep_engine::{LocalSkin, SkinDelete, SkinDownload, SkinRename, SkinSelection};
 
 use crate::backend::Backend;
 
@@ -54,39 +54,15 @@ impl Skin {
     }
 }
 
-macro_rules! skin {
-    ($name:literal, $model:ident) => {
-        Skin {
-            name: Cow::Borrowed($name),
-            model: Model::$model,
-            filename: None,
-            source: Source::Bundled {
-                classic: include_bytes!(concat!(
-                    "../../resources/skins/textures/",
-                    $name,
-                    "_Classic.png"
-                )),
-                slim: include_bytes!(concat!(
-                    "../../resources/skins/textures/",
-                    $name,
-                    "_Slim.png"
-                )),
-            },
-        }
-    };
-}
-
-pub(super) const BUNDLED: [Skin; 9] = [
-    skin!("Steve", Classic),
-    skin!("Alex", Slim),
-    skin!("Ari", Slim),
-    skin!("Efe", Slim),
-    skin!("Kai", Classic),
-    skin!("Makena", Slim),
-    skin!("Noor", Classic),
-    skin!("Sunny", Classic),
-    skin!("Zuri", Classic),
-];
+pub(super) static FALLBACK: Skin = Skin {
+    name: Cow::Borrowed("Steve"),
+    model: Model::Classic,
+    filename: None,
+    source: Source::Bundled {
+        classic: include_bytes!("../../resources/skins/textures/Steve_Classic.png"),
+        slim: include_bytes!("../../resources/skins/textures/Steve_Slim.png"),
+    },
+};
 
 fn local(skin: LocalSkin) -> Option<Skin> {
     let mut decoded = Skin::from_png(skin.name, skin.model, skin.png)?;
@@ -146,19 +122,4 @@ pub(super) async fn edit(backend: &Backend, action: SkinAction) -> Result<Option
     local(saved)
         .map(Some)
         .ok_or_else(|| "Couldn’t read the saved skin.".to_owned())
-}
-
-pub(super) async fn export(
-    backend: &Backend,
-    skin: &Skin,
-    model: Model,
-    path: PathBuf,
-) -> Result<(), String> {
-    let png = match &skin.source {
-        Source::Png(bytes) => bytes.clone(),
-        Source::Bundled { .. } => Arc::from(skin.png(model)),
-    };
-    backend
-        .run(Backend::skins_export, SkinExport { path, png })
-        .await
 }
