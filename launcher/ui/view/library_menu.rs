@@ -32,25 +32,6 @@ pub(crate) struct LibraryMenu {
 }
 
 impl Workspace {
-    fn clear_metadata(&mut self, cx: &mut Context<Self>) {
-        let Some(backend) = self.sheep_backend().cloned() else {
-            return;
-        };
-        self.busy = true;
-        cx.spawn(async move |workspace, cx| {
-            let result = backend.run(Backend::metadata_clear, ()).await;
-            let _ = workspace.update(cx, |this, cx| {
-                this.busy = false;
-                if let Err(error) = result {
-                    this.report_error(error, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn undo_trash(&mut self, cx: &mut Context<Self>) {
         if self.sheep.can_undo_trash {
             self.edit_library(None, Backend::instances_undo_trash, (), |workspace, restored, cx| {
@@ -184,12 +165,6 @@ impl Workspace {
                 Workspace::open_create_group,
             ),
             (
-                "clear-metadata",
-                "Clear Metadata Cache",
-                "refresh",
-                Workspace::clear_metadata,
-            ),
-            (
                 "undo-instance-trash",
                 "Undo Move to Trash",
                 "chevron-left",
@@ -212,7 +187,7 @@ impl Workspace {
             })
             .collect();
         items.insert(
-            items.len() - 1 - usize::from(has_undo),
+            items.len() - usize::from(has_undo),
             MenuItem {
                 key: "customize-background".into(),
                 label: "Customize background",

@@ -172,6 +172,7 @@ pub(super) struct Preferences {
     sheep: Option<Arc<crate::backend::Backend>>,
     java_runtimes: Option<crate::backend::JavaRuntimes>,
     java_busy: bool,
+    clearing_metadata: bool,
     java_downloader: bool,
     system_memory_mib: u64,
     runtime: runtime::RuntimePreferences,
@@ -551,6 +552,7 @@ impl Workspace {
                         sheep,
                         java_runtimes: None,
                         java_busy: false,
+                        clearing_metadata: false,
                         launcher,
                         owner,
                         launcher_logs: None,
@@ -1267,6 +1269,7 @@ impl Preferences {
             Field::Custom("console-preview") => return self.console_preview(cx),
             Field::Custom("sheep-java") => return self.sheep_java_control(cx).into_any_element(),
             Field::Custom(_) | Field::SectionNotice(..) => return div().into_any_element(),
+            Field::Action("clear-metadata", label) => return self.metadata_cache_row(label, cx),
             Field::Action("open-workspace", label) => return self.workspace_folder_row(label, cx),
             Field::Action(id, _) => {
                 return editor::button(id, translate(label), true)

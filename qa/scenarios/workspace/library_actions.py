@@ -31,10 +31,11 @@ def exercise(ui, app):
         menu.wait_until_visible()
         rows = [ax.get_by_id("pane/0/library-menu/" + key, name=label).wait_until_actionable()
                 for key, label in (("new-instance", "New Instance"), ("new-environment", "New Environment"),
-                                   ("new-group", "New Group"))]
+                                   ("new-group", "New Group"), ("customize-background", "Customize background"))]
         ax.get_by_id("pane/0/library-menu/manage-environments").expect_absent()
+        ax.get_by_id("pane/0/library-menu/clear-metadata").expect_absent()
         if any(a.frame()[1] >= b.frame()[1] for a, b in zip(rows, rows[1:])):
-            raise AssertionError("Expected New Instance, New Environment, New Group")
+            raise AssertionError("Expected New Instance, New Environment, New Group, Customize background")
         ui.key("esc")
         menu.expect_absent()
 

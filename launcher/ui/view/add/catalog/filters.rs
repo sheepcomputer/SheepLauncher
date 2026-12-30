@@ -216,6 +216,8 @@ impl Workspace {
         }
         let header = div()
             .flex()
+            .h(px(30.))
+            .flex_none()
             .items_center()
             .justify_between()
             .child(

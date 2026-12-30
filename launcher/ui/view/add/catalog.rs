@@ -2,7 +2,7 @@ use super::*;
 use crate::workspace::view::loading::loading_indicator;
 use crate::workspace::{
     creation::{PackLogo, PackMenu},
-    preferences::translate,
+    preferences::{shell, translate},
 };
 mod filters;
 
@@ -18,7 +18,9 @@ impl Workspace {
             .when(!pack_sorts(state.source).is_empty(), |row| {
                 row.child(self.pack_sort_control(state, compact, cx))
             })
-            .when(!compact, |row| row.child(self.pack_view_switch(state, cx)))
+            .when(!compact, |row| {
+                row.child(self.pack_view_dropdown(state, cx))
+            })
             .when(compact && modrinth, |row| {
                 row.child(
                     control("pack-filter-options", "Filters", !self.busy)
@@ -90,47 +92,51 @@ impl Workspace {
                     ),
                 )
             });
-        let results = div()
-            .relative()
+        let results = if !compact && state.pack_list_view {
+            table::card()
+        } else {
+            div()
+        }
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .flex_1()
+        .when(compact, |body| body.flex_none())
+        .when(compact && state.projects.is_empty(), |body| {
+            body.h(px(172.))
+        })
+        .children(self.pack_results(state, compact, cx))
+        .when(state.fetching || status.is_some(), |body| {
+            body.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(feedback),
+            )
+        });
+        let catalog = div()
             .flex()
             .flex_col()
+            .gap_2()
             .min_w_0()
-            .min_h_0()
-            .flex_1()
-            .when(compact, |body| body.flex_none())
-            .when(compact && state.projects.is_empty(), |body| {
-                body.h(px(172.))
-            })
-            .children(self.pack_results(state, compact, cx))
-            .when(state.fetching || status.is_some(), |body| {
-                body.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(feedback),
-                )
-            });
-        let panel = div()
+            .when(!compact, |d| d.flex_1().min_h_0())
+            .child(bar.flex_none())
+            .child(results);
+        div()
             .flex()
             .gap_3()
             .min_w_0()
             .when(compact, |d| d.flex_col())
             .when(!compact, |d| d.flex_1().min_h_0())
-            .child(results)
+            .child(catalog)
             .when(modrinth && (!compact || state.pack_filters_open), |d| {
                 d.child(self.pack_filter_panel(state, compact, cx))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .min_w_0()
-            .when(!compact, |d| d.flex_1().min_h_0())
-            .child(bar.flex_none())
-            .child(panel)
+            })
     }
 
     fn pack_sort_control(&self, state: &Creation, compact: bool, cx: &Context<Self>) -> Div {
@@ -186,6 +192,7 @@ impl Workspace {
     ) -> Div {
         let (id, title, width) = match kind {
             PackMenu::Sort => ("pack-sort", "Sort modpacks by", 184.),
+            PackMenu::View => ("pack-view", "Modpack view", 104.),
             PackMenu::Versions => ("pack-game-version", "Minecraft versions", 200.),
         };
         let button = dropdown_trigger(id, translate(title), value, menu.is_some());
@@ -214,15 +221,18 @@ impl Workspace {
         compact: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let heading = div()
+        let heading = shell::card()
             .flex()
+            .flex_none()
             .items_center()
             .gap_2()
-            .child(
-                control("back-to-projects", "Back", !self.busy)
-                    .on_workspace_action(cx, |this, _, cx| this.choose_project(None, cx))
-                    .aria_description(translate("Back to modpack results")),
-            )
+            .py_2()
+            .when(compact, |row| {
+                row.child(
+                    control("pack-results-button", "Modpack results", !self.busy)
+                        .on_workspace_action(cx, |this, _, cx| this.choose_project(None, cx)),
+                )
+            })
             .child(pack_artwork(
                 "pack-detail-artwork".into(),
                 state.pack_logo(project, cx),
@@ -238,22 +248,33 @@ impl Workspace {
                     .role(Role::Heading)
                     .aria_level(2)
                     .aria_label(project.name.clone()),
-            );
-        let mut details = if compact {
-            div().flex().flex_col().gap_1()
-        } else {
-            card()
+            )
+            .when(project.archived, |row| {
+                row.child(
+                    div()
+                        .id("pack-archived")
+                        .accessibility_id("pack-archived")
+                        .role(Role::Status)
+                        .aria_label(translate("This project has been archived."))
+                        .text_color(color("window.warning"))
+                        .child(translate("This project has been archived.")),
+                )
+            });
+        let provider = match state.source {
+            "modrinth" => "Open Modrinth",
+            "technic" => "Open Technic",
+            _ => "Open Project",
         };
         let links = [
-            ("project", "Project"),
-            ("wiki", "Wiki"),
-            ("source", "Source"),
-            ("issues", "Issues"),
-            ("discord", "Discord"),
+            ("project", "pack-link/project", "Provider", provider),
+            ("wiki", "pack-link/wiki", "Wiki", "Open Wiki"),
+            ("source", "pack-link/source", "Source", "Open Source"),
+            ("issues", "pack-link/issues", "Issues", "Open Issues"),
+            ("discord", "pack-link/discord", "Discord", "Open Discord"),
         ];
-        let actions = links
+        let rows = links
             .into_iter()
-            .filter_map(|(key, label)| {
+            .filter_map(|(key, id, label, action)| {
                 let url = url::Url::parse(project.links.get(key)?).ok()?;
                 if url.scheme() != "https"
                     || url.host().is_none()
@@ -262,89 +283,68 @@ impl Workspace {
                 {
                     return None;
                 }
-                let id = format!("pack-link/{key}");
-                let link = pick(id.clone(), translate(label), false, None)
-                    .accessibility_id(id)
+                let link = control(id, action, !self.busy)
+                    .on_workspace_action(cx, move |_, _, cx| cx.open_url(url.as_str()))
                     .role(Role::Link)
-                    .aria_description(url.to_string())
-                    .text_color(color("window.accent"));
-                Some(if self.busy {
-                    disabled_control(link)
-                } else {
-                    workspace_button_action(link, cx, move |_, _, cx| cx.open_url(url.as_str()))
-                })
+                    .gap_2()
+                    .child(crate::icons::inherited_glyph("shortcut").size(px(14.)));
+                Some(shell::setting_row().child(translate(label)).child(link))
             })
+            .enumerate()
+            .map(|(index, row)| shell::card_row(index > 0).child(row))
             .collect::<Vec<_>>();
-        if !actions.is_empty() {
-            details = details.child(div().flex().flex_wrap().gap_1().children(actions));
-        }
-        if !project.description.is_empty() {
-            let height = if compact {
-                68.
-            } else {
-                (self.creation_size()[1] * 0.36).clamp(180., 420.)
-            };
-            let text = pack_description(project, &state.description_scroll, height, self.busy);
-            details = details.child(
-                with_scrollbar("pack-details-scroll", &state.description_scroll, text).flex_none(),
-            );
-        } else if !state.fetching {
-            details = details.child(
-                div()
-                    .text_color(color("window.mutedText"))
-                    .child(translate("No description available.")),
-            );
-        }
-        div().flex().flex_col().gap_2().child(heading).when(
-            !state.fetching || !project.description.is_empty() || !project.links.is_empty(),
-            |panel| panel.child(details),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading)
+            .when(!rows.is_empty(), |panel| {
+                panel.child(shell::card().children(rows))
+            })
     }
 
-    fn pack_view_switch(&self, state: &Creation, cx: &Context<Self>) -> Stateful<Div> {
-        let columns = self.pack_columns(state);
-        div()
-            .id("pack-view")
-            .accessibility_id("pack-view")
-            .role(Role::RadioGroup)
-            .aria_label(translate("Modpack view"))
-            .flex()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(color("window.control"))
-            .text_size(px(12.))
-            .children([("card", "Card", false), ("list", "List", true)].map(
-                |(key, label, list)| {
-                    let checked = list == state.pack_list_view;
-                    let option = radio(format!("pack-view/{key}"), translate(label), checked, None)
-                        .w(px(65.))
-                        .justify_center()
-                        .border_color(gpui::transparent_black());
-                    if self.busy {
-                        return disabled_control(
-                            option.opacity(crate::workspace::theme::DISABLED_OPACITY),
+    fn pack_view_dropdown(&self, state: &Creation, cx: &Context<Self>) -> Div {
+        let value = translate(if state.pack_list_view { "List" } else { "Card" });
+        let menu = (state.pack_menu == Some(PackMenu::View)).then(|| {
+            let columns = self.pack_columns(state);
+            let options = div()
+                .id("pack-view-options")
+                .accessibility_id("pack-view-options")
+                .role(Role::RadioGroup)
+                .aria_label(translate("Modpack view"))
+                .flex()
+                .flex_col()
+                .children([("card", "Card", false), ("list", "List", true)].map(
+                    |(key, label, list)| {
+                        let option = menu_choice(
+                            format!("pack-view/{key}"),
+                            translate(label),
+                            state.pack_list_view == list,
                         );
-                    }
-                    workspace_button_action(option, cx, move |this, _, cx| {
-                        if !this.busy
-                            && let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut()
-                            && creation.pack_list_view != list
-                        {
-                            creation.pack_list_view = list;
-                            let scroll = &creation.results_scroll;
-                            let offset = -scroll.0.borrow().base_handle.offset().y;
-                            let row = if list {
-                                (offset / px(CARD_HEIGHT)) as usize * columns
-                            } else {
-                                (offset / px(LIST_HEIGHT)) as usize / columns
-                            };
-                            scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
-                            cx.notify();
-                        }
-                    })
-                },
-            ))
+                        workspace_button_action(option, cx, move |this, _, cx| {
+                            if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut() {
+                                creation.pack_menu = None;
+                                if creation.pack_list_view != list {
+                                    creation.pack_list_view = list;
+                                    let scroll = &creation.results_scroll;
+                                    let offset = -scroll.0.borrow().base_handle.offset().y;
+                                    let row = if list {
+                                        (offset / px(CARD_HEIGHT)) as usize * columns
+                                    } else {
+                                        (offset / px(LIST_HEIGHT)) as usize / columns
+                                    };
+                                    scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
+                                }
+                                cx.notify();
+                            }
+                        })
+                    },
+                ));
+            div().child(options)
+        });
+        self.pack_dropdown(PackMenu::View, value, menu, cx)
+            .w(px(88.))
+            .flex_none()
     }
 
     fn pack_columns(&self, state: &Creation) -> usize {
@@ -402,6 +402,16 @@ impl Workspace {
                 range
                     .map(|row| {
                         let start = row * columns;
+                        if !cards {
+                            return div().h(px(row_height)).child(
+                                table::entry(
+                                    ("pack-list-row", row),
+                                    row > 0,
+                                    this.pack_tile(creation, start, compact, cx),
+                                )
+                                .h_full(),
+                            );
+                        }
                         div()
                             .h(px(row_height))
                             .w_full()
@@ -409,7 +419,7 @@ impl Workspace {
                             .grid()
                             .grid_cols(columns as u16)
                             .gap(px(10.))
-                            .pb(px(if cards { 10. } else { 4. }))
+                            .pb(px(10.))
                             .children(
                                 (start..(start + columns).min(creation.projects.len()))
                                     .map(|index| this.pack_tile(creation, index, compact, cx)),
@@ -466,104 +476,104 @@ impl Workspace {
                 48.
             },
         );
-        let tile = div()
-            .id(("pack", index))
-            .accessibility_id(format!("pack-result/{index}"))
-            .role(Role::Button)
-            .aria_label(project.name.clone())
-            .aria_selected(selected)
-            .flex()
-            .flex_none()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(color("controls.divider"))
-            .bg(color(if selected {
-                "window.selection"
-            } else {
-                "controls.card"
-            }))
-            .when(cards, |tile| tile.flex_col())
-            .when(!cards, |tile| tile.items_center().px_2().gap_2())
-            .child(if cards {
+        let tile = if cards {
+            div()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(color("controls.divider"))
+        } else {
+            table::row(cx, []).h_full().rounded(px(5.))
+        }
+        .id(("pack", index))
+        .accessibility_id(format!("pack-result/{index}"))
+        .role(Role::Button)
+        .aria_label(project.name.clone())
+        .aria_selected(selected)
+        .flex()
+        .flex_none()
+        .min_w_0()
+        .overflow_hidden()
+        .when(cards, |tile| tile.bg(color("controls.card")))
+        .when(selected, |tile| tile.bg(color("window.selection")))
+        .when(cards, |tile| tile.flex_col())
+        .child(if cards {
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .py_2()
+                .rounded_t(px(9.))
+                .bg(color("window.surface"))
+                .child(artwork)
+        } else {
+            div().flex_none().child(artwork)
+        })
+        .child(
+            div()
+                .min_w_0()
+                .py_2()
+                .when(cards, |copy| copy.px_2())
+                .when(!cards, |copy| copy.flex_1())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(project.name.clone()),
+                )
+                .when(cards || !project.description.is_empty(), |copy| {
+                    copy.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(color("window.mutedText"))
+                            .when(cards, |text| text.mt_1().h(px(32.)))
+                            .when(!compact, |text| text.line_clamp(2).overflow_hidden())
+                            .when(compact, |text| text.truncate())
+                            .child(
+                                project
+                                    .description
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                            ),
+                    )
+                }),
+        )
+        .when(cards, |tile| {
+            tile.child(
                 div()
                     .flex()
-                    .flex_none()
-                    .justify_center()
-                    .py_2()
-                    .rounded_t(px(9.))
-                    .bg(color("window.surface"))
-                    .child(artwork)
-            } else {
-                div().flex_none().child(artwork)
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .py_2()
-                    .when(cards, |copy| copy.px_2())
-                    .when(!cards, |copy| copy.flex_1())
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .pb_2()
+                    .text_size(px(11.))
+                    .text_color(color("window.mutedText"))
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(project.name.clone()),
+                        self.creation_source_artwork(state.source)
+                            .size(px(13.))
+                            .flex_none(),
                     )
-                    .when(cards || !project.description.is_empty(), |copy| {
-                        copy.child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(color("window.mutedText"))
-                                .when(cards, |text| text.mt_1().h(px(32.)))
-                                .when(!compact, |text| text.line_clamp(2).overflow_hidden())
-                                .when(compact, |text| text.truncate())
-                                .child(
-                                    project
-                                        .description
-                                        .split_whitespace()
-                                        .collect::<Vec<_>>()
-                                        .join(" "),
-                                ),
-                        )
-                    }),
+                    .child(provider_name(state.source))
+                    .child(
+                        glyph("chevron-right", color("window.mutedText").into())
+                            .ml_auto()
+                            .size(px(12.)),
+                    ),
             )
-            .when(cards, |tile| {
-                tile.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .pb_2()
-                        .text_size(px(11.))
-                        .text_color(color("window.mutedText"))
-                        .child(
-                            self.creation_source_artwork(state.source)
-                                .size(px(13.))
-                                .flex_none(),
-                        )
-                        .child(provider_name(state.source))
-                        .child(
-                            glyph("chevron-right", color("window.mutedText").into())
-                                .ml_auto()
-                                .size(px(12.)),
-                        ),
-                )
-            })
-            .when(!cards, |tile| {
-                tile.child(
-                    glyph("chevron-right", color("window.mutedText").into())
-                        .size(px(14.))
-                        .flex_none(),
-                )
-            });
+        })
+        .when(!cards, |tile| {
+            tile.child(
+                glyph("chevron-right", color("window.mutedText").into())
+                    .size(px(14.))
+                    .flex_none(),
+            )
+        });
         if self.busy {
             return disabled_control(tile.opacity(crate::workspace::theme::DISABLED_OPACITY));
         }
         workspace_button_action(
-            tile.hover(|s| s.bg(color("window.hover"))),
+            tile.when(cards, |tile| tile.hover(|s| s.bg(color("window.hover")))),
             cx,
             move |this, _, cx| {
                 if let Some(Dialog::Add { creation, .. }) = this.creation_dialog()
@@ -586,33 +596,6 @@ pub(super) fn provider_name(source: &str) -> &'static str {
         .iter()
         .find(|(id, _)| *id == source)
         .map_or("Modpacks", |(_, name)| name)
-}
-
-fn pack_description(
-    project: &Project,
-    scroll: &ScrollHandle,
-    height: f32,
-    busy: bool,
-) -> Stateful<Div> {
-    let text = div()
-        .id("pack-description-scroll")
-        .accessibility_id("pack-description-scroll")
-        .role(Role::ScrollView)
-        .aria_label(translate("Description"))
-        .max_h(px(height))
-        .pr_3()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .child(
-            div()
-                .id("pack-description")
-                .accessibility_id("pack-description")
-                .role(Role::Label)
-                .aria_label(project.description.clone())
-                .line_height(px(19.))
-                .child(project.description.clone()),
-        );
-    scroll_control(text, scroll, busy)
 }
 
 fn scroll_control(text: Stateful<Div>, scroll: &ScrollHandle, busy: bool) -> Stateful<Div> {

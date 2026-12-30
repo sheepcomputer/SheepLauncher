@@ -258,16 +258,8 @@ fn details(project: &Value) -> PackCatalog {
             links.insert(key.into(), raw.into());
         }
     }
-    let mut pieces = vec![];
-    if project["status"] == "archived" {
-        pieces.push("This project has been archived.");
-    }
-    pieces.push(text(&project["description"]));
-    let body = plain_description(&text(&project["body"]).replace("<br>", ""));
-    pieces.push(&body);
-    let description = pieces.join("\n\n");
     PackCatalog {
-        description: description.trim().into(),
+        archived: project["status"] == "archived",
         links,
         ..Default::default()
     }
@@ -627,16 +619,14 @@ mod tests {
     }
 
     #[test]
-    fn project_details_maintain_the_archived_notice_and_plain_markdown_body() {
+    fn project_details_include_only_supported_https_links() {
         let response = details(&json!({
-            "id":"Sample", "description":"Overview", "status":"archived",
-            "body":"# Heading\n\nA **bold** [label](https://example.org) and ![icon](image.png).\n\nFinal<br> line.",
-            "wiki_url":"https://example.org/wiki", "issues_url":"file:///ignored"
+            "id": "Sample",
+            "status": "archived",
+            "wiki_url": "https://example.org/wiki",
+            "issues_url": "file:///ignored"
         }));
-        assert_eq!(
-            response.description,
-            "This project has been archived.\n\nOverview\n\nHeading\nA bold label and icon.\nFinal line."
-        );
+        assert!(response.archived);
         assert_eq!(
             response.links["project"],
             "https://modrinth.com/modpack/Sample"

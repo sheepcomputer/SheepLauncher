@@ -3098,7 +3098,9 @@ impl Workspace {
         );
         let icon_dialog = matches!(dialog, Dialog::Icon(_));
         let export_dialog = matches!(dialog, Dialog::Export(_));
-        let show_backdrop_and_footer_border = !flat_launch_dialog
+        let create_group = matches!(dialog, Dialog::CreateGroup { .. });
+        let show_backdrop_and_footer_border = !create_group
+            && !flat_launch_dialog
             && !download_failure
             && !export_dialog
             && !icon_dialog
@@ -3660,7 +3662,11 @@ impl Workspace {
                                 };
                                 let can_close = ready
                                     && !matches!(dialog, Dialog::Icon(picker) if picker.loading);
-                                let mut close = control(close_id, label, can_close);
+                                let mut close = if create_group {
+                                    add::control(close_id, label, can_close)
+                                } else {
+                                    control(close_id, label, can_close)
+                                };
                                 if let Some(width) = footer_button_width
                                     && confirm.is_some()
                                 {
@@ -3681,16 +3687,16 @@ impl Workspace {
                                 }
                             })
                             .when_some(confirm, |footer, (label, enabled, danger)| {
-                                let mut submit = button(
-                                    submit_id,
-                                    label,
-                                    enabled,
-                                    if danger {
+                                let mut submit = if create_group {
+                                    add::primary(submit_id, label, enabled)
+                                } else {
+                                    let style = if danger {
                                         Style::Danger
                                     } else {
                                         Style::Primary
-                                    },
-                                );
+                                    };
+                                    button(submit_id, label, enabled, style)
+                                };
                                 if let Some(width) = footer_button_width {
                                     submit.element = submit.element.w(width);
                                 }

@@ -9,7 +9,6 @@ use std::{collections::HashSet, path::Path};
 use url::Url;
 
 struct Pack {
-    description: String,
     website: String,
     minecraft: String,
     source: Url,
@@ -193,7 +192,6 @@ impl Engine {
             (vec![current.to_owned()], current.to_owned())
         };
         Ok(Pack {
-            description: text(&data["description"]).to_owned(),
             website: text(&data["platformUrl"]).to_owned(),
             minecraft: text(&data["minecraft"]).to_owned(),
             source,
@@ -221,7 +219,6 @@ impl Engine {
                     .collect();
                 return Ok(PackCatalog {
                     versions,
-                    description: pack.description,
                     links: [("project".into(), pack.website)].into(),
                     ..Default::default()
                 });

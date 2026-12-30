@@ -12,9 +12,11 @@ mod notifications;
 use super::*;
 use crate::icons::monochrome_glyph;
 use crate::workspace::creation::{
-    CURSEFORGE_NOTICE, Creation, CreationRoot, FILTERS, Project, SOURCES, Template, pack_sorts,
+    CURSEFORGE_NOTICE, Creation, CreationRoot, FILTERS, INITIAL_PACK_VERSIONS, Project, SOURCES,
+    Template, pack_sorts,
 };
 use crate::workspace::preferences::{shell, translate};
+use crate::workspace::table;
 
 const ROOT_MENU_WIDTH: f32 = 500.;
 
@@ -520,12 +522,15 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().min_w_0().truncate().child(match state.choice() {
-                Some(v) if separate => v.label().to_owned(),
-                Some(v) => format!("{label} · {}", v.label()),
-                None if separate => String::new(),
-                None => label.to_owned(),
-            }))
+            .when(separate, |bar| {
+                bar.child(super::super::editor::section_title(label))
+            })
+            .when(!separate, |bar| {
+                bar.child(div().min_w_0().truncate().child(match state.choice() {
+                    Some(v) if custom => format!("{label} · {}", v.label()),
+                    _ => label.to_owned(),
+                }))
+            })
             .when(!custom || state.loader.is_some(), |bar| {
                 bar.child(
                     refresh_button(
@@ -537,14 +542,62 @@ impl Workspace {
                 )
             });
         let mut versions = if separate {
-            card()
+            table::card().flex_none().pt_2()
         } else {
             div().flex().flex_col().gap_2().min_w_0()
-        }
-        .child(header);
-        if !state.choices.is_empty() {
-            let rows = if compact { 4 } else { 9 };
-            versions = versions.child(self.creation_choice_rows(state, rows, cx));
+        };
+        if separate && state.fetching {
+            let rows = if state.expanded_versions {
+                9
+            } else {
+                INITIAL_PACK_VERSIONS
+            };
+            let height = table::row_size(cx, 31., 26.) * rows as f32;
+            versions = versions.child(
+                super::loading::centered_loading(
+                    "pack-loading",
+                    translate("Loading modpack versions…"),
+                    cx,
+                )
+                .flex_none()
+                .h(height),
+            );
+            versions = if state.expanded_versions {
+                versions.pb_2()
+            } else {
+                versions.child(table::toolbar().child(div().h(px(29.))))
+            };
+        } else if !state.choices.is_empty() {
+            let collapsed = !custom && !state.expanded_versions;
+            let count = if collapsed {
+                state.choices.len().min(INITIAL_PACK_VERSIONS)
+            } else {
+                state.choices.len()
+            };
+            let rows = if collapsed {
+                INITIAL_PACK_VERSIONS
+            } else if compact && custom {
+                4
+            } else {
+                9
+            };
+            versions = versions.child(self.creation_choice_rows(state, count, rows, cx));
+            if count < state.choices.len() {
+                let more = control(
+                    "pack-show-more-versions",
+                    "+ Show more versions",
+                    !self.busy,
+                )
+                .on_workspace_action(cx, |this, _, cx| {
+                    if let Some(Dialog::Add { creation, .. }) = this.creation_dialog_mut() {
+                        creation.expanded_versions = true;
+                        cx.notify();
+                    }
+                });
+                versions = versions.child(table::toolbar().child(more.w_full()));
+            } else if separate {
+                versions = versions.pb_2();
+            }
         }
         let status = if state.fetching {
             custom.then_some("Loading…")
@@ -573,15 +626,16 @@ impl Workspace {
                     .child(msg.to_owned()),
             )
         });
-        body.child(if separate {
-            layout::section(label, versions)
-        } else {
-            versions
-        })
+        body.child(header).child(versions)
     }
 
-    fn creation_choice_rows(&self, state: &Creation, visible: usize, cx: &Context<Self>) -> Div {
-        let count = state.choices.len();
+    fn creation_choice_rows(
+        &self,
+        state: &Creation,
+        count: usize,
+        visible: usize,
+        cx: &Context<Self>,
+    ) -> Div {
         let rows = gpui::uniform_list(
             "creation-choices",
             count,
@@ -593,7 +647,7 @@ impl Workspace {
                     .filter_map(|i| {
                         let choice = creation.choices.get(i)?;
                         let label = if choice.recommended {
-                            format!("{}  ·  Recommended", choice.label())
+                            format!("{}  ·  {}", choice.label(), translate("Recommended"))
                         } else {
                             choice.label().to_owned()
                         };
@@ -603,23 +657,43 @@ impl Workspace {
                         } else {
                             "pack-version"
                         };
-                        let row = radio(format!("{prefix}/{i}"), label, selected, None)
-                            .w_full()
-                            .h(px(29.));
-                        if this.busy {
-                            return Some(disabled_control(row));
-                        }
-                        Some(workspace_button_action(row, cx, move |this, _, cx| {
-                            this.select_creation_choice(i, cx)
-                        }))
+                        let id = format!("{prefix}/{i}");
+                        let version = version_list::version_column(
+                            choice.label().to_owned(),
+                            choice.recommended,
+                        );
+                        let row = table::row(cx, [version])
+                            .id(id.clone())
+                            .accessibility_id(id)
+                            .role(Role::RadioButton)
+                            .aria_label(label)
+                            .aria_toggled(toggled(selected))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .when(selected, |row| {
+                                row.bg(color("controls.button"))
+                                    .text_color(color("window.accentText"))
+                            });
+                        let content = if this.busy {
+                            disabled_control(row)
+                        } else {
+                            workspace_button_action(row, cx, move |this, _, cx| {
+                                this.select_creation_choice(i, cx)
+                            })
+                        };
+                        Some(
+                            table::entry(("creation-choice", i), i > 0, content)
+                                .h(table::row_size(cx, 31., 26.)),
+                        )
                     })
                     .collect()
             }),
         )
         .track_scroll(&state.choice_scroll)
         .w_full()
-        .h(px(29. * count.min(visible) as f32));
-        with_scrollbar(
+        .h(table::row_size(cx, 31., 26.) * count.min(visible) as f32);
+        table::scroll_rows(
             "choices-scroll",
             &state.choice_scroll.0.borrow().base_handle,
             rows,

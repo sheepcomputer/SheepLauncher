@@ -31,8 +31,8 @@ def drop(ui, *values, cancel=False):
             raise AssertionError("Native drag source did not finish")
 
 
-def cancel_draft(ax):
-    ax.get_by_id("close-dialog", name="Cancel").click()
+def cancel_draft(ui, ax):
+    ui.key("alt-w")
     ax.get_by_id("creation-dialog").expect_absent()
 
 
@@ -91,25 +91,25 @@ def archives(ui, app):
         verify_download(ui, app, ax, base, key, dialog)
 
 
-def review(ax, title, *, before_cancel=None):
+def review(ui, ax, title, *, before_cancel=None):
     ax.get_by_id("creation-source/modrinth", name="Modrinth, selected").wait_until_visible(60)
     ax.get_by_id("pack-project-name", name=title).wait_until_visible(50)
     ax.get_by_id("pack-version/0").wait_until_actionable(45)
-    ax.get_by_id("creation-save-modpack", name="Save Modpack").wait_until_actionable(45)
+    ax.get_by_id("creation-save-modpack", name="Choose Modpack").wait_until_actionable(45)
     if before_cancel:
         before_cancel()
         time.sleep(1)
         ax.get_by_id("pack-project-name", name=title).wait_until_visible()
         # A queued link may open the next draft before the next AX request.
-        ax.get_by_id("close-dialog", name="Cancel").click()
+        ui.key("alt-w")
     else:
-        cancel_draft(ax)
+        cancel_draft(ui, ax)
 
 
 def project(ui, app):
     with sample(ui, app) as (ax, base, _):
         drop(ui, "modrinth://modpack/BYfVnHa7")
-        review(ax, "Simply Optimized")
+        review(ui, ax, "Simply Optimized")
         unchanged(ui, base)
 
 
@@ -129,9 +129,9 @@ def links(ui, app):
         '''
         ui.process = subprocess.Popen([*ui.remote, launch], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         send = '/usr/bin/open -a "$HOME/SheepQA/runtime/SheepLauncher.app" '
-        review(ax, "Fabulously Optimized", before_cancel=lambda:
+        review(ui, ax, "Fabulously Optimized", before_cancel=lambda:
                check(ui, send + 'modrinth://modpack/sop/', "Could not deliver warm link"))
-        review(ax, "Simply Optimized")
+        review(ui, ax, "Simply Optimized")
         unchanged(ui, base)
         check(ui, send + 'modrinth://mod/sodium', "Could not deliver unsupported URL")
         dismiss_launcher_error(ax, "Unsupported Modrinth link. Use modrinth://modpack/<project>.")
@@ -140,7 +140,7 @@ def links(ui, app):
         ax.get_by_id("pack-status", name="Choose a Modrinth modpack project.").wait_until_visible(45)
         ax.get_by_id("pack-retry", name="Retry").wait_until_actionable()
         ax.get_by_id("creation-save-modpack").expect_disabled()
-        cancel_draft(ax)
+        cancel_draft(ui, ax)
         unchanged(ui, base)
 
 
@@ -157,7 +157,7 @@ def batch(ui, app):
         drop(ui, URL, "http://example.invalid/unsupported.zip", "modrinth://modpack/sop")
         dialog = archive_draft(ax, name="Simply Optimized-1.21.1-6.0")
         action(dialog, "creation-import-cancel", "Cancel").click()
-        review(ax, "Simply Optimized")
+        review(ui, ax, "Simply Optimized")
         dismiss_launcher_error(ax, HTTPS_ERROR)
         unchanged(ui, base)
 

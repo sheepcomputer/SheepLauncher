@@ -184,7 +184,7 @@ pub(super) fn table_row(
     .when(enabled, |row| row.cursor_pointer())
 }
 
-fn version_column(label: impl Into<SharedString>, recommended: bool) -> Div {
+pub(super) fn version_column(label: impl Into<SharedString>, recommended: bool) -> Div {
     div()
         .flex()
         .items_center()
