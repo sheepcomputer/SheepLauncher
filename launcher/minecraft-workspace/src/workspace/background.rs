@@ -5,6 +5,7 @@ use gif::Gif;
 
 use super::{
     Tab, Workspace,
+    account_window::hint_below,
     editor::{button, modal, primary, section_title},
     input::TextInput,
     preferences::{shell, translate},
@@ -38,6 +39,7 @@ use uuid::Uuid;
 
 pub(super) const PAUSE_KEY: &str = "PauseAnimatedBackgrounds";
 const CONTROL_WIDTH: f32 = 204.;
+const TEXT_SIZE: f32 = 12.;
 const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=5.;
 const HTML: &str = include_str!("../../background/editor.html");
 const VENDOR: &str = include_str!("../../background/vendor/paper.js");
@@ -1330,9 +1332,10 @@ impl BackgroundEditor {
         id: &'static str,
         title: &'static str,
         icon: &'static str,
+        enabled: bool,
     ) -> Stateful<Div> {
         let label = translate(title);
-        button(id, "", true)
+        button(id, "", enabled)
             .aria_label(label.clone())
             .px_1()
             .gap_1()
@@ -1472,11 +1475,34 @@ impl BackgroundEditor {
         }
         if let Some(values) = value.as_array() {
             let mut group = div().flex().flex_col();
-            for (i, value) in values.iter().enumerate() {
+            let can_remove = values.len() > 1;
+            for (index, value) in values.iter().enumerate() {
+                let color_key = format!("{key}/{index}");
+                let id = format!("background-remove-color-{color_key}");
+                let label = format!("{} {}", translate("Remove color"), index + 1);
+                let parameter = key.to_owned();
+                let remove = shell::action(
+                    Self::color_action(&id, label, "delete", can_remove),
+                    id,
+                    can_remove,
+                    cx,
+                    move |editor, _, cx| {
+                        if let Some(record) = editor.active_mut()
+                            && let Some(colors) = record.params[&parameter].as_array_mut()
+                            && colors.len() > 1
+                            && index < colors.len()
+                        {
+                            colors.remove(index);
+                            editor.clear_fields();
+                            editor.draw(false, cx);
+                        }
+                    },
+                );
                 group = group.child(self.color_row(
-                    &format!("{key}/{i}"),
-                    format!("Color {}", i + 1),
+                    &color_key,
+                    format!("Color {}", index + 1),
                     value,
+                    remove,
                     cx,
                 ));
             }
@@ -1486,48 +1512,26 @@ impl BackgroundEditor {
                 .and_then(|r| CATALOG.effects.get(&r.effect))
                 .map_or(8, |effect| effect.max_colors);
             let key = key.to_owned();
-            let add = values.len() < limit;
-            let remove = values.len() > 1;
-            let action = |id: &'static str, title: &'static str, enabled: bool, add: bool| {
-                let key = key.clone();
-                shell::action(
-                    button(id, title, enabled).flex_1().min_w_0().px_1(),
-                    id,
-                    enabled,
-                    cx,
-                    move |editor, _, cx| {
-                        if let Some(record) = editor.active_mut()
-                            && let Some(colors) = record.params[&key].as_array_mut()
-                        {
-                            if add {
-                                colors.push(json!("#ffffff"));
-                            } else {
-                                colors.pop();
-                            }
-                            editor.clear_fields();
-                            editor.draw(false, cx);
-                        }
-                    },
-                )
-            };
-            return group.child(
-                div()
-                    .mt_1()
-                    .flex()
-                    .justify_end()
-                    .child(Self::control_column(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(action("background-add-color", "Add color", add, true))
-                            .child(action(
-                                "background-remove-color",
-                                "Remove color",
-                                remove,
-                                false,
-                            )),
-                    )),
-            );
+            let can_add = values.len() < limit;
+            let id = "background-add-color";
+            return group.child(shell::action(
+                Self::background_button(id, "Add color", "new-tab", can_add)
+                    .w_full()
+                    .mt_1(),
+                id,
+                can_add,
+                cx,
+                move |editor, _, cx| {
+                    if let Some(record) = editor.active_mut()
+                        && let Some(colors) = record.params[&key].as_array_mut()
+                        && colors.len() < limit
+                    {
+                        colors.push(json!("#ffffff"));
+                        editor.clear_fields();
+                        editor.draw(false, cx);
+                    }
+                },
+            ));
         }
         if let Some(field) = self.numbers.get(key) {
             return Self::control_row(
@@ -1550,10 +1554,38 @@ impl BackgroundEditor {
                     .child(div().w(px(68.)).flex_none().child(field.input.clone())),
             );
         }
-        self.color_row(key, title, value, cx)
+        let id = format!("background-locked-color-{key}");
+        let lock = super::view::disabled_control(
+            Self::color_action(&id, title.clone(), "lock", false).accessibility_id(id),
+        );
+        self.color_row(key, title, value, lock, cx)
     }
 
-    fn color_row(&self, key: &str, title: String, value: &Value, cx: &Context<Self>) -> Div {
+    fn color_action(id: &str, label: String, icon: &'static str, enabled: bool) -> Stateful<Div> {
+        let hint = translate(if enabled {
+            "Remove"
+        } else {
+            "Cannot be removed"
+        });
+        hint_below(
+            button(id.to_owned(), "", enabled)
+                .aria_label(label)
+                .aria_description(hint.clone())
+                .size(px(29.))
+                .p_0()
+                .child(crate::icons::inherited_glyph(icon).size(px(15.))),
+            hint,
+        )
+    }
+
+    fn color_row(
+        &self,
+        key: &str,
+        title: String,
+        value: &Value,
+        action: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Div {
         let Some(state) = self.colors.get(key) else {
             return div();
         };
@@ -1575,7 +1607,8 @@ impl BackgroundEditor {
                     format!("background-color-{key}"),
                     title.clone(),
                     cx,
-                )),
+                ))
+                .child(action),
         )
     }
 
@@ -1585,7 +1618,7 @@ impl BackgroundEditor {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_title(title).text_size(px(13.)))
+            .child(section_title(title))
             .children(rows)
     }
 
@@ -1700,6 +1733,7 @@ impl BackgroundEditor {
                         "Choose image…"
                     },
                     "icon-themes",
+                    true,
                 )
                 .w_full(),
                 "background-image",
@@ -1713,9 +1747,14 @@ impl BackgroundEditor {
                 .flex()
                 .gap_2()
                 .child(shell::dropdown_action(
-                    Self::background_button("background-delete", "Delete background", "delete")
-                        .flex_1()
-                        .min_w_0(),
+                    Self::background_button(
+                        "background-delete",
+                        "Delete background",
+                        "delete",
+                        true,
+                    )
+                    .flex_1()
+                    .min_w_0(),
                     "background-delete",
                     true,
                     false,
@@ -1726,7 +1765,7 @@ impl BackgroundEditor {
                     },
                 ))
                 .child(shell::action(
-                    Self::background_button("background-add", "New background", "new-tab")
+                    Self::background_button("background-add", "New background", "new-tab", true)
                         .flex_1()
                         .min_w_0(),
                     "background-add",
@@ -1820,6 +1859,10 @@ impl BackgroundEditor {
         let mut filters = Vec::new();
         if let Some(params) = record.params.as_object() {
             for (key, value) in params {
+                if key == "colorBack" && self.colors.contains_key(key) {
+                    colors.insert(0, self.parameter(key, value, cx));
+                    continue;
+                }
                 let section = match key.as_str() {
                     "image" => continue,
                     "speed" if !record.supports_motion() => continue,
@@ -1977,33 +2020,20 @@ impl Render for BackgroundEditor {
         } else {
             ("Minimize background editor", "chevron-down")
         };
-        let header = shell::dropdown_action(
+        let collapse = shell::dropdown_action(
             div()
                 .id("background-minimize")
                 .role(Role::Button)
                 .aria_label(translate(label))
                 .aria_expanded(!self.minimized)
-                .rounded_t(panel_radius)
-                .when_else(
-                    self.minimized,
-                    |header| header.rounded_b(panel_radius),
-                    |header| {
-                        header
-                            .border_b_1()
-                            .border_color(theme::color("controls.divider"))
-                    },
-                )
-                .hover(|header| header.bg(theme::color("controls.controlHover")))
-                .w_full()
-                .h(px(45.))
-                .flex_none()
+                .flex_1()
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .px_4()
+                .pl_4()
                 .child(
                     div()
-                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(translate("Customize background")),
                 )
@@ -2022,6 +2052,46 @@ impl Render for BackgroundEditor {
             cx,
             |editor, _, cx| editor.toggle_minimized(cx),
         );
+        let close = shell::dropdown_action(
+            div()
+                .id("background-close")
+                .role(Role::Button)
+                .aria_label(translate("Close background editor"))
+                .size(px(29.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .text_color(theme::color("window.mutedText"))
+                .hover(|button| button.text_color(theme::color("window.text")))
+                .child(crate::icons::inherited_glyph("close-tab").size(px(16.))),
+            "background-close",
+            !self.closing,
+            false,
+            cx,
+            |editor, _, cx| editor.close(cx),
+        );
+        let header = div()
+            .rounded_t(panel_radius)
+            .when_else(
+                self.minimized,
+                |header| header.rounded_b(panel_radius),
+                |header| {
+                    header
+                        .border_b_1()
+                        .border_color(theme::color("controls.divider"))
+                },
+            )
+            .hover(|header| header.bg(theme::color("controls.controlHover")))
+            .w_full()
+            .h(px(45.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pr_4()
+            .child(collapse)
+            .child(close);
         let panel = div()
             .id("background-editor")
             .accessibility_id("background-editor")
@@ -2039,7 +2109,7 @@ impl Render for BackgroundEditor {
             .occlude()
             .bg(theme::color("window.surface").alpha(1.))
             .text_color(theme::color("window.text"))
-            .text_size(px(13.))
+            .text_size(px(TEXT_SIZE))
             .when(theme::shadows(), |panel| panel.shadow_lg())
             .on_key_down(
                 cx.listener(move |editor, event: &gpui::KeyDownEvent, window, cx| {
@@ -2106,7 +2176,6 @@ impl Render for BackgroundEditor {
                     })
                     .when(image.is_none() && !show_live_preview, |slot| {
                         slot.text_color(theme::color("window.mutedText"))
-                            .text_size(px(12.))
                             .child(translate("Choose an image or a generated background"))
                     }),
             )

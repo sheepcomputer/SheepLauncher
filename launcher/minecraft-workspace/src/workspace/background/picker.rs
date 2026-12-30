@@ -1,4 +1,4 @@
-use super::{BackgroundEditor, ColorPickerState, button, theme, translate};
+use super::{BackgroundEditor, ColorPickerState, TEXT_SIZE, button, theme, translate};
 use gpui::{
     Anchor, App, Context, Div, Entity, Hsla, Role, Toggled, div, hsla, linear_color_stop,
     linear_gradient, prelude::*, px,
@@ -127,7 +127,7 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_3()
-        .text_size(px(13.))
+        .text_size(px(TEXT_SIZE))
         .text_color(theme::color("window.text"))
         .child(if active == 0 {
             palette(state, id, cx)
@@ -142,7 +142,7 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
                 .child(div().size_5().rounded_sm().bg(color))
                 .child(
                     Input::new(picker.hex_input())
-                        .small()
+                        .with_size(px(TEXT_SIZE / 0.875))
                         .accessibility_id(format!("{id}-hex"))
                         .aria_label(translate("Hex color")),
                 ),
@@ -234,7 +234,6 @@ fn sliders(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(px(12.))
                 .child(div().w_16().child(translate(label)))
                 .child(
                     div()
