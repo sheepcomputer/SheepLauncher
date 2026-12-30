@@ -15,15 +15,9 @@ LINUX = "ubuntu-26.04"
 WORKSPACE = b"launcher/minecraft-workspace/"
 CI_DIRECTORIES = (b".github/actions/", b".github/scripts/", b".github/workflows/")
 BUILD_FILENAMES = {
-    b".gitmodules",
     b"CMakeLists.txt",
-    b"CMakePresets.json",
-    b"CMakeUserPresets.json",
     b"GNUmakefile",
     b"Makefile",
-    b"flake.lock",
-    b"vcpkg-configuration.json",
-    b"vcpkg.json",
 }
 DUAL_PLATFORM_FILENAMES = {
     b".clang-tidy",
@@ -35,7 +29,7 @@ DUAL_PLATFORM_FILENAMES = {
 }
 CPP_SUFFIXES = (b".c", b".cc", b".cpp", b".cxx", b".h", b".hh", b".hpp", b".hxx", b".inc")
 BUILD_SUFFIXES = (
-    b".cmake", b".cmake.in", b".nix", b".sh", b".entitlements", b".plist", b".plist.in",
+    b".cmake", b".cmake.in", b".sh", b".entitlements", b".plist", b".plist.in",
     b".pbxproj", b".xcconfig",
 )
 RUST_INTEGRATION_FILENAMES = {b"bridge.rs", b"ffi.rs", b"macos.rs", b"protocol.rs"}
@@ -86,7 +80,7 @@ def classify_path(path):
             or b".cargo" in directories):
         return Change.DUAL_PLATFORM
     if (filename in BUILD_FILENAMES or path.endswith(BUILD_SUFFIXES)
-            or path == b"launcher/Launcher.in" or b"packaging" in directories
+            or b"packaging" in directories
             or any(directory.endswith(b".xcodeproj") for directory in directories)):
         return Change.BUILD
     if path.startswith(WORKSPACE):

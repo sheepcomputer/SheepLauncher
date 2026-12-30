@@ -14,7 +14,6 @@ from workspace_comments import comment_line
 
 
 CPP = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".hxx", ".mm"}
-SHEEP = Path("launcher/sheep")
 WORKSPACE = Path("launcher/minecraft-workspace")
 
 
@@ -97,14 +96,10 @@ def tidy_checks(base, *, local=False):
     build = Path(os.getenv("SHEEP_BUILD_DIR", "build/sheep"))
     candidates = []
     for path, spans in changes(base):
-        if not is_cpp(path):
+        if not is_cpp(path) or not spans:
             continue
-        if SHEEP in path.parents:
-            if local:
-                candidates.append((path, "--header-filter=.*/launcher/sheep/.*"))
-        elif spans:
-            lines = json.dumps([{"name": str(path), "lines": spans}])
-            candidates.append((path, "--line-filter=" + lines))
+        lines = json.dumps([{"name": str(path), "lines": spans}])
+        candidates.append((path, "--line-filter=" + lines))
     if not candidates:
         return
     if local and not (build / "compile_commands.json").is_file():
@@ -114,8 +109,6 @@ def tidy_checks(base, *, local=False):
     def check(candidate):
         path, scope = candidate
         command = [tool, "-p", str(build), "--quiet", "--warnings-as-errors=*", scope, str(path)]
-        if Path("libraries/LocalPeer") in path.parents:
-            command.insert(1, "--config-file=.clang-tidy")
         if not local:
             subprocess.run(command, check=True)
             return
@@ -130,7 +123,6 @@ def tidy_checks(base, *, local=False):
         for candidate in candidates:
             check(candidate)
     else:
-        # Match the workflow's parallelism for full Sheep translation units.
         with ThreadPoolExecutor(max_workers=3) as pool:
             # Consume every result so a nonzero exit fails the job.
             list(pool.map(check, candidates))
