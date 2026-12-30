@@ -198,7 +198,6 @@ fn picker_repairs_corrupt_loader_index_and_reuses_validated_cache() {
     let choices = engine.component_catalog(uid, OLD, false).unwrap();
     assert_eq!(choices[0].version, "0.16.14");
     assert_eq!(fs::read_to_string(&index).unwrap(), valid);
-    // A first visit to a loader may have only a malformed, recent parent.
     fs::remove_file(&index).unwrap();
     let parent = engine.data.join("meta/index.json");
     fs::write(&parent, r#"{"formatVersion":1,"packages":false}"#).unwrap();
@@ -217,8 +216,6 @@ fn picker_repairs_corrupt_loader_index_and_reuses_validated_cache() {
             .version,
         "0.16.14"
     );
-    // A structurally invalid cache also needs recovery. A failed repair
-    // must not replace the local file with an unverified response.
     fs::write(&index, "{}").unwrap();
     assert!(engine.component_catalog(uid, OLD, false).is_err());
     assert_eq!(fs::read_to_string(&index).unwrap(), "{}");

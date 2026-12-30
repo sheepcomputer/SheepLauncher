@@ -150,7 +150,6 @@ pub(crate) fn valid_relationships(row: &Value, keys: [&str; 2]) -> bool {
     })
 }
 
-// Local patches must pass the same checks in the editor and during launch.
 pub(crate) fn valid_component_arrays(data: &Value) -> bool {
     let valid = |key: &str, member: fn(&Value) -> bool| {
         data.get(key).is_none_or(|value| {
@@ -338,8 +337,6 @@ impl Engine {
             if cached.is_ok() || mode != IndexMode::Repair {
                 return cached;
             }
-            // The online loader catalog needs a fresh parent digest before
-            // it can replace a damaged version list.
             parent_mode = IndexMode::Refresh;
         }
         self.download_metadata_list(uid, &path, parent_mode, cancelled)

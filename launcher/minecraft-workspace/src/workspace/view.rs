@@ -3588,7 +3588,6 @@ impl Workspace {
                                 footer.border_t_1().border_color(color("window.border"))
                             })
                             .when_some(form_dialog.zip(footer_error), |footer, ((id, _), error)| {
-                                // Fit validation in the unused space beside the actions.
                                 footer.child(
                                     dialog_alert(div().child(error.to_owned()), id, error)
                                         .flex_1()

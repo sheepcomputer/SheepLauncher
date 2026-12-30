@@ -119,7 +119,6 @@ pub const MSA_CLIENT_ID: &str = match option_env!("LAUNCHER_MSA_CLIENT_ID") {
 pub struct Engine {
     state: Arc<State>,
     editor: Option<Arc<library::EditorBinding>>,
-    // Only the launch's private Engine clone records failed metadata and Java requests.
     launch_failure: Option<Arc<Mutex<Option<DownloadFailure>>>>,
 }
 

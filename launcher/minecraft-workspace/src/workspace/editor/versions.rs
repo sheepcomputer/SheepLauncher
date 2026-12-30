@@ -2023,7 +2023,6 @@ impl Editor {
             }))
             .w_full()
             .max_w(px(480.))
-            // Leave space above the centered dialog for the feedback overlay and title bar.
             .max_h(window.viewport_size().height - px(2. * (shell::HEADER_HEIGHT + 52.)))
             .relative()
             .rounded_md()

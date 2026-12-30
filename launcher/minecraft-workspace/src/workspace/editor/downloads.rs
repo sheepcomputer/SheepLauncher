@@ -462,7 +462,6 @@ impl Editor {
     }
 
     pub(super) fn resume_download_search(&mut self, cx: &mut Context<Self>) {
-        // A first-page search clears the pending request only once it can start.
         if self.downloads.search_due
             && self.page == Page::Downloads
             && !self.downloads.curseforge

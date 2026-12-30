@@ -52,7 +52,6 @@ impl Formatter {
             NSUnitInformationStorage::exabytes(),
         ]
         .map(|unit| units.stringFromUnit(&unit).to_string());
-        // Keep the launcher's SI spellings for English, including lowercase kB.
         if locale.languageCode().to_string() == "en" {
             labels = UNITS.map(str::to_owned);
         }

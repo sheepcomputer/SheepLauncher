@@ -27,9 +27,7 @@ fn parse(contents: &Revision) -> Result<Environment, String> {
 }
 
 enum Listing {
-    /// One unreadable definition must not hide the other cards.
     Cards,
-    /// A group edit needs a complete snapshot before it can write.
     Membership,
 }
 

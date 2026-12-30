@@ -642,7 +642,6 @@ pub(in crate::workspace) fn heading_with_status(
     let Some(status) = status else {
         return heading.into_any_element();
     };
-    // Keep the heading's natural height even when a message wraps to two lines.
     div()
         .flex_none()
         .flex()

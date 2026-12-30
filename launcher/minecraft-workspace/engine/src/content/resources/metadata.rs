@@ -411,8 +411,6 @@ fn json_mod(resource: &mut Resource, kind: &str, bytes: &[u8]) -> Option<String>
     if resource.mod_id.trim().is_empty() {
         return None;
     }
-    // A missing or placeholder Forge name falls back to the index or
-    // filename. Fabric and Quilt use the mod ID as their default name.
     if kind == "forge" && resource.name == "Example Mod" {
         resource.name.clear();
     } else if kind != "forge" && resource.name.is_empty() {

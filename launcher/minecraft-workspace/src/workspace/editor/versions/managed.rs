@@ -266,7 +266,6 @@ impl Editor {
         &self,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        // An update can finish before the refreshed profile has an Updates section.
         if self.versions.pack_picker.is_some() && self.managed_pack().is_some() {
             return None;
         }
@@ -753,7 +752,6 @@ impl Editor {
                         },
                     ),
             );
-        // Let feedback resize the list without moving the search or update controls.
         page = page.child(table).children(feedback);
         if let Some(release) = picker.selected().filter(|_| picker.confirming) {
             let message = format!(

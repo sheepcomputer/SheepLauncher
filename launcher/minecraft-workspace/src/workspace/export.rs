@@ -64,8 +64,6 @@ impl Selection {
 
     fn refresh(&mut self, preview: ArchivePreview) {
         let mut next = Self::new(preview);
-        // New files haven't been reviewed. Keep only the user's existing
-        // selections, even when the new files would be selected by default.
         self.selected.retain(|path| next.sizes.contains_key(path));
         self.expanded.retain(|path| {
             next.nodes
