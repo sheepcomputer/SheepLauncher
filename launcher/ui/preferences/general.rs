@@ -35,6 +35,11 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
                     "Restore the previous workspace on startup",
                     true,
                 ),
+                Field::Toggle(
+                    "EditInstanceOnDoubleClick",
+                    "Open the instance editor on double-click",
+                    false,
+                ),
                 Field::Choice(
                     "InstSortMode",
                     "Sort instances by",
@@ -44,11 +49,6 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
                         ("LastLaunch", "Last launched"),
                         ("Playtime", "Playtime"),
                     ],
-                ),
-                Field::Toggle(
-                    "EditInstanceOnDoubleClick",
-                    "Open the instance editor on double-click",
-                    false,
                 ),
                 Field::Choice(
                     "InstRenamingMode",
@@ -60,6 +60,7 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
                         ("MetadataOnly", "Never rename folder"),
                     ],
                 ),
+                Field::Action("clear-metadata", "Clear Metadata Cache"),
             ],
         },
         Group {
@@ -237,6 +238,44 @@ impl Preferences {
                     .child(Self::browse_folder_button(key, label, cx)),
             )
             .into_any_element()
+    }
+
+    pub(in crate::workspace::preferences) fn metadata_cache_row(
+        &self,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = "clear-metadata";
+        let enabled = self.sheep.is_some() && !self.clearing_metadata;
+        shell::setting_row()
+            .child(translate("Metadata cache"))
+            .child(shell::dropdown_action(
+                editor::button(id, "Clear", enabled).aria_label(translate(label)),
+                id,
+                enabled,
+                false,
+                cx,
+                |this, _, cx| this.clear_metadata(cx),
+            ))
+            .into_any_element()
+    }
+
+    fn clear_metadata(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.sheep.clone().filter(|_| !self.clearing_metadata) else {
+            return;
+        };
+        self.clearing_metadata = true;
+        self.operation_error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = backend.run(crate::backend::Backend::metadata_clear, ()).await;
+            let _ = view.update(cx, |this, cx| {
+                this.clearing_metadata = false;
+                this.operation_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(in crate::workspace::preferences) fn workspace_folder_row(

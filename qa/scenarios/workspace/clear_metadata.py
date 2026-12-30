@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Isolate the original cache before exercising the library action."""
+"""Isolate the original cache before clearing it from Launcher Settings."""
 import uuid
 
-from . import library_menu
+from ..launcher_settings import open_page
 
 
 def recover_interrupted(ui):
@@ -96,13 +96,17 @@ def retry_engine(ui, app):
 
 
 def reject_clear(ax):
-    library_menu(ax, "clear-metadata", "Clear Metadata Cache")
-    ax.get_by_id("launcher-error", name="Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions.").wait_until_visible()
-    close = ax.within("launcher-error-dialog").get_by_id("launcher-error-close", name="Done")
+    ax.get_by_id("clear-metadata", name="Clear Metadata Cache").click()
+    dialog = ax.within("preferences-status-dialog")
+    dialog.get_by_id(
+        "preferences-status",
+        name="Could not clear metadata. Close Sheep and check the meta folder and metacache file permissions.",
+    ).wait_until_visible()
+    close = dialog.get_by_id("preferences-status-close", name="Dismiss status")
     if not {"AXButton", "id", "AXPress"}.issubset(close.wait_until_actionable().inspect()):
-        raise AssertionError("The launcher error must be dismissible by accessibility")
+        raise AssertionError("The settings error must be dismissible by accessibility")
     close.click()
-    ax.get_by_id("launcher-error-dialog").expect_absent()
+    ax.get_by_id("preferences-status-dialog").expect_absent()
 
 
 def exercise(ui, app):
@@ -139,6 +143,7 @@ INDEX
             printf '[]\n' > metacache
             stat -f '%d:%i' metacache meta/example/index.json > "$backup/before"
         ''')
+        open_page(ui, app, "General")
         reject_clear(ax)
         ui.shell(base + r'''
             test ! -L metacache && test ! -L meta && test -L meta/link || exit 79
@@ -147,10 +152,10 @@ INDEX
             printf 'fixture\n' | cmp -s - meta/example/index.json
             mv "$backup/valid" metacache
         ''')
-        library_menu(ax, "clear-metadata", "Clear Metadata Cache")
-        ax.get_by_id("pane/0/library").wait_until_actionable()
-        ax.get_by_id("library-status").expect_absent()
-        ax.get_by_id("launcher-error-dialog").expect_absent()
+        clear = ax.get_by_id("clear-metadata", name="Clear Metadata Cache")
+        clear.click()
+        clear.wait_until_actionable()
+        ax.get_by_id("preferences-status-dialog").expect_absent()
         ui.stop(app, menu=False)
         ui.shell(base + r'''
             test ! -e meta/example && test ! -L meta/link || exit 1
@@ -166,6 +171,7 @@ INDEX
             mv meta "$backup/empty"
             ln -s "$PWD/$backup/target" meta
         ''')
+        open_page(ui, app, "General")
         reject_clear(ax)
         ui.shell(base + 'test -L meta && test "$(cat "$backup/target/keep")" = keep')
     finally:
