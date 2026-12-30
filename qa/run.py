@@ -563,7 +563,8 @@ def main():
                         Path(__file__).with_name("glass-backdrop.m"), "-o", payload / "glass-backdrop"], check=True)
             backgrounds = ("launcher_settings.custom_background", "launcher_settings.background_shader_playback",
                            "launcher_settings.background_image_dithering")
-            if any(case.id in backgrounds for case in cases):
+            if any(case.id in backgrounds or case.id in ("workspace.instance_sidebar_customization",
+                                                         "instance_management.details") for case in cases):
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
                         Path(__file__).with_name("background-tick.m"), "-o", payload / "background-tick"], check=True)
             pack_drops = ("workspace.drop_resource", "modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project")

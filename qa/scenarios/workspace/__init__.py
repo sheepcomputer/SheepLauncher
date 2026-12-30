@@ -369,9 +369,9 @@ def open_sidebar_picker(ax):
         scale = pointer_scale(ax.ui)
         ax.ui.screen.mouseMove(round((x + width / 2) * scale), round((y + height / 2) * scale))
         ax.ui.screen.mousePress(3)
-    customize = ax.get_by_id("customize-instance-sidebar", name="Customize")
+    customize = ax.get_by_id("customize-instance-sidebar", name="Customize Sidebar")
     if not {"AXMenuItem", "id", "AXPress"}.issubset(customize.wait_until_actionable().inspect()):
-        raise AssertionError("Missing accessible Customize action")
+        raise AssertionError("Missing accessible Customize Sidebar action")
     customize.click()
     ax.get_by_id("instance-sidebar-customize-done").wait_until_actionable()
 
@@ -395,14 +395,26 @@ def enable_sidebar_actions(ax, *actions):
 
 def sidebar_details(ui, app):
     from ..launching.stop import preserve_workspace
+    from ..launcher_settings.sorting import preferences
+    from ..launcher_settings.custom_background import display_updates
 
-    with preserve_workspace(ui, app, playable=False) as root:
-        ui.shell(root + r"""
+    with (preserve_workspace(ui, app, playable=False) as root,
+          preferences(ui, app, root) as base, display_updates(ui)):
+        ui.shell(base + r"""
+            sed -i '' '/^PaneAnimation=/d' "$localcfg"
+            printf '\nPaneAnimation=natural\n' >> "$localcfg"
             if test -f "$settings" && plutil -extract instance_sidebar_components json -o - "$settings" >/dev/null 2>&1; then
                 plutil -remove instance_sidebar_components "$settings"
             fi
         """)
         check_sidebar_details(ui, app, root)
+        ui.shell(base + r"""sed -i '' 's/^PaneAnimation=natural$/PaneAnimation=off/' "$localcfg" """)
+        ui.launch(app)
+        ax = ui.ax(app)
+        ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible(45)
+        open_sidebar_picker(ax)
+        check_widget_motion(ui, ax, pointer_scale(ui), moving=False)
+        ax.get_by_id("instance-sidebar-customize-done").click()
 
 
 def sidebar_layout(ui, root, expected):
@@ -546,6 +558,27 @@ def check_picker_drag(ui, ax, scale):
     print("Verified title-only dragging and the hover glyph", flush=True)
 
 
+def check_widget_motion(ui, ax, scale, *, moving):
+    from PIL import ImageChops
+    from .pane_regression import guest_pixels, pixels
+
+    folder = ax.within("instance-sidebar").get_by_id("sidebar-minecraft-folder")
+    x, y, width, height = folder.frame()
+    glyph = pixels((x + 6, y + 4, x + 32, y + height - 3), scale)
+    first = guest_pixels(ui).crop(glyph)
+    deadline = time.monotonic() + (2 if moving else .6)
+    changed = False
+    while time.monotonic() < deadline:
+        time.sleep(.08)
+        if ImageChops.difference(first, guest_pixels(ui).crop(glyph)).getbbox():
+            changed = True
+            break
+    if changed != moving:
+        raise AssertionError("Unexpected sidebar widget motion")
+    if folder.frame() != (x, y, width, height):
+        raise AssertionError("The widget animation moved the drag target")
+
+
 def check_sidebar_reorder(ui, ax, root, scale):
     from PIL import ImageChops
     from .pane_drag import dragging
@@ -569,6 +602,7 @@ def check_sidebar_reorder(ui, ax, root, scale):
         delta = ImageChops.difference(before, marker).convert("L")
         if sum(delta.histogram()[30:]) < delta.width:
             raise AssertionError("Missing insertion line above Instance Folder")
+        check_widget_motion(ui, ax, scale, moving=True)
     reordered = ["divider", "sidebar-minecraft-folder", "sidebar-mods-folder",
                  "sidebar-instance-folder", "divider"]
     sidebar_layout(ui, root, reordered)
@@ -663,6 +697,7 @@ def check_sidebar_details(ui, app, root):
     for removed in ("sidebar-content", "sidebar-notes", "page/overview"):
         ax.get_by_id("sidebar-component/" + removed).expect_absent(0)
     scale = pointer_scale(ui)
+    check_widget_motion(ui, ax, scale, moving=True)
     check_picker_sections(ui, ax, scale)
     check_picker_drag(ui, ax, scale)
     # Leave room for the ten icon samples in the guest's short window.
@@ -677,6 +712,7 @@ def check_sidebar_details(ui, app, root):
         toggle.click()
         toggle.expect_checked()
     ax.get_by_id("instance-sidebar-customize-done").click()
+    check_widget_motion(ui, ax, scale, moving=False)
     rows = (
         ("rename", "Rename", "rename-instance-name", "Name"),
         ("group", "Change Group", "instance-overview-group", "Change group"),
