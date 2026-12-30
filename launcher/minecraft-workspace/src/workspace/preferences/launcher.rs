@@ -78,7 +78,14 @@ pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
         },
         Group {
             label: "Background",
-            fields: &[Field::Custom("Customize Background")],
+            fields: &[
+                Field::Toggle(
+                    crate::workspace::background::PAUSE_KEY,
+                    "Pause unfocused animated background",
+                    false,
+                ),
+                Field::Custom("Customize background"),
+            ],
         },
         Group {
             label: "Dock Icon",

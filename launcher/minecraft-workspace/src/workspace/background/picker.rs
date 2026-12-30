@@ -1,11 +1,34 @@
-use super::{BackgroundEditor, ColorPickerState, button, theme, translate};
+use super::{BackgroundEditor, ColorPickerState, TEXT_SIZE, button, theme, translate};
 use gpui::{
     Anchor, App, Context, Div, Entity, Hsla, Role, Toggled, div, hsla, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
 use gpui_component::{
-    Colorize, Sizable, button::Button, input::Input, popover::Popover, slider::Slider,
+    Colorize, Sizable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::Input,
+    popover::Popover,
+    slider::Slider,
 };
+
+fn swatch(id: impl Into<gpui::ElementId>, color: Hsla, border: Option<Hsla>, cx: &App) -> Button {
+    Button::new(id)
+        .custom(ButtonCustomVariant::new(cx))
+        .flex_none()
+        .p_0()
+        .border_0()
+        .rounded_none()
+        .child(
+            div()
+                .id("swatch-fill")
+                .size_full()
+                .flex_none()
+                .rounded_sm()
+                .when_some(border, |fill, border| fill.border_1().border_color(border))
+                .bg(color)
+                .hover(move |style| style.bg(color.lighten(0.1))),
+        )
+}
 
 pub(super) fn color_control(
     state: &Entity<ColorPickerState>,
@@ -16,13 +39,10 @@ pub(super) fn color_control(
     let picker = state.read(cx);
     let open = picker.is_open();
     let color = picker.value().unwrap_or_default();
-    let trigger = Button::new("swatch")
+    let trigger = swatch("swatch", color, None, cx)
         .role(None::<Role>)
         .tab_stop(false)
-        .size(px(32.))
-        .bg(color)
-        .border_1()
-        .border_color(theme::color("controls.divider"));
+        .size(px(32.));
     let keyboard = state.clone();
     let accessible = state.clone();
     let popup = state.clone();
@@ -107,7 +127,7 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_3()
-        .text_size(px(13.))
+        .text_size(px(TEXT_SIZE))
         .text_color(theme::color("window.text"))
         .child(if active == 0 {
             palette(state, id, cx)
@@ -122,7 +142,7 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
                 .child(div().size_5().rounded_sm().bg(color))
                 .child(
                     Input::new(picker.hex_input())
-                        .small()
+                        .with_size(px(TEXT_SIZE / 0.875))
                         .accessibility_id(format!("{id}-hex"))
                         .aria_label(translate("Hex color")),
                 ),
@@ -131,37 +151,16 @@ fn panel(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
 }
 
 fn palette(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
-    use gpui_component::{
-        ActiveTheme, blue, cyan, green, orange, pink, purple, red, stone, yellow,
-    };
-    let colors = cx.theme();
-    let featured = [
-        colors.red,
-        colors.red_light,
-        colors.blue,
-        colors.blue_light,
-        colors.green,
-        colors.green_light,
-        colors.yellow,
-        colors.yellow_light,
-        colors.cyan,
-        colors.cyan_light,
-        colors.magenta,
-        colors.magenta_light,
-    ];
-    let swatch = |key: String, color: Hsla| {
+    use gpui_component::{blue, cyan, green, orange, pink, purple, red, stone, yellow};
+
+    let palette_swatch = |key: String, color: Hsla| {
         let hover = state.clone();
         let select = state.clone();
-        Button::new(key.clone())
+        swatch(key.clone(), color, Some(color.darken(0.1)), cx)
             .accessibility_id(key)
             .accessibility_label(color.to_hex())
             .aria_selected(state.read(cx).value() == Some(color))
             .size_5()
-            .p_0()
-            .rounded_sm()
-            .bg(color)
-            .border_1()
-            .border_color(color.darken(0.1))
             .on_hover(move |entered, window, cx| {
                 if *entered {
                     hover.update(cx, |picker, cx| picker.preview_color(color, window, cx));
@@ -172,30 +171,16 @@ fn palette(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
             })
     };
     let shades = [950, 900, 800, 700, 600, 500, 400, 300, 200, 100, 50];
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div().flex().gap_1().mb_2().children(
-                featured
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, color)| swatch(format!("{id}-featured-{index}"), color)),
-            ),
-        )
-        .children(
-            [stone, red, orange, yellow, green, cyan, blue, purple, pink]
-                .into_iter()
-                .enumerate()
-                .map(|(row, family)| {
-                    div().flex().gap_1().children(
-                        shades.map(|shade| {
-                            swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
-                        }),
-                    )
-                }),
-        )
+    div().flex().flex_col().gap_1().children(
+        [stone, red, orange, yellow, green, cyan, blue, purple, pink]
+            .into_iter()
+            .enumerate()
+            .map(|(row, family)| {
+                div().flex().gap_1().children(shades.map(|shade| {
+                    palette_swatch(format!("{id}-swatch-{row}-{shade}"), family(shade))
+                }))
+            }),
+    )
 }
 
 fn sliders(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
@@ -249,7 +234,6 @@ fn sliders(state: &Entity<ColorPickerState>, id: &str, cx: &App) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(px(12.))
                 .child(div().w_16().child(translate(label)))
                 .child(
                     div()

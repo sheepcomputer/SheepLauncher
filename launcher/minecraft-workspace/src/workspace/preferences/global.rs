@@ -26,6 +26,7 @@ impl GlobalState {
 
 pub(super) fn local_only(key: &str) -> bool {
     key == crate::workspace::restoration::KEY
+        || key == crate::workspace::background::PAUSE_KEY
         || key == crate::workspace::pane_animation::KEY
         || crate::workspace::pane_appearance::is_key(key)
         || crate::workspace::toolbar::is_key(key)
