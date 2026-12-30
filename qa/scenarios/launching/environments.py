@@ -727,12 +727,13 @@ def visible_previews(ui, ax, options):
         image = Image.open(BytesIO(ui.frame)).convert("RGB")
         for key, option in options.items():
             x, y, w, _ = option.frame()
-            if key in seen or x < left - 1 or x + 95 >= left + width:
+            if key in seen or x < left - 1 or x + w - 20 >= left + width:
                 continue
             def sample(a, b):
                 return image.getpixel(((x + a)*scale, (y + b)*scale))
             reference = sample(24, 25)
-            cells = [sample(a, b) for a, b in ((24, 25), (95, 25), (24, 53), (95, 53), (68, 25))]
+            right = w - 20
+            cells = [sample(a, b) for a, b in ((24, 25), (right, 25), (24, 51), (right, 51), (62, 25))]
             active = tuple(max(abs(c-d) for c, d in zip(rgb, reference)) < 12 for rgb in cells)
             expected = {"grid": (1, 0, 0, 0, 0), "side-by-side": (1, 0, 1, 0, 0),
                         "stacked": (1, 1, 0, 0, 1), "primary-with-sidebar": (1, 0, 1, 0, 1),
@@ -769,6 +770,11 @@ def layout_options(ui, ax, base):
         frames.append(option.frame())
     if len(set(frames)) != 5 or any(min(w, h) < 24 for _, _, w, h in frames):
         raise AssertionError("Expected five separate layout previews")
+    left, _, width, _ = ax.get_by_id("environment-layout").frame()
+    start = min(x for x, _, _, _ in frames)
+    end = max(x + w for x, _, w, _ in frames)
+    if start < left or end > left + width or abs((start - left) - (left + width - end)) > 2:
+        raise AssertionError("Expected the layout previews to be centered")
     options[-1].expect_selected()
     visible_previews(ui, ax, dict(zip(keys, options)))
     environment_preview.exercise(ui, ax, base + SAVED, page)
