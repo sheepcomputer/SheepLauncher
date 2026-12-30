@@ -1,6 +1,6 @@
 ---
 name: pull-request
-description: Prepare, open, update or review SheepLauncher PRs against main. Use when starting a topic, receiving or sending a main merge notice, before committing or publishing feature and GUI work, addressing CI failures, or reporting PR readiness.
+description: Prepare, open, update or review SheepLauncher PRs against main. Use when starting a topic, verifying a merge, before committing or publishing feature and GUI work, addressing CI failures, or reporting PR readiness.
 ---
 
 # SheepLauncher pull requests
@@ -14,7 +14,7 @@ automatic merge queue.
 ## Sync with main
 
 Run this check in your own worktree before starting a task, before submitting
-or updating a PR, and when the PR agent confirms a merge. Run each command
+or updating a PR, and after a merge. Run each command
 only if the previous one succeeded.
 
 ```sh
@@ -30,10 +30,6 @@ HEAD and files. Ignore unrelated remote-tracking comparisons in the status
 line when deciding whether main is current. If a fetch fails, report stale
 state and retry before publishing. Never infer a merge from build approval.
 
-- **On notification**, verify the announced main SHA is equal to or an
-  ancestor of the fetched SHA with `git merge-base --is-ancestor`. If it
-  is missing, stop and reconcile with the PR agent. Reply with the fetched
-  SHA, topic, and status (current, updated, deferred or blocked).
 - **Protect work first.** If there are edits, untracked work, an operation
   in progress, an unexpected branch or a diverged published topic, inspect
   and preserve it. Defer branch changes until a clean checkpoint. Never
@@ -41,8 +37,7 @@ state and retry before publishing. Never infer a merge from build approval.
 - **Finished topic.** Confirm the PR actually merged, including squash
   merges, and check for subsequent unmerged work. Leave the completed
   branch intact. When assigned the next task, create a fresh owned topic
-  with `git switch --no-track -c "$new_topic" "$main_sha"`. An idle
-  agent only acknowledges the notice.
+  with `git switch --no-track -c "$new_topic" "$main_sha"`.
 - **Active topic.** If the second count is zero, main is already included.
   If only the first count is zero, use `git merge --ff-only "$main_sha"`.
   If both counts are positive, inspect the incoming changes, then run
@@ -57,21 +52,13 @@ state and retry before publishing. Never infer a merge from build approval.
   If main advances again during verification, repeat the check before
   publication.
 
-## Notify after merging (PR agent)
+## Verify the merge (PR agent)
 
 After a verified and authorized merge, confirm the PR state, base and
 merge commit with `gh pr view "$number" --json state,baseRefName,mergeCommit`.
 Require `MERGED` into `main`. Fetch main as above and confirm the returned
-merge commit is reachable from the fetched SHA. Never announce a queued
-merge or a merge into another topic as a main update.
-
-Use the Rex skill to locate the current SheepLauncher session and the
-`feat` and `gui` agent prompts. Confirm the targets before sending with
-explicit session and block IDs. Leave occupied prompts and drafts intact.
-Send both agents the PR numbers, full new main SHA and affected areas.
-Ask each to run the sync check and acknowledge its status. Confirm replies,
-retry unavailable recipients when possible, and report unacknowledged,
-deferred or blocked updates to the user. Do not operate their branches.
+merge commit is reachable from the fetched SHA. Treat only a verified
+merge into `main` as a main update.
 
 ## Scope and base
 
@@ -137,7 +124,7 @@ CI result or merge is needed for a preview. Never update or publish integration.
 - Ready main PRs from repository writers on same-repository branches are
   automatically queued at the checked head SHA when GitHub reports a clean
   merge and successful checks. After removal, investigate and rerun CI or
-  push a fix. Confirm the actual merge before sending notifications.
+  push a fix. Verify the merge on the remote branch.
 - Run `bash .github/scripts/verify-macos.sh` on a trusted, clean checkout
   for native verification. Repeat after head changes. Report native and
   signed-in VM results separately. GitHub does not wait for local checks.
