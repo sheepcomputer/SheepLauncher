@@ -21,8 +21,7 @@ use super::{
     translate,
 };
 
-const RESOURCE_MANAGEMENT_SUPPORT: &str = "Minecraft resource management support";
-const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
+pub(super) const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
 const INACTIVE_INSTANCE_FPS: &str = "InactiveInstanceFPS";
 const HIDDEN_INSTANCE_FPS: &str = "HiddenInstanceFPS";
 const ENVIRONMENT: &str = "Environment Variables";
@@ -62,7 +61,10 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
         Group {
             label: "Resource Management",
             fields: &[
-                Field::Custom(RESOURCE_MANAGEMENT_SUPPORT),
+                Field::SectionNotice(
+                    "resource-management",
+                    "Limit frame rates and mute background audio across all Minecraft instances.",
+                ),
                 Field::Toggle("ResourceManagement", "Manage Minecraft resources", true),
                 Field::Number(ACTIVE_INSTANCE_FPS, "Active instance FPS", "0"),
                 Field::Number(INACTIVE_INSTANCE_FPS, "Inactive visible instance FPS", "30"),
@@ -415,9 +417,6 @@ impl Preferences {
             "Download, remove and refresh managed Java installations" => {
                 self.managed_java_control(cx)
             }
-            RESOURCE_MANAGEMENT_SUPPORT => runtime_notice(translate(
-                "Applies to all instances. Set active FPS to 0 to use Minecraft’s own limit.",
-            )),
             "Maximized window compatibility" => return Some(runtime_status(
                 "preferences-maximized-warning",
                 "Embedded games use the pane dimensions. Maximizing applies to standalone game windows.",
@@ -446,6 +445,11 @@ impl Preferences {
             _ => return None,
         };
         Some(control.into_any_element())
+    }
+
+    pub(super) fn resource_control_enabled(&self, key: &str, cx: &Context<Self>) -> bool {
+        (key != "MuteBackgroundInstances" && resource_fps_bounds(key).is_none())
+            || self.runtime_flag("ResourceManagement", cx)
     }
 
     fn runtime_flag(&self, key: &'static str, cx: &Context<Self>) -> bool {
