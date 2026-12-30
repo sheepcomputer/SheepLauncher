@@ -34,19 +34,13 @@ review and verification separate. A preview does not establish a QA pass.
 
 ## Keep topic worktrees current
 
-Before starting a task, before submitting or updating a PR, and on each
-confirmed merge notice, follow [Sync with main](.agents/skills/pull-request/SKILL.md#sync-with-main).
+Before starting a task or submitting or updating a PR, follow
+[Sync with main](.agents/skills/pull-request/SKILL.md#sync-with-main).
 Fetch and compare `origin/main` in your own worktree. Preserve unfinished
 work and report deferred updates. Start the next task after a merged PR
 on a fresh owned branch from the latest `origin/main`. Bring an active
 topic up to date at a clean checkpoint and rerun affected verification.
 Never reset, automatically stash, rewrite shared history or force-push to sync.
-
-After each authorized, verified merge into `main`, the PR agent confirms
-the merged commit is on the remote branch, then notifies both the feature
-and GUI agents and checks their acknowledgements. Include PR numbers and
-the new main SHA. Report outstanding syncs. Build approval alone does not
-trigger a merge or a merge notice.
 
 ## Implementation agents
 
