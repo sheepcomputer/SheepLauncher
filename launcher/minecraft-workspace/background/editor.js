@@ -37,7 +37,6 @@ function composite(canvas) {
   return output;
 }
 
-// The host requests one sample at a time, including when the preview is offscreen.
 const sampleSurface = document.createElement("canvas");
 const sampleContext = sampleSurface.getContext("2d", { willReadFrequently: true });
 

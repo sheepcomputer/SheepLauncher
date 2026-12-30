@@ -38,6 +38,23 @@ def check_playback(ui, bounds, *, playing):
         raise AssertionError("Unexpected GIF playback state")
 
 
+def check_unfocused(ui, bounds, *, playing):
+    ui.shell("""osascript -l JavaScript -e 'ObjC.import("AppKit");
+        $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.apple.finder")
+        .firstObject.activateWithOptions(2)' >/dev/null""")
+    try:
+        check_playback(ui, bounds, playing=playing)
+    finally:
+        ui.shell("""osascript -l JavaScript -e '
+            ObjC.import("AppKit");
+            const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+            const path = ObjC.unwrap($.NSHomeDirectory()) + "/SheepQA/runtime/SheepLauncher.app/Contents/MacOS/SheepLauncher";
+            for (let i = 0; i < apps.count; i++) {
+                const app = apps.objectAtIndex(i);
+                if (ObjC.unwrap(app.executableURL.path) === path) app.activateWithOptions(2);
+            }' >/dev/null""")
+
+
 def exercise(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         animation, poster = fixture()
@@ -71,25 +88,27 @@ def exercise(ui, app):
             ax.get_by_id("background-done").click()
             ax.get_by_id("background-editor").expect_absent()
             check_playback(ui, bounds, playing=True)
+            check_unfocused(ui, bounds, playing=True)
             open_page(ui, app, "Appearance")
             pause = ax.get_by_id("preferences-toggle/PauseAnimatedBackgrounds",
                                  name="Pause unfocused animated background")
             editor = ax.get_by_id("preferences-customize-background", name="Customize background")
             if pause.frame()[1] >= editor.frame()[1]:
                 raise AssertionError("Expected the pause switch above Customize background")
-            check_playback(ui, bounds, playing=True)
             pause.click()
             pause.expect_checked()
             saved(ui, base, "PauseAnimatedBackgrounds", "true")
-            check_playback(ui, bounds, playing=False)
             ui.key("meta-w")
             ax.get_by_id("launcher-settings-search").expect_absent()
+            check_unfocused(ui, bounds, playing=False)
             check_playback(ui, bounds, playing=True)
             ui.stop(app, menu=False)
             start(ui, app)
             open_page(ui, app, "Appearance")
             pause.expect_checked()
-            check_playback(ui, pane.frame(), playing=False)
+            ui.key("meta-w")
+            ax.get_by_id("launcher-settings-search").expect_absent()
+            check_unfocused(ui, pane.frame(), playing=False)
         finally:
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
