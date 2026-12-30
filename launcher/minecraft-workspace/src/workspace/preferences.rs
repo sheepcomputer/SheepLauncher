@@ -833,6 +833,7 @@ impl Preferences {
             }
             let reload_library = changes.keys().any(|key| {
                 *key != "DockIcon"
+                    && *key != super::background::PAUSE_KEY
                     && *key != pane_animation::KEY
                     && *key != super::restoration::KEY
                     && !theme::glass::is_key(key)
@@ -859,6 +860,9 @@ impl Preferences {
                         &self.initial[tab_icons::COUNT.key],
                         &self.initial[tab_icons::COLOR_KEY],
                     );
+                }
+                if let Some(value) = changes.get(super::background::PAUSE_KEY) {
+                    workspace.pause_animated_backgrounds = value == "true";
                 }
                 if let Some(value) = changes.get(pane_animation::KEY) {
                     workspace
@@ -1228,7 +1232,7 @@ impl Preferences {
                 let layout = toolbar::Layout::parse(&self.get(toolbar::LAYOUT_KEY, cx));
                 return super::view::tab_icon_preview(prefs, layout).into_any_element();
             }
-            Field::Custom("Customize Background") => {
+            Field::Custom("Customize background") => {
                 let id = "preferences-customize-background";
                 return shell::action(
                     shell::setting_row()
@@ -1306,6 +1310,7 @@ impl Preferences {
                         | "ResourceManagement"
                         | "MuteBackgroundInstances"
                         | pane_appearance::ACTIVE_EDGES
+                        | super::background::PAUSE_KEY
                         | super::restoration::KEY
                 ) {
                     let enabled = !matches!(

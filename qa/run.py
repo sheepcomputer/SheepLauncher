@@ -561,6 +561,11 @@ def main():
             if any(case.id == "launcher_settings.glass_controls" for case in cases):
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
                         Path(__file__).with_name("glass-backdrop.m"), "-o", payload / "glass-backdrop"], check=True)
+            backgrounds = ("launcher_settings.custom_background", "launcher_settings.background_shader_playback",
+                           "launcher_settings.background_image_dithering")
+            if any(case.id in backgrounds for case in cases):
+                sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
+                        Path(__file__).with_name("background-tick.m"), "-o", payload / "background-tick"], check=True)
             pack_drops = ("workspace.drop_resource", "modpacks.archive_drag_drop", "modpacks.archive_drop_batch", "modpacks.remote_modrinth_project")
             # Native Quit and titlebar actions share the display scale in every feature group.
             sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "CoreGraphics",
