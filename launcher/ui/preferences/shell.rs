@@ -487,11 +487,33 @@ pub(in crate::workspace) fn preferences_row(
     icon: &'static str,
     active: bool,
 ) -> Stateful<Div> {
+    preferences_nav_row(id, label, settings_icon(icon), active)
+}
+
+pub(super) fn preferences_section_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    active: bool,
+) -> Stateful<Div> {
+    preferences_nav_row(id, label, div().w(px(20.)).flex_none(), active)
+        .h(px(28.))
+        .text_size(px(12.))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|row| row.border_color(color("controls.focus")))
+}
+
+fn preferences_nav_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    icon: impl IntoElement,
+    active: bool,
+) -> Stateful<Div> {
     nav_row(
         id,
         label,
         None,
-        settings_icon(icon),
+        icon,
         active,
         if active {
             preset_color("settings.navText", "sidebar.text")
