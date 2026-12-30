@@ -55,6 +55,13 @@ def check_unfocused(ui, bounds, *, playing):
             }' >/dev/null""")
 
 
+def close_settings(ui, ax):
+    x, y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" prefs-close').split())
+    ui.screen.mouseMove(x, y)
+    ui.screen.mousePress(1)
+    ax.get_by_id("launcher-settings-search").expect_absent()
+
+
 def exercise(ui, app):
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         animation, poster = fixture()
@@ -87,6 +94,7 @@ def exercise(ui, app):
             ax.get_by_id("background-enabled").expect_checked()
             ax.get_by_id("background-done").click()
             ax.get_by_id("background-editor").expect_absent()
+            print("Background editor closed after Done", flush=True)
             check_playback(ui, bounds, playing=True)
             check_unfocused(ui, bounds, playing=True)
             open_page(ui, app, "Appearance")
@@ -98,16 +106,15 @@ def exercise(ui, app):
             pause.click()
             pause.expect_checked()
             saved(ui, base, "PauseAnimatedBackgrounds", "true")
-            ui.key("meta-w")
-            ax.get_by_id("launcher-settings-search").expect_absent()
+            close_settings(ui, ax)
+            print("Settings closed with pause enabled", flush=True)
             check_unfocused(ui, bounds, playing=False)
             check_playback(ui, bounds, playing=True)
             ui.stop(app, menu=False)
             start(ui, app)
             open_page(ui, app, "Appearance")
             pause.expect_checked()
-            ui.key("meta-w")
-            ax.get_by_id("launcher-settings-search").expect_absent()
+            close_settings(ui, ax)
             check_unfocused(ui, pane.frame(), playing=False)
         finally:
             if ui.process and ui.process.poll() is None:
