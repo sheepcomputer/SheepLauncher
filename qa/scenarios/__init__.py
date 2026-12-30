@@ -1027,7 +1027,7 @@ CASES = (
     Scenario("launcher_settings.custom_background", "Import, filter and replace a GIF, pause playback and verify saved settings", custom_background.exercise, manages_app=True),
     Scenario("launcher_settings.background_shader_playback", "Edit gradient colors, verify motion, pause, restart and reset", custom_background.shader_playback, manages_app=True),
     Scenario("launcher_settings.background_image_dithering", "Verify Size limits, typed edits and clamping after restart", custom_background.image_dithering, manages_app=True),
-    Scenario("launcher_settings.inactive_pane_opacity", "Verify independent resets for inactive pane opacity", interface.inactive_opacity, manages_app=True),
+    Scenario("launcher_settings.inactive_pane_opacity", "Verify either reset restores both inactive pane opacities to 70%", interface.inactive_opacity, manages_app=True),
     Scenario("launcher_settings.pane_active_edges", "Verify active pane highlight settings across restart", interface.active_edges, manages_app=True),
     Scenario("launcher_settings.toolbar_layout", "Switch all toolbar layouts, reopen collapsed rails and retain the layout",
              interface.toolbar_layout, manages_app=True),

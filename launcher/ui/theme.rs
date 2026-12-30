@@ -68,9 +68,19 @@ pub(super) fn dim_chrome<E: Styled + ParentElement>(
     )
 }
 
+pub(super) fn highlight_launch_text(
+    button: gpui::Stateful<Div>,
+    highlighted: gpui::Rgba,
+) -> gpui::Stateful<Div> {
+    button
+        .hover(move |b| b.text_color(highlighted))
+        .active(move |b| b.text_color(highlighted))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ButtonStyle {
     Control,
+    LaunchAction,
     Primary,
     Danger,
 }
@@ -78,6 +88,9 @@ pub(super) enum ButtonStyle {
 impl ButtonStyle {
     pub(super) fn interactive(self, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
         let (hover, pressed) = match self {
+            Self::LaunchAction => {
+                return highlight_launch_text(button, color("window.text"));
+            }
             Self::Control => ("controls.buttonHover", "window.selection"),
             Self::Primary => ("controls.primaryHover", "controls.primaryPressed"),
             Self::Danger => ("controls.dangerHover", "controls.dangerPressed"),

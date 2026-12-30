@@ -82,6 +82,14 @@ pub(super) fn styled_button(
         .when(!primary, |b| {
             b.border_1().border_color(color("controls.divider"))
         })
+        .when(
+            matches!(style, super::theme::ButtonStyle::LaunchAction),
+            |b| {
+                b.bg(gpui::transparent_black())
+                    .border_color(gpui::transparent_black())
+                    .text_color(color("window.mutedText"))
+            },
+        )
         .when(enabled, |b| {
             style
                 .interactive(b.focusable().tab_stop(true).cursor_pointer())

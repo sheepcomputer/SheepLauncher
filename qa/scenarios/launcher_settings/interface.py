@@ -346,11 +346,16 @@ def inactive_opacity(ui, app):
         saved(ui, base, keys[0], 10)
         saved(ui, base, keys[1], 45)
         for index, key in enumerate(keys):
-            reset = ax.get_by_id("preferences-reset/" + key)
-            reset.click()
-            saved(ui, base, key, 100)
-            saved(ui, base, keys[1 - index], 45 if index == 0 else 100)
-            reset.expect_disabled()
+            if index:
+                ax.get_by_id(keys[0]).run("fill", value="45")
+                saved(ui, base, keys[0], 45)
+            ax.get_by_id("preferences-reset/" + key).click()
+            for target in keys:
+                saved(ui, base, target, 70)
+                ax.get_by_id("preferences-reset/" + target).expect_disabled()
+        # Isolate the surface slider from content dimming for the pixel comparison.
+        ax.get_by_id(keys[0]).run("fill", value="100")
+        saved(ui, base, keys[0], 100)
         ax.get_by_id(keys[1]).run("fill", value="0")
         saved(ui, base, keys[1], 0)
         ui.stop(app, menu=False)
