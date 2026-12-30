@@ -339,6 +339,36 @@ pub(super) fn write(
     Ok((output, items.len() as u64))
 }
 
+impl Engine {
+    pub fn save_mod_metadata(&self, save: ModMetadataSave) -> Reply<()> {
+        let _staging = self.begin_staging()?;
+        let id = self.editor_id()?;
+        self.instance(id)?;
+        if save.text.len() > LIMIT {
+            return Err(TOO_LARGE.into());
+        }
+        let parent = save.path.parent().ok_or(INVALID)?;
+        let name = save
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(INVALID)?;
+        let directory = Directory::open(parent, CHANGED, INVALID)?;
+        let previous = directory.read(name)?;
+        if previous.as_ref().is_some_and(|file| !file.owned_by_user()) {
+            return Err(INVALID.into());
+        }
+        let staged = directory.stage(save.text.into_bytes())?;
+        staged.sync_all()?;
+        #[cfg(feature = "qa-fixtures")]
+        self.hold_qa_operation("stage-mod-metadata-export")?;
+        let _guard = self.library_mutation()?;
+        self.instance(id)?;
+        staged.publish(name, previous.as_ref())?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,35 +402,5 @@ mod tests {
         item.name = "*".repeat(LIMIT / 2);
         request.format = "markdown".into();
         assert_eq!(export(&item, &request).unwrap_err(), TOO_LARGE);
-    }
-}
-
-impl Engine {
-    pub fn save_mod_metadata(&self, save: ModMetadataSave) -> Reply<()> {
-        let _staging = self.begin_staging()?;
-        let id = self.editor_id()?;
-        self.instance(id)?;
-        if save.text.len() > LIMIT {
-            return Err(TOO_LARGE.into());
-        }
-        let parent = save.path.parent().ok_or(INVALID)?;
-        let name = save
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or(INVALID)?;
-        let directory = Directory::open(parent, CHANGED, INVALID)?;
-        let previous = directory.read(name)?;
-        if previous.as_ref().is_some_and(|file| !file.owned_by_user()) {
-            return Err(INVALID.into());
-        }
-        let staged = directory.stage(save.text.into_bytes())?;
-        staged.sync_all()?;
-        #[cfg(feature = "qa-fixtures")]
-        self.hold_qa_operation("stage-mod-metadata-export")?;
-        let _guard = self.library_mutation()?;
-        self.instance(id)?;
-        staged.publish(name, previous.as_ref())?;
-        Ok(())
     }
 }
