@@ -1259,6 +1259,7 @@ impl EnvironmentWindow {
     }
 
     fn layout_picker(&self, selected: Layout, cx: &Context<Self>) -> Div {
+        const PREVIEW_WIDTH: f32 = 112.;
         let region = super::scrollbar::Axis::Horizontal
             .region("environment-layout", &self.layouts)
             .accessibility_id("environment-layout")
@@ -1289,6 +1290,8 @@ impl EnvironmentWindow {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_none()
+                .when(layout == Layout::Grid, |card| card.ml_auto())
+                .when(layout == Layout::Tabs, |card| card.mr_auto())
                 .flex()
                 .flex_col()
                 .min_w_0()
@@ -1303,8 +1306,12 @@ impl EnvironmentWindow {
                         cx.stop_propagation();
                     }
                 }))
-                .child(shell::picker_preview(120., ring).child(layout_preview(layout)))
-                .child(shell::picker_caption(label, active).w(px(120.)));
+                .child(
+                    shell::picker_preview(PREVIEW_WIDTH, ring)
+                        .h(px(68.))
+                        .child(layout_preview(layout)),
+                )
+                .child(shell::picker_caption(label, active).w(px(PREVIEW_WIDTH)));
             shell::action(card, id, true, cx, move |this, _, cx| {
                 this.choose_layout(layout, cx)
             })
@@ -1333,13 +1340,26 @@ impl EnvironmentWindow {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
+                            .id("environment-preview-title")
+                            .accessibility_id("environment-preview-title")
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(translate("Layout preview"))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(translate("Layout preview")),
                     )
-                    .child(div().text_color(color("controls.secondary")).child(label)),
+                    .child(
+                        div()
+                            .id("environment-preview-layout")
+                            .accessibility_id("environment-preview-layout")
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .text_color(color("controls.secondary"))
+                            .child(label),
+                    ),
             );
         if slots.is_empty() {
             let message = translate("Enable an account to preview the layout.");
@@ -1470,17 +1490,29 @@ impl EnvironmentWindow {
             .child(model.min_w(px(columns as f32 * 122.)));
         frame = frame.child(
             shell::preferences_card()
-                .py_2()
+                .id("environment-preview-card")
+                .accessibility_id("environment-preview-card")
+                .role(Role::Group)
+                .relative()
+                .py(px(10.))
                 .min_w_0()
                 .overflow_hidden()
                 .child(super::scrollbar::horizontal_viewport(
                     &self.preview_scroll,
                     viewport,
                 ))
-                .child(super::scrollbar::horizontal_track(
-                    "account-preview-track",
-                    &self.preview_scroll,
-                )),
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .px_3()
+                        .child(super::scrollbar::horizontal_track(
+                            "account-preview-track",
+                            &self.preview_scroll,
+                        )),
+                ),
         );
         div().flex_none().child(frame)
     }
@@ -1673,37 +1705,7 @@ impl EnvironmentWindow {
         let mut form = column();
         if !draft.runtime() {
             form = form.child(self.account_preview(draft, cx));
-            let estimate = self.owner.read_with(cx, |workspace, _| {
-                workspace.environment_memory(&draft.value(cx).players)
-            });
-            if let Ok((min, max, ram)) = estimate
-                && max > 0
-            {
-                form = form.child(
-                    div()
-                        .text_color(color(if ram > 0 && max > ram {
-                            "window.danger"
-                        } else {
-                            "controls.secondary"
-                        }))
-                        .child(format!(
-                            "{} {min}–{max} MiB",
-                            translate("Estimated Java heap")
-                        ))
-                        .when(ram > 0 && max > ram, |row| {
-                            row.child(format!(
-                                " · {} {ram} MiB",
-                                translate("Exceeds physical memory of")
-                            ))
-                        }),
-                );
-            }
         }
-        form = form.child(
-            div().text_color(color("controls.secondary")).child(translate(
-                "Players keep their own copy of the instance from first launch. Names label panes in Sheep.",
-            )),
-        );
         form = form.children(
             draft
                 .players
