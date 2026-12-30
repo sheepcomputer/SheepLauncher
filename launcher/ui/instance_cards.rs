@@ -1,9 +1,6 @@
 pub(super) const KEY: &str = "InstanceCardSize";
-pub(super) const OPTIONS: &[(&str, &str)] = &[
-    ("small", "Small"),
-    ("medium", "Medium"),
-    ("large", "Large"),
-];
+pub(super) const OPTIONS: &[(&str, &str)] =
+    &[("small", "Small"), ("medium", "Medium"), ("large", "Large")];
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum Size {

@@ -6,8 +6,7 @@ use gpui::{
 };
 
 use super::{
-    INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, instance_tile_width,
-    disabled_control,
+    INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, disabled_control, instance_tile_width,
     library_keyboard::{CardGeometry, CardId, CardRows},
     pane_units, workspace_action,
 };
@@ -93,7 +92,9 @@ pub(super) fn draggable_tile(
         let owner = workspace.upgrade();
         let workspace = owner.as_ref().map(|owner| owner.read(cx));
         let icon = library_icon_source(workspace.and_then(|owner| owner.launcher.as_ref()), &key);
-        let artwork = workspace.map_or_default(|owner| owner.instance_card_size).artwork();
+        let artwork = workspace
+            .map_or_default(|owner| owner.instance_card_size)
+            .artwork();
         cx.new(|_| CardPreview {
             environment,
             selected,
@@ -139,7 +140,10 @@ impl Workspace {
         ready: bool,
         cx: Option<&Context<Self>>,
     ) -> Vec<AnyElement> {
-        let layout = LibraryGrid::new(width, instance_tile_width(self.instance_card_size.artwork()));
+        let layout = LibraryGrid::new(
+            width,
+            instance_tile_width(self.instance_card_size.artwork()),
+        );
         if cx.is_some()
             && let Some(navigation) = self.library_keyboard.borrow_mut().get_mut(&pane)
         {
