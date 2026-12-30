@@ -28,7 +28,7 @@ def grid_icon(ui, scale, item):
     left, top, width, height = item.frame()
     if not (left <= center <= left + width and top <= baseline <= top + height):
         raise AssertionError("Grid title recognition did not match the tagged card frame.")
-    asset = Path(__file__).resolve().parents[3] / "launcher/minecraft-workspace/resources/grass.png"
+    asset = Path(__file__).resolve().parents[3] / "launcher/resources/grass.png"
     with Image.open(asset) as source:
         original = source.convert("RGB")
     gray = image.convert("L").load()

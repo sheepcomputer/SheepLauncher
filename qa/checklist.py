@@ -66,9 +66,9 @@ def validate():
                 errors.append(f"{where} missing source or explicit dash")
             for path in paths:
                 if path.startswith("gpui/"):
-                    actual = "launcher/minecraft-workspace/src/" + path[5:]
+                    actual = "launcher/src/" + path[5:]
                 elif path.startswith("engine/"):
-                    actual = "launcher/minecraft-workspace/engine/src/" + path[7:]
+                    actual = "launcher/engine/src/" + path[7:]
                 else:
                     actual = "launcher/" + path
                 if reference:

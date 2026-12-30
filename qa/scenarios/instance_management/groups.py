@@ -521,7 +521,7 @@ def drag_with_preview(ui, start, source_origin, target, scale):
         preview = after.crop(box).crop(bounds)
         # Compare the central turf and stone pixels with the actual fixture artwork.
         size = 120 * scale
-        asset = Path(__file__).resolve().parents[3] / "launcher/minecraft-workspace/resources/grass.png"
+        asset = Path(__file__).resolve().parents[3] / "launcher/resources/grass.png"
         with Image.open(asset) as original:
             icon = original.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
         inset = 4 * scale

@@ -1,6 +1,6 @@
 # Sheep engine
 
-The macOS app links this crate directly. [The workspace](../src/workspace/sheep.rs)
+The macOS app links this crate directly. [The workspace](../ui/sheep.rs)
 owns an [`Engine`](src/lib.rs) for the selected Sheep data directory. Cloning
 the handle shares its account store, instance locks, file watcher and active
 jobs. The GUI uses the name `Backend` for this same type.
@@ -51,7 +51,7 @@ temporarily replaced. A profiler requires a Java process, so an early wrapper
 exit fails a profiled launch. Use the final status and any error together.
 For example, a zero process exit can be followed by a failed post-exit command.
 
-The [workspace](../src/workspace.rs) applies the quit preference from
+The [workspace](../ui/mod.rs) applies the quit preference from
 `Exited` only after a clean finish and checks for other sessions and pending
 work. [Launch diagnostics](src/launch/diagnostics.rs) use templates for game
 arguments. Keep resolved credentials, environment values and join targets
@@ -100,9 +100,9 @@ to 250,000. Validate the size of the result before replacing a file.
 
 ## Checking changes
 
-Use the [macOS build instructions](../../../README.md#build-and-run-on-macos)
+Use the [macOS build instructions](../../README.md#build-and-run-on-macos)
 to prepare the toolchain. For a focused Rust test run from this directory,
 use a module filter such as `cargo test --locked -p sheep-engine storage::`.
-For the [desktop checks](../../../qa/README.md), build with
+For the [desktop checks](../../qa/README.md), build with
 `qa/build-sheep.sh` from the repository root and select the affected signed-in
 scenarios. The `qa-fixtures` feature is reserved for test builds.

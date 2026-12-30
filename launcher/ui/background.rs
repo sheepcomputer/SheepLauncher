@@ -41,9 +41,9 @@ pub(super) const PAUSE_KEY: &str = "PauseAnimatedBackgrounds";
 const CONTROL_WIDTH: f32 = 204.;
 const TEXT_SIZE: f32 = 12.;
 const IMAGE_DITHERING_SIZE: RangeInclusive<f64> = 0.1..=5.;
-const HTML: &str = include_str!("../../background/editor.html");
-const VENDOR: &str = include_str!("../../background/vendor/paper.js");
-const EDITOR: &str = include_str!("../../background/editor.js");
+const HTML: &str = include_str!("../background/editor.html");
+const VENDOR: &str = include_str!("../background/vendor/paper.js");
+const EDITOR: &str = include_str!("../background/editor.js");
 
 #[derive(Default, Deserialize, Serialize)]
 struct Library {
@@ -203,8 +203,7 @@ struct Preset {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../background/catalog.json"))
-        .expect("Paper shader catalog")
+    serde_json::from_str(include_str!("../background/catalog.json")).expect("Paper shader catalog")
 });
 
 fn label(key: &str) -> String {

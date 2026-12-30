@@ -15,7 +15,7 @@ xcrun -sdk macosx metal -v
 unset SHEEP_QR_CHECK_ONLY SHEEP_QR_LIB_DIR
 export CARGO_TARGET_DIR="$PWD/build/sheep/cargo"
 (
-  cd launcher/minecraft-workspace
+  cd launcher
   cargo clippy --workspace --locked --all-targets --no-deps -- -D warnings
   cargo test --workspace --locked
   cargo clippy --workspace --locked --all-targets --features qa-fixtures --no-deps -- -D warnings

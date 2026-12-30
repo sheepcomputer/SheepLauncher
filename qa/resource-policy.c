@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // cc -std=c11 -Wall -Wextra -Werror qa/resource-policy.c -o /tmp/resource-policy
 #define _POSIX_C_SOURCE 200809L
-#include "../launcher/minecraft-workspace/src/frame_pacing.h"
-#include "../launcher/minecraft-workspace/src/resource_policy.h"
+#include "../launcher/src/frame_pacing.h"
+#include "../launcher/src/resource_policy.h"
 
 #include <assert.h>
 #include <stdlib.h>

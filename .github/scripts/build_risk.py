@@ -12,7 +12,7 @@ from enum import Enum, auto
 
 MACOS = "macos-26"
 LINUX = "ubuntu-26.04"
-WORKSPACE = b"launcher/minecraft-workspace/"
+WORKSPACE = b"launcher/"
 CI_DIRECTORIES = (b".github/actions/", b".github/scripts/", b".github/workflows/")
 BUILD_FILENAMES = {
     b"CMakeLists.txt",
@@ -38,8 +38,8 @@ RUST_INTEGRATION_PATHS = {
     b"src/client.rs",
     b"src/launch.rs",
     b"src/main.rs",
-    b"src/workspace/account_window/login.rs",
-    b"src/workspace/sheep.rs",
+    b"ui/account_window/login.rs",
+    b"ui/sheep.rs",
 }
 RUST_INTEGRATION_DIRECTORIES = (b"engine/src/", b"src/backend/", b"src/launch/")
 RUST_INTEGRATION_SUFFIXES = (

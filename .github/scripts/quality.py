@@ -14,7 +14,7 @@ from workspace_comments import comment_line
 
 
 CPP = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".hxx", ".mm"}
-WORKSPACE = Path("launcher/minecraft-workspace")
+WORKSPACE = Path("launcher")
 
 
 def git(*args):

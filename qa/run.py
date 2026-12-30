@@ -556,7 +556,7 @@ def main():
             sdl_probe = game and any(case.id == "instance_settings.native_sdl_load" for case in cases)
             package(payload, accounts=accounts, game=game, sdl_probe=sdl_probe)
             if any(case.id == "accounts.skin_reset" for case in cases):
-                textures = Path(__file__).resolve().parents[1] / "launcher/minecraft-workspace/resources/skins/textures"
+                textures = Path(__file__).resolve().parents[1] / "launcher/resources/skins/textures"
                 shutil.copytree(textures, payload / "default-skins")
             if any(case.id == "launcher_settings.glass_controls" for case in cases):
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit",
@@ -571,7 +571,7 @@ def main():
             sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "CoreGraphics",
                     Path(__file__).with_name("window-bounds.m"), "-o", payload / "window-bounds"], check=True)
             if any(case.id == "workspace.quit" for case in cases):
-                native = Path(__file__).resolve().parents[1] / "launcher/minecraft-workspace/src/macos.m"
+                native = Path(__file__).resolve().parents[1] / "launcher/src/macos.m"
                 sp.run(["clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "Carbon", "-framework", "QuartzCore",
                         Path(__file__).with_name("window-kvo.m"), native, "-o", payload / "window-kvo"], check=True)
             if any(case.id in pack_drops for case in cases):

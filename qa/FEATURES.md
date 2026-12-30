@@ -32,9 +32,10 @@ generated ones, still requires manual review when the pin changes.
 
 ## Reading a row
 
-Prism paths start at `launcher/` in the pinned checkout. Sheep paths start at
-`launcher/` here. The shorthand `gpui/` expands to `launcher/minecraft-workspace/src/`
-and `engine/` expands to `launcher/minecraft-workspace/engine/src/`.
+Paths in the Prism column start at `launcher/` in the pinned checkout.
+Paths in the Sheep column start at `launcher/` in this checkout, so `ui/`
+points to the current GPUI interface. The shorthand `gpui/` expands to
+`launcher/src/` and `engine/` expands to `launcher/engine/src/`.
 A dash means there is no corresponding source on that side. Multiple rows may exercise the
 same underlying capability from different screens, so the totals count checklist entries.
 

@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 import re
 
-ROOT = Path(__file__).resolve().parents[1] / "launcher/minecraft-workspace/src/workspace"
+ROOT = Path(__file__).resolve().parents[1] / "launcher/ui"
 SURFACES = ("library", "appearance", "tabs", "dialog", "palette")
 # Exceptions are limited to native window artwork, fixed preview illustrations,
 # legacy schema defaults and color conversion. New controls use theme roles.

@@ -20,7 +20,7 @@ case "$mode" in
 esac
 tools/build-sheep.sh "$build" --offline --features qa-fixtures
 if [[ "$mode" == --accounts ]]; then
-    cargo test --no-run --locked --offline --manifest-path launcher/minecraft-workspace/Cargo.toml \
+    cargo test --no-run --locked --offline --manifest-path launcher/Cargo.toml \
         --target-dir "${CARGO_TARGET_DIR:-$PWD/build/sheep/cargo}" --bin minecraft-workspace \
         --features qa-fixtures --message-format=json | python3 -B -c '
 import json, shutil, sys

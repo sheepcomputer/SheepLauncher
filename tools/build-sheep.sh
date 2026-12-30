@@ -23,7 +23,7 @@ mkdir -p "$build/jars"
 for jar in JavaCheck NewLaunch NewLaunchLegacy; do
     install -m644 "$build/helpers/jars/$jar.jar" "$build/jars/"
 done
-cargo build --locked --manifest-path launcher/minecraft-workspace/Cargo.toml \
+cargo build --locked --manifest-path launcher/Cargo.toml \
     --target-dir "$target" --bin minecraft-workspace "$@" \
     --message-format=json-render-diagnostics | python3 -B -c '
 import json, os, shutil, sys, tempfile

@@ -12,22 +12,23 @@ from build_risk import LINUX, MACOS, Plan, select_plan
 class NativeLauncherPlanTest(unittest.TestCase):
     def test_engine_and_gui_entry_points_build_the_mac_app(self):
         for path in (b"engine/src/lib.rs", b"engine/src/launch/process.rs",
+                     b"ui/account_window/login.rs", b"ui/sheep.rs",
                      b"src/backend/shortcut.rs", b"src/launch/console.rs", b"src/game_window_agent.m"):
             for event in ("pull_request", "push"):
                 with self.subTest(path=path, event=event):
-                    self.assertEqual(select_plan(event, [b"launcher/minecraft-workspace/" + path]),
+                    self.assertEqual(select_plan(event, [b"launcher/" + path]),
                                      Plan(build=True, clippy=(MACOS,)))
 
     def test_workspace_dependencies_keep_both_platform_checks(self):
         for manifest in (b"Cargo.lock", b"Cargo.toml", b"engine/Cargo.toml"):
             with self.subTest(manifest=manifest):
-                plan = select_plan("pull_request", [b"launcher/minecraft-workspace/" + manifest])
+                plan = select_plan("pull_request", [b"launcher/" + manifest])
                 self.assertEqual(plan, Plan(build=True, clippy=(MACOS, LINUX), tidy=(MACOS, LINUX)))
 
     def test_documentation_and_guest_scenarios_do_not_trigger_native_jobs(self):
         self.assertEqual(select_plan("pull_request", [
             b"qa/features/launching.md", b"qa/scenarios/launching/console_lifecycle.py",
-            b"launcher/minecraft-workspace/engine/README.md",
+            b"launcher/engine/README.md",
         ]), Plan())
 
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../launcher/minecraft-workspace/src/resource_audio.h"
+#include "../../launcher/src/resource_audio.h"
 #include <assert.h>
 
 struct ALCdevice_struct {

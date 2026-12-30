@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#import "../launcher/minecraft-workspace/src/game_window_agent.m"
+#import "../launcher/src/game_window_agent.m"
 #include "resource-audio/mock.inc"
 
 @interface TestGameWindow : NSObject
