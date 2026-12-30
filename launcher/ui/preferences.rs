@@ -209,6 +209,7 @@ pub(super) struct Preferences {
     icon_menu_rows: [FocusHandle; 7],
     open_choice: Option<&'static str>,
     highlighted_choice: Option<usize>,
+    console_fonts: Arc<[(SharedString, SharedString)]>,
     font_choice_scroll: ScrollHandle,
     shortcut_recording: Option<shortcuts::ShortcutRecording>,
     instance_folder_add: Option<general::InstanceFolderAdd>,
@@ -583,6 +584,7 @@ impl Workspace {
                         icon_menu_rows: std::array::from_fn(|_| cx.focus_handle()),
                         open_choice: None,
                         highlighted_choice: None,
+                        console_fonts: Arc::default(),
                         font_choice_scroll: ScrollHandle::new(),
                         shortcut_recording: None,
                         instance_folder_add: None,
@@ -972,6 +974,15 @@ impl Preferences {
 
     fn prepare_page(&mut self, cx: &mut Context<Self>) {
         self.popup_menu = None;
+        if self.page.label == launcher::LAUNCHER_PAGE.label {
+            self.console_fonts = cx
+                .text_system()
+                .all_font_names()
+                .into_iter()
+                .map(SharedString::from)
+                .map(|font| (font.clone(), font))
+                .collect();
+        }
         if self.page.label != LAUNCHER_LOGS_PAGE.label {
             self.launcher_logs = None;
         }
@@ -1125,19 +1136,12 @@ impl Preferences {
     }
 
     fn choice_options(
+        &self,
         key: &'static str,
         options: &[(&'static str, &'static str)],
-        cx: &Context<Self>,
-    ) -> Vec<(SharedString, SharedString)> {
+    ) -> Arc<[(SharedString, SharedString)]> {
         if key == "ConsoleFont" {
-            let mut fonts = cx.text_system().all_font_names();
-            fonts.sort_unstable();
-            fonts.dedup();
-            fonts
-                .into_iter()
-                .map(SharedString::from)
-                .map(|font| (font.clone(), font))
-                .collect()
+            self.console_fonts.clone()
         } else {
             options
                 .iter()
@@ -1397,7 +1401,7 @@ impl Preferences {
                     key
                 };
                 let value = self.get(key, cx);
-                let choices = Self::choice_options(key, options, cx);
+                let choices = self.choice_options(key, options);
                 let title = choices
                     .iter()
                     .find(|(option, _)| option.as_str() == value)
@@ -1424,7 +1428,8 @@ impl Preferences {
                     } else {
                         let current = this.get(key, cx);
                         this.open_choice = Some(key);
-                        this.highlighted_choice = Self::choice_options(key, options, cx)
+                        this.highlighted_choice = this
+                            .choice_options(key, options)
                             .iter()
                             .position(|(value, _)| value.as_str() == current);
                         if key == "ConsoleFont" {
@@ -1451,7 +1456,7 @@ impl Preferences {
                                     && this.open_choice == Some(key)
                                     && let Some(index) = this.highlighted_choice
                                     && let Some((value, _)) =
-                                        Self::choice_options(key, options, cx).get(index)
+                                        this.choice_options(key, options).get(index)
                                 {
                                     this.open_choice = None;
                                     this.highlighted_choice = None;
@@ -1480,7 +1485,7 @@ impl Preferences {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.font_choice_scroll)
                             })
-                            .children(choices.into_iter().enumerate().map(
+                            .children(choices.iter().cloned().enumerate().map(
                                 |(idx, (option_value, option_label))| {
                                     let selected = option_value.as_str() == value;
                                     let highlighted = self.highlighted_choice == Some(idx);
@@ -1814,7 +1819,7 @@ impl Render for Preferences {
                 }) else {
                     return;
                 };
-                let options = Self::choice_options(key, options, cx);
+                let options = this.choice_options(key, options);
                 if options.is_empty() {
                     return;
                 }
