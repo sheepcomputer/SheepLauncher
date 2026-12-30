@@ -7,8 +7,9 @@ import time
 from PIL import Image
 
 from . import open_page
-from .interface import frame, saved, start
+from .interface import saved, start
 from .sorting import preferences
+from ..java.instance_download import editor_close_position
 from ..launching.stop import preserve_workspace
 from ..workspace import library_menu, pointer_scale
 
@@ -22,20 +23,26 @@ def fixture():
     return [b64encode(file.getvalue()).decode() for file in (animation, poster)]
 
 
-def check_playback(ui, bounds, *, playing):
+def check_playback(ui, bounds, *, playing, stage):
     x, y, width, height = bounds
     scale = pointer_scale(ui)
     left = (x + width * 2 // 3) * scale
     top = (y + height // 2) * scale
     colors = set()
-    for _ in range(6):
-        red, _, blue = frame(ui).crop((left, top, left + 24, top + 24)).resize((1, 1)).getpixel((0, 0))
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        sample = BytesIO()
+        sample.name = "frame.png"
+        ui.screen.captureScreen(sample)
+        with Image.open(sample) as image:
+            red, _, blue = image.convert("RGB").crop((left, top, left + 24, top + 24)).resize((1, 1)).getpixel((0, 0))
         if abs(red - blue) > 80:
             colors.add(red > blue)
         if playing and len(colors) == 2:
             return
+        time.sleep(.12)
     if len(colors) != (2 if playing else 1):
-        raise AssertionError("Unexpected GIF playback state")
+        raise AssertionError(f"{stage}: expected {'two colors' if playing else 'one color'}, observed {len(colors)}")
 
 
 def check_unfocused(ui, bounds, *, playing):
@@ -43,7 +50,8 @@ def check_unfocused(ui, bounds, *, playing):
         $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.apple.finder")
         .firstObject.activateWithOptions(2)' >/dev/null""")
     try:
-        check_playback(ui, bounds, playing=playing)
+        time.sleep(.6)
+        check_playback(ui, bounds, playing=playing, stage="Unfocused")
     finally:
         ui.shell("""osascript -l JavaScript -e '
             ObjC.import("AppKit");
@@ -56,8 +64,8 @@ def check_unfocused(ui, bounds, *, playing):
 
 
 def close_settings(ui, ax):
-    x, y = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" prefs-close').split())
-    ui.screen.mouseMove(x, y)
+    ui.screen.mouseMove(*editor_close_position(ui, preferences=True))
+    time.sleep(.2)
     ui.screen.mousePress(1)
     ax.get_by_id("launcher-settings-search").expect_absent()
 
@@ -95,7 +103,7 @@ def exercise(ui, app):
             ax.get_by_id("background-done").click()
             ax.get_by_id("background-editor").expect_absent()
             print("Background editor closed after Done", flush=True)
-            check_playback(ui, bounds, playing=True)
+            check_playback(ui, bounds, playing=True, stage="Focused")
             check_unfocused(ui, bounds, playing=True)
             open_page(ui, app, "Appearance")
             pause = ax.get_by_id("preferences-toggle/PauseAnimatedBackgrounds",
@@ -109,7 +117,7 @@ def exercise(ui, app):
             close_settings(ui, ax)
             print("Settings closed with pause enabled", flush=True)
             check_unfocused(ui, bounds, playing=False)
-            check_playback(ui, bounds, playing=True)
+            check_playback(ui, bounds, playing=True, stage="Focused")
             ui.stop(app, menu=False)
             start(ui, app)
             open_page(ui, app, "Appearance")

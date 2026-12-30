@@ -457,7 +457,7 @@ def main():
             library_bounds = {
                 *pack_drops,
                 "instance_content.console_empty", "launching.console_pane",
-                "workspace.window_geometry",
+                "workspace.window_geometry", "launcher_settings.custom_background",
                 "launcher_settings.toolbar_layout", "launcher_settings.toolbar_behavior",
                 "launcher_settings.toolbar_menu", "launcher_settings.glass_controls", "launcher_settings.nested_scroll", "launcher_settings.mods_and_modpacks_toggles", "workspace.library_background_menu", "workspace.new_tab", "workspace.library_icon",
                 "launcher_settings.environment_routing", "workspace.custom_title_drag", "workspace.window_drag", "workspace.tab_preview", "workspace.reorder_tab", "workspace.pane_float", "workspace.pane_title_drag", "workspace.pane_header_width", "workspace.pane_layout_recovery", "workspace.pane_overlay_games", "workspace.pane_surface_games",
