@@ -91,8 +91,9 @@ const ICON_PICKER_WIDTH: f32 = 640.;
 const ICON_PICKER_TILE_SIZE: f32 = 88.;
 const ICON_PICKER_PREVIEW_SIZE: f32 = 64.;
 const INSTANCE_TILE_PADDING: f32 = 8.;
-const INSTANCE_ARTWORK_MAX_SIZE: f32 = 120.;
-const INSTANCE_TILE_WIDTH: f32 = INSTANCE_ARTWORK_MAX_SIZE + 2. * INSTANCE_TILE_PADDING;
+fn instance_tile_width(artwork: f32) -> f32 {
+    artwork + 2. * INSTANCE_TILE_PADDING
+}
 
 fn instance_hover_background() -> impl IntoElement {
     canvas(
@@ -2676,8 +2677,9 @@ impl Workspace {
         selected: bool,
         ready: bool,
     ) -> Stateful<Div> {
+        let artwork = self.instance_card_size.artwork();
         tile.w_full()
-            .max_w(pane_units(INSTANCE_TILE_WIDTH))
+            .max_w(pane_units(instance_tile_width(artwork)))
             .self_start()
             .min_w_0()
             .flex_none()
@@ -2689,15 +2691,15 @@ impl Workspace {
             .when(ready, |tile| tile.child(instance_hover_background()))
             .child(
                 icon.w_full()
-                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
-                    .max_h(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .max_w(pane_units(artwork))
+                    .max_h(pane_units(artwork))
                     .aspect_square()
                     .flex_none()
                     .rounded(pane_units(INSTANCE_CORNER_RADIUS)),
             )
             .child(
                 title
-                    .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE))
+                    .max_w(pane_units(artwork))
                     .flex_none()
                     .when(selected, |label| {
                         label.text_color(Self::instance_title_color(selected))

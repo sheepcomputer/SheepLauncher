@@ -186,6 +186,9 @@ impl Workspace {
                 super::toolbar::width_from_config(&config, super::toolbar::LEFT_WIDTH_KEY);
             self.right_toolbar_width =
                 super::toolbar::width_from_config(&config, super::toolbar::RIGHT_WIDTH_KEY);
+            self.instance_card_size = super::instance_cards::Size::from_value(
+                &crate::client::setting(&config, super::instance_cards::KEY).unwrap_or_default(),
+            );
             self.tab_icon_preferences = super::tab_icons::Preferences::from_config(&config);
             self.toolbar_buttons = super::toolbar::Buttons::from_config(&config);
             self.set_toolbar_preferences(super::toolbar::Preferences::from_config(&config), cx);
