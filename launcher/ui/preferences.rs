@@ -840,6 +840,7 @@ impl Preferences {
                     && *key != super::background::PAUSE_KEY
                     && *key != pane_animation::KEY
                     && *key != super::restoration::KEY
+                    && *key != super::instance_cards::KEY
                     && !theme::glass::is_key(key)
                     && !toolbar::is_key(key)
                     && !pane_appearance::is_key(key)
@@ -856,6 +857,9 @@ impl Preferences {
                 .any(|key| pane_appearance::is_key(key))
                 .then(|| pane_appearance::Preferences::from_values(&self.initial));
             let _ = self.owner.update(cx, |workspace, cx| {
+                if let Some(value) = changes.get(super::instance_cards::KEY) {
+                    workspace.instance_card_size = super::instance_cards::Size::from_value(value);
+                }
                 if let Some(value) = changes.get(super::restoration::KEY) {
                     workspace.restore_workspace = value == "true";
                 }

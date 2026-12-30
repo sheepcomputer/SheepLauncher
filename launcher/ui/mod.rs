@@ -15,6 +15,7 @@ mod environments;
 mod export;
 mod input;
 mod instance_actions;
+mod instance_cards;
 mod instance_icons;
 mod java_catalog;
 mod launch_account;
@@ -467,6 +468,7 @@ pub struct Workspace {
     creating_environment: Option<environments::PendingEnvironment>,
     ungrouped_collapsed: bool,
     global_play_time: Option<String>,
+    instance_card_size: instance_cards::Size,
     edit_instance_on_double_click: bool,
     pending_errors: VecDeque<String>,
     settings: LauncherSettings,
@@ -801,6 +803,7 @@ impl Workspace {
             creating_environment: None,
             ungrouped_collapsed: false,
             global_play_time: None,
+            instance_card_size: instance_cards::Size::default(),
             edit_instance_on_double_click: false,
             pending_errors: shortcut_error.into_iter().collect(),
             settings: LauncherSettings::default(),
