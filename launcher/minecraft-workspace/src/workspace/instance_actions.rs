@@ -1,4 +1,4 @@
-use super::{Restart as RestartState, Session, Workspace, editor::Page};
+use super::{Restart as RestartState, Session, Workspace};
 use crate::client::Instance;
 use gpui::{Context, Window};
 
@@ -12,8 +12,6 @@ pub(super) enum InstanceAction {
     Restart,
     Edit,
     Memory,
-    Content,
-    Notes,
     Worlds,
     Screenshots,
     ChangeIcon,
@@ -203,8 +201,6 @@ impl Workspace {
             Restart => "Restart Game",
             Edit => "Edit Instance",
             Memory => "Java Memory",
-            Content => "Manage Mods",
-            Notes => "Notes",
             Worlds => "Worlds Folder",
             Screenshots => "Screenshots Folder",
             ChangeIcon => "Change Icon",
@@ -253,8 +249,8 @@ impl Workspace {
             Copy if self.sheep.creating.is_some() => false,
             LaunchDemo if !instance.supports_demo => false,
             Launch => self.sheep_backend().is_some() && (session || !instance.locked),
-            ChangeIcon | Edit | Content | Notes | MinecraftFolder | ModsFolder | ConfigFolder
-            | InstanceFolder | Worlds | Screenshots => true,
+            ChangeIcon | Edit | MinecraftFolder | ModsFolder | ConfigFolder | InstanceFolder
+            | Worlds | Screenshots => true,
             _ => self.sheep_backend().is_some() && !instance.locked && !session,
         }
     }
@@ -280,8 +276,6 @@ impl Workspace {
             LaunchDemo => self.open_demo_launch(instance.clone(), cx),
             Stop | Restart => self.request_game_stop(id, action, window, cx),
             Edit => self.open_instance_editor(id, window, cx),
-            Content => self.open_editor(id, Some(Page::MODS), cx),
-            Notes => self.open_editor(id, Some(Page::Notes), cx),
             Memory => self.open_edit(instance.clone(), cx),
             Worlds => self.open_instance_folder(id, Some("saves"), cx),
             Screenshots => self.open_instance_folder(id, Some("screenshots"), cx),

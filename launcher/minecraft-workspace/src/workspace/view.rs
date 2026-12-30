@@ -2395,14 +2395,6 @@ impl Workspace {
         }
     }
 
-    fn instance_artwork(&self, instance: &Instance) -> Div {
-        library_thumbnail(
-            self.launcher.as_ref(),
-            self.displayed_icon_key(instance),
-            gpui::rems(0.375),
-        )
-    }
-
     pub(super) fn pane_icon(&self, pane: &Tab, size: Pixels) -> Div {
         if matches!(pane, Tab::Library(_)) {
             return crate::icons::launcher_pane_icon(size);

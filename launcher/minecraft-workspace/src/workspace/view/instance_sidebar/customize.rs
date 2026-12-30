@@ -11,7 +11,6 @@ pub(super) enum SidebarComponent {
 const DEFAULT_COMPONENTS: &[SidebarComponent] = &[
     SidebarComponent::Action(Launch, "sidebar-launch"),
     SidebarComponent::Action(Edit, "sidebar-overview"),
-    SidebarComponent::Action(Content, "sidebar-content"),
     SidebarComponent::Action(Screenshots, "sidebar-screenshots"),
     SidebarComponent::Divider,
     SidebarComponent::Action(MinecraftFolder, "sidebar-minecraft-folder"),
@@ -30,7 +29,6 @@ const OPTIONAL_COMPONENTS: &[SidebarComponent] = &[
     SidebarComponent::Action(LaunchDemo, "sidebar-launch-demo"),
     SidebarComponent::Action(Stop, "sidebar-stop"),
     SidebarComponent::Action(Restart, "sidebar-restart"),
-    SidebarComponent::Action(Notes, "sidebar-notes"),
     SidebarComponent::Action(Memory, "sidebar-memory"),
     SidebarComponent::Action(Worlds, "sidebar-worlds"),
     SidebarComponent::Action(ConfigFolder, "sidebar-config-folder"),
@@ -38,14 +36,54 @@ const OPTIONAL_COMPONENTS: &[SidebarComponent] = &[
     SidebarComponent::Action(Shortcut, "sidebar-create-shortcut"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerSection {
+    Launch,
+    Instance,
+    Pages,
+    Folders,
+    Miscellaneous,
+}
+
+impl PickerSection {
+    const ALL: [(Self, &'static str, &'static str); 5] = [
+        (Self::Launch, "launch", "Launch"),
+        (Self::Instance, "instance", "Instance"),
+        (Self::Pages, "pages", "Instance Settings"),
+        (Self::Folders, "folders", "Folders"),
+        (Self::Miscellaneous, "miscellaneous", "Miscellaneous"),
+    ];
+}
+
 impl SidebarComponent {
+    fn section(self) -> PickerSection {
+        match self {
+            Self::Action(
+                MinecraftFolder | InstanceFolder | ModsFolder | ConfigFolder | Worlds | Screenshots,
+                _,
+            ) => PickerSection::Folders,
+            Self::Action(Launch | LaunchOffline | LaunchDemo | Profiler | Restart | Stop, _) => {
+                PickerSection::Launch
+            }
+            Self::Action(Shortcut, _) | Self::Divider => PickerSection::Miscellaneous,
+            Self::Action(_, _) => PickerSection::Instance,
+            Self::Page(_) => PickerSection::Pages,
+        }
+    }
+
     fn all() -> impl Iterator<Item = Self> {
         DEFAULT_COMPONENTS
             .iter()
             .chain(OPTIONAL_COMPONENTS)
             .copied()
             .filter(|component| *component != Self::Divider)
-            .chain(Page::settings_pages().iter().copied().map(Self::Page))
+            .chain(
+                Page::settings_pages()
+                    .iter()
+                    .copied()
+                    .filter(|page| *page != Page::Overview)
+                    .map(Self::Page),
+            )
             .chain([Self::Divider])
     }
 
@@ -74,9 +112,7 @@ impl SidebarComponent {
             Self::Action(Stop, _) => "pane-close",
             Self::Action(Restart, _) => "refresh",
             Self::Action(Edit, _) => "edit-instance",
-            Self::Action(Content, _) => "mods",
             Self::Action(Memory, _) => "memory",
-            Self::Action(Notes, _) => "notes",
             Self::Action(Worlds, _) => "viewfolder",
             Self::Action(Screenshots, _) => "screenshots",
             Self::Action(Rename, _) => "rename",
@@ -91,13 +127,7 @@ impl SidebarComponent {
         }
     }
 
-    fn artwork(self, workspace: Option<&Workspace>, size: Pixels) -> Div {
-        if self == Self::Page(Page::Overview)
-            && let Some(workspace) = workspace
-            && let Some(instance) = workspace.sidebar_instance()
-        {
-            return workspace.instance_artwork(instance).size(size).flex_none();
-        }
+    fn artwork(self, size: Pixels) -> Div {
         if self == Self::Divider {
             return div()
                 .size(size)
@@ -118,16 +148,10 @@ pub(in crate::workspace::view) struct SidebarComponentDrag {
     index: Option<usize>,
     label: SharedString,
     grab: Grab,
-    workspace: gpui::WeakEntity<Workspace>,
 }
 
 impl Render for SidebarComponentDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace = self.workspace.upgrade();
-        let artwork = self.component.artwork(
-            workspace.as_ref().map(|workspace| workspace.read(cx)),
-            px(15.),
-        );
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.grab.preview(
             div()
                 .w(px(166.).max(self.grab.offset().x + px(4.)))
@@ -143,7 +167,7 @@ impl Render for SidebarComponentDrag {
                 .px_3()
                 .py_1()
                 .text_size(px(12.))
-                .child(artwork)
+                .child(self.component.artwork(px(15.)))
                 .child(div().min_w_0().truncate().child(self.label.clone())),
         )
     }
@@ -224,7 +248,6 @@ impl Workspace {
                     index: Some(index),
                     label: translate(component.label(self)),
                     grab: Grab::default(),
-                    workspace: cx.weak_entity(),
                 },
                 |drag, grab, _, cx| {
                     cx.new(|_| SidebarComponentDrag {
@@ -337,7 +360,7 @@ impl Workspace {
             .h(pane_units(27.))
             .px_2()
             .rounded(pane_units(number("sidebar.rowRadius")))
-            .child(component.artwork(Some(self), px(20.)))
+            .child(component.artwork(px(20.)))
             .child(div().min_w_0().truncate().child(translate(label)));
         let Some(cx) = cx else { return row };
         let row = row
@@ -404,6 +427,109 @@ impl Workspace {
         menu_open || customizing
     }
 
+    fn picker_row(
+        &self,
+        component: SidebarComponent,
+        label: SharedString,
+        included: bool,
+        width: gpui::DefiniteLength,
+        height: Pixels,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let divider = component == SidebarComponent::Divider;
+
+        let key = format!("sidebar-component/{}", component.key());
+        workspace_action(
+            div()
+                .id(key.clone())
+                .accessibility_id(key)
+                .when(divider, |row| {
+                    row.role(Role::Button).aria_label(translate("Add divider"))
+                })
+                .when(!divider, |row| {
+                    row.role(Role::Switch)
+                        .aria_label(label.clone())
+                        .aria_toggled(if included {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                })
+                .w(width)
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(height)
+                .px_1()
+                .rounded_sm()
+                .hover(|button| button.bg(color("controls.controlHover")))
+                .child(component.artwork(px(15.)))
+                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .when(divider, |row| {
+                    row.child(
+                        div()
+                            .w(px(30.))
+                            .h(px(16.))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(color("controls.switchTrack"))
+                            .child(inherited_glyph("new-tab").size(px(13.))),
+                    )
+                })
+                .when(!divider, |row| {
+                    row.child(
+                        div()
+                            .w(px(30.))
+                            .h(px(16.))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .px(px(2.))
+                            .bg(color(if included {
+                                "window.accent"
+                            } else {
+                                "controls.switchTrack"
+                            }))
+                            .when(included, |track| track.justify_end())
+                            .child(
+                                div()
+                                    .size(px(12.))
+                                    .rounded_full()
+                                    .bg(color("controls.switchKnob")),
+                            ),
+                    )
+                }),
+            move |this, _, cx| {
+                let mut components = this.sidebar_components();
+                if !divider && components.contains(&component) {
+                    components.retain(|item| *item != component);
+                } else {
+                    components.push(component);
+                }
+                this.save_sidebar_components(components, cx);
+            },
+            cx,
+        )
+        .on_grab_drag(
+            SidebarComponentDrag {
+                component,
+                index: None,
+                label,
+                grab: Grab::default(),
+            },
+            |drag, grab, _, cx| {
+                cx.new(|_| SidebarComponentDrag {
+                    grab,
+                    ..drag.clone()
+                })
+            },
+        )
+    }
+
     pub(in crate::workspace::view) fn instance_sidebar_overlays(
         &self,
         window: &Window,
@@ -462,25 +588,44 @@ impl Workspace {
         } else {
             bounds.left()
         } - px(16.);
-        let mut options: Vec<_> = SidebarComponent::all()
-            .map(|component| (component, translate(component.label(self))))
-            .collect();
-        options.sort_by_cached_key(|(_, label)| label.to_lowercase());
-        let count = options.len();
+        let sections = PickerSection::ALL.map(|(section, key, title)| {
+            let mut options: Vec<_> = SidebarComponent::all()
+                .filter(|component| component.section() == section)
+                .map(|component| (component, translate(component.label(self))))
+                .collect();
+            options.sort_by_cached_key(|(_, label)| label.to_lowercase());
+            (key, title, options)
+        });
         let max_height = (viewport.height - px(16.)).max(px(1.));
-        let two_columns = available >= px(440.)
-            || (available >= px(360.) && max_height < px(80. + count as f32 * 24.));
-        let columns = if two_columns { 2 } else { 1 };
-        let width = if two_columns {
+        let rows = |columns| {
+            sections
+                .iter()
+                .map(|(_, _, options)| options.len().div_ceil(columns))
+                .sum::<usize>()
+        };
+        let section_height = px(24.);
+        let section_gap = px(10.);
+        // Padding and border, title, one line of help, Done, and three gaps.
+        let chrome_height = px(18. + 20. + 20. + 29. + 3. * 8.)
+            + section_height * sections.len() as f32
+            + section_gap * (sections.len() - 1) as f32;
+        let columns = if available >= px(440.)
+            || (available >= px(360.) && max_height < chrome_height + px(24.) * rows(1) as f32)
+        {
+            2
+        } else {
+            1
+        };
+        let width = if columns == 2 {
             available.min(px(440.))
         } else {
             px(242.)
         }
         .min((viewport.width - px(16.)).max(px(1.)));
-        let rows = count.div_ceil(columns);
-        let chrome_height = if width < px(330.) { px(96.) } else { px(80.) };
-        let row_height = ((max_height - chrome_height) / rows as f32).clamp(px(20.), px(24.));
-        let height = (chrome_height + row_height * rows as f32).min(max_height);
+        let chrome_height = chrome_height + if width < px(330.) { px(20.) } else { px(0.) };
+        let rows = rows(columns) as f32;
+        let row_height = ((max_height - chrome_height) / rows).clamp(px(20.), px(24.));
+        let height = (chrome_height + row_height * rows).min(max_height);
         let x = if self.instance_sidebar_on_left() {
             bounds.right() + px(8.)
         } else {
@@ -561,60 +706,62 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .id("instance-sidebar-picker-header")
+                        .accessibility_id("instance-sidebar-picker-header")
+                        .role(Role::Group)
+                        .aria_label(translate("Components"))
+                        .aria_description(translate("Drag to move the picker"))
+                        .flex_none()
+                        .self_start()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap_1()
+                        .h(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .group("sidebar-picker-title")
+                        .cursor(gpui::CursorStyle::OpenHand)
                         .child(
                             div()
-                                .id("instance-sidebar-picker-header")
-                                .accessibility_id("instance-sidebar-picker-header")
-                                .role(Role::Group)
-                                .aria_label(translate("Components"))
-                                .flex_1()
-                                .cursor(gpui::CursorStyle::OpenHand)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(
-                                        move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                            let origin = point(
-                                                position.x.clamp(
-                                                    px(8.),
-                                                    (viewport.width - width - px(8.)).max(px(8.)),
-                                                ),
-                                                position.y.clamp(
-                                                    px(8.),
-                                                    (viewport.height - height - px(8.)).max(px(8.)),
-                                                ),
-                                            );
-                                            this.sidebar_picker_drag_offset =
-                                                Some(event.position - origin);
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                        },
-                                    ),
+                                .relative()
+                                .flex_none()
+                                .size(px(15.))
+                                .child(
+                                    crate::icons::settings_icon("edit-instance")
+                                        .size_full()
+                                        .group_hover("sidebar-picker-title", |icon| {
+                                            icon.opacity(0.)
+                                        }),
                                 )
                                 .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(translate("Components")),
+                                    inherited_glyph("move")
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .opacity(0.)
+                                        .group_hover("sidebar-picker-title", |icon| {
+                                            icon.opacity(1.)
+                                        }),
                                 ),
                         )
-                        .child(workspace_action(
-                            div()
-                                .id("instance-sidebar-customize-done")
-                                .accessibility_id("instance-sidebar-customize-done")
-                                .role(Role::Button)
-                                .aria_label(translate("Done"))
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .hover(|button| button.bg(color("controls.controlHover")))
-                                .child(translate("Done")),
-                            |this, _, cx| {
-                                this.dismiss_sidebar_customization(cx);
-                            },
-                            cx,
-                        )),
+                        .child(translate("Components"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                let origin = point(
+                                    position.x.clamp(
+                                        px(8.),
+                                        (viewport.width - width - px(8.)).max(px(8.)),
+                                    ),
+                                    position.y.clamp(
+                                        px(8.),
+                                        (viewport.height - height - px(8.)).max(px(8.)),
+                                    ),
+                                );
+                                this.sidebar_picker_drag_offset = Some(event.position - origin);
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        ),
                 )
                 .child(div().text_color(color("window.mutedText")).child(translate(
                     "Toggle or drag components into the sidebar to display",
@@ -624,113 +771,60 @@ impl Workspace {
                         .id("instance-sidebar-components")
                         .flex_1()
                         .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(section_gap)
                         .overflow_y_scroll()
-                        .child(div().flex().flex_wrap().children(options.into_iter().map(
-                            |(component, label)| {
-                                let divider = component == SidebarComponent::Divider;
-                                let included = components.contains(&component);
-                                let key = format!("sidebar-component/{}", component.key());
-                                workspace_action(
+                        .children(sections.into_iter().map(|(key, title, options)| {
+                            let id = format!("sidebar-component-section/{key}");
+                            div()
+                                .flex_none()
+                                .child(
                                     div()
-                                        .id(key.clone())
-                                        .accessibility_id(key)
-                                        .when(divider, |row| {
-                                            row.role(Role::Button)
-                                                .aria_label(translate("Add divider"))
-                                        })
-                                        .when(!divider, |row| {
-                                            row.role(Role::Switch)
-                                                .aria_label(label.clone())
-                                                .aria_toggled(if included {
-                                                    gpui::Toggled::True
-                                                } else {
-                                                    gpui::Toggled::False
-                                                })
-                                        })
-                                        .w(gpui::relative(1. / columns as f32))
+                                        .id(id.clone())
+                                        .accessibility_id(id)
+                                        .role(Role::Heading)
+                                        .aria_label(translate(title))
+                                        .aria_level(2)
+                                        .h(section_height)
                                         .flex()
                                         .items_center()
-                                        .gap_2()
-                                        .h(row_height)
-                                        .px_2()
-                                        .rounded_sm()
-                                        .hover(|button| button.bg(color("controls.controlHover")))
-                                        .child(component.artwork(Some(self), px(15.)))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(label.clone()),
+                                        .px_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color("window.mutedText"))
+                                        .child(translate(title)),
+                                )
+                                .child(div().flex().flex_wrap().children(options.into_iter().map(
+                                    |(component, label)| {
+                                        self.picker_row(
+                                            component,
+                                            label,
+                                            components.contains(&component),
+                                            gpui::relative(1. / columns as f32).into(),
+                                            row_height,
+                                            cx,
                                         )
-                                        .when(divider, |row| {
-                                            row.child(
-                                                div()
-                                                    .w(px(30.))
-                                                    .h(px(16.))
-                                                    .flex_none()
-                                                    .rounded_full()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .bg(color("controls.switchTrack"))
-                                                    .child(
-                                                        inherited_glyph("new-tab").size(px(13.)),
-                                                    ),
-                                            )
-                                        })
-                                        .when(!divider, |row| {
-                                            row.child(
-                                                div()
-                                                    .w(px(30.))
-                                                    .h(px(16.))
-                                                    .flex_none()
-                                                    .rounded_full()
-                                                    .flex()
-                                                    .items_center()
-                                                    .px(px(2.))
-                                                    .bg(color(if included {
-                                                        "window.accent"
-                                                    } else {
-                                                        "controls.switchTrack"
-                                                    }))
-                                                    .when(included, |track| track.justify_end())
-                                                    .child(
-                                                        div()
-                                                            .size(px(12.))
-                                                            .rounded_full()
-                                                            .bg(color("controls.switchKnob")),
-                                                    ),
-                                            )
-                                        }),
-                                    move |this, _, cx| {
-                                        let mut components = this.sidebar_components();
-                                        if !divider && components.contains(&component) {
-                                            components.retain(|item| *item != component);
-                                        } else {
-                                            components.push(component);
-                                        }
-                                        this.save_sidebar_components(components, cx);
                                     },
-                                    cx,
-                                )
-                                .on_grab_drag(
-                                    SidebarComponentDrag {
-                                        component,
-                                        index: None,
-                                        label,
-                                        grab: Grab::default(),
-                                        workspace: cx.weak_entity(),
-                                    },
-                                    |drag, grab, _, cx| {
-                                        cx.new(|_| SidebarComponentDrag {
-                                            grab,
-                                            ..drag.clone()
-                                        })
-                                    },
-                                )
+                                )))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .flex_none()
+                        .child(workspace_action(
+                            crate::workspace::editor::primary(
+                                "instance-sidebar-customize-done",
+                                "Done",
+                                true,
+                            )
+                            .accessibility_id("instance-sidebar-customize-done"),
+                            |this, _, cx| {
+                                this.dismiss_sidebar_customization(cx);
                             },
-                        ))),
+                            cx,
+                        )),
                 )
                 .into_any_element(),
         )

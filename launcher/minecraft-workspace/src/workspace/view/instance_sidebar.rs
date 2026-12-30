@@ -759,8 +759,6 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
         }
         Edit => "edit-instance",
         Memory => "memory",
-        Notes => "notes",
-        Content => "mods",
         Worlds => "viewfolder",
         Screenshots => "screenshots",
         Export => {
