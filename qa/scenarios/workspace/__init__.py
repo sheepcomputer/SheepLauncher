@@ -369,9 +369,9 @@ def open_sidebar_picker(ax):
         scale = pointer_scale(ax.ui)
         ax.ui.screen.mouseMove(round((x + width / 2) * scale), round((y + height / 2) * scale))
         ax.ui.screen.mousePress(3)
-    customize = ax.get_by_id("customize-instance-sidebar", name="Customize")
+    customize = ax.get_by_id("customize-instance-sidebar", name="Customize Sidebar")
     if not {"AXMenuItem", "id", "AXPress"}.issubset(customize.wait_until_actionable().inspect()):
-        raise AssertionError("Missing accessible Customize action")
+        raise AssertionError("Missing accessible Customize Sidebar action")
     customize.click()
     ax.get_by_id("instance-sidebar-customize-done").wait_until_actionable()
 
@@ -563,12 +563,26 @@ def check_sidebar_reorder(ui, ax, root, scale):
     start = pixels((sx + 12, sy + sh // 2), scale)
     end = pixels((x + width - 16, y + height // 2), scale)
     line = pixels((x + 12, y, x + width - 44, y + 2), scale)
+    # Sample a stationary row away from the drag preview and insertion marker.
+    folder = sidebar.get_by_id("sidebar-minecraft-folder")
+    fx, fy, fw, fh = folder.frame()
+    glyph = pixels((fx + 6, fy + 4, fx + 32, fy + fh - 3), scale)
     before = guest_pixels(ui).crop(line)
     with dragging(ui, start, end):
         marker = guest_pixels(ui).crop(line)
         delta = ImageChops.difference(before, marker).convert("L")
         if sum(delta.histogram()[30:]) < delta.width:
             raise AssertionError("Missing insertion line above Instance Folder")
+        first = guest_pixels(ui).crop(glyph)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            time.sleep(.08)
+            if ImageChops.difference(first, guest_pixels(ui).crop(glyph)).getbbox():
+                break
+        else:
+            raise AssertionError("Sidebar widgets stopped moving during the drag")
+        if folder.frame() != (fx, fy, fw, fh):
+            raise AssertionError("The widget animation moved the drag target")
     reordered = ["divider", "sidebar-minecraft-folder", "sidebar-mods-folder",
                  "sidebar-instance-folder", "divider"]
     sidebar_layout(ui, root, reordered)

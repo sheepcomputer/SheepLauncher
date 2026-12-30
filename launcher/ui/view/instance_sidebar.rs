@@ -572,21 +572,22 @@ impl Workspace {
             if previous.is_none() && action == Launch {
                 overlap = LAUNCH_ARTWORK_OVERLAP;
             }
-            let row = match action {
-                Launch => row
-                    .h(pane_units(33.))
-                    .justify_center()
-                    .bg(color("window.accent"))
-                    .text_color(color("sidebar.launchText"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(glyph("play", color("sidebar.launchText").into()).size(pane_units(14.))),
-                Stop | Restart => row.justify_center().bg(color("window.control")),
-                _ => row.when_some(sidebar_icon(action), |row, icon| row.child(icon)),
+            let (row, icon) = match action {
+                Launch => (
+                    row.h(pane_units(33.))
+                        .justify_center()
+                        .bg(color("window.accent"))
+                        .text_color(color("sidebar.launchText"))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    Some(glyph("play", color("sidebar.launchText").into()).size(pane_units(14.))),
+                ),
+                Stop | Restart => (row.justify_center().bg(color("window.control")), None),
+                _ => (row, sidebar_icon(action)),
             };
             let row = row.when(action == Delete, |row| {
                 row.text_color(color("window.danger"))
             });
-            let row = row.child(div().min_w_0().truncate().child(label));
+            let row = self.sidebar_widget(row, icon, label, index, cx);
             let row = self.sidebar_action(instance, action, key, row, cx);
             let row = self.sidebar_component_drag(row, component, index, cx);
             body = body.child(space_after_launch(row));
@@ -749,25 +750,17 @@ impl Workspace {
     }
 }
 
-fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
+fn sidebar_icon(action: InstanceAction) -> Option<Div> {
     let key = match action {
         LaunchOffline | LaunchDemo | Profiler => {
-            return Some(
-                inherited_glyph("play")
-                    .size(pane_units(14.))
-                    .into_any_element(),
-            );
+            return Some(inherited_glyph("play").size(pane_units(14.)));
         }
         Edit => "edit-instance",
         Memory => "memory",
         Worlds => "viewfolder",
         Screenshots => "screenshots",
         Export => {
-            return Some(
-                inherited_glyph("export")
-                    .size(pane_units(17.))
-                    .into_any_element(),
-            );
+            return Some(inherited_glyph("export").size(pane_units(17.)));
         }
         Rename => "rename",
         ChangeGroup => "change-group",
@@ -775,19 +768,11 @@ fn sidebar_icon(action: InstanceAction) -> Option<AnyElement> {
         Shortcut => "shortcut",
         Delete => "delete",
         MinecraftFolder | InstanceFolder | ModsFolder | ConfigFolder => {
-            return Some(
-                inherited_glyph("viewfolder")
-                    .size(pane_units(18.))
-                    .into_any_element(),
-            );
+            return Some(inherited_glyph("viewfolder").size(pane_units(18.)));
         }
         _ => return None,
     };
-    Some(
-        crate::icons::settings_icon(key)
-            .size(pane_units(20.))
-            .into_any_element(),
-    )
+    Some(crate::icons::settings_icon(key).size(pane_units(20.)))
 }
 
 fn right_instance_sidebar_fits(width: f32) -> bool {

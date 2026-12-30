@@ -1,5 +1,6 @@
 use super::*;
 use crate::workspace::drag_preview::{DragWithGrab, Grab};
+use std::{f32::consts::TAU, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarComponent {
@@ -230,6 +231,40 @@ impl Workspace {
         self.save_sidebar_components(components, cx);
     }
 
+    pub(super) fn sidebar_widget(
+        &self,
+        row: Div,
+        icon: Option<Div>,
+        label: SharedString,
+        index: usize,
+        cx: Option<&Context<Self>>,
+    ) -> Div {
+        let text = div().min_w_0().truncate().child(label);
+        let Some(duration) = self
+            .pane_motion
+            .duration()
+            .filter(|_| self.customizing_sidebar && cx.is_some() && !macos::reduce_motion())
+        else {
+            return row.children(icon).child(text);
+        };
+        let period = duration + Duration::from_millis(160);
+        let wiggle = |part: &'static str, content: Div, direction: f32| {
+            content.with_animation(
+                (part, index),
+                Animation::new(period).repeat_synced().with_max_fps(30.),
+                move |content, progress| {
+                    let phase = TAU * (progress + index as f32 * 0.37);
+                    content
+                        .relative()
+                        .left(px(phase.cos() * 0.45))
+                        .top(px(phase.sin() * direction))
+                },
+            )
+        };
+        row.children(icon.map(|icon| wiggle("sidebar-widget-icon", icon, -0.65)))
+            .child(wiggle("sidebar-widget-label", text, 0.45))
+    }
+
     pub(super) fn sidebar_component_drag(
         &self,
         row: Stateful<Div>,
@@ -352,16 +387,21 @@ impl Workspace {
         let key = format!("sidebar-{}", component.key());
         let (label, _) = page.info();
         let row = div()
-            .id(key.clone())
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
             .h(pane_units(27.))
             .px_2()
-            .rounded(pane_units(number("sidebar.rowRadius")))
-            .child(component.artwork(px(20.)))
-            .child(div().min_w_0().truncate().child(translate(label)));
+            .rounded(pane_units(number("sidebar.rowRadius")));
+        let row = self.sidebar_widget(
+            row,
+            Some(component.artwork(px(20.))),
+            translate(label),
+            index,
+            cx,
+        );
+        let row = row.id(key.clone());
         let Some(cx) = cx else { return row };
         let row = row
             .accessibility_id(key)
@@ -539,6 +579,7 @@ impl Workspace {
             return None;
         }
         if let Some(position) = self.sidebar_menu {
+            let label = translate("Customize Sidebar");
             return Some(
                 div()
                     .absolute()
@@ -559,13 +600,10 @@ impl Workspace {
                             214.,
                         )
                         .child(workspace_action(
-                            context_menu::row(
-                                "customize-instance-sidebar",
-                                translate("Customize"),
-                                true,
-                            )
-                            .accessibility_id("customize-instance-sidebar")
-                            .child(translate("Customize")),
+                            context_menu::row("customize-instance-sidebar", label.clone(), true)
+                                .accessibility_id("customize-instance-sidebar")
+                                .child(inherited_glyph("appearance").size(px(14.)))
+                                .child(label),
                             |this, _, cx| {
                                 this.sidebar_menu = None;
                                 this.customizing_sidebar = true;
