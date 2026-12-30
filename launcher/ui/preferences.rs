@@ -867,6 +867,7 @@ impl Preferences {
                     workspace.tab_icon_preferences = tab_icons::Preferences::from_values(
                         &self.initial[tab_icons::COUNT.key],
                         &self.initial[tab_icons::COLOR_KEY],
+                        &self.initial[tab_icons::USERNAME_KEY],
                     );
                 }
                 if let Some(value) = changes.get(super::background::PAUSE_KEY) {
@@ -1238,6 +1239,7 @@ impl Preferences {
                 let prefs = tab_icons::Preferences::from_values(
                     &self.get(tab_icons::COUNT.key, cx),
                     &self.get(tab_icons::COLOR_KEY, cx),
+                    &self.get(tab_icons::USERNAME_KEY, cx),
                 );
                 let layout = toolbar::Layout::parse(&self.get(toolbar::LAYOUT_KEY, cx));
                 return super::view::tab_icon_preview(prefs, layout).into_any_element();
@@ -1322,6 +1324,7 @@ impl Preferences {
                         | "UseNativeSDL"
                         | "ResourceManagement"
                         | "MuteBackgroundInstances"
+                        | tab_icons::USERNAME_KEY
                         | pane_appearance::ACTIVE_EDGES
                         | super::background::PAUSE_KEY
                         | super::restoration::KEY

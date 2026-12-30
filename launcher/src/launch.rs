@@ -7,6 +7,7 @@ use std::{
 
 pub struct RunningGame {
     pub pid: u32,
+    pub identity: Option<sheep_engine::LaunchIdentity>,
 }
 
 impl RunningGame {

@@ -988,6 +988,12 @@ Launch anyway?"
         self.engine.log("Launch phase: game");
         self.event(LaunchState::Started {
             pid: client.pid,
+            identity: (!matches!(self.params.mode, LaunchMode::Demo(_))
+                && !self.account.name.trim().is_empty())
+            .then(|| crate::LaunchIdentity {
+                profile_id: self.account.id.clone(),
+                username: self.account.name.clone(),
+            }),
             hide_launcher: flag(&self.settings, "CloseAfterLaunch") && !self.params.show_window,
         });
         let status = self.wait(&mut game, true);

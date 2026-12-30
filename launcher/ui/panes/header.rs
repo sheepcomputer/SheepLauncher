@@ -92,7 +92,7 @@ impl Workspace {
 
     fn pane_title(&self, leaf: &Tab, scale: f32, title: Title, shown: bool) -> Div {
         let unit = |value: f32| px(value * scale);
-        let label: SharedString = self.tab_title(leaf).to_owned().into();
+        let label: SharedString = self.pane_name(leaf).to_owned().into();
         let compact = self.pane_appearance.style == Style::Compact;
         let overlay = self.pane_appearance.header_behavior == HeaderBehavior::Hover;
         div()

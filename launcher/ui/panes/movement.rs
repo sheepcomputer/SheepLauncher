@@ -91,7 +91,7 @@ impl Workspace {
             .cursor(CursorStyle::OpenHand)
             .accessibility_id(format!("pane-drag-handle/{index}"))
             .role(Role::Button)
-            .aria_label(format!("Focus {}", self.tab_title(leaf)))
+            .aria_label(format!("Focus {}", self.pane_name(leaf)))
             .aria_selected(self.tabs.selected() == leaf);
         let handle = crate::workspace::view::workspace_action(
             handle,
@@ -115,7 +115,7 @@ impl Workspace {
                     this.publish_game_layout(false);
                     cx.notify();
                     Preview {
-                        title: this.tab_title(&drag.0).to_owned(),
+                        title: this.pane_name(&drag.0).to_owned(),
                         artwork: (this.tab_icon_preferences.count > 0)
                             .then(|| this.tab_artwork(&drag.0)),
                         grayscale: this.tab_icon_preferences.color.grayscale(true, true),
@@ -142,7 +142,7 @@ impl Workspace {
             .id(("pane-drop-zone", index))
             .accessibility_id(format!("pane-drop-zone/{index}"))
             .role(Role::Group)
-            .aria_label(format!("Split {}", self.tab_title(leaf)))
+            .aria_label(format!("Split {}", self.pane_name(leaf)))
             .occlude()
             .child(
                 canvas(
