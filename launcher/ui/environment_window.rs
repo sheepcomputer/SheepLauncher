@@ -1501,18 +1501,12 @@ impl EnvironmentWindow {
                     &self.preview_scroll,
                     viewport,
                 ))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .px_3()
-                        .child(super::scrollbar::horizontal_track(
-                            "account-preview-track",
-                            &self.preview_scroll,
-                        )),
-                ),
+                .child(div().absolute().left_0().right_0().bottom_0().px_3().child(
+                    super::scrollbar::horizontal_track(
+                        "account-preview-track",
+                        &self.preview_scroll,
+                    ),
+                )),
         );
         div().flex_none().child(frame)
     }
