@@ -1,6 +1,6 @@
 use super::{
     CatalogInstall, Engine, PackCatalog, PackProject, PackQuery, PackState, PackVersion, Reply,
-    array, page, plain_description, text,
+    array, page, text,
 };
 use serde_json::Value;
 use serde_json::json;
@@ -175,7 +175,6 @@ impl Engine {
                 let data = self.ftb_cached(id(project)?)?;
                 return Ok(PackCatalog {
                     versions: versions(&data),
-                    description: plain_description(text(&data["description"])),
                     ..Default::default()
                 });
             }

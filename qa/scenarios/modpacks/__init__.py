@@ -25,7 +25,7 @@ def modrinth(ui, app):
     dialog.get_by_id("confirm-dialog").expect_disabled()
     row.click()
     dialog.get_by_id("creation-instance-name").expect_absent()
-    dialog.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+    dialog.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
     ax.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
     if "AXTextField" not in ax.get_by_id("pack-query").inspect():
         raise AssertionError("Search modpacks should be a text field")

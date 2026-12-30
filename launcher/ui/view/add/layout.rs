@@ -188,7 +188,7 @@ impl Workspace {
             ),
             CreationPage::Modpack => (
                 "creation-save-modpack",
-                "Save Modpack",
+                "Choose Modpack",
                 state.can_save_selection(version.as_deref()),
             ),
             CreationPage::Summary => (
@@ -231,19 +231,21 @@ impl Workspace {
                     .items_center()
                     .px_2(),
             )
-            .child(
-                control(
-                    match state.source {
-                        ARCHIVE_IMPORT => "creation-import-cancel",
-                        FTB_APP => "ftb-app-cancel",
-                        _ => "close-dialog",
-                    },
-                    "Cancel",
-                    true,
+            .when(state.page != CreationPage::Modpack, |header| {
+                header.child(
+                    control(
+                        match state.source {
+                            ARCHIVE_IMPORT => "creation-import-cancel",
+                            FTB_APP => "ftb-app-cancel",
+                            _ => "close-dialog",
+                        },
+                        "Cancel",
+                        true,
+                    )
+                    .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx))
+                    .occlude(),
                 )
-                .on_workspace_action(cx, |this, window, cx| this.cancel_creation(window, cx))
-                .occlude(),
-            )
+            })
             .child(
                 primary(action_id, action_label, !self.busy && enabled)
                     .on_workspace_action(cx, |this, _, cx| this.submit_creation(cx))

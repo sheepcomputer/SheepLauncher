@@ -68,10 +68,11 @@ def _browser(ui, app, provider, *, expected_filter=None):
             field = panel.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
             if not {"AXTextField", "id"}.issubset(field.inspect()):
                 raise AssertionError("Catalog search must be an identified text field")
-            panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+            panel.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
             panel.get_by_id("creation-instance-name").expect_absent()
+            panel.get_by_id("close-dialog").expect_absent()
             yield panel, field
-            action(panel, "close-dialog", "Cancel").click()
+            ui.key("alt-w")
             ax.get_by_id("creation-dialog").expect_absent(30)
             ax.get_by_id("instance/Seed", name="WoolTest").wait_until_visible()
             ax.get_by_id("pane/0/creating-instance").expect_absent()
@@ -120,7 +121,7 @@ def open_catalog(ui, app, provider):
         action(panel, "creation-forward", "Forward").click()
         field.wait_until_visible()
         _ready(panel)
-        panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+        panel.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
     print("Opened the provider catalog, restored its results with Forward and canceled.", flush=True)
 
 
@@ -132,7 +133,7 @@ def search(ui, app, provider):
             field.fill("woolmissing" + uuid.uuid4().hex)
             panel.get_by_id("pack-status", name="No matching modpacks.").wait_until_visible(180)
             panel.get_by_id("pack-result/0").expect_absent()
-            panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+            panel.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
         # Supersede a search before interacting with the result list. A stale
         # response must never replace the named match for the final query.
         field.fill(CANDIDATES[provider][1][1])
@@ -242,7 +243,7 @@ def sort(ui, app, provider):
             popup.expect_absent()
             choice.expect_absent()
             previous = (key, label)
-        panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+        panel.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
     print("Verified every sort choice, refreshed results, retained search and restored the default.", flush=True)
     if provider == "modrinth":
         print("The first two results matched the public index for every sort.", flush=True)
@@ -266,35 +267,34 @@ def _project(panel, field, provider, *, require):
             raise AssertionError("Project heading lacks an accessibility ID")
         field.expect_absent()
         panel.get_by_id("pack-version/0").wait_until_actionable(90)
-        action(panel, "creation-save-modpack", "Save Modpack").wait_until_actionable(90)
+        action(panel, "creation-save-modpack", "Choose Modpack").wait_until_actionable(90)
         if _visible(panel.get_by_id(require)):
             return query, title
-        action(panel, "back-to-projects", "Back").click()
+        action(panel, "creation-back", "Back").click()
         field.wait_until_visible()
     raise AssertionError("The public fixtures did not supply the required catalog control")
 
 
 def details(ui, app, provider):
     with _browser(ui, app, provider) as (panel, field):
-        query, title = _project(panel, field, provider, require="pack-description")
-        panel.get_by_id("pack-description-scroll", name="Description").wait_until_visible()
-        description = panel.get_by_id("pack-description").wait_until_visible()
-        traits = description.inspect()
-        if not {"AXStaticText", "id"}.issubset(traits) or "AXPress" in traits:
-            raise AssertionError("Expected a read-only project description")
+        query, title = _project(panel, field, provider, require="pack-project-name")
+        panel.get_by_id("pack-description-scroll").expect_absent()
+        panel.get_by_id("pack-description").expect_absent()
+        panel.get_by_id("close-dialog").expect_absent()
         if provider in ("modrinth", "technic"):
-            # The driver's summary omits AXLink. Match the role separately and
-            # verify the stable ID and action without following the external link.
-            panel.get_by_role("AXLink", name="Project").wait_until_actionable()
-            link = panel.get_by_id("pack-link/project", name="Project").wait_until_actionable()
+            name = "Open " + LABEL[provider]
+            panel.get_by_role("AXLink", name=name).wait_until_actionable()
+            link = panel.get_by_id("pack-link/project", name=name).wait_until_actionable()
             if not {"id", "AXPress"}.issubset(link.inspect()):
-                raise AssertionError("The project link has no accessible action")
-        action(panel, "back-to-projects", "Back").click()
+                raise AssertionError("The provider link has no accessible action")
+        panel.get_by_id("back-to-projects").expect_absent()
+        action(panel, "creation-back", "Back").click()
         field.wait_until_visible().run("value", value=query)
         _result(panel, title=title)
-        description.expect_absent()
+        panel.get_by_id("pack-project-name").expect_absent()
+        panel.get_by_id("pack-link/project").expect_absent()
         panel.get_by_id("pack-version/0").expect_absent()
-        panel.get_by_id("creation-save-modpack", name="Save Modpack").expect_disabled()
+        panel.get_by_id("creation-save-modpack", name="Choose Modpack").expect_disabled()
     print("Verified project details and returned to the same search without opening any link.", flush=True)
 
 
@@ -312,7 +312,15 @@ def versions(ui, app, provider):
         second.click()
         second.expect_checked()
         checked(first, False)
-        action(panel, "creation-save-modpack", "Save Modpack").click()
+        more = panel.get_by_id("pack-show-more-versions")
+        panel.get_by_id("pack-version/5").expect_absent()
+        if provider == "modrinth" or _visible(more):
+            panel.get_by_id("pack-version/4").wait_until_actionable()
+            action(panel, "pack-show-more-versions", "+ Show more versions").click()
+            more.expect_absent()
+            panel.get_by_id("pack-version/5").wait_until_actionable()
+            second.expect_checked()
+        action(panel, "creation-save-modpack", "Choose Modpack").click()
         second.expect_absent()
         panel.get_by_id("confirm-dialog", name="Create Instance").wait_until_actionable(60)
         action(panel, "creation-back", "Back").click()
@@ -529,8 +537,16 @@ def catalog_pages(ui, app):
         _ready(panel)
         field.fill("pack")
         _ready(panel)
-        action(panel, "pack-view/list", "List", "AXRadioButton").click()
-        panel.get_by_id("pack-view/list").expect_checked()
+        view = action(panel, "pack-view", "Modpack view")
+        ax = ui.ax(app)
+        choices = ax.within("pack-view-options")
+        view.click()
+        action(choices, "pack-view/card", "Card", "AXRadioButton").expect_checked()
+        action(choices, "pack-view/list", "List", "AXRadioButton").click()
+        ax.get_by_id("pack-view-options").expect_absent()
+        view.click()
+        action(choices, "pack-view/list", "List", "AXRadioButton").expect_checked()
+        view.click()
         results = panel.get_by_id("pack-results", name="Modpack results").wait_until_visible()
         _result(panel)
         wheel = _page_to(ui, panel, results, 25)

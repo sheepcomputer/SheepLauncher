@@ -268,6 +268,8 @@ impl PackLogos {
     }
 }
 
+pub(super) const INITIAL_PACK_VERSIONS: usize = 5;
+
 #[derive(Clone)]
 pub(super) struct Choice {
     pub id: String,
@@ -332,7 +334,7 @@ impl CatalogRequest {
                     projects: catalog.projects,
                     next_offset: catalog.next_offset,
                     versions: catalog.versions.into_iter().map(Choice::from).collect(),
-                    description: catalog.description,
+                    archived: catalog.archived,
                     links: catalog.links,
                 })
             }
@@ -345,13 +347,14 @@ struct Results {
     projects: Vec<Project>,
     next_offset: Option<usize>,
     versions: Vec<Choice>,
-    description: String,
+    archived: bool,
     links: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PackMenu {
     Sort,
+    View,
     Versions,
 }
 
@@ -384,6 +387,7 @@ pub(super) struct CatalogState {
     filters: PackFilters,
     list_view: bool,
     more_loaders: bool,
+    expanded_versions: bool,
     all_versions: bool,
     next: Option<usize>,
     results_offset: gpui::Point<gpui::Pixels>,
@@ -416,6 +420,7 @@ pub(super) struct Creation {
     pub pack_menu: Option<PackMenu>,
     pub pack_filters_open: bool,
     pub more_loaders: bool,
+    pub expanded_versions: bool,
     pub all_pack_versions: bool,
     pub filter_scroll: ScrollHandle,
     pub filter_versions_scroll: UniformListScrollHandle,
@@ -425,7 +430,6 @@ pub(super) struct Creation {
     search_timer: Option<gpui::Task<()>>,
     source_revision: u64,
     pub pack_sort: &'static str,
-    pub description_scroll: ScrollHandle,
     pub projects: Arc<Vec<Project>>,
     logos: Option<Entity<PackLogos>>,
     pub project: Option<Project>,
@@ -550,6 +554,7 @@ impl Creation {
             pack_menu: None,
             pack_filters_open: false,
             more_loaders: false,
+            expanded_versions: false,
             all_pack_versions: false,
             filter_scroll: ScrollHandle::new(),
             filter_versions_scroll: UniformListScrollHandle::new(),
@@ -559,7 +564,6 @@ impl Creation {
             search_timer: None,
             source_revision: 0,
             pack_sort: "",
-            description_scroll: ScrollHandle::new(),
             projects: Arc::default(),
             logos: None,
             project: None,
@@ -603,6 +607,7 @@ impl Creation {
             filters: self.pack_filters.clone(),
             list_view: self.pack_list_view,
             more_loaders: self.more_loaders,
+            expanded_versions: self.expanded_versions,
             all_versions: self.all_pack_versions,
             next: self.next,
             results_offset: self.results_scroll.0.borrow().base_handle.offset(),
@@ -660,6 +665,7 @@ impl Creation {
 
     fn reset_pack_results(&mut self) {
         self.clear_choices();
+        self.expanded_versions = false;
         self.search_timer = None;
         self.last_project = None;
         self.projects = Arc::default();
@@ -1192,6 +1198,7 @@ impl Workspace {
             creation.pack_filters = state.filters;
             creation.pack_list_view = state.list_view;
             creation.more_loaders = state.more_loaders;
+            creation.expanded_versions = state.expanded_versions;
             creation.all_pack_versions = state.all_versions;
             creation.next = state.next;
             creation.projects = state.projects;
@@ -1210,7 +1217,6 @@ impl Workspace {
                 .set_offset(state.results_offset);
             creation.filter_scroll.set_offset(state.filter_offset);
             creation.body_scroll.set_offset(state.body_offset);
-            creation.description_scroll = ScrollHandle::new();
             creation.logos =
                 logos.or_else(|| (!creation.projects.is_empty()).then(|| PackLogos::new(cx)));
             creation.pack_options = options;
@@ -1470,6 +1476,7 @@ impl Workspace {
             return;
         };
         creation.clear_choices();
+        creation.expanded_versions = false;
         creation.select_linked_project = false;
         creation.pack_menu = None;
         creation.search_timer = None;
@@ -1496,7 +1503,6 @@ impl Workspace {
             .last_project
             .filter(|_| creation.pack_logo_key().is_some());
         creation.body_scroll.set_offset(Default::default());
-        creation.description_scroll = ScrollHandle::new();
         if let Some(index) = selected {
             self.show_pack_artwork(index..index + 1, cx);
         }
@@ -1604,10 +1610,8 @@ impl Workspace {
                     }
                     Ok(results) => {
                         if let Some(project) = &mut creation.project {
-                            if !results.description.is_empty() {
-                                project.description = results.description;
-                            }
                             project.links = results.links;
+                            project.archived = results.archived;
                         }
                         creation.choices = results.versions;
                         creation.selected = creation
@@ -1617,6 +1621,9 @@ impl Workspace {
                             .or_else(|| creation.choices.iter().position(|v| v.recommended))
                             .or_else(|| (!creation.choices.is_empty()).then_some(0));
                         if let Some(index) = creation.selected {
+                            if creation.project.is_some() && index >= INITIAL_PACK_VERSIONS {
+                                creation.expanded_versions = true;
+                            }
                             creation
                                 .choice_scroll
                                 .scroll_to_item(index, gpui::ScrollStrategy::Top);

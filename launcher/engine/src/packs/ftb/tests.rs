@@ -33,9 +33,4 @@ fn ftb_catalog_is_filtered_sorted_and_versioned() {
     let versions = versions(&catalog.projects[&5]);
     assert!(versions[0].recommended);
     assert_eq!(versions[0].id, "2");
-    assert_eq!(plain_description("# Example"), "Example");
-    assert_eq!(
-        plain_description("* Elm\n* **Oak**\n\n[Map](https://example.org/map)"),
-        "Elm\nOak\nMap"
-    );
 }
