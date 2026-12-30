@@ -188,7 +188,7 @@ def submit_install(ax, key, provider, query, title, *, version_name=None):
     browse_label = f"Browse {LABEL[provider]} modpacks"
     action(panel, "creation-modpack", browse_label).click()
     search = panel.get_by_id("pack-query", name="Search modpacks").wait_until_visible()
-    save = panel.get_by_id("creation-save-modpack", name="Save Modpack")
+    save = panel.get_by_id("creation-save-modpack", name="Choose Modpack")
     save.expect_disabled()
     search.fill(query)
     result = panel.get_by_id("pack-result/0", name=title)
