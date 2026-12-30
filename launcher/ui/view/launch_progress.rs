@@ -2,8 +2,6 @@ use gpui::{IntoElement, Role, div, prelude::*};
 
 use crate::backend::{LaunchProgress, ProgressStatus};
 
-// Keep the aggregate and individual transfer values available to assistive
-// technology while the pane displays only the shared loading artwork.
 pub(super) fn accessibility(launch_id: &str, progress: &LaunchProgress) -> impl IntoElement {
     let id = format!("launch-progress/{launch_id}");
     div()
