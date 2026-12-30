@@ -805,7 +805,7 @@ impl Workspace {
                                             component,
                                             label,
                                             components.contains(&component),
-                                            gpui::relative(1. / columns as f32).into(),
+                                            gpui::relative(1. / columns as f32),
                                             row_height,
                                             cx,
                                         )
