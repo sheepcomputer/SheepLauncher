@@ -311,43 +311,20 @@ impl Workspace {
                 )));
         }
         let next = view::workspace_button_action(
-            div()
-                .id("onboarding-continue")
+            super::editor::primary("onboarding-continue", "Continue", true)
                 .accessibility_id("onboarding-continue")
-                .role(Role::Button)
-                .aria_label(translate("Continue"))
-                .flex()
-                .items_center()
                 .gap_2()
-                .rounded_full()
-                .h(px(34.))
-                .px_4()
-                .border_1()
-                .border_color(color("window.accent"))
-                .bg(color("window.accent"))
-                .text_color(color("controls.primaryText"))
-                .font_weight(FontWeight::SEMIBOLD)
-                .hover(|b| b.bg(color("controls.primaryHover")))
-                .child(translate("Continue"))
                 .child(icons::inherited_glyph("chevron-right").size(px(15.))),
             cx,
             Self::onboarding_next,
         );
         let back = || {
             view::workspace_button_action(
-                div()
-                    .id("onboarding-back")
+                super::editor::button("onboarding-back", "", true)
                     .accessibility_id("onboarding-back")
-                    .role(Role::Button)
                     .aria_label(translate("Back"))
-                    .size(px(34.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(color("window.control"))
-                    .text_color(color("window.accent"))
-                    .hover(|b| b.bg(color("window.hover")))
+                    .size(px(29.))
+                    .px_0()
                     .child(icons::inherited_glyph("chevron-left").size(px(16.))),
                 cx,
                 Self::onboarding_back,
@@ -365,19 +342,9 @@ impl Workspace {
             )
             .when(!appearance, |page| {
                 page.child(view::workspace_button_action(
-                    div()
-                        .id("onboarding-skip")
-                        .opacity(fade(4))
+                    super::editor::button("onboarding-skip", "Skip for now", true)
                         .accessibility_id("onboarding-skip")
-                        .role(Role::Button)
-                        .aria_label(translate("Skip for now"))
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .text_size(px(13.))
-                        .text_color(color("window.accent"))
-                        .hover(|b| b.bg(color("window.hover")))
-                        .child(translate("Skip for now")),
+                        .opacity(fade(4)),
                     cx,
                     |this, window, cx| this.finish_onboarding(true, window, cx),
                 ))

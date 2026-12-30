@@ -37,10 +37,6 @@ use super::{
 };
 
 pub(super) fn modal(dialog: impl IntoElement) -> Div {
-    undimmed_modal(dialog).bg(gpui::rgba(0x00000066))
-}
-
-pub(super) fn undimmed_modal(dialog: impl IntoElement) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -60,7 +56,7 @@ pub(super) fn button(
     styled_button(id, label, enabled, super::theme::ButtonStyle::Control)
 }
 
-fn styled_button(
+pub(super) fn styled_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
