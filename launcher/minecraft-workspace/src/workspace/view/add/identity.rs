@@ -8,16 +8,6 @@ const GROUP_ROW_HEIGHT: f32 = 30.;
 const GROUP_ROW_GAP: f32 = 4.;
 const GROUP_MENU_HEIGHT: f32 = 240.;
 
-fn group_field<T: Styled>(field: T) -> T {
-    field
-        .h(px(GROUP_ROW_HEIGHT))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(color("controls.inputBorder"))
-        .bg(color("window.background"))
-        .text_color(color("window.text"))
-}
-
 pub(in crate::workspace) enum GroupEdit {
     ToggleMenu,
     New,
@@ -76,8 +66,7 @@ impl GroupPicker<'_> {
             let create = crate::workspace::editor::primary(create_id.clone(), "Create", valid)
                 .h(px(22.))
                 .px_2()
-                .rounded(px(5.))
-                .text_size(px(11.));
+                .rounded(px(5.));
             let cancel = div()
                 .id(cancel_id.clone())
                 .role(Role::Button)
@@ -96,7 +85,13 @@ impl GroupPicker<'_> {
             let confirm = apply.clone();
             let confirmed_name = name.clone();
             let cancel_action = apply.clone();
-            return group_field(div())
+            return div()
+                .h(px(GROUP_ROW_HEIGHT))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(color("controls.inputBorder"))
+                .bg(color("window.background"))
+                .text_color(color("window.text"))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -147,7 +142,7 @@ impl GroupPicker<'_> {
         } else {
             "Group"
         };
-        let trigger = group_field(dropdown_trigger(id, translate(label), value, self.open));
+        let trigger = dropdown_trigger(id, translate(label), value, self.open);
         let toggle = apply.clone();
         let trigger = shell::dropdown_action(
             trigger,
