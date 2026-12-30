@@ -105,7 +105,6 @@ impl<'a> Pack<'a> {
             .collect::<Vec<_>>();
         PackCatalog {
             versions,
-            description: self.description.into(),
             ..Default::default()
         }
     }

@@ -62,46 +62,6 @@ use prompts::Answer;
 pub use prompts::{PackAction, PackPrompt, PackPromptItem, PackPromptKind, PackResponse};
 pub(crate) use updates::DuplicateSource;
 
-fn plain_description(source: &str) -> String {
-    use markdown::{ParseOptions, mdast::Node};
-    fn append(node: &Node, output: &mut String) {
-        let Some(children) = node.children() else {
-            match node {
-                Node::Image(image) => output.push_str(&image.alt),
-                Node::ImageReference(image) => output.push_str(&image.alt),
-                Node::Break(_) => output.push('\n'),
-                Node::Text(text) => output.push_str(&text.value),
-                _ => output.push_str(&node.to_string()),
-            }
-            return;
-        };
-        let separator = match node {
-            Node::Root(_)
-            | Node::List(_)
-            | Node::ListItem(_)
-            | Node::Blockquote(_)
-            | Node::Table(_) => "\n",
-            Node::TableRow(_) => "\t",
-            _ => "",
-        };
-        for (index, child) in children.iter().enumerate() {
-            if index > 0 {
-                output.push_str(separator);
-            }
-            append(child, output);
-        }
-    }
-    let mut options = ParseOptions::gfm();
-    options.constructs.html_flow = false;
-    options.constructs.html_text = false;
-    let Ok(document) = markdown::to_mdast(source, &options) else {
-        return source.to_owned();
-    };
-    let mut output = String::new();
-    append(&document, &mut output);
-    output.trim().to_owned()
-}
-
 #[derive(Default)]
 pub(crate) struct PackState {
     ftb: Mutex<ftb::Catalog>,
@@ -244,7 +204,7 @@ pub struct PackCatalog {
     pub projects: Vec<PackProject>,
     pub next_offset: Option<usize>,
     pub versions: Vec<PackVersion>,
-    pub description: String,
+    pub archived: bool,
     pub links: BTreeMap<String, String>,
 }
 
@@ -253,6 +213,7 @@ pub struct PackProject {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub archived: bool,
     pub logo_key: Option<String>,
     pub links: BTreeMap<String, String>,
 }
@@ -276,6 +237,7 @@ impl PackState {
             id: id.into(),
             name: name.into(),
             description: description.into(),
+            archived: false,
             logo_key: self.register_logo(logo, host),
             links: BTreeMap::new(),
         }
