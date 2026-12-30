@@ -143,17 +143,48 @@ impl SidebarComponent {
     }
 }
 
+fn sidebar_widget_content(
+    row: Div,
+    icon: Option<Div>,
+    label: SharedString,
+    index: usize,
+    period: Option<Duration>,
+) -> Div {
+    let text = div().min_w_0().truncate().child(label);
+    let Some(period) = period else {
+        return row.children(icon).child(text);
+    };
+    let wiggle = |part: &'static str, content: Div, direction: f32| {
+        content.with_animation(
+            (part, index),
+            Animation::new(period).repeat_synced().with_max_fps(30.),
+            move |content, progress| {
+                let phase = TAU * (progress + index as f32 * 0.37);
+                content
+                    .relative()
+                    .left(px(phase.cos() * 0.225))
+                    .top(px(phase.sin() * direction))
+            },
+        )
+    };
+    // GPUI snaps glyphs vertically to physical pixels. Give the label enough
+    // travel to cross a pixel boundary even on a 1× display.
+    row.children(icon.map(|icon| wiggle("sidebar-widget-icon", icon, -0.325)))
+        .child(wiggle("sidebar-widget-label", text, 0.75))
+}
+
 #[derive(Clone)]
 pub(in crate::workspace::view) struct SidebarComponentDrag {
     component: SidebarComponent,
     index: Option<usize>,
     label: SharedString,
+    wiggle_period: Option<Duration>,
     grab: Grab,
 }
 
 impl Render for SidebarComponentDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.grab.preview(
+        self.grab.preview(sidebar_widget_content(
             div()
                 .w(px(166.).max(self.grab.offset().x + px(4.)))
                 .h(px(26.).max(self.grab.offset().y + px(4.)))
@@ -167,10 +198,12 @@ impl Render for SidebarComponentDrag {
                 .text_color(color("window.text"))
                 .px_3()
                 .py_1()
-                .text_size(px(12.))
-                .child(self.component.artwork(px(15.)))
-                .child(div().min_w_0().truncate().child(self.label.clone())),
-        )
+                .text_size(px(12.)),
+            Some(self.component.artwork(px(15.))),
+            self.label.clone(),
+            self.index.unwrap_or_default(),
+            self.wiggle_period,
+        ))
     }
 }
 
@@ -239,30 +272,15 @@ impl Workspace {
         index: usize,
         cx: Option<&Context<Self>>,
     ) -> Div {
-        let text = div().min_w_0().truncate().child(label);
-        let Some(duration) = self
-            .pane_motion
+        let period = cx.and_then(|_| self.sidebar_wiggle_period());
+        sidebar_widget_content(row, icon, label, index, period)
+    }
+
+    fn sidebar_wiggle_period(&self) -> Option<Duration> {
+        self.pane_motion
             .duration()
-            .filter(|_| self.customizing_sidebar && cx.is_some() && !macos::reduce_motion())
-        else {
-            return row.children(icon).child(text);
-        };
-        let period = duration + Duration::from_millis(160);
-        let wiggle = |part: &'static str, content: Div, direction: f32| {
-            content.with_animation(
-                (part, index),
-                Animation::new(period).repeat_synced().with_max_fps(30.),
-                move |content, progress| {
-                    let phase = TAU * (progress + index as f32 * 0.37);
-                    content
-                        .relative()
-                        .left(px(phase.cos() * 0.45))
-                        .top(px(phase.sin() * direction))
-                },
-            )
-        };
-        row.children(icon.map(|icon| wiggle("sidebar-widget-icon", icon, -0.65)))
-            .child(wiggle("sidebar-widget-label", text, 0.45))
+            .filter(|_| self.customizing_sidebar && !macos::reduce_motion())
+            .map(|duration| duration + Duration::from_millis(160))
     }
 
     pub(super) fn sidebar_component_drag(
@@ -282,6 +300,7 @@ impl Workspace {
                     component,
                     index: Some(index),
                     label: translate(component.label(self)),
+                    wiggle_period: self.sidebar_wiggle_period(),
                     grab: Grab::default(),
                 },
                 |drag, grab, _, cx| {
@@ -559,6 +578,7 @@ impl Workspace {
                 component,
                 index: None,
                 label,
+                wiggle_period: self.sidebar_wiggle_period(),
                 grab: Grab::default(),
             },
             |drag, grab, _, cx| {
