@@ -603,7 +603,7 @@ pub(super) fn page_with_background(
                 .flex_1()
                 .min_h_0()
                 .child(body)
-                .child(header_fade(background)),
+                .child(header_fade(background).right(px(scrollbar::TRACK_WIDTH))),
         )
 }
 
@@ -664,7 +664,7 @@ pub(in crate::workspace) fn heading_with_status(
         .into_any_element()
 }
 
-pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement {
+pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement + gpui::Styled {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
