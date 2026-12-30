@@ -313,6 +313,16 @@ verify the exact console error, the command’s profile and both local patches.
 Confirm that the command ran once, Java settings survived and the original
 catalog was restored.
 
+The global Custom Commands checks share one workflow. In
+`launcher_settings.minecraft_command_variables`, verify that the logging
+switch comes first and all six variables follow the four command fields.
+Find the list by token and description, then clear the search and scroll
+to the last row. Drag across lines and double-click a variable, including
+its leading dollar sign. Check the selection highlight in memory and compare
+the exact UTF-8 clipboard contents inside the guest after pressing Command-C.
+Verify that the logging choice and command fields
+survive a restart and that copying leaves the commands unchanged.
+
 Run `launching.console_command_output` and `launching.console_log4j`
 with the live console cases. The pre-launch command checks its expanded
 instance ID and waits for a release before exiting with code 72. With

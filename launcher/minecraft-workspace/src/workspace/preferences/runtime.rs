@@ -13,6 +13,7 @@ use crate::{
     backend::JavaInstallation, icons::glyph, macos, workspace::account_window::hint_below,
 };
 
+use crate::workspace::command_variables::{self, CommandVariables};
 use crate::workspace::java_catalog::{self, Catalog, CatalogAction, CatalogView, InstallOperation};
 
 use super::{
@@ -119,15 +120,16 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
         Group {
             label: "Custom Commands",
             fields: &[
-                Field::Text("PreLoadCommand", "Pre-load command", ""),
-                Field::Text("PreLaunchCommand", "Pre-launch command", ""),
-                Field::Text("WrapperCommand", "Wrapper command", ""),
-                Field::Text("PostExitCommand", "Post-exit command", ""),
                 Field::Toggle(
                     "LogPrePostOutput",
                     "Log command output in the console",
                     true,
                 ),
+                Field::Text("PreLoadCommand", "Pre-load command", ""),
+                Field::Text("PreLaunchCommand", "Pre-launch command", ""),
+                Field::Text("WrapperCommand", "Wrapper command", ""),
+                Field::Text("PostExitCommand", "Post-exit command", ""),
+                Field::Custom(command_variables::TITLE),
             ],
         },
         Group {
@@ -205,6 +207,7 @@ enum PathTarget {
 }
 
 pub(super) struct RuntimePreferences {
+    command_variables: Entity<CommandVariables>,
     variable_name: Entity<TextInput>,
     variable_value: Entity<TextInput>,
     variable_editing: Option<String>,
@@ -231,6 +234,7 @@ pub(super) struct RuntimePreferences {
 impl RuntimePreferences {
     pub(super) fn new(cx: &mut Context<Preferences>) -> Self {
         Self {
+            command_variables: cx.new(CommandVariables::new),
             variable_name: cx.new(|cx| {
                 TextInput::new("", "Name", cx)
                     .inset()
@@ -391,6 +395,9 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let control = match label {
+            command_variables::TITLE => {
+                return Some(self.runtime.command_variables.clone().into_any_element());
+            }
             ENVIRONMENT => self.environment_control(cx),
             JAVA_EXECUTABLE => self.sheep_java_control(cx),
             PINNED_JAVA => self.pinned_java_control(cx),

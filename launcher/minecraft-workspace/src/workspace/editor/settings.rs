@@ -270,35 +270,9 @@ const GROUPS: &[Group] = &[
 ];
 
 fn command_variables() -> Stateful<Div> {
-    let title = translate("Command variables");
-    let variables = [
-        ("instance-command-var-name", "$INST_NAME", "Instance name"),
-        (
-            "instance-command-var-id",
-            "$INST_ID",
-            "Instance ID (its folder name)",
-        ),
-        (
-            "instance-command-var-dir",
-            "$INST_DIR",
-            "Absolute path to the instance folder",
-        ),
-        (
-            "instance-command-var-mc-dir",
-            "$INST_MC_DIR",
-            "Absolute path to the Minecraft game folder",
-        ),
-        (
-            "instance-command-var-java",
-            "$INST_JAVA",
-            "Java executable used for launch",
-        ),
-        (
-            "instance-command-var-java-args",
-            "$INST_JAVA_ARGS",
-            "Space-separated Java arguments. Arguments that contain spaces may split incorrectly.",
-        ),
-    ];
+    use crate::workspace::command_variables::{TITLE, labels};
+
+    let title = translate(TITLE);
     div()
         .id("instance-command-variables")
         .accessibility_id("instance-command-variables")
@@ -308,10 +282,9 @@ fn command_variables() -> Stateful<Div> {
         .flex_col()
         .gap_1()
         .child(title)
-        .children(variables.into_iter().map(|(id, variable, description)| {
-            let label = SharedString::from(format!("{variable} — {}", translate(description)));
+        .children(labels("instance").map(|(id, label)| {
             muted(label.clone())
-                .id(id)
+                .id(id.clone())
                 .accessibility_id(id)
                 .role(Role::Label)
                 .aria_label(label)

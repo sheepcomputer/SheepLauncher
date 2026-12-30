@@ -15,6 +15,7 @@ from .playtime import check_saved_playtime, check_settings_absence, clean_playti
 from .runtime_parity import global_fixture
 from ..instance_content.world_refresh import guest_check
 from ..instance_management.creation_flow import identified
+from ..instance_settings.command_variables import VARIABLES
 from ..instance_settings.window_size import wait_for_saved_settings
 from ..java.global_installation import dismiss_error
 from ..modpacks.archives import action, checked, single_pane
@@ -806,20 +807,161 @@ def playtime(ui, app):
     print("Verified automatic playtime display and absence of launcher Game Time controls across restart.", flush=True)
 
 
+def _command_reference(ax, logging, fields):
+    group_id = "launcher-command-variables"
+    group = ax.get_by_id(group_id, name="Command variables").wait_until_visible()
+    if group.inspect() != ["AXGroup", "id"]:
+        raise AssertionError("Expected an identified, read-only command reference.")
+    rows = []
+    for suffix, label in VARIABLES.items():
+        row = ax.within(group_id).get_by_id("launcher-command-var-" + suffix, name=label)
+        if row.wait_until_visible().inspect() != ["AXStaticText", "id"]:
+            raise AssertionError("Expected static text for the command variable.")
+        rows.append(row.frame())
+    controls = [logging.frame(), *(field.frame() for field in fields), group.frame()]
+    for frames in (controls, rows):
+        if any(a[1] + a[3] > b[1] for a, b in zip(frames, frames[1:])):
+            raise AssertionError("Custom Commands controls or variable descriptions are out of order.")
+    return rows
+
+
+def _copy_command_reference(ui, rows):
+    from ..settings_scroll import changed, frame
+    from ..workspace import pointer_scale
+    from ..workspace.pane_regression import drag, pixels
+
+    def copy_selection(expected):
+        # Replace the guest clipboard before every attempt. Only a byte-for-byte
+        # comparison against the known static selection can pass.
+        ui.shell("printf 'qa-command-copy' | /usr/bin/pbcopy")
+        ui.command_key("c")
+        # Wait for the pasteboard update and preserve the UTF-8 em dashes.
+        guest_check(ui, f"""
+            set -eu -o pipefail
+            expected=$(mktemp)
+            trap 'unlink "$expected"' EXIT
+            printf %s {shlex.quote(expected)} > "$expected"
+            for attempt in {{1..30}}; do
+                if LC_ALL=en_US.UTF-8 /usr/bin/pbpaste | cmp -s - "$expected"; then exit 0; fi
+                sleep .1
+            done
+            if [[ "$(LC_ALL=en_US.UTF-8 /usr/bin/pbpaste)" = qa-command-copy ]]; then exit 81; fi
+            exit 82
+        """, "The guest clipboard did not match the selected command reference text")
+
+    scale = pointer_scale(ui)
+    x, y, _, height = rows[0]
+    x2, y2, width2, height2 = rows[1]
+    lines = list(VARIABLES.values())
+    try:
+        before = frame(ui)
+        drag(ui, (x + 1, y + height // 2), (x2 + width2 - 1, y2 + height2 // 2), scale=scale)
+        copy_selection("\n".join(lines[:2]))
+        area = (*pixels((x, y), scale), *pixels((x + 100, y + height), scale))
+        if not changed(before, frame(ui), area):
+            raise AssertionError("Dragging across the command variables did not highlight the selection.")
+        ui.screen.mouseMove((x + 15) * scale, (y + height // 2) * scale)
+        time.sleep(.2)
+        ui.screen.mousePress(1)
+        time.sleep(.08)
+        ui.screen.mousePress(1)
+        time.sleep(.25)
+        copy_selection("$INST_NAME")
+        ui.key("x")
+        ui.command_key("a")
+        copy_selection("\n".join(lines))
+    finally:
+        ui.shell("printf '' | /usr/bin/pbcopy")
+
+
+def _search_command_reference(ui, ax, log_label):
+    from ..settings_scroll import wheel
+    from ..workspace import pointer_scale
+    from ..workspace.custom_title import frame as front_window
+
+    search = ax.get_by_id("launcher-settings-search", name="Search launcher settings")
+    navigation = ax.get_by_id("preferences-navigation/Minecraft", name="Minecraft")
+    header = ax.get_by_id("launcher-settings-page", name="Minecraft")
+    last = ax.within("launcher-command-variables").get_by_id(
+        "launcher-command-var-java-args", name=VARIABLES["java-args"])
+    _, top, _, height = front_window(ui)
+    bottom = top + height
+
+    def visible(control):
+        _, y, _, h = control.frame()
+        return content_top <= y and y + h <= bottom
+
+    _, y, _, height = header.frame()
+    content_top = y + height
+    for query in ("$INST_JAVA_ARGS", "Java executable used for launch"):
+        search.fill(query)
+        navigation.wait_until_actionable().click()
+        time.sleep(.3)
+        logging = _toggle(ax, "LogPrePostOutput", log_label, True)
+        if not visible(logging) or not visible(last):
+            raise AssertionError("Searching for a command variable did not reveal Custom Commands.")
+        search.fill("")
+        navigation.click()
+        time.sleep(.3)
+
+    # The AX tree also contains off-screen rows. Account for the guest's
+    # natural scrolling preference by measuring movement in screen points.
+    scale = pointer_scale(ui)
+    x, start, width, _ = last.frame()
+    point = ((x + width // 4) * scale, (content_top + bottom) // 2 * scale)
+    if visible(last):
+        return
+    for direction in (5, 4):
+        ticks = 4
+        for _ in range(12):
+            previous = last.frame()[1]
+            wheel(ui, point, direction, ticks)
+            if visible(last):
+                return
+            _, y, _, height = last.frame()
+            moved = previous - y
+            if moved <= 0:
+                break
+            # Calibrate to this guest's wheel speed. The Minecraft page can
+            # extend several screens beyond the initial viewport.
+            distance = y + height - bottom
+            ticks = min(32, max(4, (distance * ticks + moved - 1) // moved))
+    _, y, _, height = last.frame()
+    raise AssertionError(
+        f"Unfiltered last variable went from y={start} to {y}..{y + height}, "
+        f"outside the settings content {content_top}..{bottom}."
+    )
+
+
 def custom_commands(ui, app):
     section = "Custom Commands"
+    log_label = "Log command output in the console"
     defaults = {key: "" for key, _, _, _ in COMMANDS}
+    defaults["LogPrePostOutput"] = "true"
     with _library(ui, app, **defaults) as base:
         _launch(ui, app, HOME_TILE)
         ax = _open(ui, app, "Minecraft", section)
         expected = defaults.copy()
+        logging = _toggle(ax, "LogPrePostOutput", log_label, True)
+        fields = [_field(ax, key, label, "") for key, _, label, _ in COMMANDS]
+        rows = _command_reference(ax, logging, fields)
+        _copy_command_reference(ui, rows)
+        _command_reference(ax, logging, fields)
+        for field in fields:
+            field.run("value", value="")
+        _saved(ui, base, **expected)
+        logging.click()
+        _toggle(ax, "LogPrePostOutput", log_label, False)
+        expected["LogPrePostOutput"] = "false"
+        _saved(ui, base, **expected)
         for key, _, label, value in COMMANDS:
             _field(ax, key, label, "").fill(value)
             expected[key] = value
             _saved(ui, base, **expected)
         ax = _restart(ui, app, "Minecraft", section)
-        for key, _, label, value in COMMANDS:
-            _field(ax, key, label, value)
+        logging = _toggle(ax, "LogPrePostOutput", log_label, False)
+        fields = [_field(ax, key, label, value) for key, _, label, value in COMMANDS]
+        _command_reference(ax, logging, fields)
         ax = _instance_editor(ui, app, section)
         gate = action(ax, "OverrideCommands", "Override launcher settings", "AXCheckBox")
         checked(gate, False)
@@ -831,14 +973,21 @@ def custom_commands(ui, app):
             test ! -e "$roots/qa-primary/QAHome/.minecraft/logs/latest.log"
         """, "Global commands were written to the instance or triggered a launch")
         ax = _restart(ui, app, "Minecraft", section)
+        _toggle(ax, "LogPrePostOutput", log_label, False).click()
+        _toggle(ax, "LogPrePostOutput", log_label, True)
+        expected["LogPrePostOutput"] = "true"
+        _saved(ui, base, **expected)
         for key, _, label, value in COMMANDS:
             _field(ax, key, label, value).fill("")
             expected[key] = ""
             _saved(ui, base, **expected)
         ax = _restart(ui, app, "Minecraft", section)
-        for key, _, label, _ in COMMANDS:
-            _field(ax, key, label, "")
-    print("Verified all four global command fields, inherited values and clearing after restart.", flush=True)
+        logging = _toggle(ax, "LogPrePostOutput", log_label, True)
+        fields = [_field(ax, key, label, "") for key, _, label, _ in COMMANDS]
+        _command_reference(ax, logging, fields)
+        _search_command_reference(ui, ax, log_label)
+    print("Verified command logging, all four inherited fields and copying the six read-only variables.",
+          flush=True)
 
 
 def _tools_saved(ui, base, entries):
@@ -1070,6 +1219,7 @@ def cases(grouped_checks):
             ("launcher_settings.minecraft_pre_load", "Save, inherit and clear the default pre-load command"),
             ("launcher_settings.minecraft_pre_launch", "Save, inherit and clear the default pre-launch command"),
             ("launcher_settings.minecraft_wrapper", "Save, inherit and clear the default wrapper command"),
+            ("launcher_settings.minecraft_command_variables", "Find and copy command variables and descriptions"),
             ("launcher_settings.minecraft_post_exit", "Save, inherit and clear the default post-exit command"),
         )),
     )

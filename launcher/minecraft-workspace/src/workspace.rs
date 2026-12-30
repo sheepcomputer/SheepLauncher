@@ -2,6 +2,7 @@ use crate::backend::Backend;
 use sheep_engine::GroupChange;
 mod account_window;
 mod background;
+mod command_variables;
 mod console_pane;
 mod copy;
 mod creation;
