@@ -402,17 +402,232 @@ def sidebar_details(ui, app):
                 plutil -remove instance_sidebar_components "$settings"
             fi
         """)
-        check_sidebar_details(ui, app)
+        check_sidebar_details(ui, app, root)
 
 
-def check_sidebar_details(ui, app):
+def sidebar_layout(ui, root, expected):
+    import json
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        data = ui.shell(root + r'''
+            test -f "$settings" && test ! -L "$settings" || exit 70
+            plutil -extract instance_sidebar_components json -o - "$settings"
+        ''')
+        if json.loads(data) == expected:
+            return
+        time.sleep(.2)
+    raise AssertionError("Saved sidebar components do not match the expected order")
+
+
+def picker_row(ui, ax, key, scale):
+    row = ax.get_by_id("sidebar-component/" + key)
+    left, top, width, height = ax.get_by_id("instance-sidebar-customization").frame()
+    bottom = ax.get_by_id("instance-sidebar-customize-done").frame()[1] - 8
+    ui.screen.mouseMove((left + width // 2) * scale, (top + height // 2) * scale)
+    time.sleep(.25)
+    first = row.frame()[1]
+    downward = 5
+    for _ in range(16):
+        _, y, _, h = row.frame()
+        if y >= top + 60 and y + h <= bottom + 1 and h >= 19:
+            return row
+        direction = downward if y + h > bottom + 1 else 9 - downward
+        ui.screen.mousePress(direction)
+        time.sleep(.35)
+        moved = y - row.frame()[1]
+        if not moved or (moved > 0) != (direction == downward):
+            downward = 9 - downward
+    raise AssertionError(
+        f"Picker {key} moved from y={first} to {y}..{y+h} outside {top+60}..{bottom}"
+    )
+
+
+def check_picker_sections(ui, ax, scale):
+    sections = (
+        ("launch", "Launch", (
+            ("sidebar-launch", "Launch"), ("sidebar-launch-demo", "Launch Demo"),
+            ("sidebar-launch-offline", "Launch Offline"), ("sidebar-profiler", "Launch Profiler"),
+            ("sidebar-restart", "Restart Game"), ("sidebar-stop", "Stop Game"),
+        )),
+        ("instance", "Instance", (
+            ("sidebar-group", "Change Group"), ("sidebar-copy", "Copy Instance"),
+            ("sidebar-delete", "Delete"), ("sidebar-overview", "Edit Instance"),
+            ("sidebar-export-instance", "Export Instance…"), ("sidebar-memory", "Java Memory"),
+            ("sidebar-rename", "Rename"),
+        )),
+        ("pages", "Instance Settings", (
+            ("page/console", "Console"), ("page/datapacks", "Data Packs"), ("page/java", "Java"),
+            ("page/minecraft", "Minecraft"), ("page/mods", "Mods"), ("page/notes", "Notes"),
+            ("page/logs", "Other Logs"), ("page/resourcepacks", "Resource Packs"),
+            ("page/screenshots", "Screenshots"), ("page/servers", "Servers"),
+            ("page/shaderpacks", "Shader Packs"), ("page/texturepacks", "Texture Packs"),
+            ("page/version", "Version"), ("page/worlds", "Worlds"),
+        )),
+        ("folders", "Folders", (
+            ("sidebar-config-folder", "Config Folder"), ("sidebar-instance-folder", "Instance Folder"),
+            ("sidebar-minecraft-folder", "Minecraft Folder"), ("sidebar-mods-folder", "Mods Folder"),
+            ("sidebar-screenshots", "Screenshots Folder"), ("sidebar-worlds", "Worlds Folder"),
+        )),
+        ("miscellaneous", "Miscellaneous", (
+            ("sidebar-create-shortcut", "Create Shortcut"), ("divider", "Add divider"),
+        )),
+    )
+    previous = None
+    for key, title, widgets in sections:
+        heading = ax.get_by_id("sidebar-component-section/" + key, name=title).frame()
+        if previous is not None:
+            _, y, _, height = previous.frame()
+            if abs(heading[1] - y - height - 10) > 1:
+                raise AssertionError("Expected a 10-point gap above " + title)
+        controls = []
+        for widget, label in widgets:
+            control = ax.get_by_id("sidebar-component/" + widget, name=label)
+            role = "AXButton" if widget == "divider" else "AXCheckBox"
+            if not {role, "id", "AXPress"}.issubset(control.inspect()):
+                raise AssertionError("Missing sidebar component semantics for " + label)
+            controls.append(control)
+        positions = [heading] + [control.frame() for control in controls]
+        corners = [(y, x) for x, y, _, _ in positions]
+        if corners != sorted(set(corners)):
+            raise AssertionError("Unexpected section or component order in " + title)
+        previous = controls[-1]
+    picker_row(ui, ax, "divider", scale)
+    print("Verified five ordered picker sections, alphabetical rows and 10-point gaps", flush=True)
+
+
+def check_picker_drag(ui, ax, scale):
+    from PIL import ImageChops
+    from .pane_regression import center, drag, guest_pixels, pixels
+
+    picker = ax.get_by_id("instance-sidebar-customization", name="Customize Instance Sidebar")
+    left, top, width, height = picker.frame()
+    handle = ax.get_by_id("instance-sidebar-picker-header", name="Components")
+    if not {"AXGroup", "id"}.issubset(handle.inspect()):
+        raise AssertionError("Expected the Components drag handle to be an identified group")
+    header = handle.frame()
+    x, y, title_width, title_height = header
+    done_x, done_y, done_width, done_height = ax.get_by_id("instance-sidebar-customize-done").frame()
+    if title_width >= width / 2 or done_x + done_width < left + width - 16 or done_y + done_height < top + height - 16:
+        raise AssertionError("Expected a title-sized drag handle and a bottom-right Done button")
+    sidebar_x = ax.get_by_id("instance-sidebar").frame()[0]
+    offset = -24 if sidebar_x > left else 24
+    blank = (left + width - 28, y + title_height // 2)
+    drag(ui, blank, (blank[0] + offset, blank[1]), scale=scale)
+    if picker.frame() != (left, top, width, height):
+        raise AssertionError("Dragging empty header space moved the picker")
+
+    glyph = pixels((x, y + 2, x + 15, y + 17), scale)
+    before = guest_pixels(ui).crop(glyph)
+    start = center(header)
+    ui.screen.mouseMove(*pixels(start, scale))
+    time.sleep(.3)
+    hovered = guest_pixels(ui).crop(glyph)
+    changed = ImageChops.difference(before, hovered).convert("L")
+    if sum(changed.histogram()[35:]) < 10 * scale ** 2:
+        raise AssertionError("The title did not reveal its move glyph on hover")
+    # A visible move glyph has ink across both center axes. An icon that only
+    # disappears on hover would also change the pixels in the original slot.
+    gray = hovered.convert("L")
+    background = max(gray.getcolors(), key=lambda item: item[0])[1]
+    middle = gray.width // 2
+    for axis in (0, 1):
+        length = max(
+            sum(abs(gray.getpixel((i, j) if axis == 0 else (j, i)) - background) > 30
+                for i in range(gray.width))
+            for j in range(middle - scale, middle + scale + 1)
+        )
+        if length < 8 * scale:
+            raise AssertionError("The hover glyph did not show the four-way move symbol")
+    drag(ui, start, (start[0] + offset, start[1]), scale=scale)
+    moved = picker.frame()
+    if abs(moved[0] - left - offset) > 2 or moved[1:] != (top, width, height):
+        raise AssertionError("Dragging the Components title did not move the picker")
+    print("Verified title-only dragging and the hover glyph", flush=True)
+
+
+def check_sidebar_reorder(ui, ax, root, scale):
+    from PIL import ImageChops
+    from .pane_drag import dragging
+    from .pane_regression import guest_pixels, pixels
+
+    sidebar = ax.within("instance-sidebar")
+    source = sidebar.get_by_id("sidebar-mods-folder")
+    target = sidebar.get_by_id("sidebar-instance-folder")
+    source.expect_disabled()
+    target.expect_disabled()
+    sx, sy, _, sh = source.frame()
+    x, y, width, height = target.frame()
+    # Grab the leading edge and release near the trailing edge so the floating
+    # drag preview leaves the insertion line visible across most of the row.
+    start = pixels((sx + 12, sy + sh // 2), scale)
+    end = pixels((x + width - 16, y + height // 2), scale)
+    line = pixels((x + 12, y, x + width - 44, y + 2), scale)
+    before = guest_pixels(ui).crop(line)
+    with dragging(ui, start, end):
+        marker = guest_pixels(ui).crop(line)
+        delta = ImageChops.difference(before, marker).convert("L")
+        if sum(delta.histogram()[30:]) < delta.width:
+            raise AssertionError("Missing insertion line above Instance Folder")
+    reordered = ["divider", "sidebar-minecraft-folder", "sidebar-mods-folder",
+                 "sidebar-instance-folder", "divider"]
+    sidebar_layout(ui, root, reordered)
+    if source.frame()[1] >= target.frame()[1]:
+        raise AssertionError("Mods Folder did not move above Instance Folder")
+    return reordered
+
+
+def check_sidebar_page(ui, ax, root, layout, scale):
+    from ..modpacks.archives import checked
+    from .pane_regression import center, drag
+
+    mods = picker_row(ui, ax, "page/mods", scale)
+    checked(mods.wait_until_actionable(), False)
+    target = ax.get_by_id("sidebar-instance-folder")
+    drag(ui, center(mods.frame()), center(target.frame()), scale=scale)
+    mods.expect_checked()
+    page = ax.get_by_id("sidebar-page/mods", name="Mods")
+    page.expect_disabled()
+    if not ax.get_by_id("sidebar-mods-folder").frame()[1] < page.frame()[1] < target.frame()[1]:
+        raise AssertionError("The Mods page did not land before Instance Folder")
+    sidebar_layout(ui, root, layout[:3] + ["page/mods"] + layout[3:])
+    mods.click()
+    page.expect_absent()
+    checked(mods, False)
+    sidebar_layout(ui, root, layout)
+
+    toggle = picker_row(ui, ax, "page/notes", scale)
+    checked(toggle.wait_until_actionable(), False)
+    toggle.click()
+    toggle.expect_checked()
+    sidebar_layout(ui, root, layout + ["page/notes"])
+    page = ax.get_by_id("sidebar-page/notes", name="Notes")
+    page.expect_disabled()
+    ax.get_by_id("instance-sidebar-customize-done").click()
+    page.wait_until_actionable().click()
+    ax.get_by_id("editor-nav-Notes", name="Notes, selected").wait_until_visible()
+    ax.get_by_id("instance-notes-field", name="Instance notes").wait_until_visible()
+    ui.command_key("w")
+    ax.get_by_id("instance-sidebar", name="Selected instance: WoolTest").wait_until_visible()
+    open_sidebar_picker(ax)
+    toggle.expect_checked()
+    # Dropping an existing row on the picker removes it from the sidebar.
+    header = ax.get_by_id("instance-sidebar-picker-header").frame()
+    drag(ui, center(page.frame()), center(header), scale=scale)
+    page.expect_absent()
+    checked(toggle, False)
+    sidebar_layout(ui, root, layout)
+    print("Verified Mods insertion, Notes navigation and drag removal", flush=True)
+
+
+def check_sidebar_details(ui, app, root):
     from ax import AXError
     from ..instance_management.restore_selection import selected
     ui.launch(app)
     ax = ui.ax(app)
     selected(ax, "Seed", "WoolTest", click=True)
     sidebar = ax.within("instance-sidebar")
-    defaults = ("launch", "overview", "content", "screenshots", "minecraft-folder",
+    defaults = ("launch", "overview", "screenshots", "minecraft-folder",
                 "instance-folder", "mods-folder", "rename", "copy", "export-instance", "delete")
     artwork = sidebar.get_by_id("sidebar-change-icon", name="Change Icon").wait_until_actionable()
     positions = [artwork.frame()[1]]
@@ -444,13 +659,17 @@ def check_sidebar_details(ui, app):
                 raise
         else:
             raise AssertionError("Unexpected enabled sidebar component: " + key)
-    first = ("sidebar-group", "sidebar-config-folder", "page/console",
-             "sidebar-copy", "sidebar-create-shortcut")
-    positions = [ax.get_by_id("sidebar-component/" + key).frame() for key in first]
-    if [(y, x) for x, y, _, _ in positions] != sorted((y, x) for x, y, _, _ in positions):
-        raise AssertionError("Sidebar picker is not alphabetical")
-    for key in ("rename", "copy", "export-instance", "delete"):
+    ax.get_by_id("sidebar-content").expect_absent(0)
+    for removed in ("sidebar-content", "sidebar-notes", "page/overview"):
+        ax.get_by_id("sidebar-component/" + removed).expect_absent(0)
+    scale = pointer_scale(ui)
+    check_picker_sections(ui, ax, scale)
+    check_picker_drag(ui, ax, scale)
+    # Leave room for the ten icon samples in the guest's short window.
+    for key in ("launch", "overview", "screenshots", "rename", "copy", "export-instance", "delete"):
         ax.get_by_id("sidebar-component/sidebar-" + key).click()
+    layout = check_sidebar_reorder(ui, ax, root, scale)
+    check_sidebar_page(ui, ax, root, layout, scale)
     ax.get_by_id("sidebar-component/sidebar-config-folder").click()
     ax.get_by_id("sidebar-component/divider", name="Add divider").click()
     for key in ("rename", "group", "copy", "export-instance", "create-shortcut", "delete"):
@@ -474,96 +693,64 @@ def check_sidebar_details(ui, app):
         if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
             raise AssertionError("Missing sidebar button semantics for " + label)
     check_sidebar_artwork(ui, ax, sidebar, rows, folders)
+    layout.extend(["sidebar-config-folder", "divider"])
+    layout.extend("sidebar-" + key for key, _, _, _ in rows)
+    sidebar_layout(ui, root, layout)
     check_sidebar_actions(ui, app, ax, sidebar, rows)
+    sidebar_layout(ui, root, layout)
 
 
 def check_sidebar_artwork(ui, ax, sidebar, rows, folders):
-    from ax import AXError
     from ..instance_management.grid import frame_in_points
 
-    # Use points for layout and glyph checks. Only guest pointer actions take pixels.
-    x, y, scale = artwork_label(ui, "sidebar-rename", "Rename")
+    scale = pointer_scale(ui)
+    # AX frames use points, while the VNC pointer and pixels use framebuffer units.
     left, top, width, height = ax.get_by_id("instance-sidebar").frame()
-    right, lower = left + width, top + height
-    print("Glyph sidebar scale", scale, "bounds", x, y, right, lower, flush=True)
-
-    def move(x, y):
-        ui.screen.mouseMove(x * scale, y * scale)
-
-    def caption(key, label):
-        x, y, current = artwork_label(ui, "sidebar-" + key, label)
-        if current != scale:
-            raise RuntimeError("The guest display scale changed during the sidebar check")
-        return x, y
-
-    start_y = y
+    delete = sidebar.get_by_id("sidebar-delete")
     for direction in (5, 4):
-        move(x, y)
-        time.sleep(.4)
-        ui.words()
-        hover = frame_in_points(ui, scale).getpixel((x+64,y))
+        _, y, _, row_height = delete.frame()
+        if top <= y and y + row_height <= top + height:
+            break
+        ui.screen.mouseMove(round((left + width / 2) * scale), round((top + height / 2) * scale))
         for _ in range(8):
             ui.screen.mousePress(direction)
             time.sleep(.12)
-        time.sleep(.5)
-        move(x-120, y)
-        time.sleep(.3)
-        x, y = caption("rename", "Rename")
-        resting = frame_in_points(ui, scale).getpixel((x+64,y))
-        print("Glyph wheel", direction, "movement", y-start_y, "hover changed", hover != resting, flush=True)
-        if y < start_y:
-            break
-    if y == start_y:
-        move(right-14, y)
         time.sleep(.4)
-        ui.screen.mouseDown(1)
-        try:
-            ui.screen.mouseDrag((right-14) * scale, (lower-18) * scale, step=5 * scale)
-        finally:
-            ui.screen.mouseUp(1)
-        time.sleep(.5)
-        x, y = caption("rename", "Rename")
-        print("Glyph drag movement", y-start_y, flush=True)
-    if y == start_y:
-        try:
-            sidebar.get_by_id("sidebar-delete").focus(2)
-        except AXError as error:
-            print("Glyph focus", error.reason, flush=True)
-        time.sleep(.5)
-        x, y = caption("rename", "Rename")
-        print("Glyph focus movement", y-start_y, flush=True)
-    # Verify the destructive label by its red foreground. Vision sometimes
-    # merges the glyph with "Delete", whose full name is asserted via AX.
+    ui.screen.mouseMove(round((left - 12) * scale), round(top * scale))
+    time.sleep(.3)
+    ui.words()
     frame = frame_in_points(ui, scale)
-    red_rows = []
-    for row in range(y+120, min(y+160, frame.height)):
-        reds = sum(r > max(g,b) + 35 for r,g,b in
-                   frame.crop((x-23,row,x+26,row+1)).getdata())
-        if reds >= 2:
-            red_rows.append(row)
-    print("Glyph destructive text rows", len(red_rows), "vertical space", frame.height-y, flush=True)
-    print("Glyph Rename post-scroll", x, y, "red offsets", [r-y for r in red_rows], flush=True)
-    if len(red_rows) < 5:
-        raise AssertionError("Missing red Delete label")
-    _, bottom = caption("delete", "Delete")
-    if abs(bottom-y-140)>6 or abs((red_rows[0]+red_rows[-1])/2 - bottom)>5:
-        raise AssertionError("Unexpected red Delete text position or sidebar spacing")
-    _, shortcut = caption("create-shortcut", "Create Shortcut")
-    if abs(shortcut-y-112) > 5:
+
+    def row_bounds(key):
+        x, y, _, h = sidebar.get_by_id("sidebar-" + key).frame()
+        if y < top or y + h > top + height:
+            raise AssertionError("Sidebar row is outside the visible area: " + key)
+        return x, y + h / 2
+
+    centers = [row_bounds(key)[1] for key, _, _, _ in rows]
+    if any(abs(b - a - 28) > 1 for a, b in zip(centers, centers[1:])):
         raise AssertionError("Unexpected spacing of sidebar management rows")
-    for index, (_, label, _, _) in enumerate(rows):
-        ink = plain_glyph(ui, label, (x-42, round(y + index*(bottom-y)/5)), danger=index == 5, scale=scale)
-        if label == "Rename":
-            _, top, _, height = sidebar.get_by_id("sidebar-rename").frame()
-            rename_center = top + height / 2
+    x, y = row_bounds("delete")
+    text = frame.crop((round(x+36), round(y-10),
+                       round(x+90), round(y+10)))
+    red_rows = sum(any(r > max(g, b) + 35 for r, g, b in text.crop((0, row, text.width, row+1)).getdata())
+                   for row in range(text.height))
+    if red_rows < 5:
+        raise AssertionError("Missing red Delete label")
+
+    for key, label, _, _ in rows:
+        x, y = row_bounds(key)
+        center = (round(x + (16.5 if key == "export-instance" else 18)), round(y))
+        ink = plain_glyph(ui, label, center, danger=key == "delete", scale=scale)
+        if key == "rename":
             for name in folders:
-                _, top, _, height = sidebar.get_by_id("sidebar-" + name.lower() + "-folder").frame()
-                center = (x-43, round(y + top + height / 2 - rename_center))
+                x, y = row_bounds(name.lower() + "-folder")
+                center = (round(x + 17), round(y))
                 folder = plain_glyph(ui, name + " Folder", center, scale=scale)
                 if max(abs(a-b) for a, b in zip(ink, folder)) > 15:
                     raise AssertionError(f"{name} Folder ink {folder} differs from Rename {ink}")
-        if label == "Export Instance…":
-            check_download(frame, x-42, round(y + index*(bottom-y)/5))
+        if key == "export-instance":
+            check_download(frame, *center)
 
 
 def check_sidebar_actions(ui, app, ax, sidebar, rows):
@@ -593,6 +780,13 @@ def check_sidebar_actions(ui, app, ax, sidebar, rows):
     ui.stop(app, menu=False)
     ui.launch(app)
     selected(ax, "Seed", "WoolTest")
+    ax.get_by_id("sidebar-page/notes").expect_absent()
+    folders = ("minecraft-folder", "mods-folder", "instance-folder", "config-folder")
+    positions = [sidebar.get_by_id("sidebar-" + key).frame()[1] for key in folders]
+    if positions != sorted(set(positions)):
+        raise AssertionError("Restart did not restore the reordered folder buttons")
+    for key in ("launch", "overview", "screenshots"):
+        ax.get_by_id("sidebar-" + key).expect_absent()
     for key in ("change-icon", "config-folder", "group", "create-shortcut"):
         ax.get_by_id("sidebar-" + key).wait_until_actionable()
     if ui.instance_name(app) != "WoolTest":

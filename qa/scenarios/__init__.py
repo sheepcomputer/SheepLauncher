@@ -1017,7 +1017,10 @@ CASES = (
     Scenario("modpacks.project_id_search", "Find public Modrinth projects by ID and slug and recover from invalid input", catalog_browsing.project_id_search, manages_app=True),
     Scenario("modpacks.curseforge_notice", "Sheep only, check the unavailable notice", modpacks.curseforge_notice, manages_app=True),
     Scenario("workspace.bundled_tab_icons", "Check instance artwork selection without a separate tab picker or local tab packs", bundled_tabs.exercise, manages_app=True),
-    Scenario("instance_management.details", "Check four folder glyph colors, six management icons, cancellation and restart", workspace.sidebar_details, manages_app=True),
+    *grouped_checks(workspace.sidebar_details, (
+        ("instance_management.details", "Check four folder glyph colors, six management icons, cancellation and restart"),
+        ("workspace.instance_sidebar_customization", "Group and move picker components, reorder actions and restore the saved layout"),
+    )),
     Scenario("workspace.application_icon", "Check Sheep icons, guest bundle, AppKit rendering and absence of backend status and retired controls", application_icon.exercise, manages_app=True),
     Scenario("workspace.library_icon", "Check library and General artwork in light and dark appearances", workspace.library_icon, manages_app=True),
     Scenario("workspace.clear_metadata", "Reject a malformed index, retry after repair, preserve other caches and reject a linked root", clear_metadata.exercise, manages_app=True),
