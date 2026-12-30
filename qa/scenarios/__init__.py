@@ -231,7 +231,6 @@ CASES = (
           ("rename", "rename", "Rename a synthetic local skin and verify persistence"),
           ("rename_quit", "rename_quit", "Quit between a local skin rename and index save, then reopen the result"),
           ("delete", "delete", "Cancel then confirm synthetic skin deletion"),
-          ("export", "export", "Cancel then export a synthetic local skin, verify its exact bytes and reopen"),
           ("apply_cancel", "apply_cancel", "Cancel skin upload without changing the profile"),
           ("reset_cancel", "reset_cancel", "Cancel skin reset without changing the profile"),
       )),

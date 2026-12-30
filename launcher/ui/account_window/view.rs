@@ -230,7 +230,6 @@ impl AccountsWindow {
             .role(Role::Button)
             .aria_label(name.clone())
             .aria_description(description)
-            .tooltip(chrome::hint(hint))
             .aria_selected(selected)
             .when(
                 !self.session.can_navigate(),
@@ -316,10 +315,11 @@ impl AccountsWindow {
                         .flex_none(),
                 )
             })
+            .map(|row| chrome::hint_below(row, hint))
     }
 
     pub(super) fn account_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let header = self.header(cx);
+        let header = self.header(window, cx);
         let body = self.account_body(window, cx);
         shell::page(header, body)
             .ml(px(16.))
@@ -339,15 +339,20 @@ impl AccountsWindow {
             if profile.offline {
                 return main.child(self.offline_details(&profile, cx));
             }
-            main.child(self.account_recovery(&profile, cx))
-                .child(self.appearance(&profile, window, cx))
+            main.pt(px(4.)).child(self.appearance(&profile, window, cx))
         } else {
             main.child(self.sign_in_start(cx))
         }
     }
 
-    fn account_recovery(&self, profile: &Account, cx: &Context<Self>) -> Div {
-        let row = div().flex().flex_none().h(px(36.)).items_center().gap_2();
+    fn account_recovery(&self, profile: &Account, cx: &Context<Self>) -> Option<Div> {
+        let row = div()
+            .flex()
+            .min_w_0()
+            .h(px(36.))
+            .items_center()
+            .gap_2()
+            .occlude();
         if let Some(refresh) = self
             .session
             .refresh
@@ -355,13 +360,13 @@ impl AccountsWindow {
             .filter(|r| r.account_id == profile.id)
         {
             let enabled = !refresh.cancelling;
-            return row.justify_end().child(control(
+            return Some(row.justify_end().child(control(
                 button("cancel-account-refresh", "Cancel Refresh", enabled),
                 "cancel-account-refresh",
                 enabled,
                 cx,
                 |this, _, cx| this.cancel_refresh(cx),
-            ));
+            )));
         }
         let (message, retry, sign_in) = match profile.status.as_deref() {
             Some("Expired") => ("Your Microsoft sign-in has expired.", false, true),
@@ -376,57 +381,59 @@ impl AccountsWindow {
                 false,
                 false,
             ),
-            _ => return row,
+            _ => return None,
         };
         let text = translate(message);
         let can_retry = self.session.can_refresh(profile);
         let can_sign_in = self.session.can_sign_in() && self.session.sign_in.is_none();
         let retry_id = profile.id.clone();
         let account_id = profile.id.clone();
-        row.child(
-            div()
-                .id("account-recovery-status")
-                .accessibility_id("account-recovery-status")
-                .role(Role::Alert)
-                .aria_label(text.clone())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(color("window.warning"))
-                .text_size(px(12.))
-                .tooltip(chrome::hint(text.clone()))
-                .child(text),
-        )
-        .when(retry, |row| {
-            row.child(control(
-                button("retry-account-refresh", "Retry", can_retry),
-                "retry-account-refresh",
-                can_retry,
-                cx,
-                move |this, _, cx| this.refresh_account(&retry_id, cx),
-            ))
-        })
-        .when(sign_in, |row| {
-            row.child(control(
-                button("reauthenticate", "Sign In Again", can_sign_in),
-                "reauthenticate",
-                can_sign_in,
-                cx,
-                move |this, _, cx| {
-                    if this
-                        .selected_profile()
-                        .is_some_and(|profile| profile.id == account_id)
-                    {
-                        this.recover_account(
-                            AccountRecovery::Reauthenticate {
-                                account_id: account_id.clone(),
-                            },
-                            cx,
-                        );
-                    }
-                },
-            ))
-        })
+        let row = row
+            .child(
+                div()
+                    .id("account-recovery-status")
+                    .accessibility_id("account-recovery-status")
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color("window.warning"))
+                    .text_size(px(12.))
+                    .tooltip(chrome::hint(text.clone()))
+                    .child(text),
+            )
+            .when(retry, |row| {
+                row.child(control(
+                    button("retry-account-refresh", "Retry", can_retry).px_2(),
+                    "retry-account-refresh",
+                    can_retry,
+                    cx,
+                    move |this, _, cx| this.refresh_account(&retry_id, cx),
+                ))
+            })
+            .when(sign_in, |row| {
+                row.child(control(
+                    button("reauthenticate", "Sign In Again", can_sign_in).px_2(),
+                    "reauthenticate",
+                    can_sign_in,
+                    cx,
+                    move |this, _, cx| {
+                        if this
+                            .selected_profile()
+                            .is_some_and(|profile| profile.id == account_id)
+                        {
+                            this.recover_account(
+                                AccountRecovery::Reauthenticate {
+                                    account_id: account_id.clone(),
+                                },
+                                cx,
+                            );
+                        }
+                    },
+                ))
+            });
+        Some(row)
     }
 
     pub(super) fn selected_profile(&self) -> Option<&Account> {
@@ -439,11 +446,9 @@ impl AccountsWindow {
             .find(|account| account.id == *id)
     }
 
-    fn header(&self, cx: &Context<Self>) -> Div {
-        let selected_id = self
-            .selected_profile()
-            .filter(|p| !p.offline)
-            .map(|account| account.id.clone());
+    fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let profile = self.selected_profile().filter(|p| !p.offline);
+        let selected_id = profile.map(|account| account.id.clone());
         let has_options = selected_id.is_some();
         let can_navigate = self.session.can_navigate();
         let enabled = !self.session.busy && self.session.sign_in.is_none();
@@ -463,7 +468,12 @@ impl AccountsWindow {
                     .text_size(px(15.))
                     .child(translate("Accounts")),
             )
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children(profile.and_then(|p| self.account_recovery(p, cx))),
+            )
             .when_some(selected_id, |row, id| {
                 let can_refresh = self
                     .selected_profile()
@@ -478,7 +488,7 @@ impl AccountsWindow {
                                 "refresh-account",
                                 "Refresh Account",
                                 Symbol::Refresh,
-                                true,
+                                window.viewport_size().width >= px(850.),
                                 can_refresh,
                             )
                             .occlude(),
