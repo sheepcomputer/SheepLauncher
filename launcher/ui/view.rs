@@ -2453,9 +2453,16 @@ impl Workspace {
     fn tab_label(&self, pane: &Tab) -> TabLabel {
         let prefs = &self.tab_icon_preferences;
         let active = self.tabs.selected() == pane;
+        let members = self.tabs.tab_members(pane);
+        let launching = members.iter().any(|member| {
+            self.pane_session(member).is_some_and(|session| {
+                session.game.is_none()
+                    && !session.canceling_preparation
+                    && session.profiler_wait.is_none()
+            })
+        });
         let behind = if prefs.count > 1 {
-            self.tabs
-                .tab_members(pane)
+            members
                 .into_iter()
                 .filter(|member| *member != pane)
                 .take(prefs.count - 1)
@@ -2474,6 +2481,7 @@ impl Workspace {
             stack_upward: self.vertical_tab_bar(),
             animate_appearance: true,
             ghost: false,
+            launching,
         }
     }
 
@@ -2520,18 +2528,23 @@ impl Workspace {
             .text_center()
             .text_color(color("window.mutedText"))
             .child(
-                div()
-                    .id("launch-status")
-                    .when(cx.is_some(), |status| {
-                        status
-                            .accessibility_id(accessible_id("launch-status"))
-                            .role(Role::Status)
-                            .aria_label(label.clone())
-                    })
-                    .child(label),
+                loading::artwork(
+                    accessible_id("launch-status").into(),
+                    px(80.),
+                    cx.is_some_and(|cx| !cx.reduce_motion()),
+                )
+                .when(cx.is_some(), |status| {
+                    status
+                        .accessibility_id(accessible_id("launch-status"))
+                        .role(Role::Status)
+                        .aria_label(label)
+                }),
             )
-            .when_some(session.progress.as_ref(), |pane, progress| {
-                pane.child(launch_progress::panel(&session.backend_id, progress))
+            .when_some(cx.and(session.progress.as_ref()), |pane, progress| {
+                pane.child(launch_progress::accessibility(
+                    &session.backend_id,
+                    progress,
+                ))
             })
             .when_some(cx.filter(|_| session.game.is_none()), |pane, cx| {
                 let instance = self.instances.iter().find(|i| i.id == session.id);
@@ -2549,7 +2562,7 @@ impl Workspace {
                         instance
                             .is_some_and(|instance| self.instance_action_enabled(instance, action))
                     };
-                    control(key, label, enabled)
+                    button(key, label, enabled, Style::LaunchAction)
                         .on_workspace_action(cx, move |workspace, window, cx| {
                             if environment {
                                 if workspace
@@ -3765,6 +3778,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences, layout: Lay
                             stack_upward: layout.is_vertical(),
                             animate_appearance: true,
                             ghost: false,
+                            launching: false,
                         })
                 }),
         )
@@ -4134,7 +4148,9 @@ fn control(id: impl Into<SharedString>, label: &'static str, enabled: bool) -> B
 fn button(id: impl Into<SharedString>, label: &'static str, enabled: bool, style: Style) -> Button {
     let id = id.into();
     let element = match style {
-        Style::Control => super::editor::button(id.clone(), label, enabled),
+        Style::Control | Style::LaunchAction => {
+            super::editor::styled_button(id.clone(), label, enabled, style)
+        }
         Style::Primary => super::editor::primary(id.clone(), label, enabled),
         Style::Danger => super::editor::styled_button(id.clone(), label, enabled, style)
             .bg(color("controls.dangerButton"))
@@ -4144,4 +4160,16 @@ fn button(id: impl Into<SharedString>, label: &'static str, enabled: bool, style
     .accessibility_id(id)
     .when(!enabled, disabled_control);
     Button::new(element, enabled)
+}
+
+#[test]
+fn launch_actions_register_hover_once() {
+    for enabled in [true, false] {
+        for (id, label) in [
+            ("restart-launch", "Restart Launch"),
+            ("cancel-launch", "Cancel Launch"),
+        ] {
+            let _ = button(id, label, enabled, Style::LaunchAction).visual();
+        }
+    }
 }

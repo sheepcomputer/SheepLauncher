@@ -12,6 +12,7 @@ pub(super) const HIGHLIGHT_COLOR: &str = "PaneHighlightColor";
 pub(super) const HIGHLIGHT_OPACITY: &str = "PaneHighlightOpacity";
 pub(super) const HIGHLIGHT_ANIMATION: &str = "PaneHighlightAnimation";
 pub(super) const MIN_CONTENT_OPACITY: u32 = 10;
+pub(super) const DEFAULT_INACTIVE_OPACITY: u32 = 70;
 pub(super) const CONTENT_OPACITY: &str = "InactivePaneContentOpacity";
 pub(super) const SURFACE_OPACITY: &str = "InactivePaneSurfaceOpacity";
 pub(super) const MAX_PADDING: u32 = 64;
@@ -213,8 +214,9 @@ impl Preferences {
                 Some("off") => HighlightAnimation::Off,
                 _ => HighlightAnimation::Fade,
             },
-            content_opacity: number(CONTENT_OPACITY, 100, 100).max(MIN_CONTENT_OPACITY),
-            surface_opacity: number(SURFACE_OPACITY, 100, 100),
+            content_opacity: number(CONTENT_OPACITY, DEFAULT_INACTIVE_OPACITY, 100)
+                .max(MIN_CONTENT_OPACITY),
+            surface_opacity: number(SURFACE_OPACITY, DEFAULT_INACTIVE_OPACITY, 100),
         }
     }
 

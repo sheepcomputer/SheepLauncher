@@ -346,7 +346,12 @@ impl Editor {
                 })
                 .map(|s| s.backend_id.clone())
         });
-        let control = button(key, label, launch_id.is_some())
+        let style = if preparing {
+            crate::workspace::theme::ButtonStyle::LaunchAction
+        } else {
+            crate::workspace::theme::ButtonStyle::Control
+        };
+        let control = styled_button(key, label, launch_id.is_some(), style)
             .occlude()
             .accessibility_id(key);
         let Some(launch_id) = launch_id else {
