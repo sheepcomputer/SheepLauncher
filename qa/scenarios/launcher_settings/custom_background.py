@@ -358,6 +358,31 @@ def check_filtered_gif(ui, ax, base, editor, original):
     print("Verified Fluted Glass on both GIF frames in the preview and library", flush=True)
 
 
+@fresh_samples
+def check_hover(ui, control, close=None):
+    x, y, width, height = control.frame()
+    scale = pointer_scale(ui)
+    mid = y + height // 2
+    capture = sample_image(ui, (x + width // 2, mid - 2, 4, 4), preview=False)
+
+    def sample(position):
+        ui.screen.mouseMove(position * scale, mid * scale)
+        time.sleep(.3)
+        return capture()
+
+    outside = x - 20
+    before = sample(outside)
+    points = [x + 32, x + width - 14]
+    if close:
+        left, _, size, _ = close.frame()
+        points.append(left + size // 2)
+    for position in points:
+        if sample(position).tobytes() == before.tobytes():
+            raise AssertionError("Customize background hover did not appear")
+    if sample(outside).tobytes() != before.tobytes():
+        raise AssertionError("Customize background hover did not clear")
+
+
 def create_background(ui, ax, base):
     library_menu(ax, "customize-background", "Customize background")
     editor = ax.get_by_id("background-editor", name="Customize background").wait_until_visible()
@@ -378,9 +403,14 @@ def create_background(ui, ax, base):
     fade.run("fill", value="0")
     if persisted(ui, base, name="QA GIF", fade=0, source="animated") != original:
         raise AssertionError("Editing replaced the imported background")
-    ax.get_by_id("background-minimize", name="Minimize background editor").click()
+    minimize = ax.get_by_id("background-minimize", name="Minimize background editor")
+    close = ax.get_by_id("background-close", name="Close background editor")
+    check_hover(ui, minimize, close)
+    minimize.click()
     enable.expect_absent()
-    ax.get_by_id("background-minimize", name="Restore background editor").click()
+    restore = ax.get_by_id("background-minimize", name="Restore background editor")
+    check_hover(ui, restore.wait_until_actionable(), close)
+    restore.click()
     ax.get_by_id("background-done").wait_until_actionable()
     reveal(ui, ax, enable, direction=4).expect_checked()
     ax.get_by_id("background-done", name="Done").click()
@@ -516,6 +546,7 @@ def exercise(ui, app):
         pause = ax.get_by_id("preferences-toggle/PauseAnimatedBackgrounds",
                              name="Pause unfocused animated background")
         editor = ax.get_by_id("preferences-customize-background", name="Customize background")
+        check_hover(ui, editor.wait_until_actionable())
         checked(pause.wait_until_actionable(), False)
         if pause.frame()[1] >= editor.frame()[1]:
             raise AssertionError("Expected the pause switch above Customize background")

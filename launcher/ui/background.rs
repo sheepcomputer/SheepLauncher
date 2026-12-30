@@ -2071,6 +2071,7 @@ impl Render for BackgroundEditor {
             |editor, _, cx| editor.close(cx),
         );
         let header = div()
+            .id("background-editor-header")
             .rounded_t(panel_radius)
             .when_else(
                 self.minimized,
@@ -2081,7 +2082,7 @@ impl Render for BackgroundEditor {
                         .border_color(theme::color("controls.divider"))
                 },
             )
-            .hover(|header| header.bg(theme::color("controls.controlHover")))
+            .hover(|header| header.bg(theme::color("window.text").opacity(0.08)))
             .w_full()
             .h(px(45.))
             .flex_none()

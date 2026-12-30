@@ -1242,6 +1242,8 @@ impl Preferences {
                         .focusable()
                         .tab_stop(true)
                         .cursor_pointer()
+                        .rounded_md()
+                        .hover(|row| row.bg(color("controls.rowHover")))
                         .active(|row| row.opacity(0.55))
                         .focus_visible(|row| row.underline())
                         .child(translate(label))
