@@ -397,7 +397,7 @@ impl PromptWindow {
         })
     }
 
-    fn feedback(&self) -> Stateful<Div> {
+    fn feedback(&self) -> Option<Stateful<Div>> {
         let status = if self.prompt.busy {
             Some("Loading share code…")
         } else if self.responding {
@@ -408,25 +408,39 @@ impl PromptWindow {
             None
         };
         let error = self.error.as_ref().or(self.prompt.error.as_ref());
-        div()
-            .id("pack-prompt-feedback")
-            .accessibility_id("pack-prompt-feedback")
-            .role(Role::Group)
-            .aria_label(translate("Status"))
-            .h(px(44.))
-            .flex_none()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .when_some(status, |slot, text| {
-                slot.child(message("pack-prompt-status", Role::Status, translate(text)))
-            })
-            .when_some(error, |slot, text| {
-                slot.child(
-                    message("pack-prompt-error", Role::Alert, text.clone())
-                        .text_color(color("window.danger")),
-                )
-            })
+        if self.prompt.kind != Kind::Overrides && status.is_none() && error.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .id("pack-prompt-feedback")
+                .accessibility_id("pack-prompt-feedback")
+                .role(Role::Group)
+                .aria_label(translate("Status"))
+                .flex_none()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .when_some(status, |slot, text| {
+                    slot.child(
+                        message("pack-prompt-status", Role::Status, translate(text)).flex_none(),
+                    )
+                })
+                .when_some(error, |slot, text| {
+                    slot.child(
+                        message("pack-prompt-error", Role::Alert, text.clone())
+                            .flex_none()
+                            .text_color(color("window.danger")),
+                    )
+                }),
+        )
+    }
+
+    fn prompt_list(&self, items: Stateful<Div>) -> Div {
+        with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
+            .rounded_md()
+            .border_1()
+            .border_color(color("controls.divider"))
     }
 
     fn duplicate_body(&self, cx: &Context<Self>) -> Div {
@@ -486,13 +500,7 @@ impl PromptWindow {
             .child(translate(
                 "Back up your worlds and settings before updating. Modpack updates can replace configuration files.",
             ))
-            .child(
-                with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color("controls.divider")),
-            )
-            .child(self.feedback())
+            .child(self.prompt_list(items))
             .child(
                 div()
                     .flex()
@@ -603,8 +611,7 @@ impl PromptWindow {
                 )))
             })
             .when(trust, |body| body.child(translate("Review the files this modpack includes before installing it.")))
-            .child(with_scrollbar("pack-prompt-list-scroll", &self.scroll, items)
-                .rounded_md().border_1().border_color(color("controls.divider")))
+            .child(self.prompt_list(items))
             .when(self.prompt.kind == Kind::Modrinth, |body| {
                 body.child(translate("Unchecked mods will be disabled."))
             })
@@ -620,7 +627,9 @@ impl PromptWindow {
                         }
                     }))
             })
-            .child(self.feedback())
+            .when(self.prompt.kind == Kind::Overrides, |body| {
+                body.children(self.feedback().map(|slot| slot.h(px(44.))))
+            })
             .child(footer.child(div().flex_1())
                 .child(control("pack-prompt-cancel", "Cancel", !self.responding, false, cx, Self::back_or_cancel))
                 .child(control("pack-prompt-accept", label, self.can_accept(), true, cx, |view, _, cx| view.accept(cx))))
@@ -726,6 +735,11 @@ impl Render for PromptWindow {
             ),
         };
         let title = translate(title);
+        let status = if matches!(self.mode, Mode::Review) && self.prompt.kind != Kind::Overrides {
+            self.feedback()
+        } else {
+            None
+        };
         shell::root(&self.focus)
             .on_action(
                 cx.listener(|view, _: &CloseTab, window, cx| view.back_or_cancel(window, cx)),
@@ -745,7 +759,7 @@ impl Render for PromptWindow {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(shell::titled_dialog(id, title, body))
+            .child(shell::titled_dialog_with_status(id, title, status, body))
     }
 }
 

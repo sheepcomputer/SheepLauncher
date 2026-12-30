@@ -3548,31 +3548,6 @@ impl Workspace {
                             .child(section_title(title)),
                     )
                     .child(body)
-                    .when_some(form_dialog, |card, (error_id, _)| {
-                        card.child(
-                            div()
-                                .id("group-feedback")
-                                .flex_none()
-                                .mx_4()
-                                .h(pane_units(46.))
-                                .overflow_y_scroll()
-                                .when_some(footer_error, |area, error| {
-                                    area.child(
-                                        div()
-                                            .id(error_id)
-                                            .accessibility_id(error_id)
-                                            .role(Role::Alert)
-                                            .aria_label(error.to_owned())
-                                            .a11y_synthetic_children(|tree| {
-                                                tree.parent_node()
-                                                    .set_live(accesskit::Live::Assertive);
-                                            })
-                                            .text_color(color("window.danger"))
-                                            .child(error.to_owned()),
-                                    )
-                                }),
-                        )
-                    })
                     .when_some(
                         footer_error.filter(|_| form_dialog.is_none()),
                         |card, error| {
@@ -3597,16 +3572,7 @@ impl Workspace {
                             } else {
                                 "shortcut-error"
                             };
-                            card.child(
-                                error_box(error)
-                                    .id(id)
-                                    .accessibility_id(id)
-                                    .role(Role::Alert)
-                                    .aria_label(error.to_owned())
-                                    .a11y_synthetic_children(|tree| {
-                                        tree.parent_node().set_live(accesskit::Live::Assertive);
-                                    }),
-                            )
+                            card.child(dialog_alert(error_box(error), id, error))
                         },
                     )
                     .child(
@@ -3620,6 +3586,19 @@ impl Workspace {
                             .py_3()
                             .when(show_backdrop_and_footer_border, |footer| {
                                 footer.border_t_1().border_color(color("window.border"))
+                            })
+                            .when_some(form_dialog.zip(footer_error), |footer, ((id, _), error)| {
+                                // Fit validation in the unused space beside the actions.
+                                footer.child(
+                                    dialog_alert(div().child(error.to_owned()), id, error)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .max_h(pane_units(30.))
+                                        .overflow_y_scroll()
+                                        .text_size(pane_units(12.))
+                                        .line_height(pane_units(15.))
+                                        .text_color(color("window.danger")),
+                                )
                             })
                             .when(!ready, |footer| {
                                 let status = match dialog {
@@ -4069,6 +4048,17 @@ fn error_box(error: &str) -> Div {
         .bg(color("controls.deletionBackground"))
         .text_color(color("window.danger"))
         .child(error.to_owned())
+}
+
+fn dialog_alert(container: Div, id: &'static str, error: &str) -> Stateful<Div> {
+    container
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Alert)
+        .aria_label(error.to_owned())
+        .a11y_synthetic_children(|tree| {
+            tree.parent_node().set_live(accesskit::Live::Assertive);
+        })
 }
 
 struct Button {

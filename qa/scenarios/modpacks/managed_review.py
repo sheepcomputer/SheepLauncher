@@ -650,12 +650,14 @@ def catalog_links(ui, app):
             raise AssertionError("Invalid public release identifier")
         action(ax, "managed-pack-open-versions", "Choose Version…").click()
         ax.get_by_id("managed-pack-version/" + first).expect_selected(60)
+        ax.get_by_id("managed-pack-feedback").expect_absent()
         ax.get_by_id("managed-pack-version-search").fill("6.0")
         version = ax.get_by_id("managed-pack-version/12lXTVh0")
         version.click(60)
         version.expect_selected()
         ax.get_by_id("editor-nav-Overview").click()
         change = ax.get_by_id("managed-pack-changelog", name="Open Changelog").wait_until_actionable(30)
+        ax.get_by_id("managed-pack-feedback").expect_absent()
         change.run("visible", role="AXLink")
         if not {"id", "AXPress"}.issubset(change.inspect()):
             raise AssertionError("The selected release needs an actionable changelog link")
@@ -678,14 +680,15 @@ def broken_catalog_link(ui, ax, base):
     link.fill(invalid)
     check_link = action(ax, "managed-pack-resolve-link", "Check Link")
     feedback = ax.get_by_id("managed-pack-feedback", name="Modpack status")
-    feedback.run("visible", role="AXGroup")
-    before = (feedback.frame(), check_link.frame(), link.frame())
+    feedback.expect_absent()
+    before = (check_link.frame(), link.frame())
     check_link.click()
     message = "Enter a direct HTTPS download link from Modrinth for a .mrpack file."
     ax.get_by_id("instance-overview-pack-notice", name=message).run("visible", 30, role="AXGroup")
+    feedback.run("visible", role="AXGroup")
     link.run("value", value=invalid)
     action(ax, "managed-pack-reload", "Reload Versions").wait_until_actionable()
-    if before != (feedback.frame(), check_link.frame(), link.frame()):
+    if before != (check_link.frame(), link.frame()):
         raise AssertionError("A catalog error moved the overview or link controls")
     check(ui, base + r"""
         cd "$key"
@@ -700,7 +703,9 @@ def broken_catalog_link(ui, ax, base):
 def recover_catalog(ui, ax, base):
     from ..engine import held_engine
 
-    broken_catalog_link(ui, ax, base)
+    link = broken_catalog_link(ui, ax, base)
+    check_link = action(ax, "managed-pack-resolve-link", "Check Link")
+    overview = (check_link.frame(), link.frame())
     action(ax, "managed-pack-open-versions", "Choose Version…").click()
     search = ax.get_by_id("managed-pack-version-search").wait_until_visible()
     search.fill("6.0")
@@ -721,9 +726,17 @@ def recover_catalog(ui, ax, base):
     ax.get_by_id("managed-pack-version/12lXTVh0").wait_until_actionable(60)
     reload_versions.expect_absent()
     ax.get_by_id("instance-overview-pack-notice").expect_absent()
+    ax.get_by_id("managed-pack-feedback").expect_absent()
     search.run("value", value="6.0")
     if before != (search.frame(), apply.frame()):
         raise AssertionError("A successful catalog reload moved the version controls")
+    action(ax, "history-back", "Back").click()
+    check_link.wait_until_actionable()
+    ax.get_by_id("managed-pack-feedback").expect_absent()
+    if overview != (check_link.frame(), link.frame()):
+        raise AssertionError("Clearing the catalog error moved the Overview controls")
+    action(ax, "history-forward", "Forward").click()
+    search.run("value", value="6.0")
 
 
 def direct_url(ui, app, *, catalog=False):

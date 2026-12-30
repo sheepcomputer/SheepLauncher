@@ -414,7 +414,7 @@ def _full_profile_rollback(ui, app):
         _notice(dialog, "The instance would have too many components.")
         dialog.get_by_id("empty-component-saving").expect_absent()
         submit.wait_until_actionable()
-        if feedback_layout(dialog, *controls) != before:
+        if feedback_layout(dialog, *controls, visible=True) != before:
             raise AssertionError("A failed addition moved a component field or button.")
         check(ui, unchanged, "The rejected component left files behind or changed the existing component")
         action(dialog, "cancel-empty-component", "Cancel").click()

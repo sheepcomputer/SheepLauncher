@@ -153,6 +153,7 @@ pub(super) struct Downloads {
     results_scroll: UniformListScrollHandle,
     logos: Entity<super::super::creation::PackLogos>,
     search_task: Option<gpui::Task<()>>,
+    search_due: bool,
     projects: Vec<Project>,
     checked_projects: BTreeSet<String>,
     project_menu: Option<(String, Point<Pixels>)>,
@@ -198,15 +199,11 @@ impl Downloads {
                 .accessible_id("download-search-query")
         });
         cx.observe(&search, |editor: &mut Editor, input, cx| {
-            if editor.page != Page::Downloads || editor.downloads.curseforge {
-                return;
-            }
             let input = input.read(cx);
-            let composing = input.is_composing();
-            let query = input.value().trim().to_owned();
-            editor.downloads.search_task = None;
+            let changed = !input.is_composing() && input.value().trim() != editor.downloads.query;
+            editor.downloads.cancel_pending_search();
             cx.notify();
-            if composing || query == editor.downloads.query {
+            if !changed {
                 return;
             }
             editor.downloads.project_menu = None;
@@ -214,12 +211,9 @@ impl Downloads {
             editor.downloads.search_task = Some(cx.spawn(async move |editor, cx| {
                 timer.await;
                 let _ = editor.update(cx, |editor, cx| {
-                    if editor.page == Page::Downloads
-                        && !editor.downloads.curseforge
-                        && editor.downloads.query != query
-                    {
-                        editor.search_downloads(query, 0, cx);
-                    }
+                    editor.downloads.search_task = None;
+                    editor.downloads.search_due = true;
+                    editor.resume_download_search(cx);
                 });
             }));
         })
@@ -233,6 +227,7 @@ impl Downloads {
             results_scroll: UniformListScrollHandle::new(),
             logos: super::super::creation::PackLogos::for_downloads(cx),
             search_task: None,
+            search_due: false,
             projects: Vec::new(),
             checked_projects: BTreeSet::new(),
             project_menu: None,
@@ -268,6 +263,11 @@ impl Downloads {
             generation: 0,
             notice: None,
         }
+    }
+
+    fn cancel_pending_search(&mut self) {
+        self.search_task = None;
+        self.search_due = false;
     }
 
     fn query_matches_input(&self, cx: &gpui::App) -> bool {
@@ -332,6 +332,7 @@ impl Editor {
             self.downloads.queue.clear();
         }
         self.downloads.version_popup = false;
+        self.downloads.cancel_pending_search();
         self.downloads.curseforge = false;
         self.downloads.section = section;
         self.downloads.world = world;
@@ -372,6 +373,7 @@ impl Editor {
         let Some(file) = self.content.selected_file(&filename) else {
             return;
         };
+        self.downloads.cancel_pending_search();
         self.downloads.curseforge = false;
         if self.downloads.section != section || self.downloads.world.is_some() {
             self.downloads.queue.clear();
@@ -459,6 +461,18 @@ impl Editor {
         cx.notify();
     }
 
+    pub(super) fn resume_download_search(&mut self, cx: &mut Context<Self>) {
+        // A first-page search clears the pending request only once it can start.
+        if self.downloads.search_due
+            && self.page == Page::Downloads
+            && !self.downloads.curseforge
+            && self.backend.is_some()
+            && !self.downloads.query_matches_input(cx)
+        {
+            self.search_current_query(cx);
+        }
+    }
+
     fn search_current_query(&mut self, cx: &mut Context<Self>) {
         let input = self.downloads.search.read(cx);
         if !input.is_composing() {
@@ -476,6 +490,9 @@ impl Editor {
     fn search_downloads(&mut self, query: String, offset: i32, cx: &mut Context<Self>) {
         if self.downloads.installing || (offset > 0 && self.downloads.busy) || !self.available {
             return;
+        }
+        if offset == 0 {
+            self.downloads.cancel_pending_search();
         }
         if query.len() > 256 {
             self.downloads.query = query;
@@ -1138,6 +1155,7 @@ impl Editor {
                         {
                             editor.select(Page::Files(section), cx);
                         }
+                        editor.resume_download_search(cx);
                         editor.downloads.notice = Some(DownloadNotice {
                             title: if installed.metadata_warning {
                                 "Installed with Warnings"
@@ -1148,7 +1166,10 @@ impl Editor {
                             is_error: false,
                         });
                     }
-                    Err(error) => editor.report_download_failure(error),
+                    Err(error) => {
+                        editor.resume_download_search(cx);
+                        editor.report_download_failure(error);
+                    }
                 }
                 cx.notify();
             });
@@ -2589,17 +2610,10 @@ impl Editor {
                                         editor.downloads.curseforge && !curseforge;
                                     editor.downloads.curseforge = curseforge;
                                     editor.close_download_menu();
-                                    if returning_to_modrinth {
-                                        let query = editor
-                                            .downloads
-                                            .search
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_owned();
-                                        if query != editor.downloads.query {
-                                            editor.search_downloads(query, 0, cx);
-                                        }
+                                    if returning_to_modrinth
+                                        && !editor.downloads.query_matches_input(cx)
+                                    {
+                                        editor.search_current_query(cx);
                                     }
                                     cx.notify();
                                 },

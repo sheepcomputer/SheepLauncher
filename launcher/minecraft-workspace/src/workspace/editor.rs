@@ -595,6 +595,7 @@ impl Workspace {
                             if data_packs_disabled {
                                 editor.hide_global_data_packs(cx);
                             }
+                            editor.resume_download_search(cx);
                             cx.notify();
                         },
                     )
@@ -801,8 +802,8 @@ impl Editor {
                     self.refresh_details(cx);
                 }
             }
-            Page::Downloads
-            | Page::DownloadProject
+            Page::Downloads => self.resume_download_search(cx),
+            Page::DownloadProject
             | Page::DownloadReview
             | Page::ModExport
             | Page::Version

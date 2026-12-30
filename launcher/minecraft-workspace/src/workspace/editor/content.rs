@@ -1553,6 +1553,10 @@ impl Editor {
                     } else if error_id.as_deref() == Some(message.id.as_ref()) {
                         if editor.content.notice.as_deref() == Some(message.text.as_ref()) {
                             editor.content.notice = None;
+                        } else if editor.content.listing.log_watch_error.as_deref()
+                            == Some(message.text.as_ref())
+                        {
+                            editor.content.listing.log_watch_error = None;
                         }
                     } else if message.id == "mod-metadata-export-status" {
                         if let Some(export) = &mut editor.content.mod_export {

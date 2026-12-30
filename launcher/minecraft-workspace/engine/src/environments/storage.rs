@@ -4,12 +4,13 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, mkdirat, statat};
 use std::{io, path::Path};
 
 const CHANGED: &str = "The environment changed on disk. Reopen it and try again.";
+const INVALID: &str = "Invalid environment file.";
 const UNAVAILABLE: &str = "The environment directory is unavailable.";
 const RECOVERY: &str = "An environment changed during recovery. Check its files before retrying.";
 const BUSY: &str = "The environment folder is busy. Try again.";
 
 fn directory(root: &Path) -> Result<Directory, String> {
-    Directory::open(root, CHANGED, "Invalid environment file.").map_err(|_| UNAVAILABLE.into())
+    Directory::open(root, CHANGED, INVALID).map_err(|_| UNAVAILABLE.into())
 }
 
 fn writing(root: &Path) -> Result<Directory, String> {
@@ -22,12 +23,17 @@ fn writing(root: &Path) -> Result<Directory, String> {
 }
 
 fn parse(contents: &Revision) -> Result<Environment, String> {
-    Environment::parse(
-        std::str::from_utf8(&contents.bytes).map_err(|_| "Invalid environment file.")?,
-    )
+    Environment::parse(std::str::from_utf8(&contents.bytes).map_err(|_| INVALID)?)
 }
 
-fn list(folder: &Directory) -> Result<Vec<Environment>, String> {
+enum Listing {
+    /// One unreadable definition must not hide the other cards.
+    Cards,
+    /// A group edit needs a complete snapshot before it can write.
+    Membership,
+}
+
+fn list(folder: &Directory, listing: Listing) -> Result<Vec<Environment>, String> {
     let mut result = Vec::new();
     for entry in Dir::read_from(&folder.directory).map_err(|_| UNAVAILABLE)? {
         let entry = entry.map_err(|_| UNAVAILABLE)?;
@@ -37,14 +43,22 @@ fn list(folder: &Directory) -> Result<Vec<Environment>, String> {
         let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else {
             continue;
         };
-        if !statat(&folder.directory, name, AtFlags::SYMLINK_NOFOLLOW)
-            .is_ok_and(|meta| FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile)
-        {
+        let meta = match statat(&folder.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(meta) => meta,
+            Err(_) if matches!(listing, Listing::Cards) => continue,
+            Err(_) => return Err(CHANGED.into()),
+        };
+        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile {
             continue;
         }
-        let contents = folder.read(name)?.ok_or(CHANGED)?;
-        match parse(&contents) {
-            Ok(value) if value.id == id => result.push(value),
+        let definition = match folder.read(name) {
+            Ok(Some(contents)) => parse(&contents).ok(),
+            Ok(None) if matches!(listing, Listing::Membership) => return Err(CHANGED.into()),
+            Err(error) if matches!(listing, Listing::Membership) => return Err(error),
+            _ => None,
+        };
+        match definition {
+            Some(value) if value.id == id => result.push(value),
             _ => eprintln!("Skipped an unreadable environment definition."),
         }
     }
@@ -61,7 +75,7 @@ pub fn load(root: &Path) -> Result<Vec<Environment>, String> {
     }
     let folder = directory(root)?;
     folder.directory.try_lock_shared().map_err(|_| BUSY)?;
-    list(&folder)
+    list(&folder, Listing::Cards)
 }
 
 fn missing(root: &Path) -> bool {
@@ -259,7 +273,7 @@ pub fn change_group(
         return Ok(());
     }
     let directory = writing(root)?;
-    let actual = list(&directory)?
+    let actual = list(&directory, Listing::Membership)?
         .into_iter()
         .filter(|env| env.group.as_deref() == Some(old))
         .collect::<Vec<_>>();

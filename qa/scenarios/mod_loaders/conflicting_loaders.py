@@ -92,7 +92,10 @@ JSON
                         if action == "custom":
                             problem = "The loader conflicts changed. Go back and review the installation again."
                     ui.shell(source + "cp mmc-pack.json external.json")
-                    controls = ("instance-loader-conflict-feedback", "instance-loader-conflict-component",
+                    details = prompt.get_by_id("instance-loader-conflict-details", name="Loader conflict details")
+                    details.run("visible", role="AXGroup")
+                    controls = ("instance-loader-conflict-feedback", "instance-loader-conflict-details",
+                                "instance-loader-conflict-component",
                                 "instance-loader-conflict/net.fabricmc.fabric-loader/disable",
                                 "instance-loader-conflict-cancel")
                     before = feedback_layout(prompt, *controls)
@@ -102,7 +105,7 @@ JSON
                         raise AssertionError("The conflict error must be a read-only alert.")
                     prompt.get_by_id("instance-loader-conflict-saving").expect_absent()
                     choice.wait_until_actionable()
-                    if feedback_layout(prompt, *controls) != before:
+                    if feedback_layout(prompt, *controls, visible=True) != before:
                         raise AssertionError("A conflict error moved the dialog controls.")
                     prompt.get_by_id("instance-loader-conflict-cancel", name="Cancel").click()
                     ax.get_by_id("history-back", name="Back").click()

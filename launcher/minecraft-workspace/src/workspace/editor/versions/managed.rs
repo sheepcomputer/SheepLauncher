@@ -262,22 +262,40 @@ impl Editor {
         }
     }
 
-    pub(in crate::workspace::editor) fn overview_pack_notice(
+    pub(in crate::workspace::editor) fn overview_pack_result(
         &self,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let picker = self.versions.pack_picker.as_ref();
-        let loading = picker.is_some_and(|picker| picker.loading);
-        let notice = self.versions.pack_notice.as_deref().or_else(|| {
-            (loading && self.page == Page::Overview).then_some("Loading Modrinth versions…")
-        });
-        if picker.is_none() && notice.is_none() {
+        // An update can finish before the refreshed profile has an Updates section.
+        if self.versions.pack_picker.is_some() && self.managed_pack().is_some() {
             return None;
         }
+        self.pack_feedback(cx)
+    }
+
+    fn pack_feedback(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let picker = self.versions.pack_picker.as_ref();
+        let loading = picker.is_some_and(|picker| picker.loading);
+        let notice = self
+            .versions
+            .pack_notice
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                (loading && self.page == Page::Overview).then_some("Loading Modrinth versions…")
+            });
         let reload = picker.is_some_and(|picker| picker.catalog.is_none())
             && self
                 .managed_pack()
                 .is_some_and(|pack| pack.homepage.is_some());
+        if notice.is_none() && !reload {
+            return None;
+        }
+        let height = if self.page == Page::Overview {
+            36.
+        } else {
+            44.
+        };
         Some(
             div()
                 .id("managed-pack-feedback")
@@ -286,13 +304,13 @@ impl Editor {
                 .aria_label(super::super::translate("Modpack status"))
                 .flex()
                 .flex_none()
-                .h(px(44.))
+                .h(px(height))
                 .gap_2()
                 .items_center()
                 .child(
                     div()
                         .id("managed-pack-notice-scroll")
-                        .max_h(px(44.))
+                        .max_h(px(height))
                         .overflow_y_scroll()
                         .flex_1()
                         .min_w_0()
@@ -560,7 +578,10 @@ impl Editor {
                             )
                         });
                     section
-                        .child(super::super::section_title("Updates"))
+                        .child(shell::heading_with_status(
+                            super::super::section_title("Updates"),
+                            self.pack_feedback(cx),
+                        ))
                         .child(updates)
                 }),
         )
@@ -575,10 +596,10 @@ impl Editor {
             .gap_2()
             .px_5()
             .pt(px(11.))
-            .pb_3()
-            .children(self.overview_pack_notice(cx));
+            .pb_3();
+        let feedback = self.pack_feedback(cx);
         let Some(picker) = &self.versions.pack_picker else {
-            return page;
+            return page.children(feedback);
         };
         let query = picker.search.read(cx).value().trim().to_lowercase();
         let releases = picker
@@ -732,7 +753,8 @@ impl Editor {
                         },
                     ),
             );
-        page = page.child(table);
+        // Let feedback resize the list without moving the search or update controls.
+        page = page.child(table).children(feedback);
         if let Some(release) = picker.selected().filter(|_| picker.confirming) {
             let message = format!(
                 "Install {}? Managed files and settings may be replaced. Existing worlds are preserved.",

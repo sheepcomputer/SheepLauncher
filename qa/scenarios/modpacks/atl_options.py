@@ -8,7 +8,7 @@ from ax import AXError
 from .archives import action, checked
 from .fixture_downloads import downloads
 from .live_archives import guest, sample, submit_install, wait_done
-from .pack_prompts import ATL_TITLE, layout, prompt, row
+from .pack_prompts import ATL_TITLE, feedback, layout, prompt, row
 
 
 def extracted_mods(ui, app):
@@ -257,11 +257,13 @@ def exercise(ui, app):
                 selection.get_by_id("pack-prompt-error", name="Enter a valid ATLauncher share code.").run(
                     "visible", role="AXGroup"
                 )
+                feedback(selection, visible=True)
                 if layout(selection, *controls) != idle:
                     raise AssertionError("The error moved the ATLauncher options or controls")
                 checked(inventory, True)
                 choose_share(ax, selection, "sheep-qa")
                 selection.get_by_id("pack-prompt-status", name="Loading share code…").run("visible", role="AXGroup")
+                feedback(selection, visible=True)
                 if layout(selection, *controls) != idle:
                     raise AssertionError("Loading the share code moved the ATLauncher options or controls")
                 for identifier in ("pack-prompt-accept", "pack-prompt-share", "pack-prompt-item-2"):
@@ -274,6 +276,7 @@ def exercise(ui, app):
                 checked(inventory, False)
                 selection.get_by_id("pack-prompt-error").expect_absent()
                 selection.get_by_id("pack-prompt-status").expect_absent()
+                feedback(selection, visible=False)
                 if layout(selection, *controls) != idle:
                     raise AssertionError("The share response moved the ATLauncher options or controls")
                 print("QA ATLauncher share selection confirmed in AX, accepting installation", flush=True)

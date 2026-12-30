@@ -59,12 +59,12 @@ impl Editor {
         };
         let source = self.content.log_source();
         let mut generation = self.content.generation;
-        let mut retry = false;
+        let mut last_error = None;
         self.content.resource_directory_watch = Some(cx.spawn(async move |editor, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let snapshot = folders.clone();
-                if !retry
+                if last_error.is_none()
                     && !cx
                         .background_executor()
                         .spawn(async move { snapshot.changed() })
@@ -84,15 +84,15 @@ impl Editor {
                     let listing = match result {
                         Ok(listing) => listing,
                         Err(error) => {
-                            retry = true;
-                            if content.listing.log_watch_error.as_ref() != Some(&error) {
+                            if last_error.as_ref() != Some(&error) {
+                                last_error = Some(error.clone());
                                 content.listing.log_watch_error = Some(error);
                                 cx.notify();
                             }
                             return true;
                         }
                     };
-                    retry = false;
+                    last_error = None;
                     folders = listing.folders.clone();
                     let selected: std::collections::HashSet<_> = content
                         .selected

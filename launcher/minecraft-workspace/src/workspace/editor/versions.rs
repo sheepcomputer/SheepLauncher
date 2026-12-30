@@ -1513,14 +1513,25 @@ impl Editor {
         id: &'static str,
         progress_id: &'static str,
         progress: &'static str,
-    ) -> gpui::Stateful<Div> {
-        div()
+    ) -> Option<gpui::Stateful<Div>> {
+        if !self.versions.busy && self.versions.notice.is_none() {
+            return None;
+        }
+        let feedback = div()
             .id(id)
             .accessibility_id(id)
             .role(Role::Group)
             .aria_label(super::translate("Status"))
-            .h(px(44.))
-            .flex_none()
+            .absolute()
+            .bottom(gpui::relative(1.))
+            .mb_2()
+            .left_0()
+            .right_0()
+            .max_h(px(44.))
+            .rounded_md()
+            .bg(color("window.surface"))
+            .px_3()
+            .py_1()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1546,7 +1557,8 @@ impl Editor {
                         .flex_none()
                         .child(error.clone()),
                 )
-            })
+            });
+        Some(feedback)
     }
 
     pub(super) fn empty_component_popup(&self, cx: &Context<Self>) -> Option<Div> {
@@ -1596,6 +1608,7 @@ impl Editor {
             }))
             .w_full()
             .max_w(px(420.))
+            .relative()
             .rounded_md()
             .border_1()
             .border_color(color("window.border"))
@@ -1637,7 +1650,7 @@ impl Editor {
                     .text_color(color("window.mutedText"))
                     .child("Leave the component ID empty to generate one from the name."),
             )
-            .child(self.component_feedback(
+            .children(self.component_feedback(
                 "empty-component-feedback",
                 "empty-component-saving",
                 "Adding component…",
@@ -2010,7 +2023,9 @@ impl Editor {
             }))
             .w_full()
             .max_w(px(480.))
-            .max_h((window.viewport_size().height - px(32.)).max(px(100.)))
+            // Leave space above the centered dialog for the feedback overlay and title bar.
+            .max_h(window.viewport_size().height - px(2. * (shell::HEADER_HEIGHT + 52.)))
+            .relative()
             .rounded_md()
             .border_1()
             .border_color(color("window.border"))
@@ -2024,20 +2039,33 @@ impl Editor {
             .gap_3()
             .p_4()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().child(format!(
-                "{} {} conflicts with installed components. Keeping them enabled may prevent Minecraft from launching.",
-                picker.name,
-                picker.selected.as_deref().unwrap_or_default(),
-            )))
             .child(
                 div()
-                    .id("instance-loader-conflict-component")
-                    .accessibility_id("instance-loader-conflict-component")
-                    .role(Role::Label)
-                    .aria_label(conflict_label.clone())
-                    .child(conflict_label),
+                    .id("instance-loader-conflict-details")
+                    .accessibility_id("instance-loader-conflict-details")
+                    .role(Role::Group)
+                    .aria_label("Loader conflict details")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().flex_none().child(format!(
+                        "{} {} conflicts with installed components. Keeping them enabled may prevent Minecraft from launching.",
+                        picker.name,
+                        picker.selected.as_deref().unwrap_or_default(),
+                    )))
+                    .child(
+                        div()
+                            .id("instance-loader-conflict-component")
+                            .accessibility_id("instance-loader-conflict-component")
+                            .role(Role::Label)
+                            .aria_label(conflict_label.clone())
+                            .flex_none()
+                            .child(conflict_label),
+                    ),
             )
-            .child(self.component_feedback(
+            .children(self.component_feedback(
                 "instance-loader-conflict-feedback",
                 "instance-loader-conflict-saving",
                 "Installing loader…",

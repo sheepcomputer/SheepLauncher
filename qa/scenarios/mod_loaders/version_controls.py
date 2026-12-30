@@ -9,14 +9,17 @@ from ..accounts.order import option_move
 from ..instance_management.copy import fixture
 
 
-def feedback_layout(dialog, identifier, *controls):
-    slot = dialog.get_by_id(identifier, name="Status").wait_until_visible()
-    traits = slot.inspect()
-    if not {"id", "AXGroup"}.issubset(traits) or "AXPress" in traits:
-        raise AssertionError("The dialog feedback area is not identified and read-only.")
-    frames = (slot.frame(), *(dialog.get_by_id(key).frame() for key in controls))
+def feedback_layout(dialog, identifier, *controls, visible=False):
+    if visible:
+        slot = dialog.get_by_id(identifier, name="Status").wait_until_visible()
+        traits = slot.inspect()
+        if not {"id", "AXGroup"}.issubset(traits) or "AXPress" in traits or min(slot.frame()[2:]) <= 0:
+            raise AssertionError("The dialog feedback area must be visible, identified and read-only.")
+    else:
+        dialog.get_by_id(identifier).expect_absent()
+    frames = tuple(dialog.get_by_id(key).frame() for key in controls)
     if any(min(frame[2:]) <= 0 for frame in frames):
-        raise AssertionError("Missing component dialog or feedback bounds.")
+        raise AssertionError("Missing component dialog control bounds.")
     return frames
 
 

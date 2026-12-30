@@ -501,14 +501,16 @@ impl Editor {
                 .flex_col()
                 .gap_4()
                 .child(self.name_card(self.instance_artwork(cx), cx))
-                .children(self.overview_pack_notice(cx))
                 .child(
                     div()
                         .flex_none()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(section_title("Instance Information"))
+                        .child(shell::heading_with_status(
+                            section_title("Instance Information"),
+                            self.overview_pack_result(cx),
+                        ))
                         .child(summary),
                 )
                 .children(self.overview_pack_section(cx)),
