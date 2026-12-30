@@ -80,13 +80,18 @@ def visible_card(ax, card):
     ui = ax.ui
     scale = pointer_scale(ui)
     left, top, w, h = ax.get_by_id("pane/0/library").frame()
+    downward = 5
     for _ in range(10):
         x, y, width, height = card.frame()
         if top <= y and y+height <= top+h:
             return x, y, width, height
         ui.screen.mouseMove((left+w//2)*scale, (top+h//2)*scale)
-        ui.screen.mousePress(5 if y+height > top+h else 4)
+        direction = downward if y + height > top + h else 9 - downward
+        ui.screen.mousePress(direction)
         time.sleep(.3)
+        moved = y - card.frame()[1]
+        if not moved or (moved > 0) != (direction == downward):
+            downward = 9 - downward
     raise RuntimeError(f"Card {card.frame()} outside Library {(left, top, w, h)}")
 
 
