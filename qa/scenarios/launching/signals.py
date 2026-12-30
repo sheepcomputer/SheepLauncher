@@ -57,8 +57,7 @@ def verify_exit(ui, app, base):
 
 def prepare_game(ui, base):
     guest_check(ui, base + r'''
-        printf '%s\n' 'OverrideGameTime=true' 'RecordGameTime=true' \
-            'WrapperCommand=/bin/sh ../waiting.sh' >> "$instance"
+        printf '%s\n' 'WrapperCommand=/bin/sh ../waiting.sh' >> "$instance"
         set -C
         cat > WoolSource/waiting.sh <<'SCRIPT'
 set -eu

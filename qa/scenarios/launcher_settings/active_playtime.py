@@ -37,12 +37,12 @@ InstSortMode=Playtime
             other="$views/$peer"
             seconds=0
             if test "$peer" = WoolHidden; then seconds=3600; fi
-            printf 'InstanceType=OneSix\nname=%s\niconKey=grass\ntotalTimePlayed=%s\nOverrideGameTime=true\nCountGameTime=false\n' \
+            printf 'InstanceType=OneSix\nname=%s\niconKey=grass\ntotalTimePlayed=%s\n' \
                 "$peer" "$seconds" > "$other/instance.cfg"
         done
         case "$PWD" in *[!A-Za-z0-9_./-]*) exit 63 ;; esac
         sed '/^totalTimePlayed=/d' WoolSource/host-config > "$current"
-        printf '%s\n' 'ConfigVersion=1.3' 'OverrideGameTime=true' 'RecordGameTime=true' 'CountGameTime=true' \
+        printf '%s\n' 'ConfigVersion=1.3' \
             'totalTimePlayed=3599' 'lastTimePlayed=777' 'OverrideConsole=true' 'ShowConsole=false' 'ShowConsoleOnError=false' \
             'OverrideCommands=true' >> "$current"
         printf 'WrapperCommand=/bin/sh %s/%s/client.sh %s/%s %s\n' "$PWD" "$probe" "$PWD" "$probe" "$tag" >> "$current"
@@ -94,7 +94,7 @@ def exercise(ui, app):
     game.wait_before_launch(ui)
     with single_pane(ui, app), timed_instances(ui, app, playable=True) as root, preferences(ui, app, root) as prefs:
         base = prepare(ui, prefs)
-        ax = library(ui, app, "59min 59s")
+        ax = library(ui, app, "1h 59min")
         check_order(ax, running_first=False)
         ax.get_by_id("instance/WoolSource").click()
         game.mark_launch(ui, base)
@@ -103,7 +103,7 @@ def exercise(ui, app):
             game.wait_for(ui, base, 'test -s "$log"', "The synthetic JVM did not start", 160, starting=True)
             ax.get_by_id("new-tab", name="New Tab").click()
             check_order(ax, running_first=True)
-            title_time(ui, ax, "1h 0min")
+            title_time(ui, ax, "2h 0min")
             guest(ui, base + r"""
                 pid=$(cat "$log")
                 [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" || exit 65
@@ -123,7 +123,7 @@ def exercise(ui, app):
             test "$last" -ge 3 && test "$total" -eq "$((3599+last))" || exit 67
             grep -E '^(lastTimePlayed|totalTimePlayed)=' "$current" > "$probe/before-restart"
         """)
-        ax = library(ui, app, "1h 0min")
+        ax = library(ui, app, "2h 0min")
         check_order(ax, running_first=True)
         ui.stop(app, menu=False)
         guest(ui, base + r"""

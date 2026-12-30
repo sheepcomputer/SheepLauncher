@@ -61,8 +61,6 @@ pub struct Instance {
     pub min_mib: Option<u64>,
     pub play_time: u64,
     pub play_time_label: String,
-    pub show_time: bool,
-    pub count_game_time: bool,
     pub last_play_time: u64,
     pub loaders: Vec<String>,
     pub running: bool,

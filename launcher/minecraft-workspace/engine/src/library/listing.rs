@@ -129,12 +129,12 @@ fn total_playtime(config: &crate::Config, elapsed: Option<u64>) -> u64 {
     number(config, "totalTimePlayed").saturating_add(elapsed.unwrap_or_default())
 }
 
-fn duration(seconds: u64, without_days: bool) -> String {
+fn duration(seconds: u64) -> String {
     let minutes = seconds / 60 % 60;
     let hours = seconds / 3600;
     if hours == 0 {
         format!("{minutes}min {}s", seconds % 60)
-    } else if hours < 24 || without_days {
+    } else if hours < 24 {
         format!("{hours}h {minutes}min")
     } else {
         format!("{}d {}h {minutes}min", hours / 24, hours % 24)
@@ -322,7 +322,6 @@ impl Engine {
         self.watch_instances(&roots);
         let target = &roots[0];
         let icons = self.custom_icons();
-        let without_days = flag(&global, "ShowGameTimeWithoutDays");
         let mut total = 0_u64;
         let mut rows = Vec::new();
         let mut shared_traits = HashMap::new();
@@ -350,10 +349,7 @@ impl Engine {
             };
             let memory = |key| flag(&values, "OverrideMemory").then(|| number(&values, key));
             let playtime = total_playtime(&values, elapsed);
-            let count_game_time = flag(&values, "CountGameTime");
-            if count_game_time {
-                total = total.saturating_add(playtime);
-            }
+            total = total.saturating_add(playtime);
             let icon = config.get("iconKey").map(String::as_str).unwrap_or("grass");
             let icon = crate::icons::current_key(icon);
             let icon = if crate::icons::builtin(icon) || icons.iter().any(|item| item.key == icon) {
@@ -397,10 +393,8 @@ impl Engine {
                 quick_play,
                 instance_account_id: flag(&values, "UseAccountForInstance")
                     .then(|| crate::settings::canonical_account(&values["InstanceAccountId"])),
-                show_time: flag(&values, "ShowGameTime"),
-                count_game_time,
                 play_time: playtime,
-                play_time_label: duration(playtime, without_days),
+                play_time_label: duration(playtime),
                 last_play_time: elapsed.unwrap_or_else(|| number(&values, "lastTimePlayed")),
                 max_mib: memory("MaxMemAlloc"),
                 min_mib: memory("MinMemAlloc"),
@@ -438,8 +432,7 @@ impl Engine {
                 && !flag(&global, "ModMetadataDisabled"),
             refresh_after_launch: mode == "LastLaunch",
             custom_icons: icons,
-            global_playtime: (flag(&global, "ShowGlobalGameTime") && total > 0)
-                .then(|| duration(total, without_days)),
+            global_playtime: (total > 0).then(|| duration(total)),
         })
     }
 }

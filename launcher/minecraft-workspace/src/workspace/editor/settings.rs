@@ -100,7 +100,6 @@ impl Group {
             "OverrideJavaLocation" => "detect browse test java java test java runtime",
             "OverrideMemory" => "ram mib low memory warning java memory",
             "OverrideJavaArgs" => "jvm arguments additional arguments",
-            "OverrideGameTime" => "play time",
             "JoinServerOnLaunch" => "destination multiplayer singleplayer",
             "UseLatestMinecraftVersion" => "releases include snapshots",
             "OverrideConsole" => "logging",
@@ -155,17 +154,6 @@ const GROUPS: &[Group] = &[
             ),
             ("AutoCloseConsole", "Hide the console when the game quits"),
             ("LogPrePostOutput", "Log command output in the console"),
-        ],
-    },
-    Group {
-        tab: Minecraft,
-        key: "OverrideGameTime",
-        name: "Game Time",
-        hint: "",
-        fields: &[
-            ("ShowGameTime", "Show time spent playing instances"),
-            ("RecordGameTime", "Record time spent playing instances"),
-            ("CountGameTime", "Include in total play time"),
         ],
     },
     Group {

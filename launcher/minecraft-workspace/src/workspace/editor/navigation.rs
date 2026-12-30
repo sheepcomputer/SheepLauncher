@@ -461,14 +461,7 @@ impl Editor {
                     .unwrap_or_else(|| "Choose version".into()),
             ),
             ("Java memory", memory),
-            (
-                "Time played",
-                if instance.show_time {
-                    instance.play_time_label.clone()
-                } else {
-                    "Hidden".into()
-                },
-            ),
+            ("Time played", instance.play_time_label.clone()),
             (
                 "Last played",
                 last_launch_label(instance.last_launch).unwrap_or_else(|| "Never".into()),

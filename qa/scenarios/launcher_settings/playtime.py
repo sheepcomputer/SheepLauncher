@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Isolate temporary libraries and restore the playtime settings after each check."""
+"""Check automatic playtime tracking and display in a temporary library."""
 
 from contextlib import contextmanager
-import os
 import re
 import subprocess
 import time
 
-from . import open_page
+from ..fixture_files import preserve_workspace
 from ..instance_management.copy import fixture
-from ..java.instance_memory_notice import expect_unchecked
+
+
+PLAYTIME_OPTIONS = (
+    "^(OverrideGameTime|CountGameTime|ShowGameTime|ShowGlobalGameTime|"
+    "RecordGameTime|ShowGameTimeWithoutDays)="
+)
 
 
 def guest(ui, command):
@@ -19,6 +23,60 @@ def guest(ui, command):
         raise AssertionError(f"Playtime fixture check failed ({error.returncode})") from None
 
 
+def check_settings_absence(ax, *, instance):
+    if instance:
+        search = ax.get_by_id("editor-settings-search")
+        navigation = ax.get_by_id("editor-nav-Minecraft")
+        anchor = "instance-window-override"
+        controls = ("OverrideGameTime", "ShowGameTime", "RecordGameTime", "CountGameTime")
+        labels = ("Include in total play time",)
+    else:
+        search = ax.get_by_id("launcher-settings-search")
+        navigation = ax.get_by_id("preferences-navigation/Minecraft")
+        anchor = "preferences-toggle/LaunchMaximized"
+        controls = ("preferences-toggle/ShowGameTime", "preferences-toggle/RecordGameTime",
+                    "playtime-show-total", "playtime-hours")
+        labels = ("Show total time played across instances", "Always show durations in hours")
+
+    # Anchor the absence checks to a loaded Minecraft page before filtering.
+    ax.get_by_id(anchor).wait_until_actionable()
+    for identifier in controls:
+        ax.get_by_id(identifier).expect_absent(0)
+    for label in ("Game Time", "Show time spent playing instances", "Record time spent playing instances", *labels):
+        ax.get_by_name(label).expect_absent(0)
+        search.fill(label)
+        navigation.expect_absent()
+        search.fill("")
+        navigation.wait_until_visible()
+
+
+@contextmanager
+def clean_playtime_settings(ui, app, base):
+    # A persistent test guest can contain preferences from a previous run.
+    # Start from a known state and restore the exact guest file on exit.
+    with preserve_workspace(ui, app, config=True):
+        previous = guest(ui, base + f"options='{PLAYTIME_OPTIONS}'\n" + r"""
+            test -f ../sheeplauncher.cfg && test ! -L ../sheeplauncher.cfg || exit 81
+            if grep -Eq "$options" ../sheeplauncher.cfg; then
+                echo present
+                sed -E -i '' "/$options/d" ../sheeplauncher.cfg
+            fi
+            awk -v keys="$options" '$0 ~ keys { exit 82 }' ../sheeplauncher.cfg
+        """)
+        if previous == "present":
+            print("Isolated pre-existing guest playtime preferences before startup.", flush=True)
+        yield
+
+
+def check_saved_playtime(ui, base, instance, seconds):
+    guest(ui, base + f"instance={instance}\nseconds={seconds}\noptions='{PLAYTIME_OPTIONS}'\n" + r"""
+        test -f "$instance" && test ! -L "$instance" && test -f ../sheeplauncher.cfg || exit 81
+        grep -Fxq "totalTimePlayed=$seconds" "$instance"
+        awk -v keys="$options" '$0 ~ keys { exit 83 }' ../sheeplauncher.cfg
+        awk -v keys="$options" '$0 ~ keys { exit 84 }' "$instance"
+    """)
+
+
 @contextmanager
 def timed_instances(ui, app, *, playable=False):
     with fixture(ui, app, "shortcut_game" if playable else "playtime", unique=True) as root:
@@ -26,7 +84,7 @@ def timed_instances(ui, app, *, playable=False):
             test -f "WoolSource/$tag"
             cfg=../sheeplauncher.cfg
             test -f "$cfg" && test ! -L "$cfg" && test "$(head -1 "$cfg")" = '[General]' || exit 1
-            keys='^(ShowGlobalGameTime|ShowGameTimeWithoutDays|InstanceDir|AdditionalInstanceDirs)='
+            keys='^(InstanceDir|AdditionalInstanceDirs)='
             settings="$HOME/Library/Application Support/SheepLauncher/workspace/launcher-settings.json"
             test ! -L "$settings"
             backup=WoolSource/time-prefs
@@ -49,7 +107,7 @@ def timed_instances(ui, app, *, playable=False):
         try:
             guest(ui, base + r"""
                 sed -Ei '' "/$keys/d" "$cfg"
-                printf 'ShowGlobalGameTime=true\nShowGameTimeWithoutDays=false\nInstanceDir=instances/WoolSource/views\n' > WoolSource/time-initial
+                printf 'InstanceDir=instances/WoolSource/views\n' > WoolSource/time-initial
                 sed -i '' '1r WoolSource/time-initial' "$cfg"
             """)
             yield base
@@ -70,17 +128,17 @@ def timed_instances(ui, app, *, playable=False):
             """)
 
 
-def seed(ui, base, seconds, hidden=0):
-    guest(ui, base + f'seconds={seconds}\nhidden={hidden}\n' + r"""
+def seed(ui, base, seconds, second=0, third=0):
+    guest(ui, base + f'seconds={seconds}\nsecond={second}\nthird={third}\n' + r"""
         cd WoolSource/views
         for x in WoolSource WoolHidden WoolExcluded; do
             test -f "$x/$tag" && test ! -L "$x/instance.cfg" || exit 80
             case "$x" in
-                WoolSource) value=$seconds; show=true; count=true ;;
-                WoolHidden) value=$hidden; show=false; count=true ;;
-                WoolExcluded) value=172800; show=true; count=false ;;
+                WoolSource) value=$seconds ;;
+                WoolHidden) value=$second ;;
+                WoolExcluded) value=$third ;;
             esac
-            printf 'InstanceType=OneSix\nname=%s\niconKey=grass\ntotalTimePlayed=%s\nOverrideGameTime=true\nCountGameTime=%s\nShowGameTime=%s\nRecordGameTime=false\n' "$x" "$value" "$count" "$show" > "$x/instance.cfg"
+            printf 'InstanceType=OneSix\nname=%s\niconKey=grass\ntotalTimePlayed=%s\n' "$x" "$value" > "$x/instance.cfg"
         done
     """)
 
@@ -126,46 +184,19 @@ def title_time(ui, ax, duration):
     print("Playtime title tooltip checked", flush=True)
 
 
-def toggle(ui, app, ax, *, hours=False, enable=False):
-    open_page(ui, app, "Minecraft")
-    label = "Always show durations in hours" if hours else "Show total time played across instances"
-    switch = ax.get_by_id("playtime-hours" if hours else "playtime-show-total", name=label)
-    switch.wait_until_actionable()
-    if not {"AXCheckBox", "id", "AXPress"}.issubset(switch.inspect()):
-        raise AssertionError("Expected a playtime switch")
-    if enable:
-        expect_unchecked(switch)
-    else:
-        switch.expect_checked()
-    switch.click()
-    if enable:
-        switch.expect_checked()
-    else:
-        expect_unchecked(switch)
-    time.sleep(.8)
-    ui.stop(app, menu=False)
-
-
-def aggregate(ui, app, *, visibility=False):
-    duration = "1h 2m" if os.getenv("SHEEP_QA_LEGACY_DURATION") == "1" else "1h 2min"
+def aggregate(ui, app):
     with timed_instances(ui, app) as base:
-        seed(ui, base, 3600, 123)
-        ax = library(ui, app, duration)
-        if visibility:
-            toggle(ui, app, ax)
-            guest(ui, base + 'grep -iqx ShowGlobalGameTime=false "$cfg" || exit 83')
-            ax = library(ui, app, None)
-            toggle(ui, app, ax, enable=True)
-            guest(ui, base + 'if grep -iqx ShowGlobalGameTime=false "$cfg"; then exit 84; fi')
-            library(ui, app, duration)
-        else:
-            ui.stop(app, menu=False)
-            seed(ui, base, 0)
-            library(ui, app, None)
+        seed(ui, base, 3600, 123, 172800)
+        library(ui, app, "2d 1h 2min")
+        ui.stop(app, menu=False)
+        library(ui, app, "2d 1h 2min")
+        ui.stop(app, menu=False)
+        seed(ui, base, 0)
+        library(ui, app, None)
         ui.stop(app, menu=False)
 
 
-def details(ui, ax, duration, *, name="WoolSource", hidden=False):
+def details(ui, ax, duration, *, name="WoolSource"):
     ui.screen.mouseMove(3, 3)
     x, y = ui.wait(name, exact=True, leftmost=True)
     ui.screen.mouseMove(x, y)
@@ -176,31 +207,22 @@ def details(ui, ax, duration, *, name="WoolSource", hidden=False):
     ax.get_by_id("instance-sidebar", name="Selected instance: " + name).wait_until_visible()
     ax.get_by_id("sidebar-playtime").expect_absent(0)
     ax.get_by_id("sidebar-overview").click()
-    # Edit opens Minecraft. The existing Overview navigation row lacks an AX action.
+    # Edit opens Minecraft. Select Overview to see the instance duration.
     ax.get_by_id("editor-nav-Minecraft").wait_until_visible()
-    ui.click("Overview", exact=True, leftmost=True)
-    status(ax, "overview-playtime", "Time played " + ("Hidden" if hidden else duration))
+    ax.get_by_id("editor-nav-Overview").click()
+    status(ax, "overview-playtime", "Time played " + duration)
     print("Verified playtime in Overview and its absence from the card tooltip and sidebar", flush=True)
 
 
-def formatting(ui, app, *, hours=False):
+def formatting(ui, app):
     with timed_instances(ui, app) as base:
-        if hours:
-            seed(ui, base, 90181)
-            ax = library(ui, app, "1d 1h 3min")
-            toggle(ui, app, ax, hours=True, enable=True)
-            guest(ui, base + 'grep -iqx ShowGameTimeWithoutDays=true "$cfg" || exit 85')
-            ax = library(ui, app, "25h 3min")
-            details(ui, ax, "25h 3min")
-            ui.stop(app, menu=False)
-            return
         for seconds, label in [(17, "0min 17s"), (62, "1min 2s"), (3721, "1h 2min"),
-                               (86400, "1d 0h 0min"), (0, "0min 0s")]:
+                               (86400, "1d 0h 0min"), (90181, "1d 1h 3min"), (0, "0min 0s")]:
             seed(ui, base, seconds)
             ax = library(ui, app, label if seconds else None)
             details(ui, ax, label)
             ui.stop(app, menu=False)
         seed(ui, base, 0, 17)
         ax = library(ui, app, "0min 17s")
-        details(ui, ax, "0min 17s", name="WoolHidden", hidden=True)
+        details(ui, ax, "0min 17s", name="WoolHidden")
         ui.stop(app, menu=False)

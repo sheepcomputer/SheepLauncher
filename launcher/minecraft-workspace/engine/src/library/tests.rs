@@ -1106,7 +1106,7 @@ fn instance_overrides_validate_atomically_and_preview_is_read_only() {
     assert!(values.capabilities.pane_window_managed);
     let changes = fields(
         json!({"OverrideMemory":true,"MinMemAlloc":3072,"MaxMemAlloc":512,
-        "OverrideEnv":true,"Env":{"EDITOR_TEST":"test value"},"OverrideGameTime":true,"CountGameTime":false,
+        "OverrideEnv":true,"Env":{"EDITOR_TEST":"test value"},
         "ShowConsole":false,"OverrideWindow":true,"MinecraftWinWidth":1920}),
     );
     let preview = engine.instance_settings_preview(&changes).unwrap();
@@ -1118,10 +1118,9 @@ fn instance_overrides_validate_atomically_and_preview_is_read_only() {
     let rows = list(&engine);
     let view = &rows.instances[0];
     assert_eq!(view.max_mib, Some(3072));
-    assert!(!view.count_game_time);
     assert!(!view.console.unwrap()[0]);
     assert_eq!(view.window_size, Some([1920, 480]));
-    assert!(rows.global_playtime.is_none());
+    assert_eq!(rows.global_playtime.as_deref(), Some("7min 0s"));
     let config = engine.instance("Seed").unwrap().join("instance.cfg");
     let saved = fs::read(&config).unwrap();
     for invalid in [
@@ -1999,31 +1998,20 @@ fn active_library_tracks_additions_removals_and_completed_entries_across_roots()
 }
 
 #[test]
-fn saved_count_game_time_survives_inheritance_until_explicit_reset() {
+fn playtime_includes_every_instance_and_formats_days() {
     let (_temp, engine) = fixture();
-    let engine = engine.for_editor(&list(&engine).instances[0]);
-    let file = engine.instance("Seed").unwrap().join("instance.cfg");
-    let mut config = read_config(&file).unwrap();
-    config.insert("CountGameTime".into(), "false".into());
-    write_config(&file, &config).unwrap();
-    let snapshot = engine.instances_settings(()).unwrap();
-    assert_eq!(snapshot.values["OverrideGameTime"], false);
-    assert_eq!(snapshot.values["CountGameTime"], false);
-    assert_eq!(snapshot.defaults["CountGameTime"], true);
+    let other = engine.data.join("instances/Other");
+    fs::create_dir_all(other.join(".minecraft")).unwrap();
+    fs::write(
+        other.join("instance.cfg"),
+        "InstanceType=OneSix\nname=Other\ntotalTimePlayed=86400\n",
+    )
+    .unwrap();
+
     let rows = list(&engine);
-    assert!(!rows.instances[0].count_game_time);
-    assert_eq!(rows.instances[0].play_time, 420);
-    assert!(rows.global_playtime.is_none());
-    let save = |changes| engine.instances_settings_update(fields(changes)).unwrap();
-    save(json!({"CountGameTime":true,"OverrideConsole":false}));
-    assert_eq!(read_config(&file).unwrap()["CountGameTime"], "false");
-    assert_eq!(
-        save(json!({"OverrideGameTime":true})).values["CountGameTime"],
-        false
-    );
-    save(json!({"OverrideGameTime":false}));
-    assert!(!read_config(&file).unwrap().contains_key("CountGameTime"));
-    assert_eq!(list(&engine).global_playtime.as_deref(), Some("7min 0s"));
+    let other = rows.instances.iter().find(|row| row.id == "Other").unwrap();
+    assert_eq!(other.play_time_label, "1d 0h 0min");
+    assert_eq!(rows.global_playtime.as_deref(), Some("1d 0h 7min"));
 }
 
 #[test]
@@ -2219,7 +2207,7 @@ Template=@ByteArray(second)
     assert!(!first.instances[0].uuid.is_empty());
     engine
         .settings_update(Config::from([(
-            "ShowGameTimeWithoutDays".into(),
+            "EditInstanceOnDoubleClick".into(),
             "true".into(),
         )]))
         .unwrap();

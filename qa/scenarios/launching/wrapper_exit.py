@@ -45,7 +45,7 @@ def prepare(ui, root, index):
         printf '%s\n' ConfigVersion=1.3 OverrideCommands=true 'WrapperCommand=/bin/sh qa-wrapper.sh' \
             'PostExitCommand=/bin/sh qa-post.sh' OverrideConsole=true ShowConsole=false \
             ShowConsoleOnError=false LogPrePostOutput=false OverrideMiscellaneous=true \
-            CloseAfterLaunch=false QuitAfterGameStop=false OverrideGameTime=true RecordGameTime=true \
+            CloseAfterLaunch=false QuitAfterGameStop=false \
             OverrideWindow=true LaunchMaximized=false \
             MinecraftWinWidth=740 MinecraftWinHeight=420 OverrideEnv=true \
             'Env="{\"QA_WRAPPER_VALUE\":\"hidden-environment\"}"' >> instance.cfg
@@ -128,7 +128,24 @@ def finish_and_quit(ui, root):
     try:
         result = ui.process.wait(timeout=40)
     except subprocess.TimeoutExpired:
-        raise AssertionError("Sheep did not quit after the successful wrapper exit.") from None
+        # Distinguish a held post command, a live launcher and a stalled
+        # transport. Only fixed state labels leave the synthetic guest.
+        try:
+            state = ui.shell(root + r"""
+                test -f "WoolSource/$tag" && test ! -L WoolSource && test ! -L WoolSource/.minecraft || exit 61
+                if printf '0\nquit\n' | cmp -s - WoolSource/.minecraft/qa-post; then echo posted; fi
+                if grep -Fxq QuitAfterGameStop=true WoolSource/instance.cfg; then echo enabled; fi
+                if grep -Eq '^(lastLaunchTime|lastTimePlayed)=' WoolSource/instance.cfg; then echo timed; fi
+                if pgrep -x SheepLauncher >/dev/null; then echo running; fi
+                if /usr/sbin/lsof -a -c SheepLauncher -t ../.sheep-frontend.lock >/dev/null 2>&1; then echo owned; fi
+                report=../logs/SheepLauncher-0.log
+                if grep -q '] Launch finished$' "$report"; then echo finished; fi
+                if grep -q '] Launch failed$' "$report"; then echo failed; fi
+                if grep -q '] SheepLauncher stopped$' "$report"; then echo stopped; fi
+            """)
+        except subprocess.SubprocessError:
+            state = "unavailable"
+        raise AssertionError(f"Sheep did not quit after the successful wrapper exit ({', '.join(state.splitlines())}).") from None
     if result != 0:
         raise AssertionError("Sheep quit abnormally after the successful wrapper exit.")
     ui.process = None
@@ -235,8 +252,6 @@ def exercise(ui, app):
                 test ! -L .minecraft && test ! -L instance.cfg || exit 62
                 grep -Fxq 'WrapperCommand=/bin/sh qa-wrapper.sh' instance.cfg
                 grep -Fxq 'PostExitCommand=/bin/sh qa-post.sh' instance.cfg
-                grep -Fxq OverrideGameTime=true instance.cfg
-                grep -Fxq RecordGameTime=true instance.cfg
                 grep -Fxq MinecraftWinWidth=740 instance.cfg
                 grep -Fxq MinecraftWinHeight=420 instance.cfg
                 grep -Fxq LaunchMaximized=false instance.cfg

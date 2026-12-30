@@ -137,11 +137,18 @@ valid memberships in a damaged file and reject edits to it. After repair,
 compare the new file with the original, add a group, then restart. Verify
 that the edit survives and both original files remain unchanged.
 
-The `instance_management.active_playtime`
-scenario starts a bounded Java client through the normal signed-in launch
-path. It checks live sorting and the title tooltip while the saved times
-remain unchanged, then compares the elapsed and cumulative times after exit
-and restart.
+Run the launcher and instance playtime checks together with
+`instance_management.playtime`, `instance_management.total_playtime` and
+`instance_management.active_playtime`. Check both Minecraft settings pages
+and their search results for the absence of Game Time controls before and
+after restart. Verify that Overview shows each duration, the Library title
+tooltip sums all instances, and a zero total hides the tooltip. Check the
+day boundary in both displays.
+
+The active case starts a bounded Java client through the normal signed-in
+launch path. It checks live sorting and the title tooltip while saved times
+stay fixed, then compares the elapsed and cumulative times after exit and
+restart. The fixture uses automatic recording without any playtime options.
 
 Select explicit IDs with repeated `--scenario` or a matching feature group.
 The shortcuts group selects nine cases. accounts.instance_profile selects

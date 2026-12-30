@@ -173,6 +173,8 @@ fn launcher_manages_a_local_library_and_shuts_down() {
     assert_eq!(original.version.as_deref(), Some("1.21.1"));
     assert_eq!(original.last_launch, 1700000000123);
     assert_eq!(original.play_time, 420);
+    assert_eq!(original.play_time_label, "7min 0s");
+    assert_eq!(library.global_playtime.as_deref(), Some("7min 0s"));
     assert_eq!((original.min_mib, original.max_mib), (None, None));
     assert!(original.console.unwrap()[0] && !original.locked);
 
@@ -782,7 +784,6 @@ fn global_settings_are_validated_redacted_and_persisted() {
                 root.join("custom-skins").to_string_lossy().into_owned(),
             ),
             ("MaxMemAlloc".into(), "4096".into()),
-            ("RecordGameTime".into(), "false".into()),
             ("ResourceManagement".into(), "false".into()),
             ("ActiveInstanceFPS".into(), "120".into()),
             ("InactiveInstanceFPS".into(), "45".into()),
@@ -854,7 +855,6 @@ fn global_settings_are_validated_redacted_and_persisted() {
     assert_eq!(values["RequestTimeout"], "27");
     assert_eq!(values["InstanceDir"], "primary");
     assert_eq!(values["MaxMemAlloc"], "4096");
-    assert_eq!(values["RecordGameTime"], "false");
     assert_eq!(values["ResourceManagement"], "false");
     assert_eq!(values["ActiveInstanceFPS"], "120");
     assert_eq!(values["InactiveInstanceFPS"], "45");
@@ -1321,14 +1321,14 @@ fn verify_editor(backend: &Backend, source: &Path) {
     assert!(settings.capabilities.pane_window_managed);
     let updated = apply(json!({
         "OverrideMemory":true,"MinMemAlloc":512,"MaxMemAlloc":3072,
-        "OverrideEnv":true,"Env":{"EDITOR_TEST":"test value"},"OverrideGameTime":true,"CountGameTime":false,
+        "OverrideEnv":true,"Env":{"EDITOR_TEST":"test value"},
         "ShowConsole":false
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(updated.values["Env"]["EDITOR_TEST"], "test value");
     let view = complete(backend.instances()).unwrap();
     let saved = instance(&view, "Seed");
     assert_eq!(saved.max_mib, Some(3072));
-    assert!(!saved.count_game_time);
     assert!(!saved.console.unwrap()[0]);
     assert!(complete(backend.run(Backend::instances_settings, ())).is_err());
     let invalid = json!({"MaxMemAlloc":4096,"Env":[]});

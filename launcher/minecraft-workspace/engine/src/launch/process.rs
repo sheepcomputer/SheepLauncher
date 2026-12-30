@@ -776,9 +776,6 @@ Launch anyway?"
     }
 
     pub(super) fn start_playtime(&self, started: Instant) -> Result<(), String> {
-        if !flag(&self.settings, "RecordGameTime") {
-            return Ok(());
-        }
         let mut playtime = self.session.playtime.lock().unwrap();
         let directory = self.lock.metadata().map_err(|e| e.to_string())?;
         let mut cfg = self.current_config()?;
@@ -1854,7 +1851,6 @@ mod lifecycle_tests {
             let options = job.game.join("options.txt");
             fs::write(&options, "fullscreen:true\n").unwrap();
             let prefs = Preferences::windowed(&job.engine, &job.game).unwrap();
-            job.settings.insert("RecordGameTime".into(), "true".into());
             job.settings
                 .insert("PostExitCommand".into(), "/usr/bin/touch unexpected".into());
             job.start_playtime(Instant::now() - Duration::from_secs(5))

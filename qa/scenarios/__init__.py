@@ -488,10 +488,8 @@ CASES = (
                                 ("browse", "can cancel, reject or accept a native selection"))),
     Scenario("instance_management.active_playtime", "Refresh the running total and sort order, then save elapsed seconds once",
              active_playtime.exercise, manages_app=True, game=True),
-    Scenario("instance_management.total_playtime", "Count hidden instances, exclude opted-out time and hide zero", playtime.aggregate, manages_app=True),
-    Scenario("launcher_settings.minecraft_show_total_playtime", "Toggle and persist visibility of total time", partial(playtime.aggregate, visibility=True), manages_app=True),
+    Scenario("instance_management.total_playtime", "Sum all three instances across restart and hide a zero total", playtime.aggregate, manages_app=True),
     Scenario("instance_management.playtime", "Check duration formatting in Overview and confirm the sidebar and card tooltip omit playtime", playtime.formatting, manages_app=True),
-    Scenario("launcher_settings.minecraft_playtime_hours", "Persist total hours and format after restart", partial(playtime.formatting, hours=True), manages_app=True),
     Scenario("accounts.profile_setup", "Check profile name availability, cancel and confirm using synthetic sign-in replies",
              launch_identity.profile_setup, manages_app=True),
     *grouped_checks(launch_identity.refresh_recovery, (

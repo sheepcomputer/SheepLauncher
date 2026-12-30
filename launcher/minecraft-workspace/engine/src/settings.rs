@@ -73,10 +73,6 @@ const GLOBAL: &[(&str, &str)] = &[
     ("MuteBackgroundInstances", "true"),
     ("CloseAfterLaunch", "false"),
     ("QuitAfterGameStop", "false"),
-    ("ShowGameTime", "true"),
-    ("ShowGlobalGameTime", "true"),
-    ("RecordGameTime", "true"),
-    ("ShowGameTimeWithoutDays", "false"),
     ("OnlineFixes", "false"),
     ("UseNativeGLFW", "false"),
     ("UseNativeOpenAL", "false"),
@@ -1093,26 +1089,26 @@ SkinsDirBookmark=@ByteArray(\x91\\x)
         let mut global = engine.global().unwrap();
         global.insert("JavaVersion".into(), "21".into());
         global.insert("JavaRealArchitecture".into(), "aarch64".into());
-        global.insert("ShowGlobalGameTime".into(), "true".into());
+        global.insert("EditInstanceOnDoubleClick".into(), "true".into());
         write_config(&engine.data.join("sheeplauncher.cfg"), &global).unwrap();
         let path = instance.join("instance.cfg");
         let mut raw = read_config(&path).unwrap();
         raw.insert("JavaVersion".into(), "8".into());
         raw.insert("JavaRealArchitecture".into(), "x86_64".into());
-        raw.insert("ShowGlobalGameTime".into(), "false".into());
+        raw.insert("EditInstanceOnDoubleClick".into(), "false".into());
         raw.insert("CustomField".into(), "preserve".into());
         write_config(&path, &raw).unwrap();
         let inherited = engine.effective_settings(&instance).unwrap();
         assert_eq!(inherited["JavaVersion"], "21");
         assert_eq!(inherited["JavaRealArchitecture"], "aarch64");
-        assert_eq!(inherited["ShowGlobalGameTime"], "true");
+        assert_eq!(inherited["EditInstanceOnDoubleClick"], "true");
         assert_eq!(inherited["CustomField"], "preserve");
         raw.insert("OverrideJavaLocation".into(), "true".into());
         write_config(&path, &raw).unwrap();
         let local = engine.effective_settings(&instance).unwrap();
         assert_eq!(local["JavaVersion"], "8");
         assert_eq!(local["JavaRealArchitecture"], "x86_64");
-        assert_eq!(local["ShowGlobalGameTime"], "true");
+        assert_eq!(local["EditInstanceOnDoubleClick"], "true");
         assert_eq!(read_config(&path).unwrap(), raw);
     }
 

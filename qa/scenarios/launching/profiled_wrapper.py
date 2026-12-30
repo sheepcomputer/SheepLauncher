@@ -18,8 +18,6 @@ def verify_saved(ui, base):
         cmp -s "$probe/initial.cfg" "$instance"
         grep -Fxq Profiler=jvisualvm "$instance"
         grep -Fxq QuitAfterGameStop=true "$instance"
-        grep -Fxq OverrideGameTime=true "$instance"
-        grep -Fxq RecordGameTime=true "$instance"
         grep -Fxq totalTimePlayed=123 "$instance"
         ! grep -Ei '^(lastLaunchTime|lastTimePlayed)=' "$instance" >/dev/null || exit 62
         test ! -e "$probe/invocation" && test ! -e "$log" || exit 63

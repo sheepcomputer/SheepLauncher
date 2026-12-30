@@ -8,6 +8,7 @@ import struct
 
 from ..accounts.instance_profile import select_instance
 from ..instance_management.copy import fixture
+from ..launcher_settings.playtime import check_saved_playtime, check_settings_absence, clean_playtime_settings
 from ..launcher_settings.runtime_parity import global_fixture
 from ..modpacks.archives import action, checked, single_pane
 from .window_size import guest_check, wait_for_saved_settings
@@ -31,11 +32,6 @@ CONSOLE = (
     ("ShowConsole", "Show the console when the game launches", False),
     ("ShowConsoleOnError", "Show the console when the game crashes", True),
     ("AutoCloseConsole", "Hide the console when the game quits", False),
-)
-PLAYTIME = (
-    ("ShowGameTime", "Show time spent playing instances", True),
-    ("RecordGameTime", "Record time spent playing instances", True),
-    ("CountGameTime", "Include in total play time", True),
 )
 
 
@@ -245,7 +241,7 @@ def minecraft_updates(ui, app):
 
 
 def _switch_group(ui, app, section, gate, fields):
-    defaults = {key: str(initial).lower() for key, _, initial in fields if key != "CountGameTime"}
+    defaults = {key: str(initial).lower() for key, _, initial in fields}
     with _instance(ui, app, defaults=defaults) as base:
         ax = _open(ui, app, section)
         override = _switch(ax, gate, OVERRIDE, False)
@@ -278,7 +274,15 @@ def console(ui, app):
 
 
 def playtime(ui, app):
-    _switch_group(ui, app, "Game Time", "OverrideGameTime", PLAYTIME)
+    with _instance(ui, app) as base, clean_playtime_settings(ui, app, base):
+        for _ in range(2):
+            ax = _open(ui, app, None)
+            check_settings_absence(ax, instance=True)
+            ax.get_by_id("editor-nav-Overview").click()
+            ax.get_by_id("overview-playtime", name="Time played 2min 3s").wait_until_visible()
+            ui.stop(app, menu=False)
+            check_saved_playtime(ui, base, "WoolSource/instance.cfg", 123)
+    print("Verified that instance Game Time overrides are absent across restart.", flush=True)
 
 
 def legacy(ui, app):
@@ -304,16 +308,14 @@ def window_override(ui, app):
     defaults = {
         "MinecraftWinWidth": "710", "MinecraftWinHeight": "390", "LaunchMaximized": "false",
         "CloseAfterLaunch": "false", "QuitAfterGameStop": "false",
-        "ShowConsole": "false", "ShowGameTime": "true",
+        "ShowConsole": "false",
     }
-    window = {key: value for key, value in defaults.items() if key not in ("ShowConsole", "ShowGameTime")}
+    window = {key: value for key, value in defaults.items() if key != "ShowConsole"}
     with _instance(ui, app, defaults=defaults) as base:
         ax = _open(ui, app, None)
         override = _switch(ax, gate, label, False)
         _switch(ax, "OverrideConsole", OVERRIDE, False)
         _switch(ax, "ShowConsole", CONSOLE[0][1], False, enabled=False)
-        _switch(ax, "OverrideGameTime", OVERRIDE, False)
-        _switch(ax, "ShowGameTime", PLAYTIME[0][1], True, enabled=False)
         _switch(ax, "UseLatestMinecraftVersion", "Update Minecraft on launch", False)
         _switch(ax, "instance-global-data-packs", "Enable global data packs", False)
         _field(ax, "instance-window-width", "Window width (pixels)", "710", enabled=False)
@@ -322,7 +324,6 @@ def window_override(ui, app):
         override.click()
         _saved(ui, base, OverrideWindow=True, OverrideMiscellaneous=True, **window)
         _switch(ax, "ShowConsole", CONSOLE[0][1], False, enabled=False)
-        _switch(ax, "ShowGameTime", PLAYTIME[0][1], True, enabled=False)
         _switch(ax, "QuitAfterGameStop", quit_label, False).click()
         _saved(ui, base, OverrideWindow=True, OverrideMiscellaneous=True, **{**window, "QuitAfterGameStop": True})
         ax = _restart(ui, app, None)
@@ -664,10 +665,10 @@ def cases(grouped_checks):
             ("minecraft_update_snapshot", "Allow snapshots and verify the chosen channel after restart"),
         )),
         (playtime, (
-            ("playtime_override", "Override and restore inherited playtime settings"),
-            ("playtime_show", "Persist whether the instance displays playtime"),
-            ("playtime_record", "Persist whether the instance records playtime"),
-            ("playtime_include_in_total", "Persist whether the instance contributes to the total"),
+            ("playtime_override", "Check that instance settings omit the Game Time override across restart"),
+            ("playtime_show", "Check that instance settings omit the playtime visibility switch"),
+            ("playtime_record", "Check that instance settings omit the recording switch"),
+            ("playtime_include_in_total", "Check that instance settings omit the total inclusion switch"),
         )),
         (console, (
             ("console_override", "Override and restore inherited console behavior"),

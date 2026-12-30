@@ -105,10 +105,6 @@ const GATES: &[(&str, &[&str])] = &[
             "UseZink",
         ],
     ),
-    (
-        "OverrideGameTime",
-        &["ShowGameTime", "RecordGameTime", "CountGameTime"],
-    ),
     ("OverrideLegacySettings", &["OnlineFixes"]),
     (
         "JoinServerOnLaunch",
@@ -132,7 +128,6 @@ fn defaults(global: &Config, profile: &Profile) -> Config {
         ("EnableMangoHud", "false"),
         ("UseDiscreteGpu", "false"),
         ("UseZink", "false"),
-        ("CountGameTime", "true"),
         ("UseLatestMinecraftVersion", "false"),
         ("UseLatestMinecraftVersionType", "release"),
     ] {
@@ -156,7 +151,7 @@ fn effective(raw: &Config, defaults: &Config) -> Config {
                 "CloseAfterLaunch" | "QuitAfterGameStop" => "OverrideMiscellaneous",
                 _ => gate,
             };
-            if (key == "CountGameTime" || flag(raw, source))
+            if flag(raw, source)
                 && let Some(value) = raw.get(key)
             {
                 values.insert(key.into(), value.clone());
@@ -185,8 +180,7 @@ fn is_flag(key: &str) -> bool {
     key.starts_with("Override")
         || matches!(
             key,
-            "CountGameTime"
-                | "EnableFeralGamemode"
+            "EnableFeralGamemode"
                 | "EnableMangoHud"
                 | "UseDiscreteGpu"
                 | "UseZink"

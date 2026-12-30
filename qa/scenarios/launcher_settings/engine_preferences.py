@@ -11,6 +11,7 @@ import uuid
 from ax import AXError
 
 from . import open_page
+from .playtime import check_saved_playtime, check_settings_absence, clean_playtime_settings, title_time
 from .runtime_parity import global_fixture
 from ..instance_content.world_refresh import guest_check
 from ..instance_management.creation_flow import identified
@@ -781,7 +782,6 @@ def game_window(ui, app):
 
 
 def _overview(ui, app, value):
-    ui.stop(app, menu=False)
     ax = _launch(ui, app, HOME_TILE)
     ax.get_by_id("instance/" + HOME_TILE).click()
     ax.get_by_id("instance-sidebar", name="Selected instance: " + HOME_TILE).wait_until_visible()
@@ -791,33 +791,19 @@ def _overview(ui, app, value):
 
 
 def playtime(ui, app):
-    show = "Show time spent playing instances"
-    record = "Record time spent playing instances"
-    with _library(ui, app, ShowGameTime="true", RecordGameTime="true") as base:
-        _launch(ui, app, HOME_TILE)
-        ax = _open(ui, app, "Minecraft", "Game Time")
-        _toggle(ax, "ShowGameTime", show, True).click()
-        _saved(ui, base, ShowGameTime="false", RecordGameTime="true")
-        _toggle(ax, "RecordGameTime", record, True).click()
-        _saved(ui, base, ShowGameTime="false", RecordGameTime="false")
-        ax = _restart(ui, app, "Minecraft", "Game Time")
-        _toggle(ax, "ShowGameTime", show, False)
-        _toggle(ax, "RecordGameTime", record, False)
-        _overview(ui, app, "Hidden")
-        ax = _instance_editor(ui, app, "Game Time")
-        for key, label in (("ShowGameTime", show), ("RecordGameTime", record)):
-            control = identified(ax.get_by_id(key, name=label), "AXCheckBox")
-            control.expect_disabled()
-            checked(control, False)
-        ax = _restart(ui, app, "Minecraft", "Game Time")
-        _toggle(ax, "ShowGameTime", show, False).click()
-        _saved(ui, base, ShowGameTime="true", RecordGameTime="false")
-        _overview(ui, app, "2min 3s")
-        guest_check(ui, base + r"""
-            grep -Fxq totalTimePlayed=123 "$roots/qa-primary/QAHome/instance.cfg"
-            ! grep -Eq '^(OverrideGameTime|RecordGameTime|ShowGameTime)=' "$roots/qa-primary/QAHome/instance.cfg"
-        """, "Changing global playtime preferences altered the disposable instance")
-    print("Verified inherited playtime visibility and the independent recording preference.", flush=True)
+    with _library(ui, app) as base, clean_playtime_settings(ui, app, base):
+        instance = "WoolSource/roots/qa-primary/QAHome/instance.cfg"
+        guest_check(ui, base + f"sed -i '' 's/^totalTimePlayed=123$/totalTimePlayed=90181/' {instance}",
+                    "Could not seed a duration longer than one day")
+        for _ in range(2):
+            ax = _launch(ui, app, HOME_TILE)
+            title_time(ui, ax, "1d 1h 3min")
+            open_page(ui, app, "Minecraft")
+            check_settings_absence(ax, instance=False)
+            ui.stop(app, menu=False)
+            check_saved_playtime(ui, base, instance, 90181)
+        _overview(ui, app, "1d 1h 3min")
+    print("Verified automatic playtime display and absence of launcher Game Time controls across restart.", flush=True)
 
 
 def custom_commands(ui, app):
@@ -1075,8 +1061,10 @@ def cases(grouped_checks):
             ("launcher_settings.minecraft_quit_launcher", "Verify the persisted and inherited quit preference"),
         )),
         *grouped_checks(playtime, (
-            ("launcher_settings.minecraft_show_playtime", "Hide and restore the synthetic instance playtime display"),
-            ("launcher_settings.minecraft_record_playtime", "Reload and inherit the independent recording preference"),
+            ("launcher_settings.minecraft_show_playtime", "Check automatic Overview display without a launcher switch"),
+            ("launcher_settings.minecraft_record_playtime", "Check that launcher settings omit recording controls across restart"),
+            ("launcher_settings.minecraft_show_total_playtime", "Check automatic library totals without a visibility switch"),
+            ("launcher_settings.minecraft_playtime_hours", "Check that launcher settings omit the hours-only format"),
         )),
         *grouped_checks(custom_commands, (
             ("launcher_settings.minecraft_pre_load", "Save, inherit and clear the default pre-load command"),

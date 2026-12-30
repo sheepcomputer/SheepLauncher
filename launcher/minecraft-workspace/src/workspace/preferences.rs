@@ -1296,8 +1296,6 @@ impl Preferences {
                         | "ShowConsole"
                         | "ShowConsoleOnError"
                         | "AutoCloseConsole"
-                        | "ShowGameTime"
-                        | "RecordGameTime"
                         | "OnlineFixes"
                         | "UseNativeGLFW"
                         | "UseNativeOpenAL"

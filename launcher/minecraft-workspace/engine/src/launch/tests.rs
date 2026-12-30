@@ -886,7 +886,7 @@ fn running_playtime_updates_refresh_sort_and_creation_without_early_writes() {
     fs::create_dir(&other).unwrap();
     fs::write(
         other.join("instance.cfg"),
-        "InstanceType=OneSix\nname=Other\ntotalTimePlayed=60\nCountGameTime=false\n",
+        "InstanceType=OneSix\nname=Other\ntotalTimePlayed=60\n",
     )
     .unwrap();
     for _ in 0..2 {
@@ -895,9 +895,10 @@ fn running_playtime_updates_refresh_sort_and_creation_without_early_writes() {
         assert_eq!(row.id, "Seed");
         assert!(row.play_time >= 61);
         assert_eq!(row.play_time, row.last_play_time);
+        let total = row.play_time + 60;
         assert_eq!(
-            refreshed.global_playtime.as_ref(),
-            Some(&row.play_time_label)
+            refreshed.global_playtime.unwrap(),
+            format!("{}min {}s", total / 60, total % 60)
         );
         assert_eq!(fs::read(&config).unwrap(), saved);
     }
@@ -983,7 +984,6 @@ fn player_playtime_does_not_affect_the_source_instance() {
         .lock()
         .unwrap()
         .insert(job.session.id.clone(), job.session.clone());
-    job.settings.insert("RecordGameTime".into(), "true".into());
     job.start_playtime(Instant::now() - Duration::from_secs(60))
         .unwrap();
     let library = job.engine.load_library().unwrap();
@@ -1002,29 +1002,16 @@ fn player_playtime_does_not_affect_the_source_instance() {
 }
 
 #[test]
-fn recorded_playtime_is_independent_of_the_aggregate_total() {
-    let (_temp, mut job) = playtime_fixture();
+fn playtime_records_the_start_and_session_duration() {
+    let (_temp, job) = playtime_fixture();
     let path = job.path.join("instance.cfg");
-    let initial = fs::read(&path).unwrap();
-    job.settings.insert("RecordGameTime".into(), "false".into());
-    job.settings.insert("CountGameTime".into(), "true".into());
-    job.start_playtime(Instant::now() - Duration::from_secs(60))
-        .unwrap();
-    let disabled = job.engine.load_library().unwrap();
-    assert_eq!(disabled.instances[0].play_time, 0);
-    assert_eq!(disabled.instances[0].last_play_time, 1);
-    assert!(disabled.global_playtime.is_none());
-    job.finish_playtime().unwrap();
-    assert_eq!(fs::read(&path).unwrap(), initial);
-    job.settings.insert("RecordGameTime".into(), "true".into());
-    job.settings.insert("CountGameTime".into(), "false".into());
     job.start_playtime(Instant::now() - Duration::from_secs(3))
         .unwrap();
     job.finish_playtime().unwrap();
     let recorded = crate::read_config(&path).unwrap();
     assert!(recorded["lastLaunchTime"].parse::<u64>().unwrap() > 0);
-    assert_eq!(recorded["totalTimePlayed"], "3");
-    assert_eq!(recorded["lastTimePlayed"], "3");
+    assert!(recorded["lastTimePlayed"].parse::<u64>().unwrap() >= 3);
+    assert_eq!(recorded["totalTimePlayed"], recorded["lastTimePlayed"]);
 }
 
 #[test]
