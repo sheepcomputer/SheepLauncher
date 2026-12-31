@@ -806,7 +806,7 @@ CASES = (
     Scenario("launching.close_after_launch", "Check presentation and restoration on a real Minecraft client", hide_launcher.exercise, manages_app=True, game=True),
     Scenario("launcher_settings.minecraft_hide_launcher", "Check inherited launcher visibility and restore the original preference", hide_launcher.inherited, manages_app=True, game=True),
     Scenario("instance_settings.maximized", "Verify maximized settings and a real launch", window_maximized.combined, manages_app=True, game=True),
-    Scenario("instance_settings.maximized_warning", "Verify modern and synthetic legacy compatibility warnings", window_maximized.combined, manages_app=True, game=True),
+    Scenario("instance_settings.maximized_warning", "Verify modern and legacy fullscreen switches omit the subtitle", window_maximized.combined, manages_app=True, game=True),
     Scenario("instance_settings.window_width", "Check both saved and live dimensions in one embedded launch", window_size.both_dimensions, manages_app=True, game=True),
     Scenario("instance_settings.window_height", "Check both saved and live dimensions in one embedded launch", window_size.both_dimensions, manages_app=True, game=True),
     *(Scenario("instance_settings.window_" + mode, "Verify embedded window geometry for " + mode,

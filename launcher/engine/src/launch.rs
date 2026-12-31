@@ -87,6 +87,7 @@ pub enum LaunchMode {
 
 #[derive(Clone)]
 pub struct WindowAgent {
+    pub fullscreen: bool,
     pub path: PathBuf,
     pub window_id: u32,
     pub frontend_pid: u32,

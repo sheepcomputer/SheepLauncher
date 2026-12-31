@@ -186,7 +186,7 @@ static void concealStartupWindow(NSWindow *window) {
 }
 
 - (void)mw_makeKeyAndOrderFront:(id)sender {
-    if (objc_getAssociatedObject(self, &paneAccessibilityKey) || isMinecraftWindow(self)) {
+    if (objc_getAssociatedObject(self, &paneAccessibilityKey) || (suppressStartupWindow && isMinecraftWindow(self))) {
         markPaneAccessibility(self);
     }
     if (objc_getAssociatedObject(self, &paletteMouseEventsKey)) {
@@ -1284,6 +1284,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
     if (!launcherOwnsGame(launcherPID, gameParentPID)) {
         return 0;
     }
+    BOOL startFullscreen = getenv("SHEEP_GAME_FULLSCREEN") != NULL;
+    suppressStartupWindow = !startFullscreen;
     NSString *resourcePath = NSProcessInfo.processInfo.environment[@"SHEEP_RESOURCE_SETTINGS"];
     NSString *playerReady = NSProcessInfo.processInfo.environment[@"SHEEP_PLAYER_READY"];
     NSString *selectionPath = [NSString stringWithUTF8String:path];
@@ -1359,6 +1361,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
         __block MWPaneVisibility visibility = MWPaneHidden;
         __block NSWindowCollectionBehavior windowedBehavior = 0;
         __block BOOL inFullScreenSpace = NO;
+        __block BOOL gameFullscreen = startFullscreen;
+        __block BOOL fullscreenShown = NO;
         __block BOOL wasSplit = NO;
         __block MWLegacyWindowPlacement *legacyPlacement = nil;
         __block NSSize observedPaneSize = NSZeroSize;
@@ -1502,7 +1506,7 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                     NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
                     handler:handleShortcut];
             }
-            if (application.activationPolicy == NSApplicationActivationPolicyRegular) {
+            if (!gameFullscreen && application.activationPolicy == NSApplicationActivationPolicyRegular) {
                 [application setActivationPolicy:NSApplicationActivationPolicyAccessory];
             }
 
@@ -1518,9 +1522,22 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                     windowFoundAt = NSProcessInfo.processInfo.systemUptime;
                     return;
                 }
-                if (NSProcessInfo.processInfo.systemUptime - windowFoundAt < 0.30) {
-                    return;
+                double age = NSProcessInfo.processInfo.systemUptime - windowFoundAt;
+                if (gameFullscreen) {
+                    BOOL ownsDisplay = game.level > NSMainMenuWindowLevel ||
+                        (game.styleMask & NSWindowStyleMaskFullScreen) ||
+                        (game.screen && NSContainsRect(game.frame, NSInsetRect(game.screen.frame, 1, 1)));
+                    if (ownsDisplay) {
+                        if (!fullscreenShown && playerReady) {
+                            [NSData.data writeToFile:playerReady options:NSDataWritingWithoutOverwriting error:NULL];
+                        }
+                        fullscreenShown = YES;
+                        return;
+                    }
+                    if (!fullscreenShown && age < 5.0) return;
+                    gameFullscreen = NO;
                 }
+                if (age < 0.30) return;
                 managedWindow = game;
                 objc_setAssociatedObject(game, &managedPaneStyleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 game.styleMask = NSWindowStyleMaskBorderless;

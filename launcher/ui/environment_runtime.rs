@@ -372,6 +372,7 @@ impl Workspace {
             .ok_or("The player pane is hidden.")?;
         let [width, height] = panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            fullscreen: false,
             window_id,
             top_inset: self.pane_insets[1] as f64,
             width: width.max(64.) as u32,

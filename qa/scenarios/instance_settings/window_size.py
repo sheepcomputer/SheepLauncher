@@ -102,13 +102,19 @@ def launcher_bounds(ui, base):
 
 
 @contextmanager
-def window_fixture(ui, app, *, playable=True):
+def window_fixture(ui, app, *, playable=True, defaults=None):
     from ..fixture_files import WAIT_FOR_EXIT, cleanup_guard
     from ..modpacks.archives import single_pane
 
     # AppKit remembers the outer frame separately from the workspace session.
     # A previously zoomed window must not be used to test automatic resizing.
-    with single_pane(ui, app), preserve_workspace(ui, app, playable=playable) as root:
+    if defaults:
+        from ..launcher_settings.runtime_parity import global_fixture
+
+        workspace = global_fixture(ui, app, defaults, playable=playable)
+    else:
+        workspace = preserve_workspace(ui, app, playable=playable)
+    with single_pane(ui, app), workspace as root:
         base = root + "(cd ..\n" + WAIT_FOR_EXIT + ")\n" + r'''
             domain=local.sheeplauncher.SheepLauncher
             key=Sheep.OverviewFrame

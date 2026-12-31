@@ -543,6 +543,7 @@ impl Drop for PaneFocus {
 }
 
 pub struct TabTarget {
+    pub fullscreen: bool,
     pub window_id: u32,
     pub top_inset: f64,
     pub width: u32,
