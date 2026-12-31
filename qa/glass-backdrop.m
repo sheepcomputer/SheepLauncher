@@ -6,8 +6,10 @@
 @end
 @implementation Stripes
 - (void)drawRect:(NSRect)dirty {
+    NSColor *orange = [NSColor colorWithSRGBRed:1 green:0.55 blue:0 alpha:1];
+    NSColor *blue = [NSColor colorWithSRGBRed:0 green:0.48 blue:1 alpha:1];
     for (int x = 0; x < self.bounds.size.width; x += 48) {
-        [(x % 96 ? NSColor.systemOrangeColor : NSColor.systemBlueColor) setFill];
+        [(x % 96 ? orange : blue) setFill];
         NSRectFill(NSMakeRect(x, 0, 48, self.bounds.size.height));
     }
 }
@@ -23,7 +25,9 @@ int main(void) {
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         window.contentView = [Stripes new];
         window.ignoresMouseEvents = YES;
-        window.level = NSNormalWindowLevel - 1;
+        // Cover windows left open in the test desktop. Sheep opens above this
+        // nonactivating window when the fixture starts the launcher.
+        window.level = NSNormalWindowLevel;
         [window orderFrontRegardless];
         double deadline = NSProcessInfo.processInfo.systemUptime + 600;
         [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {

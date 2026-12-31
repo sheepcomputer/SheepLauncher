@@ -447,8 +447,13 @@ In `launching.environment_players`, check that each player's
 instance has a distinct ID. Restarting the clients should preserve the IDs
 and the separate save markers. Open Add Player from the palette and verify
 that Sheep keeps focus while editing the name. Close the draft without
-launching, reopen it, and launch the third player. Compare the original
-environment file after both actions.
+launching, reopen it, turn off Keep player for future launches and launch
+the third player. Compare the original environment file after both actions.
+After recovery, add a player with the switch enabled. Check the saved
+definition and a marker in the new player's saves. Stop the clients and
+quit Sheep. Raise the disposable source's minimum above guest RAM and
+relaunch. Verify that all three copies still start with their own settings
+and the retained player has the same identity and save.
 
 Use a tagged secondary instance folder. Disconnect it before starting the
 pair and leave it unavailable through the restarts and Add Player. Restore
@@ -616,15 +621,21 @@ error without submitting a request.
 ### Pane layout regressions
 
 Use a build containing the responsive headers, layout resolution and native
-placement changes. Run the three pane scenarios with the existing Compact
-split check on the same signed-in build.
+placement changes. Run the pane scenarios with the existing Compact split
+check on the same signed-in build. The directional, focus, resizing and
+close commands share one workflow. Select the relevant scenario IDs to
+record each result. The pending game case uses two gated loopback downloads.
 
 ```sh
 build/qa/venv/bin/python -B qa/run.py --record \
   --scenario launcher_settings.compact_split \
   --scenario workspace.pane_header_width \
   --scenario workspace.pane_layout_recovery \
-  --scenario workspace.pane_overlay_games
+  --scenario workspace.pane_overlay_games \
+  --scenario workspace.pane_surface_games \
+  --scenario workspace.game_pane \
+  --scenario workspace.concurrent_game_panes \
+  --scenario workspace.close_pending_game
 ```
 
 For window sizing and the pane scenarios, start with one library tab and
@@ -645,8 +656,13 @@ Minecraft instances. Verify an independent title menu inside each native
 game frame before testing focus or floating a pane. Check WindowServer
 ordering, the frontmost process and both restored frames. With inactive
 surface opacity set to zero, check that both native games remain opaque
-and their titles and content keep their contrast through focus changes. The
-nested library case checks the native Sheep window frame. A signed-in
+and their titles and content keep their contrast through focus changes.
+Send Command-Shift-Return from each game, check that only its pane expands
+and restore the split. Cancel Command-W at the Close Pane prompt and
+verify that both original title screens and frames remain. The nested
+library case checks the native Sheep window frame. Confirm Close Other
+Panes and Close Pane and verify the original Java owners still exist.
+A signed-in
 session and two playable synthetic Java clients are required.
 
 Measure the client's GUI scale from the spacing of its menu buttons.
@@ -885,9 +901,15 @@ SHEEP_QA_SOFTWARE_GL=1 build/qa/venv/bin/python -B qa/run.py --record \
 
 List the other cases with `python3 -B qa/run.py --list | grep modpacks.launch_`.
 Each case imports a new disposable instance, checks it after restart and
-starts it through Sheep. The provider cases launch only the reimported copy.
-Prism and MultiMC use the approved HTTPS Packwiz commands. The separate
-Prism skip case and the HTTP-only PolyMC sample launch bundled files alone.
+starts it through Sheep. The provider reimport cases launch only the copy.
+Select `modpacks.launch_compare_technic` explicitly to launch the original
+and the ZIP copy from the same install. Check the copy's file digest again
+before its launch. Record each outcome separately and stop on account,
+rate-limit, preflight or cleanup errors.
+Prism and MultiMC use the approved HTTPS Packwiz commands. Verify the setup
+manifest, saved components and fresh client log. Stop on an unreviewed
+Prism loader change. The separate Prism skip case and the HTTP-only
+PolyMC sample launch bundled files alone.
 The offline CurseForge case leaves unresolved dependencies alone. A title
 screen in those cases does not verify the publisher’s complete mod list.
 The server ZIP has no client to launch. Keep all cases out of worlds and
@@ -895,7 +917,9 @@ multiplayer servers. Stop on unavailable sign-in or rate limits.
 
 The game checks disable first-run accessibility onboarding in the disposable
 copy after comparing its original files. They use the guest Java 17 runtime
-for compatible versions and Sheep's Java selection for the others. The
+for compatible versions. Other releases use automatic Java selection and
+download in a tagged directory. Verify that the launcher and client stopped
+before removing that directory and restoring the original settings. The
 original MultiMC check must accept the Packwiz update and reach the menu
 in one launch. After quitting Sheep, check that both the saved profile and
 the fresh game log show Fabric 0.19.3. The separate

@@ -106,6 +106,28 @@ fn monochrome(key: &str, color: Option<Hsla>) -> impl IntoElement + use<> {
     tinted_svg(spec.path, spec.svg, color)
 }
 
+pub(crate) fn menu_icon(cx: &gpui::App, key: &str) -> Option<Vec<u8>> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+
+    let svg = registry::lookup(key).svg;
+    let image = cx.svg_renderer().render_single_frame(svg, 1.).ok()?;
+    let size = image.size(0);
+    let mut pixels = image.as_bytes(0)?.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[..3].fill(0);
+    }
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(
+            &pixels,
+            size.width.0 as u32,
+            size.height.0 as u32,
+            ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(png)
+}
+
 fn tinted_svg(path: &'static str, svg: &'static [u8], color: Option<Hsla>) -> impl IntoElement {
     canvas(
         |_, _, _| (),

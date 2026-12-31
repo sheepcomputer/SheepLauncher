@@ -1074,7 +1074,25 @@ impl Workspace {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
                 let key = session.key.clone();
-                self.finish_start(&key, Ok(RunningGame { pid, identity }), cx);
+                let origin = super::GameShortcutOrigin {
+                    pid,
+                    launch_id: session.backend_id.clone(),
+                };
+                let _shortcut_task = Self::listen_for_shortcuts(self.home, Some(origin), cx)
+                    .map_err(|error| {
+                        self.pending_errors
+                            .push_back(format!("Game shortcuts unavailable: {error}"));
+                    })
+                    .ok();
+                self.finish_start(
+                    &key,
+                    Ok(RunningGame {
+                        pid,
+                        identity,
+                        _shortcut_task,
+                    }),
+                    cx,
+                );
             }
             LaunchState::ProfilerWait {
                 prompt_id,

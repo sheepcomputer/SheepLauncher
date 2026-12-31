@@ -188,7 +188,22 @@ def exercise(ui, app, mode):
                           "The server did not receive the second download", 20)
             print("Sheep exposed aggregate, byte-counted and indeterminate task progress.", flush=True)
 
-            if mode == "cancel":
+            if mode == "close_pane":
+                # Both transfers remain gated so the pending launch cannot
+                # turn into a running game while the confirmation is open.
+                ui.command_key("w")
+                cancel = ax.get_by_role("AXButton", name="Cancel").wait_until_actionable()
+                ax.get_by_role("AXButton", name="Close Pane").wait_until_actionable()
+                cancel.click()
+                alpha.wait_until_visible()
+                beta.wait_until_visible()
+                ui.command_key("w")
+                ax.get_by_role("AXButton", name="Cancel").wait_until_actionable()
+                ax.get_by_role("AXButton", name="Close Pane").click()
+                ax.get_by_id("instance/WoolSource").wait_until_actionable(45).click()
+                ax.get_by_id("sidebar-launch", name="Launch").wait_until_actionable(45)
+                expect_quiet_abort(ax)
+            elif mode == "cancel":
                 cancel = ax.get_by_id("cancel-launch", name="Cancel Launch")
                 if not {"AXButton", "id", "AXPress"}.issubset(cancel.inspect()):
                     raise AssertionError("Expected an identified Cancel Launch action.")
@@ -245,12 +260,12 @@ def exercise(ui, app, mode):
             if mode != "success":
                 guest_check(ui, base + 'test ! -e "$log"',
                             "A failed or cancelled preparation started the game.")
-            if mode == "cancel":
+            if mode in ("cancel", "close_pane"):
                 expect_console_diagnostic(ax, "Aborted")
             elif mode != "success":
                 expect_console_diagnostic(ax, "Minecraft could not download all required files.")
             ui.stop(app, menu=False)
-            verify_cache(ui, base, alpha=mode != "cancel", beta=mode == "success")
+            verify_cache(ui, base, alpha=mode not in ("cancel", "close_pane"), beta=mode == "success")
         finally:
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
