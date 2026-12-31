@@ -321,6 +321,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Job, async_channel::Receiver<Even
         temporary_offline: false,
         inherited_revision: Some(0),
         player: None,
+        minimum_mib: AtomicU64::new(0),
         server: false,
         ready: None,
         resource_settings: None,
@@ -1143,6 +1144,73 @@ fn linked_copy_preserves_shared_options_and_rejects_unlisted_paths() {
     std::os::unix::fs::symlink(&config, job.game.join("options.txt")).unwrap();
     assert!(super::process::Preferences::windowed(&job.engine, &job.game).is_err());
     assert_eq!(fs::read(&config).unwrap(), b"startInFullscreen=true\n");
+}
+
+#[test]
+fn environment_memory_uses_snapshot_overrides_and_live_session_allocations() {
+    let (_temp, mut job, _) = fixture();
+    let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let player = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let fresh = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let uuid = "1111111111114111811111111111111a";
+    let source = job.path.join("instance.cfg");
+    let mut config = crate::read_config(&source).unwrap();
+    config.insert("uuid".into(), uuid.into());
+    config.insert("OverrideMemory".into(), "true".into());
+    config.insert("MinMemAlloc".into(), "4096".into());
+    config.insert("MaxMemAlloc".into(), "256".into());
+    crate::write_config(&source, &config).unwrap();
+    let engine = &job.engine;
+    let minimum = |id| engine.player_minimum(&job.path, uuid, environment, id);
+    assert_eq!(minimum(player).unwrap(), 256);
+    let (copy, lock, _) = engine
+        .player_snapshot(&job.path, uuid, environment, player, &|| false)
+        .unwrap();
+    drop(lock);
+    config.remove("OverrideMemory");
+    crate::write_config(&source, &config).unwrap();
+    engine
+        .settings_update(Config::from([
+            ("MinMemAlloc".into(), "768".into()),
+            ("MaxMemAlloc".into(), "2048".into()),
+        ]))
+        .unwrap();
+    assert_eq!(minimum(player).unwrap(), 256);
+    assert_eq!(minimum(fresh).unwrap(), 768);
+
+    Arc::get_mut(&mut job.session).unwrap().player = Some(LaunchPlayer {
+        environment_id: environment.into(),
+        player_id: player.into(),
+    });
+    let active = &engine.launches.active;
+    active
+        .lock()
+        .unwrap()
+        .insert(job.session.id.clone(), job.session.clone());
+    let settings = engine.launch_settings(&copy).unwrap();
+    engine
+        .launches
+        .update_memory(&job.session, &settings)
+        .unwrap();
+    let total = crate::settings::system_memory();
+    if total >= 1024 {
+        engine.launches.check_memory(total - 256, None).unwrap();
+        assert!(engine.launches.check_memory(total - 255, None).is_err());
+        assert!(
+            engine
+                .launches
+                .check_memory(total, Some(&job.session))
+                .is_ok()
+        );
+    }
+    active.lock().unwrap().clear();
+    fs::remove_file(copy.join("instance.cfg")).unwrap();
+    assert!(minimum(player).is_err());
+    assert!(
+        engine
+            .check_environment_memory(environment, [(player, "Seed", uuid)].into_iter())
+            .is_err()
+    );
 }
 
 #[test]

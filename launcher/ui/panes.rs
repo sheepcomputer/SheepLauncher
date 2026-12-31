@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::{
-    Session, Tab, Workspace,
+    CloseMember, CloseTarget, Session, Tab, Workspace,
     pane_appearance::{self, GameFill, HighlightAnimation},
     pane_highlight,
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
@@ -288,7 +288,7 @@ impl Workspace {
         self.onboarding.is_some()
             || self.palette.is_some()
             || self.tab_overlay_open()
-            || self.tab_close_pending
+            || self.close_pending
             || self.dialog.is_some()
     }
 
@@ -463,22 +463,35 @@ impl Workspace {
         }
     }
 
-    fn detach_pane(&mut self, pane: &Tab) {
-        self.detach_session(pane);
-        self.tabs.remove(pane);
-    }
-
     pub(super) fn pane_action(
         &mut self,
         action: PaneAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(action, PaneAction::Close)
-            && (self.tabs.is_sole_library_pane() || self.creating_in_pane(self.tabs.selected()))
-        {
+        if matches!(action, PaneAction::Close | PaneAction::CloseOthers) {
+            let selected = self.tabs.selected().clone();
+            let Some(tab_id) = self.tabs.tab_id(&selected) else {
+                return;
+            };
+            let target = if action == PaneAction::Close {
+                CloseTarget::Pane { tab_id, selected }
+            } else {
+                CloseTarget::Others { tab_id, selected }
+            };
+            self.request_close(target, window, cx);
             return;
         }
+        self.apply_pane_action(action, &[], window, cx);
+    }
+
+    pub(super) fn apply_pane_action(
+        &mut self,
+        action: PaneAction,
+        closing: &[CloseMember],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let [w, h] = self.content_size();
         let selected = self.tabs.selected().clone();
         let split = match action {
@@ -517,22 +530,11 @@ impl Workspace {
                 self.tabs.split(split.expect("split direction"));
                 true
             }
-            PaneAction::Close => {
-                self.detach_pane(&selected);
-                true
-            }
-            PaneAction::CloseOthers => {
-                let siblings: Vec<_> = self
-                    .tabs
-                    .tab_members(&selected)
-                    .into_iter()
-                    .filter(|leaf| *leaf != &selected && !self.creating_in_pane(leaf))
-                    .cloned()
-                    .collect();
-                for sibling in &siblings {
-                    self.detach_pane(sibling);
+            PaneAction::Close | PaneAction::CloseOthers => {
+                for member in closing {
+                    self.tabs.remove(&member.pane);
                 }
-                !siblings.is_empty()
+                !closing.is_empty()
             }
             PaneAction::Back => self.tabs.navigate_history(false),
             PaneAction::Forward => self.tabs.navigate_history(true),

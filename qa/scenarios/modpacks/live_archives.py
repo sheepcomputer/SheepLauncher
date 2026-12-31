@@ -36,7 +36,7 @@ def guest(ui, base, command, step, timeout=180):
 
 @contextmanager
 def sample(ui, app, provider):
-    with preserve_import_settings(ui, app), catalog_fixture(ui, app, provider) as data:
+    with preserve_import_settings(ui, app, config=True), catalog_fixture(ui, app, provider) as data:
         yield data
 
 
@@ -700,7 +700,7 @@ def roundtrip(ui, app, ax, base, key, provider):
     print(comparison, flush=True)
 
 
-def exercise(ui, app, *, provider, after_import=None):
+def exercise(ui, app, *, provider, after_import=None, after_roundtrip=None):
     for i, (query,title) in enumerate(CANDIDATES[provider]):
         with sample(ui,app,provider) as (ax,base,key):
             try:
@@ -718,4 +718,6 @@ def exercise(ui, app, *, provider, after_import=None):
             roundtrip(ui,app,ax,base,key,provider)
             if after_import:
                 after_import(ui, app, key + "copy")
+            if after_roundtrip:
+                after_roundtrip(ui, app, base, key)
             return

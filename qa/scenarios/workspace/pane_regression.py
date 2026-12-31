@@ -15,7 +15,7 @@ from ..instance_settings.window_layout_guards import fixture_paths, set_dimensio
 from ..instance_settings.window_size import guest_check, window_fixture
 from ..java.instance_download import editor_close_position
 from ..launcher_settings import open_page
-from ..launcher_settings.interface import saved
+from ..launcher_settings.interface import plain_background, saved
 from ..launcher_settings.sorting import preferences
 from ..launching.stop import preserve_workspace
 from ..modpacks.import_launch import request_client_quit
@@ -34,12 +34,25 @@ CONTROLS = (
 def configure(ui, base, style, header):
     guest_check(ui, base + r"""
         # Start with the full control set even if Customize View hid a button.
-        sed -Ei '' '/^(ShowPaneSplitRight|ShowPaneSplitDown|ShowPaneMove|ShowPaneZoom|ShowPaneClose|ShowNewTab)=/d' "$localcfg"
+        sed -Ei '' '/^(ShowPaneSplitRight|ShowPaneSplitDown|ShowPaneMove|ShowPaneZoom|ShowPaneClose|ShowNewTab|ShowCommandPalette)=/d' "$localcfg"
         sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|PaneAnimation|PanePaddingX|PanePaddingY|ToolbarLayout|ToolbarBehavior)=/d' "$localcfg"
     """ + f"""
         printf '%s\\n' 'PaneStyle={style}' 'PaneHeaderBehavior={header}' 'PaneAnimation=off' \\
-            'PanePaddingX=0' 'PanePaddingY=0' 'ToolbarLayout=above' >> "$localcfg"
+            'PanePaddingX=0' 'PanePaddingY=0' 'ToolbarLayout=above' 'ShowCommandPalette=true' >> "$localcfg"
     """, "Could not configure the synthetic workspace appearance")
+
+
+def default_shortcuts(ui, base):
+    # The tagged workspace fixture backs up and restores this file on exit.
+    guest_check(ui, base + r"""
+        test -f "$saved/$tag" && test ! -L "$settings" || exit 71
+        if test -f "$settings"; then
+            test -f "$saved/settings" && cmp -s "$settings" "$saved/settings" || exit 72
+            if plutil -extract keybindings json -o - "$settings" >/dev/null 2>&1; then
+                plutil -remove keybindings "$settings"
+            fi
+        fi
+    """, "Could not isolate the default workspace shortcuts")
 
 
 def start(ui, app):
@@ -409,20 +422,20 @@ def toggle_float(ax, index, *, dock=False):
     time.sleep(.5)
 
 
-def red_bounds(ui, held):
+def red_bounds(ui, held, scale):
     # Capture in memory without an OCR pass so the release motion can be sampled.
     buffer = BytesIO()
     buffer.name = "frame.bmp"
     # Encode only the bottom edge strip so frame processing fits between animation ticks.
-    ui.screen.captureRegion(buffer, held[0], bottom(held) - 24, held[2], 25)
+    ui.screen.captureRegion(buffer, *pixels((held[0], bottom(held) - 24, held[2], 25), scale))
     r, g, b = Image.open(buffer).convert("RGB").split()
     mask = ImageChops.subtract(r, ImageChops.lighter(g, b)).point(lambda channel: 255 if channel > 105 else 0)
     # Ignore isolated red artwork. Each horizontal stroke spans most of a pane.
     raw = mask.tobytes()
-    rows = [y for y in range(mask.height) if raw.count(b"\xff", y * mask.width, (y + 1) * mask.width) > 100]
+    rows = [y for y in range(mask.height) if raw.count(b"\xff", y * mask.width, (y + 1) * mask.width) > 100 * scale]
     if not rows:
         raise AssertionError("Missing focused pane outline")
-    return min(rows), max(rows)
+    return min(rows) / scale, max(rows) / scale
 
 
 FLOAT_SIDES = ("left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right")
@@ -442,7 +455,7 @@ def resize_float(ui, ax, pane, side, dx, dy, *, dwell=.3, scale=1):
     drag(ui, (x, y), (x + dx, y + dy), scale=scale)
 
 
-def check_float_resize(ui, ax, baseline):
+def check_float_resize(ui, ax, baseline, scale):
     from .pane_drag import dragging
 
     body = library(ax, 0)
@@ -461,10 +474,10 @@ def check_float_resize(ui, ax, baseline):
         dx = 24 if left else -24 if "right" in side else 0
         dy = 20 if top else -20 if "bottom" in side else 0
         expected = x + dx*left, y + dy*top, w - abs(dx), h - abs(dy)
-        resize_float(ui, ax, 0, side, dx, dy)
+        resize_float(ui, ax, 0, side, dx, dy, scale=scale)
         expect(expected)
         if "-" in side:
-            resize_float(ui, ax, 0, side, -dx, -dy)
+            resize_float(ui, ax, 0, side, -dx, -dy, scale=scale)
         else:
             float_grip(ax, 0, side).run("fill", value=str(outer[0 if dx else 1]))
         expect(initial)
@@ -481,30 +494,30 @@ def check_float_resize(ui, ax, baseline):
     print("Diagonal AX resize stopped at the first minimum and restored both dimensions", flush=True)
 
     start = center(corner.frame())
-    with dragging(ui, start, (start[0]-35, start[1]-28)):
+    with dragging(ui, start, (start[0]-35, start[1]-28), scale=scale):
         expect((x, y, w-35, h-28))
         ui.key("esc")
     expect(initial)
 
     # Drag past the allowed minimum, then use that same corner to reach both padded edges.
-    resize_float(ui, ax, 0, "bottom-right", 50 - outer[0], 50 - outer[1])
+    resize_float(ui, ax, 0, "bottom-right", 50 - outer[0], 50 - outer[1], scale=scale)
     expect((x, y, 94, 60))
     host = native_frame(ui)
-    drag(ui, center(float_grip(ax, 0, "bottom-right").frame()), (right(host)-2, bottom(host)-2))
+    drag(ui, center(float_grip(ax, 0, "bottom-right").frame()), (right(host)-2, bottom(host)-2), scale=scale)
     expect((x, y, right(baseline)-x, bottom(baseline)-y))
-    resize_float(ui, ax, 0, "bottom-right", right(initial)-right(baseline), bottom(initial)-bottom(baseline))
+    resize_float(ui, ax, 0, "bottom-right", right(initial)-right(baseline), bottom(initial)-bottom(baseline), scale=scale)
     expect(initial)
     print("Escape restored bounds, 96-point minimum and padded right/bottom clamps verified", flush=True)
 
 
-def sample_float_release(ui, host, body, baseline, start, phase):
+def sample_float_release(ui, host, body, baseline, start, phase, scale):
     x, y = start
-    ui.screen.mouseMove(x, y)
+    ui.screen.mouseMove(*pixels((x, y), scale))
     ui.screen.mouseDown(1)
     try:
         for step in range(1, 13):
-            ui.screen.mouseMove(x + (right(host) - x - 2) * step // 12,
-                                y + (bottom(host) - y - 2) * step // 12)
+            ui.screen.mouseMove(*pixels((x + (right(host) - x - 2) * step // 12,
+                                         y + (bottom(host) - y - 2) * step // 12), scale))
             time.sleep(.03)
         time.sleep(.3)
         held = body.frame()
@@ -513,7 +526,7 @@ def sample_float_release(ui, host, body, baseline, start, phase):
         dx, dy = right(held) - right(baseline), bottom(held) - bottom(baseline)
         if not (6 <= dx <= 9 and 6 <= dy <= 9 and bottom(host) - 3 <= bottom(held) <= bottom(host)):
             raise AssertionError(f"Held pane did not reach the outer corner: {held} vs {baseline}")
-        edge = red_bounds(ui, held)[1]
+        edge = red_bounds(ui, held, scale)[1]
         # Vary the release phase relative to the guest display refresh.
         time.sleep(phase)
     finally:
@@ -523,8 +536,8 @@ def sample_float_release(ui, host, body, baseline, start, phase):
     while time.monotonic() < deadline:
         # Keep VNC updating when the pointer would otherwise remain parked
         # against the window corner after release. No button is held here.
-        ui.screen.mouseMove(right(host) - 24 - len(samples) % 12, bottom(host) - 25)
-        samples.append(edge - red_bounds(ui, held)[1])
+        ui.screen.mouseMove(*pixels((right(host) - 24 - len(samples) % 12, bottom(host) - 25), scale))
+        samples.append(edge - red_bounds(ui, held, scale)[1])
         if abs(samples[-1] - dy) <= 1 and (any(0 < d < dy - 1 for d in samples) or len(samples) >= 6):
             # The VNC server may hold the next request on a stationary screen.
             break
@@ -538,7 +551,7 @@ def sample_float_release(ui, host, body, baseline, start, phase):
     return held, any(0 < d < dy - 1 for d in samples)
 
 
-def float_drag(ui, ax, baseline):
+def float_drag(ui, ax, baseline, scale):
     title = ax.get_by_id("pane-drag-handle/0")
     body = library(ax, 0)
     initial = body.frame()
@@ -547,7 +560,7 @@ def float_drag(ui, ax, baseline):
     from .pane_drag import dragging
     host = native_frame(ui)
     x, y = center(title.frame())
-    with dragging(ui, (x, y), (x + 70, y + 55)):
+    with dragging(ui, (x, y), (x + 70, y + 55), scale=scale):
         if near(body.frame(), initial):
             raise AssertionError("The floating pane did not follow a held drag")
         ui.key("esc")
@@ -557,27 +570,29 @@ def float_drag(ui, ax, baseline):
     # VNC can coalesce every intermediate animation frame. Retry the physical
     # release only after the previous attempt verified both endpoint bounds.
     for phase in (0, .012, .025):
-        held, sampled = sample_float_release(ui, host, body, baseline, center(title.frame()), phase)
+        held, sampled = sample_float_release(ui, host, body, baseline, center(title.frame()), phase, scale)
         if sampled:
             break
     else:
         raise AssertionError("No intermediate frame sampled during the return to padding")
 
     # Stay just below the Above toolbar to avoid creating a new tab.
-    drag(ui, center(title.frame()), (host[0] + 2, baseline[1] - 32))
+    drag(ui, center(title.frame()), (host[0] + 2, baseline[1] - 32), scale=scale)
     moved = body.frame()
     if not near(moved[:2], baseline[:2]) or near(moved, held):
         raise AssertionError("Title drag failed to reach the opposite padded corner")
 
 
 def floating(ui, app):
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    with (preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base,
+          plain_background(ui, app, base)):
         configure(ui, base, "comfortable", "always")
         ui.shell(base + r"""
             sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|PaneAnimation|RestoreWorkspace)=/d' "$localcfg"
             printf '\nPaneActiveEdges=true\nPaneHighlightColor=red\nPaneHighlightOpacity=100\nPaneAnimation=natural\nRestoreWorkspace=false\n' >> "$localcfg"
         """)
         ax = start(ui, app)
+        scale = pointer_scale(ui)
         original = library(ax, 0).frame()
         ax.get_by_id("move_pane_to_new_tab").expect_absent()
         button(ax, 0, *CONTROLS[2]).expect_disabled()
@@ -585,19 +600,19 @@ def floating(ui, app):
         divider(ax, 0).wait_until_visible()
         time.sleep(.5)
         initial_pair = [library(ax, i).frame() for i in (0, 1)]
-        ui.screen.mouseMove(*center(button(ax, 0, *CONTROLS[2]).frame()))
+        ui.screen.mouseMove(*pixels(center(button(ax, 0, *CONTROLS[2]).frame()), scale))
         ui.wait("Float Pane", timeout=5)
         toggle_float(ax, 0)
-        ui.screen.mouseMove(*center(button(ax, 0, "toggle_float_pane", "Dock Pane").frame()))
+        ui.screen.mouseMove(*pixels(center(button(ax, 0, "toggle_float_pane", "Dock Pane").frame()), scale))
         ui.wait("Dock Pane", timeout=5)
-        check_float_resize(ui, ax, original)
-        float_drag(ui, ax, original)
+        check_float_resize(ui, ax, original, scale)
+        float_drag(ui, ax, original, scale)
         host = native_frame(ui)
-        drag(ui, (right(host) - 2, center(host)[1]), (host[0] + 470, center(host)[1]))
+        drag(ui, (right(host) - 2, center(host)[1]), (host[0] + 470, center(host)[1]), scale=scale)
         small = native_frame(ui)
         if small[2] >= host[2] - 100 or right(library(ax, 0).frame()) > right(small) - 4:
             raise AssertionError("Floating pane was not contained after launcher shrink")
-        drag(ui, (right(small) - 2, center(small)[1]), (right(host) - 2, center(small)[1]))
+        drag(ui, (right(small) - 2, center(small)[1]), (right(host) - 2, center(small)[1]), scale=scale)
         toggle_float(ax, 0, dock=True)
         for side in FLOAT_SIDES:
             float_grip(ax, 0, side).expect_absent(0)
@@ -607,13 +622,13 @@ def floating(ui, app):
         split = divider(ax, 0)
         split.wait_until_visible()
         time.sleep(.5)
-        resize(ui, split, x=center(split.frame())[0] + 65)
+        resize(ui, split, x=center(split.frame())[0] + 65, scale=scale)
         pair = [library(ax, i).frame() for i in (0, 1)]
         toggle_float(ax, 1)
         split.expect_absent()
         if not near(library(ax, 0).frame(), original):
             raise AssertionError("Docked sibling did not fill the workspace")
-        drag(ui, center(ax.get_by_id("pane-drag-handle/1").frame()), (host[0] + 5, original[1] - 32))
+        drag(ui, center(ax.get_by_id("pane-drag-handle/1").frame()), (host[0] + 5, original[1] - 32), scale=scale)
         if not near(library(ax, 1).frame()[:2], original[:2]):
             raise AssertionError("The floating split leaf did not follow its title")
         toggle_float(ax, 1, dock=True)
@@ -633,6 +648,7 @@ def toolbar_drop(ui, app, base, layout):
 
     ui.shell(base + f"""sed -i '' 's/^ToolbarLayout=.*/ToolbarLayout={layout}/' "$localcfg" """)
     ax = start(ui, app)
+    scale = pointer_scale(ui)
     toolbar = ax.get_by_id("workspace-toolbar")
     tab_count(ui, 1)
     original = library(ax, 0).frame()
@@ -663,16 +679,16 @@ def toolbar_drop(ui, app, base, layout):
         if not near(preview.frame()[:2], expected, tolerance=3):
             raise AssertionError("The tab preview moved away from its original grab point")
 
-    with dragging(ui, press, target):
+    with dragging(ui, press, target, scale=scale):
         preview.wait_until_visible()
         check_preview(target)
         library(ax, 1).expect_absent()
         if not vertical:
             new_tab = center(ax.get_by_id("new-tab").frame())
-            ui.screen.mouseMove(*new_tab)
+            ui.screen.mouseMove(*pixels(new_tab, scale))
             time.sleep(.3)
             check_preview(new_tab)
-        ui.screen.mouseMove(*center(original))
+        ui.screen.mouseMove(*pixels(center(original), scale))
         time.sleep(.4)
         preview.expect_absent()
         library(ax, 1).wait_until_visible()
@@ -680,9 +696,9 @@ def toolbar_drop(ui, app, base, layout):
     tab_count(ui, 1)
     if not near(initial, library(ax, 1).frame()):
         raise AssertionError("Cancelling the toolbar preview moved the floating pane")
-    with dragging(ui, press, target):
+    with dragging(ui, press, target, scale=scale):
         preview.wait_until_visible()
-        ui.screen.mouseMove(*start_slot)
+        ui.screen.mouseMove(*pixels(start_slot, scale))
         time.sleep(.45)
         check_preview(start_slot)
         along = 1 if vertical else 0
@@ -706,23 +722,147 @@ def toolbar_drop(ui, app, base, layout):
 
 def verify_focus(ui, pane, scale):
     # The two 2-point horizontal edges occupy four rows at 1x and eight at 2x.
-    from ..launcher_settings.interface import frame
+    from ..launcher_settings.interface import red_edge_rows
 
-    red, green, blue = frame(ui).split()
-    mask = ImageChops.subtract(red, ImageChops.lighter(green, blue)).point(
-        lambda channel: 255 if channel > 105 else 0)
-    raw = mask.tobytes()
-    rows = [y for y in range(mask.height)
-            if raw.count(b"\xff", y * mask.width, (y + 1) * mask.width) > 125 * scale]
-    if len(rows) != 4 * scale:
-        raise AssertionError(f"Expected two 2-point horizontal edges, got {len(rows)} red rows")
-    left = raw.index(b"\xff", rows[0] * mask.width) % mask.width
-    if abs(left - pane[0] * scale) > 18 * scale or abs(rows[-1] - bottom(pane) * scale) > 6 * scale:
-        raise AssertionError("The lower right pane lost focus after resize and style changes")
+    _, rows = red_edge_rows(ui, min_width=125, scale=scale)
+    # Match the longest continuous edge rather than isolated red pixels
+    # from artwork in a neighboring pane at the same height.
+    stripe = rows[min(rows)]
+    left, end = stripe[0], stripe[-1]
+    if abs(left - pane[0] * scale) > 18 * scale or abs(max(rows) - bottom(pane) * scale) > 6 * scale:
+        raise AssertionError(f"Active outline {(left, min(rows), end, max(rows))} is outside "
+                             f"the expected pane {pixels(pane, scale)} at {scale}x")
+
+
+def pane_command(ax, key, label):
+    ax.get_by_id("open-command-palette").click()
+    ax.get_by_id("palette-command-search").fill(label)
+    item = ax.get_by_id(key, name=label).wait_until_actionable()
+    if not {"id", "AXPress"}.issubset(item.inspect()):
+        raise AssertionError(f"Missing accessible pane command {label}")
+    item.click()
+    ax.get_by_id("command-palette").expect_absent()
+
+
+def focus_tab_bar(ui, app):
+    with window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+        configure(ui, base, "comfortable", "always")
+        default_shortcuts(ui, base)
+        ax = start(ui, app)
+        ax.get_by_id("new-tab", name="New Tab").click()
+        tabs = ax.get_by_id("workspace-tabs").wait_until_visible()
+        second = ax.get_by_id("workspace-tab/1")
+        second.expect_checked()
+        scale = pointer_scale(ui)
+        x, y, width, height = tabs.frame()
+        borders = [pixels((x + 10, row, x + width - 10, row + 1), scale)
+                   for row in (y, y + height - 1)]
+        ui.screen.mouseMove(1, 1)
+        from ..launcher_settings.interface import frame
+        before = frame(ui)
+        ui.key("meta-alt-m")
+        for key, index in (("space", 1), ("left", 0), ("right", 1)):
+            ui.key(key)
+            ax.get_by_id(f"workspace-tab/{index}").expect_checked()
+            after = frame(ui)
+            for border in borders:
+                difference = ImageChops.difference(before.crop(border), after.crop(border))
+                if max(ImageStat.Stat(difference).mean) > 3:
+                    raise AssertionError(f"The tab strip gained a focus border after {key}")
+        library(ax, 1).wait_until_visible()
+        print("Focused the tab bar and switched tabs with the keyboard.", flush=True)
+
+
+def pane_commands(ui, app):
+    """Exercise the workspace commands against real pane geometry and focus."""
+    from . import tab_count
+
+    with (window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base,
+          plain_background(ui, app, base)):
+        configure(ui, base, "comfortable", "always")
+        default_shortcuts(ui, base)
+        ui.shell(base + r"""
+            sed -Ei '' '/^PaneActiveEdges=/d; /^PaneHighlight/d' "$localcfg"
+            printf '%s\n' PaneActiveEdges=true PaneHighlightColor=red PaneHighlightOpacity=100 \
+                PaneHighlightAnimation=off >> "$localcfg"
+        """)
+        ax = start(ui, app)
+        scale = pointer_scale(ui)
+        first = library(ax, 0)
+        original = first.frame()
+        button(ax, 0, *CONTROLS[4]).expect_disabled()
+        for index, direction in enumerate(("left", "right", "up", "down", "best_fit"), start=1):
+            label = "Split Pane " + direction.replace("_", " ").title()
+            pane_command(ax, "split_pane_" + direction, label)
+            added = library(ax, index).wait_until_visible()
+            before, after = first.frame(), added.frame()
+            expected = direction
+            if direction == "best_fit":
+                expected = "right" if original[2] >= original[3] else "down"
+            axis = 0 if expected in ("left", "right") else 1
+            if (after[axis] < before[axis]) != (expected in ("left", "up")):
+                raise AssertionError(f"{label} placed the new pane on the wrong side")
+            if abs(after[axis] - before[axis]) < original[axis + 2] // 3:
+                raise AssertionError(f"{label} did not separate the two library panes")
+            verify_focus(ui, after, scale)
+            ui.command_key("w")
+            added.expect_absent()
+            if not near(first.frame(), original):
+                raise AssertionError(f"Closing the new pane after {label} changed the original")
+
+        button(ax, 0, *CONTROLS[0]).click()
+        second = library(ax, 6).wait_until_visible()
+        title = ax.get_by_id("pane-drag-handle/0", name="Focus Sheep Launcher")
+        click_at(ui, title.wait_until_actionable().frame(), scale=scale)
+        verify_focus(ui, first.frame(), scale)
+        for key, label, target in (
+            ("focus_pane_right", "Focus Pane Right", second),
+            ("focus_next_pane", "Focus Next Pane", first),
+            ("focus_previous_pane", "Focus Previous Pane", second),
+            ("navigate_back", "Navigate Back", first),
+            ("navigate_forward", "Navigate Forward", second),
+        ):
+            pane_command(ax, key, label)
+            verify_focus(ui, target.frame(), scale)
+        left, right_side = first.frame(), second.frame()
+        pane_command(ax, "move_pane_left", "Move Pane Left")
+        if not near(first.frame(), right_side) or not near(second.frame(), left):
+            raise AssertionError("Moving the focused pane did not exchange the two positions")
+        pane_command(ax, "resize_pane_right", "Resize Pane Right")
+        if second.frame()[2] <= left[2]:
+            raise AssertionError("Directional resize did not widen the focused left pane")
+        pane_command(ax, "balance_splits", "Balance Splits")
+        if not near(second.frame(), left) or not near(first.frame(), right_side):
+            raise AssertionError("Balancing did not restore equal pane widths")
+        pane_command(ax, "move_pane_to_new_tab", "Move Pane to New Tab")
+        tab_count(ui, 2)
+        ax.get_by_id("workspace-tab/1").expect_checked()
+        first.expect_absent()
+        if not near(second.frame(), original):
+            raise AssertionError("Moving the pane to a new tab did not fill the workspace")
+        pane_command(ax, "palette-close-tab", "Close Tab")
+        tab_count(ui, 1)
+        first.wait_until_visible()
+        second.expect_absent()
+        pane_command(ax, "palette-close-tab", "Close Tab")
+        tab_count(ui, 1)
+        first.wait_until_visible()
+        button(ax, 0, *CONTROLS[0]).click()
+        library(ax, 7).wait_until_visible()
+        button(ax, 1, *CONTROLS[1]).click()
+        library(ax, 8).wait_until_visible()
+        pane_command(ax, "close_other_panes", "Close Other Panes")
+        first.expect_absent()
+        library(ax, 7).expect_absent()
+        if not near(library(ax, 8).frame(), original):
+            raise AssertionError("Close Other Panes did not keep the selected pane")
+        button(ax, 0, *CONTROLS[4]).expect_disabled()
+        print("Verified directional splits, focus history, moving, resizing and closing panes.", flush=True)
 
 
 def layout_recovery(ui, app):
-    with window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    with (window_fixture(ui, app, playable=False) as root, preferences(ui, app, root) as base,
+          plain_background(ui, app, base)):
         configure(ui, base, "comfortable", "always")
         ui.shell(base + r"""
             sed -Ei '' '/^(PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity)=/d' "$localcfg"
@@ -1207,6 +1347,63 @@ def verify_game_content(ui, owners, frames, scale):
         raise AssertionError("Surface opacity changed native game placement")
 
 
+def verify_game_shortcuts(ui, ax, owners, initial, scale):
+    """Send keyboard commands from each client and check both native frames."""
+    def focus(index):
+        x, y, width, height = initial[index]
+        click_at(ui, (x + width // 10, y + height // 3, 2, 2), scale=scale)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ui.shell(f"{WINDOW_BOUNDS} frontmost") == owners[index]:
+                return
+            time.sleep(.2)
+        raise AssertionError(f"Game {index} did not receive focus before the shortcut")
+
+    def restored(frames):
+        return all(near(before, after) for before, after in zip(initial, frames))
+
+    focus(1)
+    ui.key("meta-alt-m")
+    deadline = time.monotonic() + 10
+    while ui.shell(f"{WINDOW_BOUNDS} launcher-active") != "yes":
+        if time.monotonic() >= deadline:
+            raise AssertionError("The tab-bar shortcut did not activate Sheep from the game")
+        time.sleep(.2)
+    ax.get_by_id("workspace-tabs").wait_until_visible()
+    ax.get_by_id("workspace-tab/0").expect_checked()
+    print("The global tab-bar shortcut activated Sheep from the game.", flush=True)
+    for active in (1, 0):
+        focus(active)
+        ui.command_key("shift-enter")
+        wait_frames(ui, owners, lambda frames: (
+            frames[active][2] > initial[active][2] and frames[1-active][2:] == (0, 0)
+        ), stage=f"keyboard zoom of game {active}")
+        button(ax, active, "zoom_pane", "Restore Pane Layout").click()
+        wait_frames(ui, owners, restored, stage="keyboard zoom recovery")
+        focus(active)
+        ui.command_key("w")
+        cancel = ax.get_by_role("AXButton", name="Cancel").wait_until_actionable()
+        ax.get_by_role("AXButton", name="Close Pane").wait_until_actionable()
+        cancel.click()
+        wait_frames(ui, owners, restored, stage="cancelled pane close")
+        wait_for_both_titles(ui, owners, initial, scale)
+    print("Each game zoomed independently. Cancelling Close Pane preserved both clients.", flush=True)
+    pane_command(ax, "close_other_panes", "Close Other Panes")
+    ax.get_by_role("AXButton", name="Cancel").wait_until_actionable()
+    ax.get_by_role("AXButton", name="Close Other Panes").click()
+    wait_frames(ui, owners, lambda frames: (
+        frames[0][2] > initial[0][2] and frames[1][2:] == (0, 0)
+    ), stage="confirmed Close Other Panes")
+    ax.get_by_id("pane-divider/0").expect_absent()
+    button(ax, 0, *CONTROLS[4]).click()
+    ax.get_by_role("AXButton", name="Cancel").wait_until_actionable()
+    ax.get_by_role("AXButton", name="Close Pane").click()
+    ax.get_by_id("instance/WoolSource").wait_until_visible()
+    wait_frames(ui, owners, lambda frames: all(f[2:] == (0, 0) for f in frames),
+                stage="confirmed single game pane closure")
+    print("Confirmed closing the other pane and then the last game pane.", flush=True)
+
+
 def overlay_games(ui, app, *, check_surface=False):
     from ..launching.environments import library_groups
 
@@ -1215,6 +1412,7 @@ def overlay_games(ui, app, *, check_surface=False):
     with (window_fixture(ui, app) as root, library_groups(ui, app, root),
           preferences(ui, app, root) as base):
         configure(ui, base, "comfortable", "always")
+        default_shortcuts(ui, base)
         if check_surface:
             guest_check(ui, base + r"""
                 sed -Ei '' '/^(InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
@@ -1258,6 +1456,9 @@ def overlay_games(ui, app, *, check_surface=False):
             wait_for_both_titles(ui, owners, initial, scale)
             if check_surface:
                 verify_game_content(ui, owners, initial, scale)
+                verify_game_shortcuts(ui, ax, owners, initial, scale)
+                if (live_owner(ui, left_base), live_owner(ui, right_base)) != owners:
+                    raise AssertionError("Closing another pane stopped or replaced a game process")
                 return
             verify_game_float(ui, ax, owners, initial, scale)
             # Drag the inactive title without letting the game take mouse capture.

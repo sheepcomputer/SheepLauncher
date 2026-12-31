@@ -7,6 +7,7 @@ use std::{
 
 pub struct RunningGame {
     pub pid: u32,
+    pub(crate) _shortcut_task: Option<gpui::Task<()>>,
 }
 
 impl RunningGame {

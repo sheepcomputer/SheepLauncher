@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import traceback
 import uuid
 
 from ax import AXError
@@ -154,7 +155,7 @@ def packwiz_decision(ax, scheme, choice):
     ax.get_by_id(TRUST_DIALOG).expect_absent(30)
 
 
-def wait_import(ui, ax, name, bundled, warning, prior):
+def wait_import(ui, ax, name, bundled, warning, prior, *, separate_only=False):
     separate = 0
     popup = ax.within("creation-notification")
     deadline = time.monotonic() + 420
@@ -177,11 +178,12 @@ def wait_import(ui, ax, name, bundled, warning, prior):
             return "unclassified archive rejection", confirmed
         duplicate = ax.get_by_id("pack-prompt", name="Similar Modpack Found")
         if present(duplicate):
-            if not prior or separate >= (2 if bundled else 1):
+            if not (prior or separate_only) or separate >= (2 if bundled else 1):
                 raise AssertionError("Unexpected duplicate pack prompt.")
             dialog = prompt(ax, "Similar Modpack Found")
-            original = dialog.get_by_role("AXButton", name="Update Existing Instance: " + prior)
-            identified(original, "AXButton", press=True)
+            if prior:
+                original = dialog.get_by_role("AXButton", name="Update Existing Instance: " + prior)
+                identified(original, "AXButton", press=True)
             action(dialog, "pack-prompt-create-separate", "Create Separate Instance").click()
             duplicate.expect_absent(30)
             separate += 1
@@ -215,7 +217,7 @@ def check_disk(ui, base, filename, kind, name, installed, setup="none"):
     ''', "Original archive, library layout or persisted archive contents differed")
 
 
-def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved", prior=None):
+def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved", prior=None, separate_only=False):
     name = tag + suffix
     metadata = inspect_sample(ui, base, filename, kind, name)
     if metadata is None:
@@ -255,7 +257,7 @@ def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved", 
                 print("Cancel at the Packwiz prompt preserved the source and cleaned staging. Retrying.", flush=True)
                 submit(form).click()
             packwiz_decision(ax, packwiz, "confirm" if setup == "approved" else "skip")
-        rejection, confirmed = wait_import(ui, ax, name, bundled, warning, prior)
+        rejection, confirmed = wait_import(ui, ax, name, bundled, warning, prior, separate_only=separate_only)
         if rejection:
             cancel(ax, form)
             if kind == "server" and rejection == "unrecognized instance layout":
@@ -273,8 +275,10 @@ def run_sample(ui, app, base, tag, filename, kind, suffix, *, setup="approved", 
             if kind == "server":
                 raise AssertionError("Server ZIP imported unexpectedly.")
             result = "PASS"
-    except AXError:
-        detail = "required accessibility control, state or warning was unavailable"
+    except AXError as error:
+        sites = [f"{frame.f_code.co_name}@{line}" for frame, line in traceback.walk_tb(error.__traceback__)
+                 if frame.f_code.co_filename == __file__]
+        detail = f"accessibility check {error.reason} at {' → '.join(sites)}"
     except (AssertionError, TimeoutError) as error:
         detail = str(error)
     finally:

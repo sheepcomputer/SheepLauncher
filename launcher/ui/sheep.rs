@@ -27,9 +27,6 @@ pub(super) mod archive;
 
 #[derive(Default)]
 pub(super) struct LauncherState {
-    pub(super) system_memory_mib: u64,
-    pub(super) default_min_mib: u64,
-    pub(super) default_max_mib: u64,
     pub(super) creating: Option<PendingCreation>,
     pub(super) archive_cancelled: bool,
     pub(super) archive_extraction: Option<archive::Extraction>,
@@ -758,9 +755,6 @@ impl Workspace {
         &mut self,
         Library {
             instances: records,
-            system_memory_mib,
-            default_min_mib,
-            default_max_mib,
             global_playtime,
             can_undo_trash,
             groups,
@@ -780,9 +774,6 @@ impl Workspace {
             .workspace_store()
             .and_then(|launcher| launcher.read_preferences().ok())
             .unwrap_or_default();
-        self.sheep.system_memory_mib = system_memory_mib;
-        self.sheep.default_min_mib = default_min_mib;
-        self.sheep.default_max_mib = default_max_mib;
         self.sheep.can_undo_trash = can_undo_trash;
         self.sheep.mods_directory = mods_directory;
         self.sheep.skins_directory = skins_directory.filter(|path| {
@@ -1070,7 +1061,24 @@ impl Workspace {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
                 let key = session.key.clone();
-                self.finish_start(&key, Ok(RunningGame { pid }), cx);
+                let origin = super::GameShortcutOrigin {
+                    pid,
+                    launch_id: session.backend_id.clone(),
+                };
+                let _shortcut_task = Self::listen_for_shortcuts(self.home, Some(origin), cx)
+                    .map_err(|error| {
+                        self.pending_errors
+                            .push_back(format!("Game shortcuts unavailable: {error}"));
+                    })
+                    .ok();
+                self.finish_start(
+                    &key,
+                    Ok(RunningGame {
+                        pid,
+                        _shortcut_task,
+                    }),
+                    cx,
+                );
             }
             LaunchState::ProfilerWait {
                 prompt_id,

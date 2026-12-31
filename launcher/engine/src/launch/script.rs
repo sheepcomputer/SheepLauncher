@@ -206,14 +206,9 @@ impl Job {
                 args.push("-XstartOnFirstThread".into());
             }
         }
-        let min = setting(&self.settings, "MinMemAlloc")
-            .parse::<u64>()
-            .unwrap_or(512);
-        let max = setting(&self.settings, "MaxMemAlloc")
-            .parse::<u64>()
-            .unwrap_or(4096);
-        args.push(format!("-Xms{}m", min.min(max)));
-        args.push(format!("-Xmx{}m", min.max(max)));
+        let (min, max) = java_memory(&self.settings);
+        args.push(format!("-Xms{min}m"));
+        args.push(format!("-Xmx{max}m"));
     }
 
     pub(super) fn java_args(

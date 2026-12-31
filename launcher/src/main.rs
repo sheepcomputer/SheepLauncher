@@ -128,7 +128,7 @@ fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut
                 MenuItem::action("Settings…", workspace::OpenLauncherSettings),
                 MenuItem::action("Command Palette…", workspace::OpenCommandPalette),
                 MenuItem::separator(),
-                MenuItem::action("Quit Minecraft Workspace", Quit),
+                MenuItem::action(TabCommand::Quit.label(), Quit),
             ],
         },
         Menu {
@@ -142,6 +142,7 @@ fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut
             items: pane_items,
         },
     ]);
+    macos::set_launcher_menu_icons(cx);
 }
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
