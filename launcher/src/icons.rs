@@ -113,7 +113,7 @@ pub(crate) fn menu_icon(cx: &gpui::App, key: &str) -> Option<Vec<u8>> {
     let image = cx.svg_renderer().render_single_frame(svg, 1.).ok()?;
     let size = image.size(0);
     let mut pixels = image.as_bytes(0)?.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[..3].fill(0);
     }
     let mut png = Vec::new();
