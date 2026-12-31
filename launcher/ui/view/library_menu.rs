@@ -261,8 +261,8 @@ impl Workspace {
         };
         let items = [
             ("launch", Launch),
-            ("rename", Rename),
             ("edit", Edit),
+            ("rename", Rename),
             ("change-icon", ChangeIcon),
             ("change-group", ChangeGroup),
             ("delete", Delete),

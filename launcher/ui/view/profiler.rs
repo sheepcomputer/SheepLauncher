@@ -82,11 +82,16 @@ impl Workspace {
             })
             .accessibility_id(ax_id("profiler-wait-launch"));
             let id = launch_id.to_owned();
-            let cancel = control("profiler-wait-cancel", "Cancel Launch", enabled)
-                .on_workspace_action(cx, move |workspace, _, cx| {
-                    workspace.respond_to_profiler(&id, true, cx)
-                })
-                .accessibility_id(ax_id("profiler-wait-cancel"));
+            let cancel = button(
+                "profiler-wait-cancel",
+                "Cancel Launch",
+                enabled,
+                Style::LaunchAction,
+            )
+            .on_workspace_action(cx, move |workspace, _, cx| {
+                workspace.respond_to_profiler(&id, true, cx)
+            })
+            .accessibility_id(ax_id("profiler-wait-cancel"));
             pane = pane
                 .child(disable)
                 .child(div().flex().gap_2().child(cancel).child(launch))

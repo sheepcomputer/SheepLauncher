@@ -658,7 +658,7 @@ impl Editor {
                             .border_1()
                             .border_color(gpui::transparent_black())
                             .focus_visible(|row| row.border_color(color("controls.focus")))
-                            .when(selected, |row| row.bg(color("controls.button")))
+                            .when(selected, |row| row.text_color(color("window.accentText")))
                             .child(table::row(
                                 cx,
                                 pack_columns(columns.map(SharedString::from)),

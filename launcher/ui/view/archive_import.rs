@@ -174,7 +174,6 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(color("window.modalBackdrop"))
                 .occlude()
                 .child(
                     div()

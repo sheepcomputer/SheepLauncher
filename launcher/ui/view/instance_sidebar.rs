@@ -581,7 +581,13 @@ impl Workspace {
                         .font_weight(FontWeight::SEMIBOLD),
                     Some(glyph("play", color("sidebar.launchText").into()).size(pane_units(14.))),
                 ),
-                Stop | Restart => (row.justify_center().bg(color("window.control")), None),
+                Stop | Restart => (
+                    row.justify_center().when(
+                        session.is_some_and(|session| session.game.is_some()),
+                        |row| row.bg(color("window.control")),
+                    ),
+                    None,
+                ),
                 _ => (row, sidebar_icon(action)),
             };
             let row = row.when(action == Delete, |row| {
@@ -704,8 +710,20 @@ impl Workspace {
                 },
             );
         }
+        let preparing = matches!(action, Stop | Restart)
+            && player
+                .or_else(|| self.session_for(&id))
+                .is_some_and(|session| session.game.is_none());
         let launch_id = player.map(|player| player.backend_id.clone());
-        let button = if action == Launch {
+        let button = if preparing {
+            theme::highlight_launch_text(
+                button.text_color(
+                    theme::override_color("sidebar.mutedText")
+                        .unwrap_or_else(|| color("window.mutedText")),
+                ),
+                theme::override_color("sidebar.text").unwrap_or_else(|| color("window.text")),
+            )
+        } else if action == Launch {
             theme::ButtonStyle::Primary.interactive(button)
         } else {
             button
@@ -717,15 +735,16 @@ impl Workspace {
                 if action == Launch {
                     return button.underline().bg(color("controls.primaryHover"));
                 }
-                button
-                    .underline()
-                    .bg(color("sidebar.selection"))
-                    .text_color(if action == Delete {
-                        color("window.danger")
-                    } else {
-                        theme::override_color("sidebar.text")
-                            .unwrap_or_else(|| color("window.text"))
-                    })
+                let button = button.underline().text_color(if action == Delete {
+                    color("window.danger")
+                } else {
+                    theme::override_color("sidebar.text").unwrap_or_else(|| color("window.text"))
+                });
+                if preparing {
+                    button
+                } else {
+                    button.bg(color("sidebar.selection"))
+                }
             }),
             move |this, window, cx| {
                 if let Some(launch_id) = &launch_id {

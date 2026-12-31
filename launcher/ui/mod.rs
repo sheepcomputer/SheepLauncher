@@ -1229,7 +1229,21 @@ impl Workspace {
             .collect()
     }
 
+    fn tab_identity(&self, tab: &Tab) -> Option<&sheep_engine::LaunchIdentity> {
+        if !self.tab_icon_preferences.use_username {
+            return None;
+        }
+        self.pane_session(tab)?.game.as_ref()?.identity.as_ref()
+    }
+
     fn tab_title<'a>(&'a self, tab: &'a Tab) -> &'a str {
+        self.tab_identity(tab).map_or_else(
+            || self.pane_name(tab),
+            |identity| identity.username.as_str(),
+        )
+    }
+
+    fn pane_name<'a>(&'a self, tab: &'a Tab) -> &'a str {
         match tab {
             Tab::Library(_) => LAUNCHER_TITLE,
             Tab::Console(path) if !self.instances.iter().any(|instance| instance.path == *path) => {
@@ -2562,6 +2576,7 @@ mod pane_command_tests {
             name: String::new(),
             game: Some(RunningGame {
                 pid,
+                identity: None,
                 _shortcut_task: None,
             }),
             backend_id: launch_id.into(),
@@ -2636,6 +2651,7 @@ mod pane_command_tests {
         assert_ne!(running, members(&close, &tabs, &game));
         game.game = Some(RunningGame {
             pid: 10,
+            identity: None,
             _shortcut_task: None,
         });
         game.backend_id = "replacement".into();

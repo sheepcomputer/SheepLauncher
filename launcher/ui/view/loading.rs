@@ -54,19 +54,20 @@ pub(in crate::workspace) fn loading_indicator(
     size: Pixels,
     cx: &App,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    artwork(id.into(), size, !cx.reduce_motion())
         .accessibility_id(id)
         .role(Role::ProgressIndicator)
         .aria_label(label)
+}
+
+pub(super) fn artwork(id: SharedString, size: Pixels, animated: bool) -> Stateful<Div> {
+    div()
+        .id(id.clone())
         .relative()
         .size(size)
         .flex_none()
         .overflow_hidden()
-        .child(LoadingArtwork {
-            id,
-            animated: !cx.reduce_motion(),
-        })
+        .child(LoadingArtwork { id, animated })
 }
 
 struct Reveal {
@@ -76,7 +77,7 @@ struct Reveal {
 
 #[derive(IntoElement)]
 struct LoadingArtwork {
-    id: &'static str,
+    id: SharedString,
     animated: bool,
 }
 
