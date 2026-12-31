@@ -665,10 +665,7 @@ impl Workspace {
                             .rounded(px(5.))
                             .border_1()
                             .border_color(gpui::transparent_black())
-                            .when(selected, |row| {
-                                row.bg(color("controls.button"))
-                                    .text_color(color("window.accentText"))
-                            });
+                            .when(selected, |row| row.text_color(color("window.accentText")));
                         let content = if this.busy {
                             disabled_control(row)
                         } else {

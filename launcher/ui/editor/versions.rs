@@ -2425,7 +2425,7 @@ impl Editor {
                     .rounded(px(5.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .when(selected, |row| row.bg(color("controls.button")))
+                    .when(selected, |row| row.text_color(color("window.accentText")))
                     .focus_visible(|row| row.border_color(color("controls.focus")))
                     .child(component_table_row(
                         component.name.clone(),
@@ -2434,7 +2434,7 @@ impl Editor {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(color("controls.secondary"))
+                            .text_color(table::row_text(selected, "controls.secondary"))
                             .when_some(component.severity(), |status, severity| {
                                 status.child(
                                     div()
@@ -2947,7 +2947,6 @@ impl Editor {
                                     .border_1()
                                     .border_color(gpui::transparent_black())
                                     .focus_visible(|row| row.border_color(color("controls.focus")))
-                                    .when(selected, |row| row.bg(color("controls.button")))
                                     .child(
                                         table::row(
                                             cx,
@@ -2973,6 +2972,9 @@ impl Editor {
                                                 choice.kind_label(),
                                             ),
                                         )
+                                        .when(selected, |row| {
+                                            row.text_color(color("window.accentText"))
+                                        })
                                         .flex_1(),
                                     )
                                     .when(inline_actions, |row| {

@@ -221,6 +221,14 @@ pub(super) fn header_divider() -> Div {
         .bg(color("controls.divider"))
 }
 
+pub(super) fn row_text(selected: bool, normal: &'static str) -> gpui::Rgba {
+    color(if selected {
+        "window.accentText"
+    } else {
+        normal
+    })
+}
+
 pub(super) fn row(cx: &App, columns: impl IntoIterator<Item = Div>) -> Div {
     row_with_height(row_size(cx, 29., 24.), columns).when(is_comfortable(cx), |row| row.text_base())
 }
