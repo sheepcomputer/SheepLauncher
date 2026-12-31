@@ -8,12 +8,14 @@ struct Record {
     port: u16,
 }
 
+#[cfg(any(unix, test))]
 fn number(bytes: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
         bytes.get(offset..offset + 2)?.try_into().ok()?,
     ))
 }
 
+#[cfg(any(unix, test))]
 fn name(bytes: &[u8], mut pos: usize) -> Option<(String, usize)> {
     let mut end = None;
     let mut labels = Vec::new();
@@ -53,6 +55,7 @@ fn name(bytes: &[u8], mut pos: usize) -> Option<(String, usize)> {
     None
 }
 
+#[cfg(any(unix, test))]
 fn record(bytes: &[u8], offset: usize, end: usize) -> Option<Record> {
     let (host, next) = name(bytes, offset + 6)?;
     let port = number(bytes, offset + 4)?;

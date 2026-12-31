@@ -1,9 +1,7 @@
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{content::resources::metadata::indexes, game_root};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    os::unix::fs::MetadataExt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
 const INVALID: &str = "The installed override history is invalid.";
@@ -15,7 +13,7 @@ type Tree = BTreeMap<PathBuf, (u64, u64, u64, i64, i64, i64, i64)>;
 
 pub(super) fn snapshot(root: &Path) -> Result<Tree, String> {
     fn walk(root: &Path, tree: &mut Tree, depth: usize) -> Result<(), String> {
-        let m = root.symlink_metadata().map_err(|_| UNSAFE)?;
+        let m = root.linked_snapshot().map_err(|_| UNSAFE)?;
         if depth > 128 || (!m.is_file() && !m.is_dir()) || (m.is_file() && m.nlink() != 1) {
             return Err(UNSAFE.into());
         }
@@ -218,7 +216,7 @@ fn copy_tree(
     keep: &HashSet<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let metadata = source.symlink_metadata().map_err(|_| UNSAFE)?;
+    let metadata = source.linked_snapshot().map_err(|_| UNSAFE)?;
     if !metadata.is_dir() || destination.is_symlink() {
         return Err(UNSAFE.into());
     }
@@ -234,7 +232,7 @@ fn copy_tree(
         }
         let src = entry.path();
         let dest = destination.join(entry.file_name());
-        let meta = src.symlink_metadata().map_err(|_| UNSAFE)?;
+        let meta = src.linked_snapshot().map_err(|_| UNSAFE)?;
         if meta.is_dir() {
             copy_tree(&src, &dest, &relative, keep, cancel)?;
         } else if meta.is_file() && meta.nlink() == 1 && !dest.is_symlink() {
@@ -310,7 +308,7 @@ fn reconcile_mod_metadata(
             }
             let path = item.map_err(|_| UNSAFE)?.path();
             let relative = path.strip_prefix(incoming).map_err(|_| BAD_PATH)?;
-            if game.join(relative).symlink_metadata().is_ok() {
+            if game.join(relative).linked_snapshot().is_ok() {
                 keep.insert(key(&relative.to_string_lossy()));
             }
         }
@@ -381,7 +379,7 @@ pub(super) fn assemble(
             {
                 continue;
             }
-            if files::child(&game, &variant)?.symlink_metadata().is_ok() {
+            if files::child(&game, &variant)?.linked_snapshot().is_ok() {
                 return Err(LOCAL_EDIT.into());
             }
         }

@@ -148,15 +148,28 @@ impl Job {
             .command(wrapper, java, args)
             .ok_or("The wrapper command is empty after expanding its arguments.")?;
         let program = command.get_program().to_string_lossy();
+        #[cfg(unix)]
         let executable = |path: &Path| {
             path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
         };
-        let found = if program.contains('/') {
+        #[cfg(windows)]
+        let executable = |path: &Path| {
+            crate::platform_fs::executable(path)
+                || (path.extension().is_none()
+                    && crate::platform_fs::executable(&path.with_extension("exe")))
+        };
+        let found = if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
             executable(&self.game.join(program.as_ref()))
         } else {
             command
                 .get_envs()
-                .find_map(|(key, value)| if key == "PATH" { value } else { None })
+                .find_map(|(key, value)| {
+                    if key == "PATH" || (cfg!(windows) && key.eq_ignore_ascii_case("PATH")) {
+                        value
+                    } else {
+                        None
+                    }
+                })
                 .is_some_and(|paths| {
                     std::env::split_paths(paths)
                         .any(|dir| executable(&self.game.join(dir).join(program.as_ref())))
@@ -293,7 +306,10 @@ impl Job {
                     .to_string_lossy()
                     .into_owned(),
             ),
-            ("classpath_separator".into(), ":".into()),
+            (
+                "classpath_separator".into(),
+                if cfg!(windows) { ";" } else { ":" }.into(),
+            ),
         ])
     }
 

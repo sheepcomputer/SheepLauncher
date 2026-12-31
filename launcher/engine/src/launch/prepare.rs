@@ -71,11 +71,7 @@ fn arch(java: &Java) -> &str {
 }
 
 fn system_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "osx"
-    } else {
-        "linux"
-    }
+    crate::platform::OperatingSystem::current().minecraft_name()
 }
 
 fn native_classifier<'a>(lib: &'a Value, java: &Java) -> Option<&'a str> {
@@ -1285,6 +1281,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn offline_launch_accepts_missing_or_malformed_assets_but_requires_libraries_and_safe_paths() {
         let (_temp, mut job, events) = super::super::tests::fixture();
         job.account.network_offline = true;
@@ -1469,6 +1466,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn bounded_asset_indexes_allow_regular_links_and_reject_special_files() {
         use crate::metadata::MAX_METADATA;
         use std::io::Write;
@@ -1506,6 +1504,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn pre_launch_arguments_select_cached_assets_and_follow_replaced_indexes() {
         let (_temp, job, _) = super::super::tests::fixture();
         let mc = json!({
@@ -1601,6 +1600,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn linked_launch_files_must_match_the_same_location_in_the_source_instance() {
         let (_temp, job, _) = super::super::tests::fixture();
         let base = job.engine.data.join("instances/Source");
@@ -1717,6 +1717,38 @@ mod tests {
     }
 
     #[test]
+    fn native_selection_uses_the_host_os_and_selected_jvm_architecture() {
+        let mut java = java();
+        let lib = json!({"natives":{
+            "windows-arm64":"win-arm", "osx-arm64":"mac-arm", "linux-arm64":"linux-arm",
+            "windows":"win-x86", "osx":"mac-x86", "linux":"linux-x86"
+        }});
+        let os = if cfg!(windows) {
+            "win"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "linux"
+        };
+        assert_eq!(
+            native_classifier(&lib, &java),
+            Some(format!("{os}-arm").as_str())
+        );
+        java.arch = "amd64".into();
+        assert_eq!(
+            native_classifier(&lib, &java),
+            Some(format!("{os}-x86").as_str())
+        );
+        assert_eq!(
+            active(
+                &json!({"rules":[{"action":"allow","os":{"name":"windows"}}]}),
+                &java
+            ),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn library_resolution_prefers_releases_and_separates_classifiers_and_natives() {
         let (_temp, job, _) = super::super::tests::fixture();
         let mc = json!({"uid":"net.minecraft","version":"1.21.1",
@@ -1727,10 +1759,10 @@ mod tests {
                 json!({"name":"qa:lib:2.0"}),
                 json!({"name":"qa:lib:2.0:extra@zip"}),
                 json!({"name":"qa:lib:2.0-rc12:extra"}),
-                json!({"name":"qa:lib:1.0","natives":{"osx-arm64":"native","linux-arm64":"native","windows":"other"}}),
-                json!({"name":"qa:lib:1.1","natives":{"osx-arm64":"native","linux-arm64":"native"}}),
-                json!({"name":"qa:lib:1.9","natives":{"osx":"legacy","linux":"legacy"}}),
-                json!({"name":"qa:lib:2.0","natives":{"windows":"other"}}),
+                json!({"name":"qa:lib:1.0","natives":{"osx-arm64":"native","linux-arm64":"native","windows-arm64":"native","windows":"other"}}),
+                json!({"name":"qa:lib:1.1","natives":{"osx-arm64":"native","linux-arm64":"native","windows-arm64":"native"}}),
+                json!({"name":"qa:lib:1.9","natives":{"osx":"legacy","linux":"legacy","windows":"legacy"}}),
+                json!({"name":"qa:lib:2.0","natives":{"other":"other"}}),
             ];
             if reverse {
                 libraries.reverse();
@@ -1740,7 +1772,7 @@ mod tests {
                 json!({"name":"qa:equal:1.0+999"}),
             ]);
             let unused = json!({"name":"qa:unused:2","natives":{
-                "linux-arm64":"a","osx-arm64":"a","linux":"b","osx":"b"}});
+                "linux-arm64":"a","osx-arm64":"a","windows-arm64":"a","linux":"b","osx":"b","windows":"b"}});
             let patch = json!({
                 "libraries":libraries,
                 "mavenFiles":[unused],
@@ -1757,6 +1789,7 @@ mod tests {
             assert!(result.agents.is_empty());
             assert_eq!(result.natives.len(), 1);
             assert!(result.natives[0].ends_with("lib-1.1-native.jar"));
+
             assert_eq!(result.libraries.len(), 3);
             for file in ["lib-2.0.jar", "lib-2.0-extra.zip", "equal-1.0+1.jar"] {
                 assert!(result.libraries.iter().any(|path| path.ends_with(file)));

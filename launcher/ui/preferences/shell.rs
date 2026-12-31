@@ -283,13 +283,13 @@ pub(in crate::workspace) fn options(
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
-            appears_transparent: true,
+            appears_transparent: !cfg!(windows),
             traffic_light_position: Some(point(px(20.), px(19.))),
         }),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(min),
         is_minimizable: false,
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: !cfg!(windows),
         ..Default::default()
     }
 }
@@ -317,7 +317,7 @@ pub(in crate::workspace) fn standard_settings_options(
 ) -> WindowOptions {
     positioned_settings_options(
         title.into(),
-        crate::macos::settings_window_options(opening_height, minimum_height, cx),
+        crate::platform::settings_window_options(opening_height, minimum_height, cx),
     )
 }
 
@@ -325,11 +325,11 @@ fn positioned_settings_options(title: SharedString, size_options: WindowOptions)
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(title),
-            appears_transparent: true,
+            appears_transparent: !cfg!(windows),
             traffic_light_position: None,
         }),
         is_minimizable: false,
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: !cfg!(windows),
         ..size_options
     }
 }

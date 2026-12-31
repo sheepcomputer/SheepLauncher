@@ -1,31 +1,17 @@
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, mkdirat, open, openat, statat};
-use rustix::io::Errno;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-
-const DIR: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-const READ: OFlags = OFlags::RDONLY
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-const WRITE: OFlags = OFlags::WRONLY
-    .union(OFlags::CREATE)
-    .union(OFlags::EXCL)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
+use crate::platform_fs::{self, EntryMetadata};
+use crate::platform_fs::{MetadataExt, Snapshot};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+};
 
 pub(crate) fn copy_regular(
     mut input: File,
     output: &mut impl Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let before = input.metadata().map_err(|e| e.to_string())?;
+    let before = input.snapshot().map_err(|e| e.to_string())?;
     if !before.is_file() || before.nlink() != 1 {
         return Err("Expected a regular, unlinked file.".into());
     }
@@ -44,7 +30,7 @@ pub(crate) fn copy_regular(
             .map_err(|e| e.to_string())?;
         remaining -= limit as u64;
     }
-    let after = input.metadata().map_err(|e| e.to_string())?;
+    let after = input.snapshot().map_err(|e| e.to_string())?;
     if before.len() != after.len()
         || before.ctime() != after.ctime()
         || before.ctime_nsec() != after.ctime_nsec()
@@ -56,31 +42,29 @@ pub(crate) fn copy_regular(
     Ok(())
 }
 
-pub(crate) struct Folder(pub OwnedFd);
+pub(crate) struct Folder(pub File);
 
 impl Folder {
-    pub fn open(path: &Path) -> Result<Self, Errno> {
-        open(path, DIR, Mode::empty()).map(Self)
+    pub fn open(path: &Path) -> io::Result<Self> {
+        platform_fs::open_directory(path).map(Self)
     }
 
-    pub fn child(&self, name: &str) -> Result<Self, Errno> {
-        openat(&self.0, name, DIR, Mode::empty()).map(Self)
+    pub fn child(&self, name: &str) -> io::Result<Self> {
+        platform_fs::directory_at(&self.0, name).map(Self)
     }
 
-    pub fn create(&self, name: &str) -> Result<Self, Errno> {
-        mkdirat(&self.0, name, Mode::from_bits_truncate(0o700))?;
+    pub fn create(&self, name: &str) -> io::Result<Self> {
+        platform_fs::mkdir_at(&self.0, name)?;
         self.child(name)
     }
 
     pub fn names(&self) -> Result<Vec<String>, String> {
         let error = "Could not read an instance folder.";
         let mut names = Vec::new();
-        for entry in Dir::read_from(&self.0).map_err(|_| error)? {
-            let entry = entry.map_err(|_| error)?;
+        for entry in platform_fs::names(&self.0, super::MAX_ENTRIES + 1).map_err(|_| error)? {
             let name = entry
-                .file_name()
                 .to_str()
-                .map_err(|_| "An instance filename cannot be represented on this system.")?;
+                .ok_or("An instance filename cannot be represented on this system.")?;
             if !matches!(name, "." | "..") {
                 names.push(name.to_owned());
             }
@@ -92,21 +76,21 @@ impl Folder {
         Ok(names)
     }
 
-    pub fn metadata(&self, name: &str) -> Result<rustix::fs::Stat, Errno> {
-        statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)
+    pub fn metadata(&self, name: &str) -> io::Result<EntryMetadata> {
+        platform_fs::snapshot_at(&self.0, name)
     }
 
-    pub fn file(&self, name: &str) -> Result<File, Errno> {
-        let file = File::from(openat(&self.0, name, READ, Mode::empty())?);
-        let meta = file.metadata().map_err(|_| Errno::IO)?;
+    pub fn file(&self, name: &str) -> io::Result<File> {
+        let file = platform_fs::read_at(&self.0, name)?;
+        let meta = file.snapshot()?;
         if !meta.is_file() || meta.nlink() != 1 {
-            return Err(Errno::INVAL);
+            return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(file)
     }
 
-    pub fn output(&self, name: &str, mode: u32) -> Result<File, Errno> {
-        openat(&self.0, name, WRITE, Mode::from_bits_truncate(mode as _)).map(File::from)
+    pub fn output(&self, name: &str, mode: u32) -> io::Result<File> {
+        platform_fs::create_at(&self.0, name, mode, false)
     }
 
     pub fn read(&self, name: &str, limit: usize) -> Option<Vec<u8>> {

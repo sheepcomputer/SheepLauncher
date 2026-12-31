@@ -345,12 +345,15 @@ impl Workspace {
             .iter()
             .find(|i| i.uuid == player.instance_uuid)
             .ok_or("The source instance is unavailable.")?;
-        let window_id = crate::macos::overview_window_id();
+        #[cfg(not(windows))]
+        let window_id = crate::platform::overview_window_id();
+        #[cfg(not(windows))]
         let selection = self
             .selection
             .as_ref()
             .map_err(|_| "Couldn’t initialize the game tab controls.")?;
-        if window_id == 0 || !crate::macos::track_overview_geometry(selection.path()) {
+        #[cfg(not(windows))]
+        if window_id == 0 || !crate::platform::track_overview_geometry(selection.path()) {
             return Err("Couldn’t track the launcher’s native window.".into());
         }
         let key = client.key();
@@ -372,11 +375,15 @@ impl Workspace {
             .ok_or("The player pane is hidden.")?;
         let [width, height] = panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            #[cfg(not(windows))]
             fullscreen: false,
+            #[cfg(not(windows))]
             window_id,
+            #[cfg(not(windows))]
             top_inset: self.pane_insets[1] as f64,
             width: width.max(64.) as u32,
             height: height.max(64.) as u32,
+            #[cfg(not(windows))]
             selection_path: selection.path().to_owned(),
         };
         let backend_id = self.sheep.next_launch();

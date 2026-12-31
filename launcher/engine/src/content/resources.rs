@@ -2,12 +2,12 @@ use super::{
     INVALID, MODS, allowed, digest, entry, names, regular, rename_exclusive, revision, selected,
     types::*, valid_name,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply, library::move_to_trash, settings::flag};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -116,7 +116,7 @@ fn unique_resource(location: &Path, section: &str, id: &str) -> bool {
     valid_name(id)
         && location
             .join(id)
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|meta| allowed(section, id, &meta))
         && !(location.join(base).exists() && location.join(format!("{base}.disabled")).exists())
 }
@@ -230,7 +230,7 @@ fn recheck<'a>(
         if current != item.metadata_revision
             || !location
                 .join(&item.id)
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_ok_and(|meta| revision(&meta) == item.revision)
         {
             return Err(
@@ -274,7 +274,7 @@ fn reset_metadata(
         }
     }
     if selected.len() > 1 {
-        let info = location.symlink_metadata().map_err(|_| INVALID)?;
+        let info = location.linked_snapshot().map_err(|_| INVALID)?;
         let token = digest(
             json!([location, info.dev(), info.ino(), revisions])
                 .to_string()
@@ -294,7 +294,7 @@ fn reset_metadata(
     for index in &entries {
         if index
             .path
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|m| revision(&m) == index.revision)
             && !index.path.parent().is_some_and(Path::is_symlink)
             && fs::remove_file(&index.path).is_ok()
@@ -505,24 +505,24 @@ fn edit(
         } else {
             format!("{}.disabled", item.id)
         };
-        if !valid_name(&target) || location.join(&target).symlink_metadata().is_ok() {
+        if !valid_name(&target) || location.join(&target).linked_snapshot().is_ok() {
             return Err(
                 "Content with the new name already exists or the selected content changed.".into(),
             );
         }
         changes.push((item.id.clone(), target));
     }
-    let folder = location.symlink_metadata().map_err(|_| INVALID)?;
+    let folder = location.linked_snapshot().map_err(|_| INVALID)?;
     let current = || {
         location
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == (folder.dev(), folder.ino()))
     };
     let unchanged = |item: &Resource| {
         current()
             && location
                 .join(&item.id)
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_ok_and(|m| revision(&m) == item.revision)
     };
     recheck(
@@ -536,7 +536,7 @@ fn edit(
             if !current()
                 || !location
                     .join(to)
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .is_ok_and(|m| (m.dev(), m.ino()) == toggles[index].identity)
             {
                 return Err(
@@ -572,7 +572,7 @@ fn edit(
                 for index in indexes.iter().filter(|i| enabled_name(&i.filename) == base) {
                     if !index
                         .path
-                        .symlink_metadata()
+                        .linked_snapshot()
                         .is_ok_and(|m| revision(&m) == index.revision)
                         || move_to_trash(&index.path).is_err()
                     {
@@ -609,7 +609,7 @@ fn edit(
         .into_iter()
         .zip(toggles)
         .map(|((from, to), item)| {
-            let meta = location.join(&to).symlink_metadata().map_err(|_| INVALID)?;
+            let meta = location.join(&to).linked_snapshot().map_err(|_| INVALID)?;
             if !current() || (meta.dev(), meta.ino()) != item.identity {
                 return Err("The selected content changed. Select it again.".into());
             }
@@ -647,7 +647,7 @@ pub(super) fn list(
     for item in &mut items {
         let meta = location
             .join(&item.id)
-            .symlink_metadata()
+            .linked_snapshot()
             .map_err(|_| INVALID)?;
         if revision(&meta) != item.revision {
             return Err("The selected content changed. Select it again.".into());
@@ -693,7 +693,7 @@ pub(super) fn list(
                 && names(&path).is_ok_and(|names| {
                     names.iter().any(|id| {
                         path.join(id)
-                            .symlink_metadata()
+                            .linked_snapshot()
                             .is_ok_and(|m| allowed(name, id, &m))
                     })
                 })
@@ -795,7 +795,7 @@ fn scan(
         }
     }
     for id in paths {
-        let Ok(meta) = location.join(&id).symlink_metadata() else {
+        let Ok(meta) = location.join(&id).linked_snapshot() else {
             continue;
         };
         if !allowed(section, &id, &meta) {
@@ -903,7 +903,7 @@ impl Engine {
                 if !valid_name(&id)
                     || !location
                         .join(&id)
-                        .symlink_metadata()
+                        .linked_snapshot()
                         .is_ok_and(|m| regular(&m) && allowed(section, &id, &m))
                     || (location.join(base).exists()
                         && location.join(format!("{base}.disabled")).exists())
@@ -977,7 +977,7 @@ impl Engine {
             if !index.curseforge
                 && location
                     .join(&name)
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .is_ok_and(|meta| allowed("mods", &name, &meta))
             {
                 installed.insert(index.project.clone());
@@ -1015,7 +1015,7 @@ mod tests {
         let archive = location.join("Aster.zip");
         let index = location.join("Aster.pw.toml");
         fs::write(&archive, b"fixture").unwrap();
-        let meta = archive.symlink_metadata().unwrap();
+        let meta = archive.linked_snapshot().unwrap();
         let resource = Resource {
             id: "Aster.zip".into(),
             revision: revision(&meta),
@@ -1057,7 +1057,7 @@ mod-id = "aster"
         for id in ["Base.jar", "Child.jar"] {
             let path = mods.join(id);
             fs::write(&path, b"original").unwrap();
-            let meta = path.symlink_metadata().unwrap();
+            let meta = path.linked_snapshot().unwrap();
             resources.push(Resource {
                 id: id.into(),
                 name: id.into(),
@@ -1070,7 +1070,7 @@ mod-id = "aster"
         let mut params = ResourceEdit {
             files: vec![FileSelection {
                 id: "Base.jar".into(),
-                revision: revision(&mods.join("Base.jar").symlink_metadata().unwrap()),
+                revision: revision(&mods.join("Base.jar").linked_snapshot().unwrap()),
             }],
             action: ResourceAction::Enable(false),
             confirmation: None,

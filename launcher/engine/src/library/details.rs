@@ -1,9 +1,9 @@
 use super::{digest, read_file, safe_game};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply, read_config};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -40,7 +40,7 @@ fn latest_log(game: &Path) -> Option<String> {
         return None;
     }
     let mut file = read_file(&logs.join("latest.log"), u64::MAX).ok()?;
-    let meta = file.metadata().ok()?;
+    let meta = file.snapshot().ok()?;
     if meta.nlink() != 1 {
         return None;
     }
@@ -109,7 +109,7 @@ impl Engine {
                 saves
                     .join(name)
                     .join("level.dat")
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .is_ok_and(|m| m.is_file())
             })
             .take(128)

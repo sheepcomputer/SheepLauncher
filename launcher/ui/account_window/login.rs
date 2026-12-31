@@ -4,11 +4,14 @@ use crate::{
     icons::inherited_glyph,
     workspace::{CloseTab, editor::button, preferences::translate, theme},
 };
+#[cfg(not(windows))]
+use gpui::RenderImage;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Render, RenderImage, Role,
+    App, Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Render, Role,
     TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions, div, img, prelude::*, px, size,
 };
+#[cfg(not(windows))]
 use std::sync::Arc;
 use theme::color;
 
@@ -27,6 +30,7 @@ fn verification_link(url: &str, code: &str) -> Option<String> {
     Some(url.to_owned())
 }
 
+#[cfg(not(windows))]
 fn qr_image(link: &str) -> Option<Arc<RenderImage>> {
     unsafe extern "C" {
         fn mw_login_qr(link: *const u8, length: usize, pixels: *mut u8, capacity: usize) -> i32;
@@ -365,6 +369,7 @@ impl AccountsWindow {
             if let Some(link) =
                 verification_link(url, code).filter(|_| login.expires_in.unwrap_or_default() > 0)
             {
+                #[cfg(not(windows))]
                 if sign_in.qr.is_none() {
                     sign_in.qr = qr_image(&link).map(|image| (link.clone(), image));
                 }

@@ -8,7 +8,29 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+
+#[cfg(windows)]
+trait FileExt {
+    fn read_exact_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<()>;
+}
+
+#[cfg(windows)]
+impl FileExt for File {
+    fn read_exact_at(&self, mut buffer: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        while !buffer.is_empty() {
+            let count = self.seek_read(buffer, offset)?;
+            if count == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            offset += count as u64;
+            buffer = &mut buffer[count..];
+        }
+        Ok(())
+    }
+}
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
@@ -45,10 +67,7 @@ struct Entry {
 }
 
 fn open_file(path: &Path) -> Result<File, String> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    let file = crate::platform_fs::open_read(path)
         .map_err(|_| "Choose a readable local .mrpack or instance .zip file.")?;
     if !file
         .metadata()
@@ -358,10 +377,9 @@ impl Archive {
             }
             fs::create_dir_all(target.parent().unwrap())
                 .map_err(|_| "Could not create a folder for the imported archive.")?;
-            let mut output = File::options()
+            let mut output = crate::platform_fs::private_file()
                 .create_new(true)
                 .write(true)
-                .mode(0o600)
                 .open(target)
                 .map_err(|_| "Could not create a file for the imported archive.")?;
             let mut copied = 0;

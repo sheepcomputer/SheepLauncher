@@ -1,13 +1,14 @@
 use super::{CapeSummary, ProfileSummary};
 use super::{offline_uuid, valid_id, valid_name};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::skins;
 use image::RgbaImage;
-use rustix::fs::{Mode, OFlags, open};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
+
 use std::path::Path;
 
 const INVALID: &str = "SheepLauncher's accounts.json is invalid. Restore a valid copy or move it aside and relaunch to sign in again.";
@@ -35,7 +36,7 @@ struct Revision {
 
 impl Revision {
     fn read(file: &File) -> Result<Self, String> {
-        let meta = file.metadata().map_err(|_| UNSAFE)?;
+        let meta = file.snapshot().map_err(|_| UNSAFE)?;
         Ok(Self {
             device: meta.dev(),
             inode: meta.ino(),
@@ -125,18 +126,13 @@ pub(super) struct Entitlement {
 }
 
 fn open_private(path: &Path) -> Result<Option<File>, String> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match open(path, flags, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let file = match crate::platform_fs::open_read(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(UNSAFE.into()),
     };
-    let meta = file.metadata().map_err(|_| UNSAFE)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
-    {
+    let meta = file.snapshot().map_err(|_| UNSAFE)?;
+    if !meta.is_file() || !crate::platform_fs::private_owner(&file) || meta.nlink() != 1 {
         return Err(UNSAFE.into());
     }
     Ok(Some(file))
@@ -187,7 +183,22 @@ impl Store {
 
     pub fn save(&mut self, data: &Path) -> Result<(), String> {
         let path = data.join("accounts.json");
+        #[cfg(windows)]
+        let _parent = crate::platform_fs::pin_directory(data).map_err(|_| SAVE_ERROR)?;
+        #[cfg(windows)]
+        let mut file = tempfile::Builder::new()
+            .make_in(data, crate::platform_fs::create_user_file)
+            .map_err(|_| SAVE_ERROR)?;
+        #[cfg(not(windows))]
         let mut file = tempfile::NamedTempFile::new_in(data).map_err(|_| SAVE_ERROR)?;
+        if !crate::platform_fs::private_owner(file.as_file())
+            || !file
+                .as_file()
+                .snapshot()
+                .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
+        {
+            return Err(SAVE_ERROR.into());
+        }
         serde_json::to_writer_pretty(&mut file, self).map_err(|_| SAVE_ERROR)?;
         file.as_file().sync_all().map_err(|_| SAVE_ERROR)?;
         let current = open_private(&path)

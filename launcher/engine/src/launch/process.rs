@@ -1,16 +1,24 @@
 use super::*;
-use crate::{metadata::Profile, runtime::Java};
+use crate::{
+    metadata::Profile,
+    platform_fs::{MetadataExt, Snapshot, open_directory, open_write},
+    runtime::Java,
+};
+#[cfg(unix)]
+use std::os::unix::{
+    io::AsRawFd,
+    process::{CommandExt, ExitStatusExt},
+};
+#[cfg(windows)]
+mod windows;
 use std::{
     fs,
     io::{self, Read, Write},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawFd,
-        process::{CommandExt, ExitStatusExt},
-    },
     path::Path,
     process::{Child, Command, Stdio},
 };
+#[cfg(windows)]
+pub(crate) use windows::ProcessGroup;
 
 const MAX_OUTPUT_LINE: usize = 1024 * 1024;
 const OMITTED: &str = "[An overlong console line was omitted.]";
@@ -87,13 +95,14 @@ impl Output {
     }
 }
 
-struct Running(Child, Output, Output);
+struct Running(Child, Output, Output, #[cfg(windows)] ProcessGroup);
 
 struct Client {
     pid: u32,
     _profiler: Option<Running>,
 }
 
+#[cfg(unix)]
 fn nonblocking(pipe: &impl std::os::fd::AsFd) -> Result<(), String> {
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     let flags = fcntl_getfl(pipe).map_err(|e| e.to_string())?;
@@ -102,7 +111,10 @@ fn nonblocking(pipe: &impl std::os::fd::AsFd) -> Result<(), String> {
 
 impl Running {
     fn spawn(mut cmd: Command, log: bool, stdin: bool) -> Result<Self, String> {
+        #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        let group = ProcessGroup::new(&mut cmd)?;
         if stdin {
             cmd.stdin(Stdio::piped());
         } else {
@@ -120,22 +132,41 @@ impl Running {
             })?,
             Output::default(),
             Output::default(),
+            #[cfg(windows)]
+            group,
         );
-        if let Some(input) = &process.0.stdin {
-            nonblocking(input)?;
+        #[cfg(windows)]
+        {
+            let mut process = process;
+            process.3.assign(&mut process.0)?;
+            Ok(process)
         }
-        if let Some(output) = &process.0.stdout {
-            nonblocking(output)?;
+        #[cfg(unix)]
+        {
+            if let Some(input) = &process.0.stdin {
+                nonblocking(input)?;
+            }
+            if let Some(output) = &process.0.stdout {
+                nonblocking(output)?;
+            }
+            if let Some(error) = &process.0.stderr {
+                nonblocking(error)?;
+            }
+            Ok(process)
         }
-        if let Some(error) = &process.0.stderr {
-            nonblocking(error)?;
-        }
-        Ok(process)
     }
 
     fn drain(&mut self, mut log: impl FnMut(&str, &str)) -> Result<usize, String> {
-        let stdout = self.1.drain(&mut self.0.stdout, &mut log)?;
-        let stderr = self.2.drain(&mut self.0.stderr, &mut log)?;
+        #[cfg(unix)]
+        let (stdout, stderr) = (
+            self.1.drain(&mut self.0.stdout, &mut log)?,
+            self.2.drain(&mut self.0.stderr, &mut log)?,
+        );
+        #[cfg(windows)]
+        let (stdout, stderr) = (
+            windows::drain(&mut self.1, &mut self.0.stdout, &mut log)?,
+            windows::drain(&mut self.2, &mut self.0.stderr, &mut log)?,
+        );
         Ok(stdout + stderr)
     }
 
@@ -153,6 +184,7 @@ impl Running {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn poll(&self, writing: bool) {
         let mut fds = [
             libc::pollfd {
@@ -180,6 +212,12 @@ impl Running {
         }
     }
 
+    #[cfg(windows)]
+    fn poll(&self, _: bool) {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    #[cfg(unix)]
     fn write(
         &mut self,
         bytes: &[u8],
@@ -220,15 +258,21 @@ impl Running {
         log: impl FnMut(&str, &str),
     ) -> Result<u32, String> {
         let direct = self.0.id();
-        if !wrapped || !cfg!(target_os = "macos") {
+        if !wrapped || !cfg!(any(target_os = "macos", windows)) {
             return Ok(direct);
         }
-        let selected = executable.metadata().map_err(|e| e.to_string())?;
+        let selected = executable.snapshot().map_err(|e| e.to_string())?;
         let mut identities = vec![crate::library::identity(&selected)];
         if let Some(home) = runtime_home {
             let jdk = home.parent().filter(|_| home.ends_with("jre"));
             for root in std::iter::once(home).chain(jdk) {
-                if let Ok(info) = root.join("bin/java").metadata()
+                if let Ok(info) = root
+                    .join(if cfg!(windows) {
+                        "bin/java.exe"
+                    } else {
+                        "bin/java"
+                    })
+                    .snapshot()
                     && info.is_file()
                 {
                     let id = crate::library::identity(&info);
@@ -238,7 +282,14 @@ impl Running {
                 }
             }
         }
-        self.wait_for_wrapper(cancelled, log, || matching_java(direct, &identities))
+        #[cfg(windows)]
+        let group = self.3.handle();
+        self.wait_for_wrapper(cancelled, log, || {
+            #[cfg(windows)]
+            return windows::matching_java(group, direct, &identities);
+            #[cfg(unix)]
+            matching_java(direct, &identities)
+        })
     }
 
     fn wait_for_wrapper(
@@ -267,8 +318,13 @@ impl Running {
     }
 
     fn terminate(&mut self) {
+        #[cfg(unix)]
         if let Some(pid) = rustix::process::Pid::from_raw(self.0.id() as i32) {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        #[cfg(windows)]
+        if !self.3.terminate() {
+            let _ = self.0.kill();
         }
         let _ = self.0.wait();
     }
@@ -288,7 +344,7 @@ fn matching_java(direct: u32, identities: &[(u64, u64)]) -> Option<u32> {
             return false;
         };
         let path = Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()));
-        path.metadata()
+        path.snapshot()
             .is_ok_and(|m| identities.contains(&crate::library::identity(&m)))
     };
     if matches(direct as i32) {
@@ -350,7 +406,7 @@ fn in_game_tree(mut pid: i32, direct: u32) -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn matching_java(_: u32, _: &[(u64, u64)]) -> Option<u32> {
     None
 }
@@ -381,12 +437,8 @@ fn fullscreen(path: &Path, key: &str, enable: bool) -> Result<bool, String> {
     if bytes == replaced {
         return Ok(false);
     }
-    if path.metadata().is_ok_and(|m| m.nlink() > 1) {
-        let mut file = File::options()
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| e.to_string())?;
+    if path.snapshot().is_ok_and(|m| m.nlink() > 1) {
+        let mut file = open_write(path).map_err(|e| e.to_string())?;
         if !file.metadata().is_ok_and(|m| m.is_file())
             || !crate::library::matches_path(&file, path)
             || crate::library::config_snapshot(path)? != bytes
@@ -424,7 +476,7 @@ impl Preferences {
                     .map_err(|_| format!("Could not read fullscreen preferences in {file}."))?;
                 continue;
             }
-            let parent = File::open(path.parent().ok_or("Invalid preferences path.")?)
+            let parent = open_directory(path.parent().ok_or("Invalid preferences path.")?)
                 .map_err(|e| e.to_string())?;
             if fullscreen(&path, key, false)
                 .map_err(|_| format!("Could not apply windowed mode in {file}."))?
@@ -506,10 +558,14 @@ impl Job {
                 }
                 process.finish(|level, message| self.log(level, message))?;
                 if game || flag(&self.settings, "LogPrePostOutput") {
-                    if let Some(code) = status.code() {
-                        self.log("LAUNCHER", &format!("Process exited with code {code}."));
-                    } else if self.cancelled() && status.signal() == Some(libc::SIGKILL) {
+                    #[cfg(unix)]
+                    let killed = status.signal() == Some(libc::SIGKILL);
+                    #[cfg(windows)]
+                    let killed = status.code() == Some(windows::TERMINATED);
+                    if self.cancelled() && killed {
                         self.log("ERROR", "Process was killed by user.");
+                    } else if let Some(code) = status.code() {
+                        self.log("LAUNCHER", &format!("Process exited with code {code}."));
                     } else {
                         self.log("LAUNCHER", "Process crashed.");
                     }
@@ -802,7 +858,7 @@ Launch anyway?"
 
     pub(super) fn start_playtime(&self, started: Instant) -> Result<(), String> {
         let mut playtime = self.session.playtime.lock().unwrap();
-        let directory = self.lock.metadata().map_err(|e| e.to_string())?;
+        let directory = self.lock.snapshot().map_err(|e| e.to_string())?;
         let mut cfg = self.current_config()?;
         cfg.insert(
             "lastLaunchTime".into(),
@@ -837,8 +893,13 @@ Launch anyway?"
     }
 
     fn finish_failed_start(&mut self, game: &mut Running) {
+        #[cfg(unix)]
         if let Some(input) = &mut game.0.stdin {
             let _ = input.write(b"abort\n");
+        }
+        #[cfg(windows)]
+        if let Some(mut input) = game.0.stdin.take() {
+            let _ = std::thread::Builder::new().spawn(move || input.write_all(b"abort\n"));
         }
         drop(game.0.stdin.take());
         let start = Instant::now();
@@ -904,7 +965,7 @@ Launch anyway?"
                     return Err(error.to_string());
                 }
                 drop(game.0.stdin.take());
-                if profiled || !cfg!(target_os = "macos") {
+                if profiled || !cfg!(any(target_os = "macos", windows)) {
                     game.wait_for_wrapper(
                         &|| self.cancelled(),
                         |level, message| self.log(level, message),
@@ -1337,7 +1398,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod lifecycle_tests {
     use super::*;
     use std::cell::Cell;
@@ -1520,31 +1581,6 @@ mod lifecycle_tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn oversized_physical_lines_never_emit_partial_tokens_or_lose_the_next_line() {
-        let mut input = vec![b'x'; MAX_OUTPUT_LINE - 5];
-        input.extend_from_slice(b"fixture-game-token\nnext\r line\n");
-        input.extend_from_slice(&vec![b'y'; MAX_OUTPUT_LINE + 1]);
-        let mut pipe = Some(std::io::Cursor::new(input));
-        let mut output = Output::default();
-        let mut messages = Vec::new();
-        while pipe.is_some() {
-            output
-                .drain(&mut pipe, &mut |level, message| {
-                    messages.push((level.to_owned(), message.to_owned()));
-                })
-                .unwrap();
-        }
-        assert_eq!(
-            messages,
-            [
-                ("WARNING".into(), OMITTED.into()),
-                ("UNKNOWN".into(), "next line".into()),
-                ("WARNING".into(), OMITTED.into()),
-            ]
-        );
     }
 
     fn wrapper_java() -> Java {
@@ -2077,5 +2113,35 @@ exit "$1"
             .is_err()
         );
         assert!(!job.game.join("post.complete").exists());
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_physical_lines_never_emit_partial_tokens_or_lose_the_next_line() {
+        let mut input = vec![b'x'; MAX_OUTPUT_LINE - 5];
+        input.extend_from_slice(b"fixture-game-token\nnext\r line\n");
+        input.extend_from_slice(&vec![b'y'; MAX_OUTPUT_LINE + 1]);
+        let mut pipe = Some(std::io::Cursor::new(input));
+        let mut output = Output::default();
+        let mut messages = Vec::new();
+        while pipe.is_some() {
+            output
+                .drain(&mut pipe, &mut |level, message| {
+                    messages.push((level.to_owned(), message.to_owned()));
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            messages,
+            [
+                ("WARNING".into(), OMITTED.into()),
+                ("UNKNOWN".into(), "next line".into()),
+                ("WARNING".into(), OMITTED.into()),
+            ]
+        );
     }
 }

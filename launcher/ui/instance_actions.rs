@@ -24,6 +24,7 @@ pub(super) enum InstanceAction {
     InstanceFolder,
     Copy,
     Export,
+    #[cfg_attr(windows, allow(dead_code))]
     Shortcut,
     Delete,
 }

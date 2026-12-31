@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use gpui::{
     AnyElement, App, Context, FontWeight, SharedString, Window, WindowAppearance, div, prelude::*,
@@ -29,7 +29,7 @@ use super::{Field, Group, PageSpec, Preferences};
 use crate::{
     backend::LogLevel,
     client::{WorkspaceStore, setting},
-    macos,
+    platform,
 };
 
 const CONSOLE_SETTINGS: Group = Group {
@@ -87,6 +87,7 @@ pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
                 Field::Custom("Customize background"),
             ],
         },
+        #[cfg(not(windows))]
         Group {
             label: "Dock Icon",
             fields: &[Field::DockIcon],
@@ -398,7 +399,7 @@ impl Preferences {
 
     pub(super) fn language_selector(&self, cx: &Context<Self>) -> AnyElement {
         let locale = self.get("Language", cx);
-        let name = macos::language_name(&locale);
+        let name = platform::language_name(&locale);
         div()
             .flex()
             .items_center()
@@ -446,7 +447,7 @@ impl Preferences {
                 language::catalogs(&self.launcher.data.join("translations"))
                     .into_keys()
                     .map(|code| {
-                        let name = macos::language_name(&code);
+                        let name = platform::language_name(&code);
                         (code, name)
                     }),
             )
@@ -515,12 +516,7 @@ impl Preferences {
 
 fn open_folder(path: PathBuf) -> std::io::Result<()> {
     fs::create_dir_all(&path)?;
-    let status = Command::new("/usr/bin/open").arg(path).status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other("Finder couldn’t open this folder."))
-    }
+    platform::open_folder(&path)
 }
 
 pub(in crate::workspace) fn translate(source: &str) -> SharedString {
@@ -539,7 +535,7 @@ pub(super) fn apply_appearance(launcher: &WorkspaceStore, cx: &mut App) {
         setting(&defaults, "ConsoleFontSize").and_then(|size| size.parse().ok()),
     );
     apply_theme(&defaults, &root, &preferences, cx);
-    macos::dock_icon::select(
+    platform::dock_icon::select(
         &setting(&defaults, "DockIcon").unwrap_or_default(),
         &preferences["ColorScheme"],
         crate::workspace::theme::light_mode(),
@@ -568,7 +564,7 @@ pub(in crate::workspace) fn apply_theme(
     };
     cx.set_window_appearance(appearance);
     let accent = match setting(defaults, "AccentSource").as_deref() {
-        Some("system") => macos::system_accent(),
+        Some("system") => platform::system_accent(),
         Some("custom") => setting(defaults, "AccentColor")
             .as_deref()
             .and_then(custom_theme::hex_color),

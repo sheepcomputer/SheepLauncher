@@ -273,15 +273,10 @@ impl FileCheck {
     }
 
     pub(crate) fn matches(&self, path: &Path) -> bool {
-        use std::os::unix::fs::OpenOptionsExt;
         if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             return false;
         }
-        let Ok(mut file) = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        else {
+        let Ok(mut file) = crate::platform_fs::open_read(path) else {
             return false;
         };
         let Ok(meta) = file.metadata() else {

@@ -320,11 +320,7 @@ impl ArchiveRequest {
 }
 
 fn archive_for_confirmation(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut source = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    let mut source = crate::platform::open_file(path)?;
     let metadata = source.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());

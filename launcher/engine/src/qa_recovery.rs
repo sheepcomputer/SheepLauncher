@@ -1,3 +1,4 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     AccountSnapshot, Engine, LaunchReceipt, LaunchRequest, ProfileSummary, Reply,
     accounts::{LoginRequest, ProfileName, ProfileResponse, RefreshRequest, SignInMethod},
@@ -5,7 +6,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -46,7 +47,7 @@ struct State {
 }
 
 fn private_marker(path: &Path) -> bool {
-    path.symlink_metadata()
+    path.linked_snapshot()
         .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
 }
 

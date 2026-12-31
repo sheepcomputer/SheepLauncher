@@ -34,6 +34,7 @@ const OPTIONAL_COMPONENTS: &[SidebarComponent] = &[
     SidebarComponent::Action(Worlds, "sidebar-worlds"),
     SidebarComponent::Action(ConfigFolder, "sidebar-config-folder"),
     SidebarComponent::Action(ChangeGroup, "sidebar-group"),
+    #[cfg(not(windows))]
     SidebarComponent::Action(Shortcut, "sidebar-create-shortcut"),
 ];
 
@@ -277,7 +278,7 @@ impl Workspace {
     fn sidebar_wiggle_period(&self) -> Option<Duration> {
         self.pane_motion
             .duration()
-            .filter(|_| self.customizing_sidebar && !macos::reduce_motion())
+            .filter(|_| self.customizing_sidebar && !platform::reduce_motion())
             .map(|duration| duration + Duration::from_millis(160))
     }
 

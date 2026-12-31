@@ -1,3 +1,4 @@
+use crate::platform_fs::Snapshot;
 use crate::{
     Engine, Reply,
     content::{FileSelection, regular, revision, screenshot},
@@ -360,8 +361,9 @@ fn read_screenshot(path: &Path, selection: &FileSelection, limit: usize) -> Repl
 
     const ERROR: &str = "A selected screenshot could not be read or exceeds the upload size limit.";
     let file = read_file(path, u64::MAX).map_err(|_| CHANGED)?;
-    let check = |meta: &std::fs::Metadata| regular(meta) && revision(meta) == selection.revision;
-    let before = file.metadata().map_err(|_| CHANGED)?;
+    let check =
+        |meta: &crate::platform_fs::Metadata| regular(meta) && revision(meta) == selection.revision;
+    let before = file.snapshot().map_err(|_| CHANGED)?;
     if !check(&before) {
         return Err(CHANGED.into());
     }
@@ -374,8 +376,8 @@ fn read_screenshot(path: &Path, selection: &FileSelection, limit: usize) -> Repl
         .read_to_end(&mut bytes)
         .map_err(|_| ERROR)?;
     if bytes.len() as u64 != before.len()
-        || !check(&file.metadata().map_err(|_| CHANGED)?)
-        || !check(&path.symlink_metadata().map_err(|_| CHANGED)?)
+        || !check(&file.snapshot().map_err(|_| CHANGED)?)
+        || !check(&path.linked_snapshot().map_err(|_| CHANGED)?)
     {
         return Err(CHANGED.into());
     }
@@ -532,7 +534,7 @@ mod tests {
         save(&path, [20, 110, 30]);
         let select = || FileSelection {
             id: "Shot.png".into(),
-            revision: revision(&fs::metadata(&path).unwrap()),
+            revision: revision(&path.snapshot().unwrap()),
         };
         let first = select();
         let load = |file| screenshots(temp.path(), &[file]);

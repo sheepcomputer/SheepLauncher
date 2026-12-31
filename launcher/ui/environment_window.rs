@@ -18,7 +18,7 @@ use super::{
     theme::{self, color},
     view::add::{dropdown_menu, menu_choice},
 };
-use crate::{CloseAuxiliaryWindow, macos};
+use crate::{CloseAuxiliaryWindow, platform};
 
 fn export_to_file(
     env: Environment,
@@ -100,7 +100,7 @@ impl Workspace {
         let options =
             shell::standard_settings_options(translate("Add Player"), px(620.), px(420.), cx);
         let pending = cx.open_window(options, move |window, app| {
-            macos::configure_settings_window(window, macos::SettingsWindow::AddPlayer);
+            platform::configure_settings_window(window, platform::SettingsWindow::AddPlayer);
             app.new(|cx| {
                 let mut editor = EnvironmentWindow::new(owner, cx.focus_handle(), cx);
                 editor.edit(env, DraftMode::Player, window, cx);

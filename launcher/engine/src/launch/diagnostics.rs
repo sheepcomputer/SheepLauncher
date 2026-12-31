@@ -1,5 +1,6 @@
 use super::{prepare::Artifacts, script, *};
 use crate::metadata::Profile;
+use crate::platform_fs::Snapshot;
 use std::fs;
 
 const LIST_LIMIT: usize = 1024;
@@ -99,12 +100,16 @@ fn argument_label(arg: &str) -> &str {
 
 impl Job {
     fn log_system_info(&self) {
+        #[cfg(unix)]
         let system = rustix::system::uname();
         #[cfg(target_os = "macos")]
         let os = sysctl_text(c"kern.osproductversion")
             .map_or_else(|| "macOS".to_owned(), |version| format!("macOS {version}"));
         #[cfg(not(target_os = "macos"))]
         let os = std::env::consts::OS;
+        #[cfg(windows)]
+        self.log("LAUNCHER", &format!("OS: {os}"));
+        #[cfg(unix)]
         self.log(
             "LAUNCHER",
             &format!(
@@ -253,7 +258,7 @@ impl Job {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let Ok(meta) = entry.path().symlink_metadata() else {
+            let Ok(meta) = entry.path().linked_snapshot() else {
                 continue;
             };
             if !crate::content::allowed(section, &name, &meta) {
@@ -498,7 +503,11 @@ mod tests {
             .push(job.path.join("libraries/fixture-game-token.jar"));
         job.log_launch_info(&profile, &artifacts).unwrap();
         let output = lines(&events);
+        #[cfg(windows)]
+        assert!(output.contains("OS: windows"));
+        #[cfg(unix)]
         let kernel = rustix::system::uname();
+        #[cfg(unix)]
         assert!(output.contains(&format!(
             " | {} | {}\nCPU: ",
             kernel.sysname().to_string_lossy(),

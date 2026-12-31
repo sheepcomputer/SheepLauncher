@@ -30,7 +30,7 @@ use super::{
     theme::{self, color},
     toolbar,
 };
-use crate::{CloseAuxiliaryWindow, client::WorkspaceStore, macos};
+use crate::{CloseAuxiliaryWindow, client::WorkspaceStore, platform};
 
 use launcher::general;
 pub(super) use launcher::translate;
@@ -73,6 +73,7 @@ enum Field {
     PaneAnimation,
     PaneStyle,
     AppearanceSlider(theme::glass::Control),
+    #[cfg_attr(windows, allow(dead_code))]
     DockIcon,
     ThemeGallery(bool),
     ThemeTools,
@@ -95,7 +96,7 @@ impl Field {
             Self::ToolbarLayout => Some((toolbar::LAYOUT_KEY, "above")),
             Self::PaneAnimation => Some((pane_animation::KEY, "natural")),
             Self::PaneStyle => Some((pane_appearance::STYLE, "comfortable")),
-            Self::DockIcon => Some(("DockIcon", macos::dock_icon::SYSTEM)),
+            Self::DockIcon => Some(("DockIcon", platform::dock_icon::SYSTEM)),
             _ => None,
         }
     }
@@ -367,7 +368,7 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_settings_window(window, macos::SettingsWindow::Launcher);
+                platform::configure_settings_window(window, platform::SettingsWindow::Launcher);
                 app.new(|cx| {
                     if let Some(workspace) = owner.upgrade() {
                         cx.observe(&workspace, |prefs: &mut Preferences, workspace, cx| {
@@ -422,7 +423,7 @@ impl Workspace {
                     values.insert(toolbar::LAYOUT_KEY, toolbar.layout.value().into());
                     values.insert(toolbar::BEHAVIOR_KEY, toolbar.behavior.value().into());
                     let dock_icon_scroll = ScrollHandle::new();
-                    if let Some(index) = macos::dock_icon::ARTWORK
+                    if let Some(index) = platform::dock_icon::ARTWORK
                         .iter()
                         .position(|icon| icon.id == values["DockIcon"])
                     {
@@ -501,7 +502,7 @@ impl Workspace {
                     }
                     cx.observe_window_activation(window, |prefs, window, cx| {
                         if window.is_window_active() {
-                            macos::dock_icon::invalidate_system_preview();
+                            platform::dock_icon::invalidate_system_preview();
                             if prefs.page.label == launcher::APPEARANCE_PAGE {
                                 prefs.invalidate_theme_gallery();
                             }
@@ -836,7 +837,11 @@ impl Preferences {
                 cx.refresh_windows();
             }
             if let Some(icon) = changes.get("DockIcon") {
-                macos::dock_icon::select(icon, &self.initial["ColorScheme"], theme::light_mode());
+                platform::dock_icon::select(
+                    icon,
+                    &self.initial["ColorScheme"],
+                    theme::light_mode(),
+                );
             }
             let reload_library = changes.keys().any(|key| {
                 *key != "DockIcon"

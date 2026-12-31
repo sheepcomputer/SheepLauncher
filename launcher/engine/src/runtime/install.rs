@@ -1,7 +1,9 @@
+use super::java::JAVA_BIN;
 use super::{
     DownloadPhase, JavaBuild, JavaBuildRequest, JavaDownload, JavaDownloadRequest,
     JavaDownloadResult, known, safe_id,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply,
     library::rename_exclusive,
@@ -9,13 +11,14 @@ use crate::{
     order::natural_cmp,
 };
 use serde_json::Value;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use serde_json::json;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -58,7 +61,7 @@ pub(super) fn runtime_tree(
             return Err("Aborted".into());
         }
         let path = root.join(&relative);
-        let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+        let metadata = path.linked_snapshot().map_err(|e| e.to_string())?;
         if metadata.is_dir() {
             for entry in fs::read_dir(&path).map_err(|e| e.to_string())? {
                 if cancelled() {
@@ -96,8 +99,7 @@ pub(super) fn runtime_tree(
 }
 
 fn exchange(source: &Path, target: &Path) -> Result<(), String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, source, CWD, target, RenameFlags::EXCHANGE)
+    crate::platform_fs::exchange(source, target)
         .map_err(|_| "Could not exchange managed Java installations.".into())
 }
 
@@ -105,6 +107,9 @@ pub(super) fn platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "mac-os-arm64",
         ("macos", "x86_64") => "mac-os-x64",
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", "x86") => "windows-x86",
         ("linux", "x86_64") => "linux-x64",
         ("linux", "aarch64") => "linux-arm64",
         _ => "",
@@ -197,6 +202,16 @@ fn id(runtime: &Value) -> String {
     )
 }
 
+#[cfg(windows)]
+fn executable(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err("Missing Java runtime file.".into())
+    }
+}
+
+#[cfg(unix)]
 fn executable(path: &Path) -> Result<(), String> {
     let mode = path
         .metadata()
@@ -207,6 +222,12 @@ fn executable(path: &Path) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+fn link(_: &Path, _: &Path, _: &str) -> Result<(), String> {
+    Err("Links in Java runtime archives are unsupported on Windows.".into())
+}
+
+#[cfg(unix)]
 fn link(root: &Path, path: &Path, target: &str) -> Result<(), String> {
     if target.is_empty() || Path::new(target).is_absolute() || target.contains(['\\', '\0']) {
         return Err("Invalid Java link.".into());
@@ -454,8 +475,18 @@ impl ArchiveEntries<'_> {
     }
 }
 
+#[cfg(windows)]
 fn bundle(dest: &Path) -> Result<(), String> {
-    if dest.join("bin/java").is_file() {
+    if dest.join(JAVA_BIN).is_file() {
+        Ok(())
+    } else {
+        Err("Missing bin/java.exe in Java archive.".into())
+    }
+}
+
+#[cfg(unix)]
+fn bundle(dest: &Path) -> Result<(), String> {
+    if dest.join(JAVA_BIN).is_file() {
         return Ok(());
     }
     let mut paths = vec![dest.to_owned()];
@@ -465,7 +496,7 @@ fn bundle(dest: &Path) -> Result<(), String> {
     let home = paths
         .into_iter()
         .map(|path| path.join("Contents/Home"))
-        .find(|path| path.join("bin/java").is_file())
+        .find(|path| path.join(JAVA_BIN).is_file())
         .ok_or("Failed to find Java binary path")?;
     for entry in fs::read_dir(home).map_err(|e| e.to_string())?.flatten() {
         let target = entry.path();
@@ -623,7 +654,7 @@ impl Engine {
                 || !target.join(".sheep-installed").is_file()
                 || target.join(".sheep-installed").is_symlink())
         {
-            return Ok(AutomaticRuntime::Ready(target.join("bin/java")));
+            return Ok(AutomaticRuntime::Ready(target.join(JAVA_BIN)));
         }
         if !supported_download(runtime) {
             return Ok(AutomaticRuntime::DownloadFailed(
@@ -645,7 +676,7 @@ impl Engine {
                 return Err("The managed Java directory changed during installation.".into());
             }
             self.prepare_runtime(runtime, &stage, cancelled)?;
-            check(&stage.staging.path().join("runtime/bin/java"))?;
+            check(&stage.staging.path().join("runtime").join(JAVA_BIN))?;
             self.publish_runtime(stage, cancelled, None, || {
                 self.save_runtime_hash(name, previous.as_deref(), Some(hash))
             })
@@ -755,7 +786,7 @@ impl Engine {
             _ => return Err("The selected Java download has an unsupported format.".into()),
         }
         bundle(&dest)?;
-        let binary = dest.join("bin/java");
+        let binary = dest.join(JAVA_BIN);
         if !super::java::executable(&binary)
             || !binary
                 .canonicalize()
@@ -850,11 +881,11 @@ impl Engine {
             }
             return Err(error);
         }
-        Ok(target.join("bin/java"))
+        Ok(target.join(JAVA_BIN))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, fmt::Write};
+use std::collections::BTreeMap;
+#[cfg(not(windows))]
+use std::fmt::Write;
 
 use gpui::{Keystroke, Modifiers, OperatingSystem};
 use serde::{Deserialize, Serialize};
@@ -269,7 +271,10 @@ const INSTANCE_SHORTCUTS: &[Shortcut<InstanceAction>] = &[
 
 impl InstanceAction {
     pub fn all() -> impl Iterator<Item = Self> {
-        INSTANCE_SHORTCUTS.iter().map(|shortcut| shortcut.action)
+        INSTANCE_SHORTCUTS
+            .iter()
+            .map(|shortcut| shortcut.action)
+            .filter(|action| !cfg!(windows) || *action != Self::CreateShortcut)
     }
 
     fn shortcut(self) -> &'static Shortcut<Self> {
@@ -317,6 +322,7 @@ impl TabCommand {
             .chain(InstanceAction::all().map(Self::Instance))
     }
 
+    #[cfg(not(windows))]
     pub fn game_shortcut_name(self) -> Option<&'static str> {
         Some(match self {
             Self::New => "new-tab",
@@ -384,7 +390,11 @@ impl TabCommand {
         };
         sources
             .iter()
-            .map(|source| TabBinding::from_keystroke(&Keystroke::parse(source).unwrap()).unwrap())
+            .map(|source| {
+                #[cfg(windows)]
+                let source = source.replace("cmd-", "ctrl-");
+                TabBinding::try_from(source.to_string()).expect("valid default binding")
+            })
             .collect()
     }
 }
@@ -395,6 +405,11 @@ pub struct TabBinding {
     modifiers: Modifiers,
     key: String,
 }
+
+#[cfg(windows)]
+const KEYBOARD_OS: OperatingSystem = OperatingSystem::Windows;
+#[cfg(not(windows))]
+const KEYBOARD_OS: OperatingSystem = OperatingSystem::Mac;
 
 impl TabBinding {
     pub fn from_keystroke(stroke: &Keystroke) -> Result<Self, String> {
@@ -441,6 +456,11 @@ impl TabBinding {
             key: key.into(),
         };
         let reserved_for = match binding.gpui_binding().as_str() {
+            "ctrl-a" if cfg!(windows) => "Select All",
+            "ctrl-c" if cfg!(windows) => "Copy",
+            "ctrl-v" if cfg!(windows) => "Paste",
+            "ctrl-x" if cfg!(windows) => "Cut",
+            "alt-tab" | "alt-shift-tab" if cfg!(windows) => "the Windows app switcher",
             "cmd-tab" | "cmd-shift-tab" => "the macOS app switcher",
             "cmd-space" | "alt-cmd-space" => "Spotlight",
             "cmd-a" => "Select All",
@@ -456,15 +476,28 @@ impl TabBinding {
     }
 
     pub fn gpui_binding(&self) -> String {
-        self.keystroke().unparse(OperatingSystem::Mac)
+        self.keystroke().unparse(KEYBOARD_OS)
     }
 
     pub fn display(&self) -> String {
-        self.display_keys().concat()
+        self.display_keys()
+            .join(if cfg!(windows) { "+" } else { "" })
     }
 
     pub fn display_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
+        #[cfg(windows)]
+        for (held, label) in [
+            (self.modifiers.control, "Ctrl"),
+            (self.modifiers.alt, "Alt"),
+            (self.modifiers.shift, "Shift"),
+            (self.modifiers.platform, "Win"),
+        ] {
+            if held {
+                keys.push(label.to_owned());
+            }
+        }
+        #[cfg(not(windows))]
         for (held, glyph) in [
             (self.modifiers.control, '⌃'),
             (self.modifiers.alt, '⌥'),
@@ -529,8 +562,8 @@ impl TryFrom<String> for TabBinding {
     type Error = String;
 
     fn try_from(source: String) -> Result<Self, Self::Error> {
-        let stroke = Keystroke::parse_with_os(&source, OperatingSystem::Mac)
-            .map_err(|error| error.to_string())?;
+        let stroke =
+            Keystroke::parse_with_os(&source, KEYBOARD_OS).map_err(|error| error.to_string())?;
         Self::from_keystroke(&stroke)
     }
 }
@@ -741,6 +774,7 @@ impl TabKeybindings {
         Ok(())
     }
 
+    #[cfg(not(windows))]
     pub fn native_config(&self) -> String {
         let mut contents = String::from("MW_SHORTCUTS_2\n");
         for command in TabCommand::all() {
@@ -752,4 +786,15 @@ impl TabKeybindings {
         }
         contents
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_default_bindings_are_valid() {
+    let bindings = TabKeybindings::default();
+    bindings.validate().unwrap();
+    assert_eq!(
+        bindings.binding(TabCommand::New).unwrap().gpui_binding(),
+        "ctrl-t"
+    );
 }

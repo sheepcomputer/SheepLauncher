@@ -1,6 +1,7 @@
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{library::identity, metadata::MAX_METADATA};
-use std::{collections::BTreeMap, io::ErrorKind, os::unix::fs::MetadataExt};
+use std::{collections::BTreeMap, io::ErrorKind};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,7 +16,7 @@ impl Stamp {
         if path.parent().is_none_or(|parent| !safe_dir(parent)) {
             return Self::Unavailable;
         }
-        match path.symlink_metadata() {
+        match path.linked_snapshot() {
             Err(error) if error.kind() == ErrorKind::NotFound => return Self::Missing,
             Ok(meta) if meta.is_file() && meta.len() <= limit => {}
             _ => return Self::Unavailable,
@@ -25,7 +26,7 @@ impl Stamp {
 
     fn hash(path: &Path, limit: u64) -> Option<[u8; 32]> {
         let mut file = read_file(path, limit).ok()?;
-        let meta = file.metadata().ok()?;
+        let meta = file.snapshot().ok()?;
         let mut hash = Sha256::new();
         hash.update(meta.dev().to_le_bytes());
         hash.update(meta.ino().to_le_bytes());
@@ -40,7 +41,7 @@ impl Stamp {
             remaining = remaining.checked_sub(count as u64)?;
             hash.update(&buffer[..count]);
         }
-        let after = path.symlink_metadata().ok()?;
+        let after = path.linked_snapshot().ok()?;
         (remaining == 0
             && after.is_file()
             && identity(&after) == identity(&meta)

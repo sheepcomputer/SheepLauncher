@@ -122,11 +122,15 @@ const GROUPS: &[Group] = &[
         tab: Minecraft,
         key: "OverrideWindow",
         name: "Game Window",
+        #[cfg(not(windows))]
         hint: "Window dimensions apply when launching into a single, unsplit tab and fit the available screen.",
+        #[cfg(windows)]
+        hint: "Minecraft opens in a separate window.",
         fields: &[
             ("LaunchMaximized", "Start Minecraft maximized"),
             ("MinecraftWinWidth", "Window width (pixels)"),
             ("MinecraftWinHeight", "Window height (pixels)"),
+            #[cfg(not(windows))]
             ("CloseAfterLaunch", "Hide the launcher when the game opens"),
             (
                 "QuitAfterGameStop",

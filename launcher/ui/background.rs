@@ -12,7 +12,7 @@ use super::{
     scrollbar, theme,
     view::add::{dropdown_menu, dropdown_trigger, menu_choice},
 };
-use crate::macos::{self, PaperPreview};
+use crate::platform::{self, PaperPreview};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
     Context, Corners, Div, Entity, FocusHandle, FontWeight, ObjectFit, Render, RenderImage, Role,
@@ -1171,7 +1171,7 @@ impl BackgroundEditor {
         let target = if self.minimized { 0. } else { 1. };
         let progress = self.owner.upgrade().and_then(|owner| {
             let motion = &owner.read(cx).pane_motion;
-            if !motion.enabled(macos::reduce_motion()) {
+            if !motion.enabled(platform::reduce_motion()) {
                 return None;
             }
             motion.progress_since(start, Instant::now())
@@ -1210,7 +1210,7 @@ impl BackgroundEditor {
         let Some(id) = self.library.active else {
             return;
         };
-        let Ok(files) = macos::pick_download_file(window) else {
+        let Ok(files) = platform::pick_download_file(cx, window) else {
             return;
         };
         cx.spawn(async move |editor, cx| {
@@ -1775,6 +1775,9 @@ impl BackgroundEditor {
                     },
                 )),
         );
+        #[cfg(windows)]
+        let effects = vec!["none".to_string()];
+        #[cfg(not(windows))]
         let effects = std::iter::once("none".to_string())
             .chain(
                 CATALOG

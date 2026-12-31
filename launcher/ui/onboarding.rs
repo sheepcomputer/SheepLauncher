@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     client::{self, WorkspaceStore},
-    icons, macos,
+    icons, platform,
 };
 
 const COMPLETE: &str = "OnboardingComplete";
@@ -62,7 +62,7 @@ impl Onboarding {
 
     fn light(&self) -> bool {
         match self.values["ColorScheme"].as_str() {
-            "auto" => macos::system_light(),
+            "auto" => platform::system_light(),
             "light" => true,
             _ => false,
         }
@@ -235,8 +235,9 @@ impl Workspace {
             window.set_background_appearance(background);
             self.window_background = Some(background);
         }
+        #[cfg(not(windows))]
         if let Some(glass) = theme::glass_effect() {
-            macos::adjust_glass(glass.blur, glass.saturation, glass.brightness);
+            platform::adjust_glass(glass.blur, glass.saturation, glass.brightness);
         }
         let appearance = flow.appearance;
         let layout = flow.layout();

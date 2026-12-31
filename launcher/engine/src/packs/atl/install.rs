@@ -1,5 +1,5 @@
 use super::{CDN, Pack, optional, *};
-use std::os::unix::fs::MetadataExt;
+use crate::platform_fs::{MetadataExt, Snapshot};
 
 const BAD_MANIFEST: &str = "Could not understand pack manifest.";
 const BAD_FILE: &str = "Invalid ATLauncher mod file.";
@@ -21,7 +21,7 @@ fn phase(row: &Value) -> Phase {
 }
 
 #[derive(Default)]
-struct BundledFiles(HashMap<PathBuf, (Phase, fs::Metadata)>);
+struct BundledFiles(HashMap<PathBuf, (Phase, crate::platform_fs::Metadata)>);
 
 impl BundledFiles {
     fn extract(
@@ -39,7 +39,7 @@ impl BundledFiles {
             Ok(())
         })?;
         for path in paths {
-            let meta = path.symlink_metadata().map_err(|_| BAD_FILE)?;
+            let meta = path.linked_snapshot().map_err(|_| BAD_FILE)?;
             if !meta.is_file() {
                 return Err(BAD_FILE.into());
             }
@@ -52,7 +52,7 @@ impl BundledFiles {
         let Some((previous, original)) = self.0.get(target) else {
             return Ok(false);
         };
-        let current = target.symlink_metadata().map_err(|_| BAD_FILE)?;
+        let current = target.linked_snapshot().map_err(|_| BAD_FILE)?;
         if *previous >= phase
             || !current.is_file()
             || crate::library::identity(&current) != crate::library::identity(original)
@@ -539,7 +539,8 @@ fn add_patches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Cursor, os::unix::fs::symlink};
+    use crate::platform_fs::symlink;
+    use std::io::Cursor;
 
     fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

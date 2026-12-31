@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn linked_or_replaced_environment_folders_never_redirect_an_edit() {
-        use std::os::unix::fs::symlink;
+        use crate::platform_fs::symlink;
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("environments");
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn exporting_cannot_replace_live_definitions_through_aliases() {
-        use std::os::unix::fs::symlink;
+        use crate::platform_fs::symlink;
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("environments");

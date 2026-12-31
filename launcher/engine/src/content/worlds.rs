@@ -2,6 +2,7 @@ use super::{
     ContentItem, WorldAction, WorldSelection, folder, names, read_file, regular, rename_exclusive,
     revision, valid_name,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply,
     content::files::publication::{Batch, Work},
@@ -13,7 +14,6 @@ use std::path::PathBuf;
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
     process::{Command, Stdio},
 };
@@ -64,7 +64,7 @@ pub(super) fn describe(world: &Path, item: &mut ContentItem) -> Result<(), Strin
     {
         item.name = name.to_owned();
     }
-    let meta = world.symlink_metadata().map_err(|e| e.to_string())?;
+    let meta = world.linked_snapshot().map_err(|e| e.to_string())?;
     if crate::library::identity(&meta) != before {
         return Err(INVALID_WORLD.into());
     }
@@ -86,7 +86,7 @@ pub(super) fn describe(world: &Path, item: &mut ContentItem) -> Result<(), Strin
         });
     }
     let path = world.join("icon.png");
-    if path.symlink_metadata().is_ok_and(|m| regular(&m)) {
+    if path.linked_snapshot().is_ok_and(|m| regular(&m)) {
         item.icon_path = Some(path);
     }
     let seed = level
@@ -257,7 +257,7 @@ fn zip_tree(
     if relative.components().count() >= 62 || *count >= MAX_FILES {
         return Err(error.into());
     }
-    let before = root.symlink_metadata().map_err(|_| error)?;
+    let before = root.linked_snapshot().map_err(|_| error)?;
     if !before.is_dir() {
         return Err(error.into());
     }
@@ -275,7 +275,7 @@ fn zip_tree(
         }
         let path = root.join(&name);
         let dest = relative.join(&name);
-        let meta = path.symlink_metadata().map_err(|_| error)?;
+        let meta = path.linked_snapshot().map_err(|_| error)?;
         if meta.is_dir() {
             zip_tree(writer, &path, &dest, count, remaining)?;
         } else {
@@ -295,7 +295,7 @@ fn zip_tree(
             if written != meta.len()
                 || written > *remaining
                 || !path
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .is_ok_and(|m| revision(&m) == revision(&meta))
             {
                 return Err(error.into());
@@ -304,7 +304,7 @@ fn zip_tree(
         }
     }
     if !root
-        .symlink_metadata()
+        .linked_snapshot()
         .is_ok_and(|m| revision(&m) == revision(&before))
     {
         return Err(error.into());
@@ -319,7 +319,7 @@ fn export(instance: &Path, world: &Path, name: &str) -> Reply<PathBuf> {
     }
     let exports = folder(instance, Path::new("exports"), true)?;
     let destination = exports.join(&name_zip);
-    if destination.symlink_metadata().is_ok() {
+    if destination.linked_snapshot().is_ok() {
         return Err(
             "An export with this name already exists in the instance exports folder.".into(),
         );
@@ -391,7 +391,7 @@ pub(super) fn update(
     let world = folder(worlds, Path::new(id), false)?;
     let check_selection = || {
         super::check_world(
-            &world.symlink_metadata().map_err(|_| INVALID_WORLD)?,
+            &world.linked_snapshot().map_err(|_| INVALID_WORLD)?,
             &selection.identity,
         )
     };
@@ -412,7 +412,7 @@ pub(super) fn update(
             }
             let target = worlds.join(name);
             let copy = matches!(action, Copy(_));
-            if (copy || name != id) && target.symlink_metadata().is_ok() {
+            if (copy || name != id) && target.linked_snapshot().is_ok() {
                 return Err("A world with this folder name already exists.".into());
             }
             let edit = WorldEdit::prepare(&world, name)
@@ -422,7 +422,7 @@ pub(super) fn update(
         }
         ResetIcon => {
             let file = world.join("icon.png");
-            if !file.symlink_metadata().is_ok_and(|m| regular(&m))
+            if !file.linked_snapshot().is_ok_and(|m| regular(&m))
                 || crate::library::move_to_trash(&file).is_err()
             {
                 return Err("Could not move the world icon to the Trash.".into());

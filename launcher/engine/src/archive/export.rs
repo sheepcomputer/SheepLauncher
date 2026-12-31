@@ -2,9 +2,28 @@ use super::{
     MAX_DEPTH, MAX_ENTRIES, MAX_EXPANDED, MAX_METADATA, folder_option, fs::Folder, normalized,
     opt_in_file, private_directory, private_file, profile, valid_component,
 };
+use crate::platform_fs::{
+    EntryMetadata, Metadata as Stat, MetadataExt, Snapshot, rename_at, unlink_at,
+};
 use crate::{Engine, Reply, game_root, read_config};
-use rustix::fs::{AtFlags, FileType, RenameFlags, Stat, fstat, renameat_with, unlinkat};
-use rustix::io::Errno;
+use std::io::ErrorKind;
+
+#[derive(Clone, Copy, PartialEq)]
+enum FileType {
+    Directory,
+    RegularFile,
+    Other,
+}
+
+fn kind(meta: &EntryMetadata) -> FileType {
+    if meta.is_dir() {
+        FileType::Directory
+    } else if meta.is_file() {
+        FileType::RegularFile
+    } else {
+        FileType::Other
+    }
+}
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
@@ -224,7 +243,7 @@ impl<'a> Contents<'a> {
     fn walk(&mut self, folder: &Folder, game: &str) -> Result<(), String> {
         let game = match folder.child(game) {
             Ok(game) => game,
-            Err(Errno::NOENT) => return self.verify(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return self.verify(),
             Err(_) => return Err("Could not open the Minecraft folder.".into()),
         };
         let include_saves = self.writer.is_none()
@@ -244,7 +263,7 @@ impl<'a> Contents<'a> {
                     .child("bin")
                     .map_err(|_| "Could not open the Minecraft bin folder.")?;
                 for file in ["modpack.jar", "version.json"] {
-                    if !matches!(bin.metadata(file), Err(Errno::NOENT)) {
+                    if !matches!(bin.metadata(file), Err(e) if e.kind() == ErrorKind::NotFound) {
                         self.add(
                             &bin,
                             file,
@@ -298,7 +317,7 @@ impl<'a> Contents<'a> {
         let info = parent
             .metadata(name)
             .map_err(|_| "Could not read a selected instance file.")?;
-        let kind = FileType::from_raw_mode(info.st_mode);
+        let kind = kind(&info);
         if private_directory(name) || (kind != FileType::Directory && private_file(name)) {
             return Ok(());
         }
@@ -341,7 +360,7 @@ impl<'a> Contents<'a> {
             return Ok(());
         }
         let Some(writer) = &mut self.writer else {
-            if kind != FileType::RegularFile || info.st_nlink != 1 {
+            if kind != FileType::RegularFile || info.nlink() != 1 {
                 return Err("A selected instance file is linked or is not a regular file.".into());
             }
             self.preview_bytes += relative.len();
@@ -349,15 +368,15 @@ impl<'a> Contents<'a> {
                 return Err("Too many files to preview.".into());
             }
             self.files.push(relative.to_owned());
-            self.sizes.push(info.st_size.try_into().map_err(|_| LINK)?);
+            self.sizes.push(info.len());
             return Ok(());
         };
         let file = parent.file(name).map_err(|_| LINK)?;
-        let metadata = fstat(&file).map_err(|_| LINK)?;
-        if metadata.st_dev != info.st_dev || metadata.st_ino != info.st_ino {
+        let metadata = file.snapshot().map_err(|_| LINK)?;
+        if metadata.dev() != info.dev() || metadata.ino() != info.ino() {
             return Err(STALE.into());
         }
-        let size = u64::try_from(metadata.st_size).map_err(|_| LINK)?;
+        let size = metadata.len();
         if size > MAX_EXPANDED - self.expanded {
             return Err(LINK.into());
         }
@@ -370,13 +389,13 @@ impl<'a> Contents<'a> {
             .map_err(|_| SAVE)?;
         super::fs::copy_regular(file, writer, &|| self.engine.stopping()).map_err(|_| LINK)?;
         let current = parent.metadata(name).map_err(|_| STALE)?;
-        if current.st_dev != info.st_dev
-            || current.st_ino != info.st_ino
-            || current.st_mtime != info.st_mtime
-            || current.st_mtime_nsec != info.st_mtime_nsec
-            || current.st_ctime != info.st_ctime
-            || current.st_ctime_nsec != info.st_ctime_nsec
-            || current.st_size != info.st_size
+        if current.dev() != info.dev()
+            || current.ino() != info.ino()
+            || current.mtime() != info.mtime()
+            || current.mtime_nsec() != info.mtime_nsec()
+            || current.ctime() != info.ctime()
+            || current.ctime_nsec() != info.ctime_nsec()
+            || current.len() != info.len()
         {
             return Err(STALE.into());
         }
@@ -411,7 +430,7 @@ fn export_zip(
                 return Err("Instances with custom launcher components cannot be exported.".into());
             }
         }
-        Err(Errno::NOENT) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(_) => return Err("Could not read the launcher components.".into()),
     }
     let bytes = folder
@@ -476,16 +495,16 @@ fn export_zip(
 
 fn matches_zip(target: &Folder, name: &str, original: &Stat, renamed: bool) -> bool {
     target.metadata(name).is_ok_and(|current| {
-        FileType::from_raw_mode(current.st_mode) == FileType::RegularFile
-            && current.st_nlink == 1
-            && current.st_dev == original.st_dev
-            && current.st_ino == original.st_ino
-            && current.st_size == original.st_size
-            && current.st_mtime == original.st_mtime
-            && current.st_mtime_nsec == original.st_mtime_nsec
+        kind(&current) == FileType::RegularFile
+            && current.nlink() == 1
+            && current.dev() == original.dev()
+            && current.ino() == original.ino()
+            && current.len() == original.len()
+            && current.mtime() == original.mtime()
+            && current.mtime_nsec() == original.mtime_nsec()
             && (renamed
-                || (current.st_ctime == original.st_ctime
-                    && current.st_ctime_nsec == original.st_ctime_nsec))
+                || (current.ctime() == original.ctime()
+                    && current.ctime_nsec() == original.ctime_nsec()))
     })
 }
 
@@ -497,7 +516,7 @@ fn publish_zip(
     file: &File,
     ready: impl FnOnce() -> Reply<()>,
 ) -> Reply<()> {
-    let staged = fstat(file).map_err(|_| SAVE)?;
+    let staged = file.snapshot().map_err(|_| SAVE)?;
     let publish = || {
         ready()?;
         let parent = path
@@ -506,23 +525,22 @@ fn publish_zip(
             .canonicalize()
             .map_err(|_| SAVE)?;
         let current = Folder::open(&parent)
-            .and_then(|f| fstat(&f.0))
+            .and_then(|f| f.0.snapshot())
             .map_err(|_| SAVE)?;
-        let original = fstat(&target.0).map_err(|_| SAVE)?;
-        if current.st_dev != original.st_dev || current.st_ino != original.st_ino {
+        let original = target.0.snapshot().map_err(|_| SAVE)?;
+        if current.dev() != original.dev() || current.ino() != original.ino() {
             return Err("The export folder changed. Choose the destination again.".into());
         }
         if !matches_zip(target, temporary, &staged, false) {
             return Err(CHANGED.into());
         }
-        renameat_with(
-            &target.0,
-            temporary,
-            &target.0,
-            filename,
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(|e| if e == Errno::EXIST { EXISTING } else { SAVE })?;
+        rename_at(&target.0, temporary, &target.0, filename, false).map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                EXISTING
+            } else {
+                SAVE
+            }
+        })?;
         if !matches_zip(target, filename, &staged, true) {
             return Err(CHANGED.into());
         }
@@ -530,7 +548,7 @@ fn publish_zip(
     };
     let result = publish();
     if result.is_err() && matches_zip(target, temporary, &staged, false) {
-        unlinkat(&target.0, temporary, AtFlags::empty()).map_err(|_| SAVE)?;
+        unlink_at(&target.0, temporary).map_err(|_| SAVE)?;
     }
     result
 }
@@ -610,7 +628,7 @@ impl Engine {
             }
             let target =
                 Folder::open(&parent).map_err(|_| "Could not open the export destination.")?;
-            if !matches!(target.metadata(filename), Err(Errno::NOENT)) {
+            if !matches!(target.metadata(filename), Err(e) if e.kind() == ErrorKind::NotFound) {
                 return Err(EXISTING.into());
             }
             let config = read_config(&instance.join("instance.cfg"))?;

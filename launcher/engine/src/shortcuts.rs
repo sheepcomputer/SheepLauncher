@@ -1,3 +1,4 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Config, Engine, Reply,
     library::{LockedInstance, filename, identity, matches_path, read_file, rename_exclusive},
@@ -9,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -65,7 +65,7 @@ pub(crate) fn registered(config: &Config) -> Result<Vec<Value>, String> {
         !path.is_absolute()
             || path.extension().is_none_or(|extension| extension != "app")
             || !path
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     });
     Ok(entries)
@@ -106,7 +106,7 @@ fn folder(path: &Path, create: bool) -> Option<PathBuf> {
     if (!create && path != existing)
         || existing.canonicalize().ok()?.as_path() != existing
         || !existing.is_dir()
-        || existing.metadata().ok()?.permissions().mode() & 0o222 == 0
+        || !crate::platform_fs::writable(&existing.snapshot().ok()?)
     {
         return None;
     }
@@ -163,11 +163,7 @@ pub(crate) struct OwnedShortcut {
 
 impl OwnedShortcut {
     fn capture(path: &Path) -> Reply<(Self, String)> {
-        let directory = fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| INVALID)?;
+        let directory = crate::platform_fs::open_directory(path).map_err(|_| INVALID)?;
         let script_path = path.join("Contents/MacOS/Run.command");
         if script_path.canonicalize().ok().as_ref() != Some(&script_path) {
             return Err(INVALID.into());
@@ -179,7 +175,7 @@ impl OwnedShortcut {
             .take(LIMIT + 1)
             .read_to_string(&mut text)
             .map_err(|_| INVALID)?;
-        let metadata = script.metadata().map_err(|_| INVALID)?;
+        let metadata = script.snapshot().map_err(|_| INVALID)?;
         if metadata.nlink() != 1
             || text.len() as u64 > LIMIT
             || metadata.len() != text.len() as u64
@@ -201,7 +197,7 @@ impl OwnedShortcut {
 
     fn revision_at(&self, path: &Path) -> Reply<ShortcutRevision> {
         let file_id = |file: &fs::File| {
-            file.metadata()
+            file.snapshot()
                 .map(|meta| identity(&meta))
                 .map_err(|_| INVALID)
         };
@@ -277,7 +273,12 @@ fn bundle(
         .join(" ");
     let command = format!("#!/bin/bash\nexec {} {args}\n", quote(target));
     fs::write(&script, &command).map_err(|e| e.to_string())?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
     fs::write(contents.join("Resources/Icon.icns"), icns(image)?).map_err(|e| e.to_string())?;
     let escaped = name
         .replace('&', "&amp;")
@@ -430,9 +431,7 @@ impl Engine {
             .filter(|p| p.is_absolute())
             .and_then(|p| p.canonicalize().ok())
             .filter(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                    && !p.to_string_lossy().contains(['\r', '\n'])
+                crate::platform_fs::executable(p) && !p.to_string_lossy().contains(['\r', '\n'])
             })
             .ok_or(error)?;
         if executable.to_string_lossy().contains("/AppTranslocation/") {
@@ -741,7 +740,7 @@ mod tests {
             "Choose a saved Minecraft account for the shortcut."
         );
         let link = root.join("linked");
-        std::os::unix::fs::symlink(&desktop, &link).unwrap();
+        crate::platform_fs::symlink(&desktop, &link).unwrap();
         let mut invalid = request();
         invalid.destination = ShortcutDestination::Other(link);
         assert_eq!(engine.instances_shortcut(invalid).unwrap_err(), LOCATION);
@@ -795,7 +794,7 @@ mod tests {
         ]);
         assert!(registered(&config).unwrap().is_empty());
         assert!(engine.owned_shortcuts(&config).unwrap().is_empty());
-        std::os::unix::fs::symlink(root.join("missing"), &path).unwrap();
+        crate::platform_fs::symlink(root.join("missing"), &path).unwrap();
         assert!(engine.owned_shortcuts(&config).is_err());
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
@@ -846,7 +845,7 @@ mod tests {
 
         let owned = OwnedShortcut::capture(&app).unwrap().0;
         fs::rename(&script, &new_script).unwrap();
-        std::os::unix::fs::symlink(&new_script, &script).unwrap();
+        crate::platform_fs::symlink(&new_script, &script).unwrap();
         assert!(owned.remove().is_err());
         assert!(script.is_symlink());
         fs::remove_file(&script).unwrap();
@@ -858,6 +857,7 @@ mod tests {
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn shortcut_bundle_is_exclusive_and_cleanup_requires_owner_and_data() {
         let temporary = tempfile::tempdir().unwrap();
@@ -882,7 +882,7 @@ mod tests {
         let content = fs::read_to_string(&script).unwrap();
         assert!(content.contains("Sheep \\$Launcher"));
         assert!(content.contains("\"--world\" \"New World\""));
-        assert!(fs::metadata(&script).unwrap().permissions().mode() & 0o111 != 0);
+        assert!(crate::platform_fs::executable(&script));
         assert!(
             fs::read(path.join("Contents/Resources/Icon.icns"))
                 .unwrap()

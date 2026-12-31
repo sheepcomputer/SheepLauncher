@@ -2,6 +2,7 @@
 
 These tables track user-facing behavior against Prism Launcher
 [`2dc9d80eb`](https://github.com/PrismLauncher/PrismLauncher/tree/2dc9d80eb8054303bc6b96161897448997ab1511/launcher).
+Recorded desktop results below cover macOS. Windows end-to-end scenarios are **Not run**.
 Prism is a source reference only. The desktop runner verifies Sheep.
 Prism toolbar layouts, cat packs, legacy FTB and private codes are excluded.
 Modrinth project links and direct HTTPS archive imports are covered separately.

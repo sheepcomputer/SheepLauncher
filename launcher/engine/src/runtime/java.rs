@@ -1,3 +1,12 @@
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+pub(super) const JAVA_BIN: &str = if cfg!(windows) {
+    "bin/java.exe"
+} else {
+    "bin/java"
+};
+const JAVA_EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
 use super::{MOJANG, flag, install::AutomaticRuntime, pins, setting};
 use crate::{Config, Engine, metadata::Profile, order::natural_cmp};
 use regex::Regex;
@@ -7,7 +16,6 @@ use std::{
     ffi::OsString,
     fs,
     io::Read,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{LazyLock, Mutex, mpsc},
@@ -58,8 +66,7 @@ pub(crate) fn executable(path: &Path) -> bool {
     {
         return false;
     }
-    real.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    crate::platform_fs::executable(&real)
 }
 
 pub(crate) fn jar(name: &str) -> Result<PathBuf, String> {
@@ -86,6 +93,17 @@ pub(crate) fn clean_environment() -> BTreeMap<OsString, OsString> {
 fn strip_launcher_environment(
     mut vars: BTreeMap<OsString, OsString>,
 ) -> BTreeMap<OsString, OsString> {
+    // Win32 treats environment variable names as case-insensitive.
+    #[cfg(windows)]
+    {
+        vars = vars
+            .into_iter()
+            .map(|(mut name, value)| {
+                name.make_ascii_uppercase();
+                (name, value)
+            })
+            .collect();
+    }
     for key in [
         "JAVA_ARGS",
         "JAVA_OPTIONS",
@@ -147,11 +165,10 @@ pub(super) fn check(
     cmd.current_dir(&engine.data);
     cmd.env_clear().envs(clean_environment());
     cmd.env("SHEEP_CHECK_JAVA_HOME", "1");
-    cmd.args(args)
-        .arg("-jar")
-        .arg(jar("JavaCheck.jar")?)
-        .process_group(0)
-        .stdin(Stdio::null())
+    cmd.args(args).arg("-jar").arg(jar("JavaCheck.jar")?);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (status, stdout, stderr) = run_checker(engine, cmd, cancelled)?;
@@ -202,7 +219,11 @@ fn run_checker(
     if cancelled() {
         return Err("Aborted".into());
     }
+    #[cfg(windows)]
+    let group = crate::launch::ProcessGroup::new(&mut cmd)?;
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    group.assign(&mut child)?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (send, out) = mpsc::channel();
@@ -219,6 +240,11 @@ fn run_checker(
     let mut stderr = None;
     loop {
         if cancelled() || start.elapsed() >= Duration::from_secs(15) {
+            #[cfg(windows)]
+            if !group.terminate() {
+                let _ = child.kill();
+            }
+            #[cfg(unix)]
             let _ = rustix::process::kill_process_group(
                 rustix::process::Pid::from_raw(child.id() as i32).unwrap(),
                 rustix::process::Signal::KILL,
@@ -343,6 +369,7 @@ impl Java {
     }
 }
 
+#[cfg(any(unix, test))]
 fn manager_root(home: &Path, fallback: &str, configured: Option<std::ffi::OsString>) -> PathBuf {
     configured
         .filter(|s| !s.is_empty())
@@ -374,7 +401,7 @@ fn minecraft_candidates(
         }
         let bin = dir.join("bin");
         if bin.is_dir() {
-            paths.push(bin.join("java"));
+            paths.push(bin.join(JAVA_EXE));
             continue;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -404,7 +431,10 @@ fn minecraft_candidates(
 
 pub(super) fn managed_candidates(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    find_in(root, &["jre/bin/java", "bin/java", "java"], &mut paths);
+    #[cfg(unix)]
+    find_in(root, &["jre/bin/java", JAVA_BIN, JAVA_EXE], &mut paths);
+    #[cfg(windows)]
+    find_in(root, &["jre/bin/java.exe", JAVA_BIN, JAVA_EXE], &mut paths);
     prioritize_managed_candidates(root, paths)
 }
 
@@ -480,54 +510,88 @@ impl Engine {
         if !managed {
             let settings = self.global()?;
             paths.extend(self.resolve_java(setting(&settings, "JavaPath")));
-            paths.extend(self.resolve_java("java"));
+            paths.extend(self.resolve_java(JAVA_EXE));
             if let Some(home) = std::env::var_os("JAVA_HOME") {
-                paths.push(self.data.join(home).join("bin/java"));
+                paths.push(self.data.join(home).join(JAVA_BIN));
             }
-            if cfg!(target_os = "macos") {
-                paths.extend([
+            #[cfg(windows)]
+            {
+                for root in ["ProgramFiles", "ProgramFiles(x86)"]
+                    .into_iter()
+                    .filter_map(std::env::var_os)
+                    .map(PathBuf::from)
+                    .filter(|root| root.is_absolute())
+                {
+                    for vendor in [
+                        "Java",
+                        "Microsoft",
+                        "Eclipse Adoptium",
+                        "Zulu",
+                        "Amazon Corretto",
+                    ] {
+                        find_in(
+                            &root.join(vendor),
+                            &[JAVA_BIN, "jre/bin/java.exe"],
+                            &mut paths,
+                        );
+                    }
+                }
+                find_in(&self.home.join(".jdks"), &[JAVA_BIN], &mut paths);
+                if let Some(roaming) = std::env::var_os("APPDATA") {
+                    minecraft_candidates(
+                        &PathBuf::from(roaming).join(".minecraft/runtime"),
+                        &mut paths,
+                        &|| self.stopping() || cancelled(),
+                    )?;
+                }
+            }
+            #[cfg(unix)]
+            {
+                if cfg!(target_os = "macos") {
+                    paths.extend([
                     PathBuf::from("/Applications/Xcode.app/Contents/Applications/Application Loader.app/Contents/MacOS/itms/java/bin/java"),
                     PathBuf::from("/Library/Internet Plug-Ins/JavaAppletPlugin.plugin/Contents/Home/bin/java"),
                 ]);
-            }
-            for dir in [
-                PathBuf::from("/Library/Java/JavaVirtualMachines"),
-                PathBuf::from("/System/Library/Java/JavaVirtualMachines"),
-                self.home.join("Library/Java/JavaVirtualMachines"),
-            ] {
-                find_in(
-                    &dir,
-                    &[
-                        "Contents/Home/bin/java",
-                        "Contents/Home/jre/bin/java",
-                        "Contents/Commands/java",
-                    ],
-                    &mut paths,
-                );
-            }
-            for dir in [
-                manager_root(&self.home, ".sdkman", std::env::var_os("SDKMAN_DIR"))
-                    .join("candidates/java"),
-                manager_root(&self.home, ".asdf", std::env::var_os("ASDF_DATA_DIR"))
-                    .join("installs/java"),
-                self.home.join(".jdks"),
-                PathBuf::from("/usr/lib/jvm"),
-            ] {
-                find_in(&dir, &["bin/java", "jre/bin/java"], &mut paths);
-            }
-            for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
-                find_in(
-                    Path::new(prefix),
-                    &["libexec/openjdk.jdk/Contents/Home/bin/java"],
-                    &mut paths,
-                );
-            }
-            for dir in [
-                self.home
-                    .join("Library/Application Support/minecraft/runtime"),
-                self.home.join(".minecraft/runtime"),
-            ] {
-                minecraft_candidates(&dir, &mut paths, &|| self.stopping() || cancelled())?;
+                }
+                for dir in [
+                    PathBuf::from("/Library/Java/JavaVirtualMachines"),
+                    PathBuf::from("/System/Library/Java/JavaVirtualMachines"),
+                    self.home.join("Library/Java/JavaVirtualMachines"),
+                ] {
+                    find_in(
+                        &dir,
+                        &[
+                            "Contents/Home/bin/java",
+                            "Contents/Home/jre/bin/java",
+                            "Contents/Commands/java",
+                        ],
+                        &mut paths,
+                    );
+                }
+                for dir in [
+                    manager_root(&self.home, ".sdkman", std::env::var_os("SDKMAN_DIR"))
+                        .join("candidates/java"),
+                    manager_root(&self.home, ".asdf", std::env::var_os("ASDF_DATA_DIR"))
+                        .join("installs/java"),
+                    self.home.join(".jdks"),
+                    PathBuf::from("/usr/lib/jvm"),
+                ] {
+                    find_in(&dir, &["bin/java", "jre/bin/java"], &mut paths);
+                }
+                for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
+                    find_in(
+                        Path::new(prefix),
+                        &["libexec/openjdk.jdk/Contents/Home/bin/java"],
+                        &mut paths,
+                    );
+                }
+                for dir in [
+                    self.home
+                        .join("Library/Application Support/minecraft/runtime"),
+                    self.home.join(".minecraft/runtime"),
+                ] {
+                    minecraft_candidates(&dir, &mut paths, &|| self.stopping() || cancelled())?;
+                }
             }
         }
         paths.extend(managed_candidates(&self.java_dir()?));
@@ -622,7 +686,7 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(30));
         };
-        let path = self.java_dir()?.join(&profile.java_name).join("bin/java");
+        let path = self.java_dir()?.join(&profile.java_name).join(JAVA_BIN);
         let present = executable(&path);
         if offline || (present && (!update || self.game_process_active())) {
             return Ok(present.then_some(path));
@@ -790,7 +854,30 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use serde_json::json;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_environment_strips_mixed_case_java_overrides() {
+        let clean = strip_launcher_environment(BTreeMap::from([
+            ("Java_Tool_Options".into(), "override".into()),
+            ("Launcher_Path".into(), "private".into()),
+            ("Path".into(), "keep".into()),
+        ]));
+        assert_eq!(clean, BTreeMap::from([("PATH".into(), "keep".into())]));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_managed_java_uses_exe_suffix() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("jdk/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("java"), b"wrong").unwrap();
+        fs::write(bin.join("java.exe"), b"fixture").unwrap();
+        assert_eq!(managed_candidates(root.path()), vec![bin.join("java.exe")]);
+    }
 
     #[test]
     fn standalone_helpers_ignore_unrelated_parent_resources() {
@@ -823,7 +910,7 @@ mod tests {
         let vars = strip_launcher_environment(BTreeMap::from([
             (
                 "QT_PLUGIN_PATH".into(),
-                "first:launcher:last:launcher".into(),
+                std::env::join_paths(["first", "launcher", "last", "launcher"]).unwrap(),
             ),
             ("LAUNCHER_QT_PLUGIN_PATH".into(), "launcher".into()),
             ("LAUNCHER_INTERNAL".into(), "removed".into()),
@@ -834,7 +921,10 @@ mod tests {
         assert_eq!(
             vars,
             BTreeMap::from([
-                ("QT_PLUGIN_PATH".into(), "first:last:launcher".into()),
+                (
+                    "QT_PLUGIN_PATH".into(),
+                    std::env::join_paths(["first", "last", "launcher"]).unwrap()
+                ),
                 ("LANG".into(), "en_US.UTF-8".into())
             ])
         );
@@ -957,7 +1047,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn pins_follow_compatible_major_order_and_skip_missing_paths() {
+        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
         let (engine, _) = Engine::open(home.join("data"), home).unwrap();
@@ -991,6 +1083,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn shutdown_reaps_java_checker_before_releasing_the_launcher() {
         let root = tempfile::tempdir().unwrap();
         let (engine, _) = Engine::open(root.path().join("data"), root.path().into()).unwrap();
@@ -1026,6 +1119,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn checker_cancellation_covers_inherited_pipes_after_the_parent_exits() {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "sleep 5 & exit 0"])

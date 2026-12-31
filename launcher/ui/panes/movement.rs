@@ -8,7 +8,7 @@ use gpui::{
 use super::{Direction, PaneRect, Tab, Workspace, position};
 use crate::{
     icons::rounded_icon,
-    macos,
+    platform,
     workspace::{
         drag_preview::{DragWithGrab, Grab},
         tab_icons,
@@ -264,7 +264,7 @@ impl Workspace {
     }
 
     pub(super) fn motion_start(&self, id: u64, now: Instant) -> Option<HashMap<Tab, PaneRect>> {
-        if !self.pane_motion.enabled(macos::reduce_motion()) {
+        if !self.pane_motion.enabled(platform::reduce_motion()) {
             return None;
         }
         let [w, h] = self.content_size();

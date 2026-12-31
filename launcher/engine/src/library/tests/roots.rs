@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform_fs::Snapshot;
 
 fn multiple_roots() -> (TempDir, Engine) {
     let (temp, engine) = fixture();
@@ -70,8 +71,8 @@ fn shallow_links_keep_each_top_level_directory_private_across_roots() {
     for document in ["instance.cfg", "mmc-pack.json"] {
         assert!(!dest.join(document).is_symlink());
         assert_ne!(
-            identity(&fs::metadata(dest.join(document)).unwrap()),
-            identity(&fs::metadata(src.join(document)).unwrap())
+            identity(&dest.join(document).snapshot().unwrap()),
+            identity(&src.join(document).snapshot().unwrap())
         );
     }
     for linked in [

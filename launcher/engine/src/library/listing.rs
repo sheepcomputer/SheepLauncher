@@ -1,4 +1,5 @@
 use super::{Instance, Library, QuickPlay, config_snapshot, safe_game};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply, safe_name,
     settings::{flag, number, system_memory},
@@ -7,7 +8,6 @@ use serde_json::Value;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -242,7 +242,12 @@ fn filesystem(path: &Path) -> String {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn filesystem(_: &Path) -> String {
+    "UNKNOWN".into()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn filesystem(path: &Path) -> String {
     match rustix::fs::statfs(path).ok().map(|info| info.f_type as u64) {
         Some(0x9123683e) => "BTRFS",
@@ -257,9 +262,9 @@ fn filesystem(path: &Path) -> String {
 pub(super) fn capabilities(source: &Path, target: &Path) -> (String, bool, bool, bool) {
     let fs = filesystem(source);
     let same_device = source
-        .metadata()
+        .snapshot()
         .ok()
-        .zip(target.metadata().ok())
+        .zip(target.snapshot().ok())
         .is_some_and(|(a, b)| a.dev() == b.dev());
     let link = fs != "FAT" && (same_device || filesystem(target) != "FAT");
     let clone = same_device && matches!(fs.as_str(), "APFS" | "XFS" | "BTRFS");
@@ -317,7 +322,7 @@ impl Engine {
         let folders = Self::instance_folders_in(&roots, super::RootScan::Available)?;
         for (id, path) in folders.entries {
             let directory_identity =
-                super::identity(&path.symlink_metadata().map_err(|e| e.to_string())?);
+                super::identity(&path.linked_snapshot().map_err(|e| e.to_string())?);
             let (mut config, elapsed) = self.config_with_playtime(&id, &path)?;
             let _ = self.ensure_uuid(&id, &path, directory_identity, &mut config);
             let profile = self.profile_for_listing(&path, &mut shared_traits);

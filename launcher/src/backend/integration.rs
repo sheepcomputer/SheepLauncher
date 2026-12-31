@@ -1,6 +1,7 @@
 use std::{
     future::Future,
     io::Write,
+    os::unix::fs::DirBuilderExt,
     os::unix::fs::OpenOptionsExt,
     os::unix::fs::PermissionsExt,
     pin::pin,

@@ -106,6 +106,7 @@ fn monochrome(key: &str, color: Option<Hsla>) -> impl IntoElement + use<> {
     tinted_svg(spec.path, spec.svg, color)
 }
 
+#[cfg(not(windows))]
 pub(crate) fn menu_icon(cx: &gpui::App, key: &str) -> Option<Vec<u8>> {
     use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
@@ -190,16 +191,16 @@ fn workspace_glyph(key: &'static str, tint: Option<Hsla>, light: bool) -> AnyEle
 }
 
 pub(crate) fn launcher_icon(size: Pixels) -> Div {
-    launcher_artwork(size, crate::macos::dock_icon::active_preview)
+    launcher_artwork(size, crate::platform::dock_icon::active_preview)
 }
 
 pub(crate) fn launcher_pane_icon(size: Pixels) -> Div {
-    launcher_artwork(size, crate::macos::dock_icon::trimmed_preview)
+    launcher_artwork(size, crate::platform::dock_icon::trimmed_preview)
 }
 
 pub(crate) fn onboarding_logo(size: Pixels, light: bool) -> Div {
     launcher_artwork(size, move |side| {
-        crate::macos::dock_icon::onboarding_preview(side, light)
+        crate::platform::dock_icon::onboarding_preview(side, light)
     })
 }
 

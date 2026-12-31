@@ -8,7 +8,7 @@ use gpui::{
 use super::{Preferences, translate};
 use crate::{
     icons::glyph,
-    macos::dock_icon,
+    platform::dock_icon,
     workspace::{
         account_window::hint_below,
         editor, pane_appearance,

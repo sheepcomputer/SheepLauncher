@@ -1,3 +1,4 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     CustomIcon, Engine, Reply,
     library::{move_to_trash, read_file},
@@ -8,7 +9,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{BufReader, Cursor, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -225,7 +225,7 @@ impl Engine {
             let Some(ext) = extension(&path) else {
                 continue;
             };
-            let Ok(meta) = path.symlink_metadata() else {
+            let Ok(meta) = path.linked_snapshot() else {
                 continue;
             };
             if !supported(&ext.to_ascii_lowercase()) || !meta.is_file() {
@@ -336,9 +336,9 @@ impl Engine {
                 for path in installed {
                     let prepared = stage.path().join(path.file_name().unwrap());
                     if path
-                        .symlink_metadata()
+                        .linked_snapshot()
                         .ok()
-                        .zip(prepared.symlink_metadata().ok())
+                        .zip(prepared.linked_snapshot().ok())
                         .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
                     {
                         fs::remove_file(path).map_err(

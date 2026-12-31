@@ -1,7 +1,10 @@
 use super::*;
+use crate::platform_fs::Snapshot;
+use crate::platform_fs::symlink;
 use crate::read_config;
 use serde_json::json;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 mod roots;
@@ -111,6 +114,7 @@ fn library_refresh_reads_new_profile_and_inherited_settings_together() {
     assert!(!next.supports_texture_packs);
 }
 
+#[cfg(unix)]
 #[test]
 fn editor_requests_cannot_follow_a_replacement_instance() {
     for replace_directory in [false, true] {
@@ -181,7 +185,7 @@ fn editor_requests_cannot_follow_a_replacement_instance() {
             matches!(editor.instances_shortcut_options("Seed".into()), Err(e) if e.contains("changed"))
         );
         let parent = path.parent().unwrap();
-        let permissions = fs::metadata(parent).unwrap().permissions();
+        let permissions = parent.snapshot().unwrap().permissions();
         fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
         let removal = editor.instances_remove(None);
         fs::set_permissions(parent, permissions).unwrap();
@@ -479,7 +483,7 @@ fn library_rejects_unsafe_group_snapshots() {
     let size = 16 * 1024 * 1024 + 1;
     fs::File::create(&file).unwrap().set_len(size).unwrap();
     check();
-    assert_eq!(fs::metadata(&file).unwrap().len(), size);
+    assert_eq!(file.snapshot().unwrap().len(), size);
 }
 
 #[test]
@@ -805,7 +809,7 @@ fn failed_environment_save_preserves_identical_group_replacements() {
             let bytes = fs::read(&file).unwrap();
             fs::remove_file(&file).unwrap();
             fs::write(&file, &bytes).unwrap();
-            replacement = Some((identity(&fs::metadata(&file).unwrap()), bytes));
+            replacement = Some((identity(&file.snapshot().unwrap()), bytes));
             Err("Environment save failed".into())
         };
         let error = engine
@@ -814,7 +818,7 @@ fn failed_environment_save_preserves_identical_group_replacements() {
         assert!(error.contains("Environment save failed"));
         assert!(error.contains("Could not restore"));
         let (expected, bytes) = replacement.unwrap();
-        assert_eq!(identity(&fs::metadata(&file).unwrap()), expected);
+        assert_eq!(identity(&file.snapshot().unwrap()), expected);
         assert_eq!(fs::read(&file).unwrap(), bytes);
     }
 }
@@ -914,7 +918,7 @@ fn failed_environment_save_preserves_a_newer_revision_of_the_same_group_file() {
         .unwrap_err();
     assert!(error.contains("Could not restore"));
     assert_eq!(
-        fs::metadata(&file).unwrap().modified().unwrap(),
+        file.snapshot().unwrap().modified().unwrap(),
         std::time::UNIX_EPOCH
     );
 }
@@ -927,7 +931,7 @@ fn unchanged_group_rename_keeps_the_group_file_and_skips_environment_writes() {
         .unwrap();
     let path = engine.data.join("instgroups.json");
     let original = fs::read(&path).unwrap();
-    let before = identity(&path.metadata().unwrap());
+    let before = identity(&path.snapshot().unwrap());
     let rename = |from: &str, to: &str| GroupChange::Rename {
         from: from.to_owned(),
         to: to.to_owned(),
@@ -939,7 +943,7 @@ fn unchanged_group_rename_keeps_the_group_file_and_skips_environment_writes() {
                 .unwrap(),
             rename("Hill", "Hill")
         );
-        assert_eq!(identity(&path.metadata().unwrap()), before);
+        assert_eq!(identity(&path.snapshot().unwrap()), before);
         assert_eq!(fs::read(&path).unwrap(), original);
     }
     assert!(engine.edit_group(rename("Absent", "Absent")).is_err());
@@ -1240,6 +1244,7 @@ fn library_refresh_survives_a_missing_secondary_folder_without_allowing_incomple
     assert!(engine.load_library().is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn creation_sources_filter_unusable_roots_and_track_template_identity() {
     let (_temp, engine) = fixture();
@@ -1477,16 +1482,16 @@ fn copy_filters_and_linked_saves_protect_source_metadata() {
         let dest = engine.instance(name).unwrap();
         let copied = dest.join(".minecraft");
         assert_ne!(
-            identity(&fs::metadata(dest.join("instance.cfg")).unwrap()),
-            identity(&fs::metadata(source.join("instance.cfg")).unwrap())
+            identity(&dest.join("instance.cfg").snapshot().unwrap()),
+            identity(&source.join("instance.cfg").snapshot().unwrap())
         );
         assert_eq!(
-            identity(&fs::metadata(copied.join("mods/check")).unwrap()),
-            identity(&fs::metadata(game.join("mods/check")).unwrap())
+            identity(&copied.join("mods/check").snapshot().unwrap()),
+            identity(&game.join("mods/check").snapshot().unwrap())
         );
         assert_ne!(
-            identity(&fs::metadata(copied.join("saves/check")).unwrap()),
-            identity(&fs::metadata(game.join("saves/check")).unwrap())
+            identity(&copied.join("saves/check").snapshot().unwrap()),
+            identity(&game.join("saves/check").snapshot().unwrap())
         );
         assert_eq!(
             read_config(&dest.join("instance.cfg")).unwrap()["linkedInstances"],
@@ -1520,6 +1525,7 @@ fn copy_filters_and_linked_saves_protect_source_metadata() {
     assert!(error.contains("linked"));
 }
 
+#[cfg(unix)]
 #[test]
 fn failed_trash_requires_current_identity_and_preserves_symlink_targets() {
     let (_temp, engine) = fixture();
@@ -1588,6 +1594,7 @@ fn failed_trash_requires_current_identity_and_preserves_symlink_targets() {
     assert_eq!(fs::read(&witness).unwrap(), b"keep");
 }
 
+#[cfg(unix)]
 #[test]
 fn permanent_removal_rejects_replaced_shortcuts_after_the_trash_prompt() {
     let (_temp, engine) = fixture();
@@ -1707,6 +1714,7 @@ fn icon_import_is_atomic_and_replacement_keeps_original_on_failure() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn profiler_selection_checks_tool_layout_and_pins_identity() {
     let (_temp, engine) = fixture();
@@ -2075,6 +2083,7 @@ InstanceDirBookmark=@ByteArray(synthetic-root)
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn startup_preserves_unix_library_names_and_retries_unreadable_roots() {
     let (_temp, engine) = fixture();
@@ -2104,7 +2113,7 @@ fn startup_preserves_unix_library_names_and_retries_unreadable_roots() {
     let saved = fs::read(&prefs).unwrap();
     for attempt in 0..2 {
         if attempt == 1 && unsafe { libc::geteuid() } != 0 {
-            let original = fs::metadata(&second).unwrap().permissions();
+            let original = second.snapshot().unwrap().permissions();
             fs::set_permissions(&second, fs::Permissions::from_mode(0o000)).unwrap();
             let result = Engine::open(data.clone(), home.clone());
             fs::set_permissions(&second, original).unwrap();

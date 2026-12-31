@@ -145,6 +145,9 @@ impl Workspace {
     }
 
     fn games_behind_overlay(&self) -> bool {
+        #[cfg(windows)]
+        return false;
+        #[cfg(not(windows))]
         self.selection
             .as_ref()
             .is_ok_and(|selection| selection.behind_overlay())
@@ -180,7 +183,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        cx.set_reduce_motion(macos::reduce_motion());
+        cx.set_reduce_motion(platform::reduce_motion());
         self.tab_landing = None;
         let pull = tab_pull(
             &self.tab_scroll_handle,

@@ -64,9 +64,9 @@ impl Preferences {
         self.runtime.detection_opening = true;
         let owner = cx.weak_entity();
         let pending = cx.open_window(options, move |window, app| {
-            crate::macos::configure_settings_window(
+            crate::platform::configure_settings_window(
                 window,
-                crate::macos::SettingsWindow::JavaDetection,
+                crate::platform::SettingsWindow::JavaDetection,
             );
             app.new(|cx| JavaDetectionWindow::new(owner, backend, target, window, cx))
         });

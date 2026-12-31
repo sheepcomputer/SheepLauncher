@@ -7,7 +7,7 @@ use crate::{
     client::save_global_preferences,
     icons::glyph,
     keybindings::TabCommand,
-    macos::GameShortcut,
+    platform::GameShortcut,
     workspace::{
         theme::color,
         view::{ToolbarAction, context_menu, disabled_control, workspace_action},

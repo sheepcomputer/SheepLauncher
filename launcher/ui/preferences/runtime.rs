@@ -10,7 +10,7 @@ use gpui::{
 use sheep_engine::{JavaSelection, JavaTest};
 
 use crate::{
-    backend::JavaInstallation, icons::glyph, macos, workspace::account_window::hint_below,
+    backend::JavaInstallation, icons::glyph, platform, workspace::account_window::hint_below,
 };
 
 use crate::workspace::command_variables::{self, CommandVariables};
@@ -44,11 +44,13 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
                 Field::Toggle("LaunchMaximized", "Start Minecraft maximized", false),
                 Field::Number("MinecraftWinWidth", "Window width (pixels)", "854"),
                 Field::Number("MinecraftWinHeight", "Window height (pixels)", "480"),
+                #[cfg(not(windows))]
                 Field::Toggle(
                     "CloseAfterLaunch",
                     "Hide the launcher when the game opens",
                     false,
                 ),
+                #[cfg(not(windows))]
                 Field::Custom("Embedded game window visibility"),
                 Field::Toggle(
                     "QuitAfterGameStop",
@@ -1061,7 +1063,7 @@ impl Preferences {
             .ancestors()
             .find(|path| path.is_dir())
             .unwrap_or(Path::new("/"));
-        let picker = match macos::pick_files_in(window, start, false) {
+        let picker = match platform::pick_files_in(cx, window, start, false) {
             Ok(picker) => picker,
             Err(error) => {
                 self.operation_error = Some(error.to_string());
@@ -1931,10 +1933,7 @@ fn runtime_status(
 }
 
 fn executable_path(path: &Path) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = path.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !crate::platform::executable(path) {
         return Err("Choose an executable Java binary.".into());
     }
     path.to_str()

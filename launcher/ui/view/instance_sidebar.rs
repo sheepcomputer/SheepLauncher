@@ -64,7 +64,7 @@ impl Workspace {
         self.pane_motion.advance_sidebar(
             tab_id,
             target,
-            !self.instance_sidebar_fits(self.pane_size[0]) || macos::reduce_motion(),
+            !self.instance_sidebar_fits(self.pane_size[0]) || platform::reduce_motion(),
         );
         if self.pane_motion.sidebar_width().is_some() {
             window.request_animation_frame();
@@ -208,7 +208,7 @@ impl Workspace {
             return;
         }
         self.dismiss_sidebar_customization(cx);
-        if self.pane_motion.enabled(macos::reduce_motion())
+        if self.pane_motion.enabled(platform::reduce_motion())
             && let Some(tab_id) = self.tabs.tab_id(self.tabs.selected())
         {
             self.pane_motion.begin_sidebar(tab_id, self.sidebar_width());

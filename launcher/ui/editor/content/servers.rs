@@ -1,4 +1,8 @@
-use std::{os::unix::fs::MetadataExt, sync::Arc};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+use std::sync::Arc;
 
 use gpui::{Image, ImageFormat};
 
@@ -104,7 +108,13 @@ impl Editor {
                         std::fs::symlink_metadata(path)
                             .ok()
                             .filter(|info| info.is_file())
-                            .map(|info| (info.ino(), info.len(), info.modified().ok()))
+                            .map(|info| {
+                                #[cfg(unix)]
+                                let identity = info.ino();
+                                #[cfg(windows)]
+                                let identity = info.creation_time();
+                                (identity, info.len(), info.modified().ok())
+                            })
                     })
                     .await;
                 let active = view.update(cx, |editor, cx| {

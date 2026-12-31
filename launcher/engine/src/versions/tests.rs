@@ -1,7 +1,7 @@
 use super::*;
+use crate::platform_fs::symlink;
 use ComponentEdit::*;
 use std::io::Write;
-use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 

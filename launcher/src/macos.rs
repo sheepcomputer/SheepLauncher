@@ -1,6 +1,8 @@
+#[path = "macos/dock_icon.rs"]
 pub(crate) mod dock_icon;
+#[path = "macos/shortcuts.rs"]
 mod shortcuts;
-pub use shortcuts::{GameShortcut, GameShortcuts};
+pub use shortcuts::GameShortcuts;
 
 use std::{
     cell::RefCell,
@@ -134,7 +136,7 @@ pub(crate) fn set_launcher_menu_icons(cx: &App) {
     }
 }
 
-pub fn copy_screenshots(paths: &[PathBuf], image: bool) -> bool {
+pub fn copy_screenshots(paths: &[PathBuf], image: bool, _: &mut App) -> bool {
     let Ok(strings) = paths
         .iter()
         .map(|path| CString::new(path.as_os_str().as_bytes()))
@@ -353,6 +355,7 @@ pub(crate) fn system_light() -> bool {
 }
 
 pub(crate) fn pick_files_in(
+    _: &App,
     window: &Window,
     directory: &Path,
     multiple: bool,
@@ -362,13 +365,14 @@ pub(crate) fn pick_files_in(
 }
 
 pub(crate) fn pick_directory_in(
+    _: &App,
     window: &Window,
     directory: &Path,
 ) -> io::Result<Receiver<Vec<PathBuf>>> {
     pick_paths_in(window, Some(directory), false, true)
 }
 
-pub(crate) fn pick_download_file(window: &Window) -> io::Result<Receiver<Vec<PathBuf>>> {
+pub(crate) fn pick_download_file(_: &App, window: &Window) -> io::Result<Receiver<Vec<PathBuf>>> {
     pick_paths_in(window, None, false, false)
 }
 
@@ -540,15 +544,6 @@ impl Drop for PaneFocus {
     fn drop(&mut self) {
         unsafe { mw_stop_observing_pane_focus(self.observer) };
     }
-}
-
-pub struct TabTarget {
-    pub fullscreen: bool,
-    pub window_id: u32,
-    pub top_inset: f64,
-    pub width: u32,
-    pub height: u32,
-    pub selection_path: PathBuf,
 }
 
 #[derive(Clone, Copy, PartialEq)]

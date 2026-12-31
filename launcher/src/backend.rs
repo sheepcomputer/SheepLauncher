@@ -1,12 +1,13 @@
+#[cfg(all(test, unix))]
+use std::fs;
 use std::{
-    env, fs, io,
-    os::unix::fs::DirBuilderExt,
+    env, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use async_channel::Receiver;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use serde_json::{Value, json};
 pub(crate) use sheep_engine::{
     AccountRecovery, CustomIcon, DownloadFailure, Engine as Backend, Event, JavaInstallation,
@@ -14,7 +15,7 @@ pub(crate) use sheep_engine::{
     ProgressStatus, Release, SignInProgress as Login, matches_version_filter,
 };
 
-use crate::macos::TabTarget;
+use crate::platform::TabTarget;
 
 mod shortcut;
 pub use shortcut::{Invocation, OpenPolicy, OpenQueue, OpenRequest, Owner, ShortcutLaunch};
@@ -62,10 +63,7 @@ impl Configuration {
         {
             return Err("SHEEP_DATA_DIR must use a separate Sheep data directory.".into());
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&data)
+        crate::client::create_private_directory(&data)
             .map_err(|error| format!("Couldn’t open Sheep data: {error}"))?;
         Ok(data)
     }
@@ -191,21 +189,31 @@ pub fn launch_parameters(
     launch_id: &str,
     instance_id: &str,
     tab: &TabTarget,
-    agent: &Path,
+    agent: Option<&Path>,
 ) -> sheep_engine::LaunchRequest {
     let mut request = sheep_engine::LaunchRequest::new(launch_id, instance_id);
-    request.window_agent = Some(sheep_engine::WindowAgent {
-        fullscreen: tab.fullscreen,
-        path: agent.to_owned(),
-        frontend_pid: std::process::id(),
-        window_id: tab.window_id,
-        top_inset: tab.top_inset,
-    });
-    request.window_size = Some([tab.width, tab.height]);
-    request.tab_selection = Some(tab.selection_path.clone());
+    #[cfg(not(windows))]
+    {
+        request.window_size = Some([tab.width, tab.height]);
+        request.window_agent = agent.map(|agent| sheep_engine::WindowAgent {
+            fullscreen: tab.fullscreen,
+            path: agent.to_owned(),
+            frontend_pid: std::process::id(),
+            window_id: tab.window_id,
+            top_inset: tab.top_inset,
+        });
+
+        request.tab_selection = agent.map(|_| tab.selection_path.clone());
+    }
+    #[cfg(windows)]
+    {
+        let _ = tab;
+        debug_assert!(agent.is_none());
+    }
+
     request.java_path = env::var_os("SHEEP_JAVA_PATH").map(PathBuf::from);
     request
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod integration;

@@ -2,6 +2,7 @@ use super::{
     digest, identity, listing::capabilities, move_instance_directory, new_id, safe_game,
     valid_label,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply, read_config, storage::documents::Directory, write_atomic, write_config,
 };
@@ -9,7 +10,6 @@ use serde_json::json;
 use std::{
     fs,
     io::ErrorKind,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -101,20 +101,20 @@ pub struct CreationRoots {
 fn usable_root(path: &Path) -> bool {
     let writable = |folder: &Path| {
         folder
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o222 != 0)
+            .linked_snapshot()
+            .is_ok_and(|m| m.is_dir() && crate::platform_fs::writable(&m))
             && folder.canonicalize().ok().as_deref() == Some(folder)
     };
     let staging = path.join(".tmp");
     writable(path)
         && (writable(&staging)
             || staging
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_err_and(|e| e.kind() == ErrorKind::NotFound))
 }
 
 fn check_tree(path: &Path, destination: bool) -> Result<bool, String> {
-    let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+    let metadata = path.linked_snapshot().map_err(|e| e.to_string())?;
     if metadata.is_dir() {
         let mut has_files = false;
         for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
@@ -135,8 +135,8 @@ impl Engine {
             return None;
         }
         let path = self.data.join(&global["TemplateDir"]);
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_dir() || meta.permissions().mode() & 0o444 == 0 {
+        let meta = path.linked_snapshot().ok()?;
+        if !meta.is_dir() || !crate::platform_fs::readable(&meta) {
             return None;
         }
         let path = path.canonicalize().ok()?;
@@ -275,7 +275,7 @@ impl Engine {
         if !usable_root(root) {
             return Err(ROOT_ERROR.into());
         }
-        let root_id = identity(&root.symlink_metadata().map_err(|_| ROOT_ERROR)?);
+        let root_id = identity(&root.linked_snapshot().map_err(|_| ROOT_ERROR)?);
         let template = template
             .map(|expected| {
                 self.template()
@@ -344,7 +344,7 @@ impl Engine {
         })?;
         if !self.roots()?.contains(root)
             || !usable_root(root)
-            || root.symlink_metadata().ok().as_ref().map(identity) != Some(root_id)
+            || root.linked_snapshot().ok().as_ref().map(identity) != Some(root_id)
             || !temporary.directory.current_directory()
         {
             return Err(ROOT_ERROR.into());
@@ -533,7 +533,12 @@ fn clone_file(source: &Path, dest: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn clone_file(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn clone_file(source: &Path, dest: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let input = fs::File::open(source)?;
@@ -586,7 +591,7 @@ fn copy_tree(
             if kind.is_dir() && !check_tree(&path, false)? {
                 continue;
             }
-            symlink(&path, &output).map_err(|e| e.to_string())?;
+            crate::platform_fs::symlink(&path, &output).map_err(|e| e.to_string())?;
         } else if kind.is_dir() {
             fs::create_dir_all(&output).map_err(|e| e.to_string())?;
             copy_tree(&path, &output, options, &relative, check)?;

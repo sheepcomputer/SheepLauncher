@@ -809,12 +809,13 @@ fn reload_respects_an_identical_profile_replacement() {
     manifest["components"] = json!([{"uid":"net.minecraft","version":"1.21.1"}]);
     let replacement = path.join("replacement.json");
     std::fs::write(&replacement, bytes).unwrap();
-    let identity = crate::library::identity(&replacement.metadata().unwrap());
+    use crate::platform_fs::Snapshot;
+    let identity = crate::library::identity(&replacement.snapshot().unwrap());
     std::fs::rename(&replacement, &file).unwrap();
     assert!(original.check().is_err());
     assert!(original.save(&manifest, &overrides).is_err());
     assert_eq!(
-        crate::library::identity(&file.metadata().unwrap()),
+        crate::library::identity(&file.snapshot().unwrap()),
         identity
     );
     assert_eq!(std::fs::read(&file).unwrap(), bytes);

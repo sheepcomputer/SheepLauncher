@@ -762,7 +762,7 @@ fn root_debug_profile_rejects_non_files_and_unsafe_paths() {
     for link in [false, true] {
         if link {
             fs::remove_dir(&profile).unwrap();
-            std::os::unix::fs::symlink(&input, &profile).unwrap();
+            crate::platform_fs::symlink(&input, &profile).unwrap();
         }
         assert!(
             engine
@@ -1132,7 +1132,7 @@ fn ftb_discovery_merges_remembered_and_detected_folders_without_following_links(
     fs::create_dir(custom.join("invalid")).unwrap();
     fs::write(custom.join("invalid/instance.json"), b"{}").unwrap();
     let link = custom.join("linked");
-    std::os::unix::fs::symlink(detected.join(".pack"), &link).unwrap();
+    crate::platform_fs::symlink(detected.join(".pack"), &link).unwrap();
 
     let list = engine.instances_ftb_app_list(None).unwrap();
     assert_eq!(
@@ -1187,7 +1187,7 @@ fn ftb_local_import_only() {
     assert!(config["iconKey"].starts_with("ftb-app-"));
     let icon = engine.icon_image(&config["iconKey"]).unwrap().into_rgba8();
     assert_eq!(*icon.get_pixel(0, 0), color);
-    std::os::unix::fs::symlink("instance.json", source.join("bad")).unwrap();
+    crate::platform_fs::symlink("instance.json", source.join("bad")).unwrap();
     assert!(engine.instances_import(ftb(&source, "Unsafe")).is_err());
     assert!(engine.instance("Unsafe").is_err());
 }

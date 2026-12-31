@@ -15,7 +15,7 @@ use picker::{InstanceCommand, LibraryPicker, PickerTarget};
 use crate::{
     icons::{glyph, inherited_glyph},
     keybindings::{GroupAction, InstanceAction, PaneAction, PaneDirection, TabCommand},
-    macos::GameShortcut,
+    platform::GameShortcut,
 };
 
 use super::{Dialog, Workspace, environment_runtime::EnvironmentAction, input::TextInput};
@@ -754,6 +754,7 @@ impl Workspace {
         cx.stop_propagation();
     }
 
+    #[cfg(not(windows))]
     pub(super) fn record_global_palette_shortcut(
         &mut self,
         stroke: &Keystroke,

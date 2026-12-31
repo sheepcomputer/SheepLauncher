@@ -1,3 +1,4 @@
+use crate::platform_fs::{Metadata, MetadataExt, Snapshot};
 use crate::{
     Engine, Reply,
     library::{read_file, rename_exclusive, safe_game},
@@ -7,9 +8,8 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, Metadata},
+    fs,
     io::{ErrorKind, Read},
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
@@ -73,6 +73,11 @@ pub(crate) fn check_world(
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn entry_revision(entry: &fs::DirEntry) -> std::io::Result<String> {
+    Ok(revision(&entry.path().linked_snapshot()?))
+}
+
 pub fn revision(meta: &Metadata) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}",
@@ -92,7 +97,7 @@ fn digest(bytes: &[u8]) -> String {
 
 pub(crate) fn read_bounded(path: &Path, size: usize) -> Result<Vec<u8>, String> {
     let file = read_file(path, size as u64)?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let meta = file.snapshot().map_err(|e| e.to_string())?;
     if !regular(&meta) {
         return Err(INVALID.into());
     }
@@ -128,10 +133,9 @@ fn picker_path(text: &str) -> Result<PathBuf, String> {
 }
 
 fn folder(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, String> {
-    use rustix::fs::{self as native, Mode, OFlags};
+    use crate::platform_fs as native;
     let error = "Could not open a content folder without following links.";
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut parent = Some(native::open(root, flags, Mode::empty()).map_err(|_| error)?);
+    let mut parent = Some(native::open_directory(root).map_err(|_| error)?);
     let mut path = root.to_path_buf();
     for part in relative.components() {
         let Component::Normal(name) = part else {
@@ -145,12 +149,12 @@ fn folder(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, String>
         }
         path.push(name);
         let Some(current) = parent else { continue };
-        parent = match native::openat(&current, name, flags, Mode::empty()) {
+        parent = match native::directory_at(&current, name) {
             Ok(next) => Some(next),
-            Err(rustix::io::Errno::NOENT) if !create => None,
-            Err(rustix::io::Errno::NOENT) => {
-                native::mkdirat(&current, name, Mode::from_raw_mode(0o700)).map_err(|_| error)?;
-                Some(native::openat(&current, name, flags, Mode::empty()).map_err(|_| error)?)
+            Err(e) if e.kind() == ErrorKind::NotFound && !create => None,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                native::mkdir_at(&current, name).map_err(|_| error)?;
+                Some(native::directory_at(&current, name).map_err(|_| error)?)
             }
             Err(_) => return Err(error.into()),
         };
@@ -252,7 +256,7 @@ impl Engine {
                 }
                 let location = folder(&game, &Path::new("saves").join(world), false)?;
                 check_world(
-                    &location.symlink_metadata().map_err(|_| INVALID)?,
+                    &location.linked_snapshot().map_err(|_| INVALID)?,
                     &selected.identity,
                 )?;
                 worlds::read_world(&location)

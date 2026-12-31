@@ -1,7 +1,9 @@
 use super::*;
 use crate::Event;
 use sha2::Digest;
-use std::{fs, os::unix::fs::OpenOptionsExt};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 #[test]
 fn command_expansion_and_overlay_follow_explicit_instance_environment() {
@@ -43,6 +45,7 @@ fn command_expansion_and_overlay_follow_explicit_instance_environment() {
 }
 
 #[test]
+#[cfg(unix)]
 fn wrapper_command_uses_expanded_paths_and_reports_the_unavailable_program() {
     use std::os::unix::fs::PermissionsExt;
     let (_temp, mut job, events) = fixture();
@@ -169,6 +172,7 @@ fn cancelled_environment_registrations_complete_in_submission_order() {
 }
 
 #[test]
+#[cfg(unix)]
 fn player_batch_cancellation() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -362,6 +366,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Job, async_channel::Receiver<Even
 }
 
 #[test]
+#[cfg(unix)]
 fn selected_game_icon_is_saved_without_following_links() {
     let (_temp, job, _events) = fixture();
     let key = "sheep-gradient:yuzu";
@@ -813,6 +818,7 @@ fn cached_metadata_download_is_hash_checked_and_does_not_rewrite_external_files(
 }
 
 #[test]
+#[cfg(unix)]
 fn metadata_clear_keeps_unrelated_cache_entries_and_never_follows_links() {
     let (_temp, job, _) = fixture();
     let root = &job.engine.data;
@@ -1118,6 +1124,7 @@ fn playtime_records_the_start_and_session_duration() {
 }
 
 #[test]
+#[cfg(unix)]
 fn linked_copy_preserves_shared_options_and_rejects_unlisted_paths() {
     let (_temp, job, _) = fixture();
     let base = job.engine.data.join("instances/Source");
@@ -1871,9 +1878,13 @@ fn loader_profiles_preserve_entry_points_jvm_arguments_and_classpath_order() {
         "JvmArgs".into(),
         r#"-Dtitle="A \"quoted\" name" -Dpath='C:\Wool Pack\mods'"#.into(),
     );
+    #[cfg(unix)]
+    let wrapper = PathBuf::from("/usr/bin/false");
+    #[cfg(windows)]
+    let wrapper = std::env::current_exe().unwrap();
     job.settings.insert(
         "WrapperCommand".into(),
-        r#"/usr/bin/false "$INST_NAME""#.into(),
+        format!(r#""{}" "$INST_NAME""#, wrapper.display()),
     );
     let libraries = job.engine.data.join("libraries");
     let helpers = job.path.join("Launcher helpers");
@@ -1931,7 +1942,7 @@ fn loader_profiles_preserve_entry_points_jvm_arguments_and_classpath_order() {
             "libraries": [
                 {"name": "org.example:common:1"},
                 {"name": "org.lwjgl:lwjgl:3.3.3", "natives": {
-                    "osx-arm64": "natives-macos-arm64", "linux-arm64": "natives-linux-arm64"
+                    "osx-arm64": "natives-macos-arm64", "linux-arm64": "natives-linux-arm64", "windows-arm64": "natives-windows-arm64"
                 }}
             ],
             "+traits": ["FirstThreadOnMacOS"]
@@ -1970,7 +1981,11 @@ fn loader_profiles_preserve_entry_points_jvm_arguments_and_classpath_order() {
             );
             assert_eq!(
                 args[3],
-                format!("-DmodulePath={0}/a.jar:{0}/b.jar", libraries.display())
+                format!(
+                    "-DmodulePath={0}/a.jar{1}{0}/b.jar",
+                    libraries.display(),
+                    if cfg!(windows) { ";" } else { ":" }
+                )
             );
         }
         assert_eq!(
@@ -1980,7 +1995,7 @@ fn loader_profiles_preserve_entry_points_jvm_arguments_and_classpath_order() {
         let command = job
             .game_command_with_jars(&java, &artifacts, &args, |name| Ok(helpers.join(name)))
             .unwrap();
-        assert_eq!(command.get_program(), "/usr/bin/false");
+        assert_eq!(command.get_program(), wrapper.as_os_str());
         assert_eq!(command.get_current_dir(), Some(job.game.as_ref()));
         let argv: Vec<_> = command
             .get_args()

@@ -229,7 +229,8 @@ impl PromptWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        crate::macos::allow_quit_during_pack_prompt(window);
+        #[cfg(not(windows))]
+        crate::platform::allow_quit_during_pack_prompt(window);
         let focus = cx.focus_handle();
         let code = cx.new(|cx| {
             TextInput::new("", "Share code", cx)

@@ -58,7 +58,7 @@ use crate::{
         rounded_icon,
     },
     keybindings::TabCommand,
-    macos::{self, GameShortcut},
+    platform::{self, GameShortcut},
 };
 
 use super::{
@@ -170,7 +170,7 @@ impl Render for Workspace {
             self.hovered_tab = None;
         }
         theme::sync_appearance(window.appearance());
-        macos::dock_icon::sync(theme::light_mode());
+        platform::dock_icon::sync(theme::light_mode());
         if let Some(prompt) = self.packwiz_warning(cx) {
             return prompt.text_color(color("window.text")).text_size(px(14.0));
         }
@@ -199,11 +199,16 @@ impl Render for Workspace {
         let below_layout = !game_only && self.toolbar.layout == Layout::Below;
         let compact_bottom_bar =
             below_layout && self.pane_appearance.style == super::pane_appearance::Style::Compact;
+        #[cfg(not(windows))]
         let active_game = self
             .pane_session(self.tabs.selected())
             .and_then(|session| session.game.as_ref())
             .map(super::RunningGame::id);
-        macos::set_pane_content_opacity(active_game, self.pane_appearance.content_alpha(game_only));
+        #[cfg(not(windows))]
+        platform::set_pane_content_opacity(
+            active_game,
+            self.pane_appearance.content_alpha(game_only),
+        );
         let toolbar_has_focus = self.tab_bar_focus.is_focused(window)
             || self.toolbar_focus.contains_focused(window, cx);
         self.toolbar_keyboard_reveal &= toolbar_has_focus;
@@ -314,6 +319,7 @@ impl Render for Workspace {
         if self.placement_pending {
             self.update_game_placement();
         }
+        #[cfg(not(windows))]
         if self.live_drag_pid.is_some() {
             self.sync_live_drag();
         }
@@ -355,6 +361,9 @@ impl Render for Workspace {
         let tooltip = self.render_tooltip(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
+        #[cfg(windows)]
+        let game_header_can_overlay = false;
+        #[cfg(not(windows))]
         let game_header_can_overlay = !game_only
             && self.pane_appearance.header_behavior
                 == super::pane_appearance::HeaderBehavior::Hover
@@ -376,23 +385,26 @@ impl Render for Workspace {
         {
             window.set_background_appearance(background);
         }
+        #[cfg(not(windows))]
         if let Some(glass) = theme::glass_effect() {
-            macos::adjust_glass(glass.blur, glass.saturation, glass.brightness);
+            platform::adjust_glass(glass.blur, glass.saturation, glass.brightness);
         } else if background == WindowBackgroundAppearance::Blurred {
-            macos::adjust_glass(1., 1., 0.);
+            platform::adjust_glass(1., 1., 0.);
         }
+        #[cfg(not(windows))]
         let was_showing_games = !self.presented_backdrops.is_empty();
         self.presented_backdrops = backdrops;
         let openings = self.game_openings();
         let game_radius = self.game_corner_radius();
         let round_game_top = self.round_game_pane_top();
         let dim_chrome = !window.is_window_active() && {
-            let frontmost = macos::frontmost_pid();
+            let frontmost = platform::frontmost_pid();
             !self
                 .visible_games()
                 .iter()
                 .any(|(pid, _)| *pid == frontmost)
         };
+        #[cfg(not(windows))]
         if background == WindowBackgroundAppearance::Blurred
             && (was_showing_games || show_game_backdrop)
         {
@@ -401,7 +413,7 @@ impl Render for Workspace {
                 .iter()
                 .map(|&[x, y, right, bottom]| [x + left, y, right + left, bottom])
                 .collect();
-            macos::mask_game_blur(
+            platform::mask_game_blur(
                 &window_openings,
                 top + fullscreen_inset,
                 game_radius,
@@ -888,7 +900,10 @@ impl FullscreenControl {
                     window.remove_window();
                 }
             }
-            Self::Minimize => macos::minimize_fullscreen_window(),
+            #[cfg(not(windows))]
+            Self::Minimize => platform::minimize_fullscreen_window(),
+            #[cfg(windows)]
+            Self::Minimize => window.minimize_window(),
             Self::ExitFullscreen => window.toggle_fullscreen(),
         }
     }
@@ -1084,7 +1099,8 @@ pub(super) fn window_drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
 fn move_launcher_window(window: &mut Window, cx: &mut App) {
     if !window.is_fullscreen() {
         cx.stop_propagation();
-        macos::prepare_window_drag();
+        #[cfg(not(windows))]
+        platform::prepare_window_drag();
         window.start_window_move();
     }
 }
@@ -2442,7 +2458,7 @@ impl Workspace {
         if matches!(pane, Tab::Library(_)) {
             return ImageSource::Custom(Arc::new(|window, _| {
                 let side = (super::tab_icons::SIDE as f32 * window.scale_factor()).round() as u32;
-                Some(Ok(macos::dock_icon::trimmed_preview(side)))
+                Some(Ok(platform::dock_icon::trimmed_preview(side)))
             }));
         }
         if let Tab::Game(path) = pane {
@@ -2530,6 +2546,23 @@ impl Workspace {
                 }
             }
         };
+        #[cfg(windows)]
+        if session.game.is_some() && matches!(session.restart, super::Restart::None) {
+            let id = accessible_id("launch-status");
+            let label = format!("{} is running in a separate window.", session.name);
+            return div()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_center()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::Status)
+                .aria_label(label.clone())
+                .text_color(color("window.mutedText"))
+                .child(label)
+                .into_any_element();
+        }
         div()
             .size_full()
             .p_4()
@@ -3765,7 +3798,7 @@ pub(super) fn tab_icon_preview(prefs: super::tab_icons::Preferences, layout: Lay
                         ImageSource::Custom(Arc::new(|window, _| {
                             let side = (super::tab_icons::SIDE as f32 * window.scale_factor())
                                 .round() as u32;
-                            Some(Ok(macos::dock_icon::trimmed_preview(side)))
+                            Some(Ok(platform::dock_icon::trimmed_preview(side)))
                         }))
                     };
                     tab_pill(active, 1.)

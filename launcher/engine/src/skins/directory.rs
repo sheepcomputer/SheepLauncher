@@ -2,8 +2,7 @@ use crate::{
     Reply,
     storage::documents::{self, Revision},
 };
-use rustix::fs::{Dir, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat_with};
-use rustix::io::Errno;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -44,33 +43,15 @@ impl Directory {
             Err(_) if create => {}
             result => return result,
         }
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let error = OPEN_ERROR;
-        let mut fd = open("/", flags, Mode::empty()).map_err(|_| error)?;
-        for part in path.components() {
-            let Component::Normal(name) = part else {
-                continue;
-            };
-            fd = match openat(&fd, name, flags, Mode::empty()) {
-                Err(Errno::NOENT) => {
-                    match mkdirat(&fd, name, Mode::from_bits_truncate(0o700)) {
-                        Ok(()) | Err(Errno::EXIST) => {}
-                        Err(_) => return Err(error.into()),
-                    }
-                    openat(&fd, name, flags, Mode::empty()).map_err(|_| error)?
-                }
-                result => result.map_err(|_| error)?,
-            };
-        }
+        crate::platform_fs::open_tree(path, true).map_err(|_| OPEN_ERROR)?;
         open_directory()
     }
 
     pub fn filenames(&self) -> Result<Vec<String>, String> {
         let error = "Could not read the skins folder.";
         let mut names = Vec::new();
-        for entry in Dir::read_from(&self.0.directory).map_err(|_| error)? {
-            let entry = entry.map_err(|_| error)?;
-            if let Ok(name) = entry.file_name().to_str()
+        for entry in crate::platform_fs::names(&self.0.directory, usize::MAX).map_err(|_| error)? {
+            if let Some(name) = entry.to_str()
                 && super::skin_name(name).is_some()
             {
                 names.push(name.to_owned());
@@ -104,9 +85,8 @@ impl Directory {
         self.0.remove(name, file)
     }
 
-    fn move_file(&self, source: &str, target: &str) -> Result<(), Errno> {
-        let dir = &self.0.directory;
-        renameat_with(dir, source, dir, target, RenameFlags::NOREPLACE)
+    fn move_file(&self, source: &str, target: &str) -> io::Result<()> {
+        self.0.rename_exclusive(source, target)
     }
 
     fn original_at(&self, name: &str, expected: &Revision) -> Option<Revision> {

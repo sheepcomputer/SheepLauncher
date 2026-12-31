@@ -1,7 +1,6 @@
 use std::io::Write;
 use std::{
     env, fs, io,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -67,13 +66,25 @@ pub struct WorkspaceStore {
     pub(crate) custom_icons: std::collections::HashMap<String, PathBuf>,
 }
 
+pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)
+}
+
 impl WorkspaceStore {
     pub(crate) fn application_support() -> io::Result<PathBuf> {
-        let home = env::home_dir()
-            .filter(|home| home.is_absolute())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "Couldn’t locate the home folder.")
-            })?;
+        #[cfg(windows)]
+        let home = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let home = env::home_dir();
+        let home = home.filter(|home| home.is_absolute()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Couldn’t locate the home folder.")
+        })?;
+        #[cfg(windows)]
+        return Ok(home);
+        #[cfg(not(windows))]
         Ok(home.join("Library/Application Support"))
     }
 
@@ -82,10 +93,7 @@ impl WorkspaceStore {
         existing_directory(&sheep)?;
         let root = sheep.join("workspace");
         if !existing_directory(&root)? {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&root)?;
+            create_private_directory(&root)?;
         }
         let data = root.join("library");
         if !existing_directory(&data)? {

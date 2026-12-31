@@ -1,7 +1,5 @@
 use std::{
     collections::{HashSet, VecDeque},
-    fs::Permissions,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,7 +18,7 @@ use crate::{
     backend::{self, Backend, Event, LaunchEvent, LaunchState, Library},
     client::{Instance, WorkspaceStore, setting},
     launch::{self, GameExit, RunningGame},
-    macos::TabTarget,
+    platform::TabTarget,
 };
 
 pub(super) mod archive;
@@ -50,6 +48,7 @@ pub(super) struct LauncherState {
     pub(super) toolbar_selection: u64,
     pub(super) account_error: Option<String>,
     connecting: bool,
+    #[cfg(not(windows))]
     agent: Option<tempfile::TempDir>,
     next_launch: u64,
     discovery: u64,
@@ -130,7 +129,9 @@ impl LauncherState {
         format!("workspace-{}", self.next_launch)
     }
 
+    #[cfg(not(windows))]
     fn window_agent(&mut self) -> Result<PathBuf, String> {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
         if let Some(agent) = &self.agent {
             return Ok(agent.path().join("libminecraft_workspace_window.dylib"));
         }
@@ -927,8 +928,11 @@ impl Workspace {
             self.finish_start(key, Err(error), cx);
             return;
         }
+        #[cfg(windows)]
+        let agent: Option<std::path::PathBuf> = None;
+        #[cfg(not(windows))]
         let agent = match state.window_agent() {
-            Ok(agent) => agent,
+            Ok(agent) => Some(agent),
             Err(error) => {
                 self.finish_start(key, Err(error), cx);
                 return;
@@ -939,7 +943,7 @@ impl Workspace {
             .and_then(|launcher| launcher.read_preferences().ok())
             .unwrap_or_default();
         let console = launch::console::writer(key, &console_defaults);
-        let mut parameters = backend::launch_parameters(launch_id, instance, tab, &agent);
+        let mut parameters = backend::launch_parameters(launch_id, instance, tab, agent.as_deref());
         parameters.interactive_downloads = true;
         parameters.instance_uuid = options
             .restart
@@ -1074,10 +1078,14 @@ impl Workspace {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
                 let key = session.key.clone();
+                #[cfg(not(windows))]
                 let origin = super::GameShortcutOrigin {
                     pid,
                     launch_id: session.backend_id.clone(),
                 };
+                #[cfg(windows)]
+                let _shortcut_task = None;
+                #[cfg(not(windows))]
                 let _shortcut_task = Self::listen_for_shortcuts(self.home, Some(origin), cx)
                     .map_err(|error| {
                         self.pending_errors

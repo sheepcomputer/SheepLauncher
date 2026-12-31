@@ -816,7 +816,11 @@ fn resource_directory_snapshot(
         };
         if (section != Screenshots && metadata.is_dir()) || (metadata.is_file() && supported_file) {
             let stamp = if section == Screenshots {
-                ResourceStamp::Screenshot(sheep_engine::content::revision(&metadata))
+                #[cfg(windows)]
+                let revision = sheep_engine::content::entry_revision(&entry)?;
+                #[cfg(not(windows))]
+                let revision = sheep_engine::content::revision(&metadata);
+                ResourceStamp::Screenshot(revision)
             } else {
                 ResourceStamp::Resource(metadata.len(), metadata.modified().ok())
             };
@@ -1851,7 +1855,7 @@ impl Editor {
             && let Ok(owner) = self.home.read(cx)
             && let Some(folder) = &owner.sheep.mods_directory
         {
-            let pick = match crate::macos::pick_files_in(window, folder, true) {
+            let pick = match crate::platform::pick_files_in(cx, window, folder, true) {
                 Ok(pick) => pick,
                 Err(error) => {
                     self.content.notice = Some(error.to_string());
@@ -4542,7 +4546,7 @@ impl Editor {
             .selection()
             .filter_map(|item| item.path.clone())
             .collect::<Vec<_>>();
-        self.content.notice = (!macos::copy_screenshots(&paths, image))
+        self.content.notice = (!platform::copy_screenshots(&paths, image, cx))
             .then(|| "Couldn’t copy the selected screenshots.".to_string());
         cx.notify();
     }

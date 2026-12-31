@@ -207,7 +207,13 @@ impl TextInput {
                 .map_or(self.value.len(), |(index, _)| self.cursor + index)
         };
 
-        match (stroke.key.as_str(), modifiers.platform) {
+        let shortcut = modifiers.secondary(cx);
+        let word_motion = if cfg!(windows) {
+            modifiers.control
+        } else {
+            modifiers.alt
+        };
+        match (stroke.key.as_str(), shortcut) {
             ("a", true) => self.select_all(window, cx),
             ("c" | "x", true) => {
                 if !self.secret && !range.is_empty() {
@@ -223,9 +229,9 @@ impl TextInput {
                 }
             }
             ("left", _) => {
-                let offset = if modifiers.platform {
+                let offset = if !cfg!(windows) && modifiers.platform {
                     0
-                } else if modifiers.alt {
+                } else if word_motion {
                     word_left()
                 } else if modifiers.shift || range.is_empty() {
                     previous
@@ -235,9 +241,9 @@ impl TextInput {
                 self.select(offset, modifiers.shift, window, cx);
             }
             ("right", _) => {
-                let offset = if modifiers.platform {
+                let offset = if !cfg!(windows) && modifiers.platform {
                     self.value.len()
-                } else if modifiers.alt {
+                } else if word_motion {
                     word_right()
                 } else if modifiers.shift || range.is_empty() {
                     next
@@ -246,7 +252,7 @@ impl TextInput {
                 };
                 self.select(offset, modifiers.shift, window, cx);
             }
-            ("enter", _) if self.multiline && !modifiers.platform => {
+            ("enter", _) if self.multiline && !shortcut => {
                 self.replace_text_in_range(None, "\n", window, cx);
             }
             ("up" | "down", _) if self.multiline => {
@@ -265,7 +271,11 @@ impl TextInput {
             ("end", _) => self.select(self.value.len(), modifiers.shift, window, cx),
             ("backspace" | "delete", _) => {
                 if range.is_empty() && self.marked.is_none() {
-                    self.anchor = match (stroke.key.as_str(), modifiers.platform, modifiers.alt) {
+                    self.anchor = match (
+                        stroke.key.as_str(),
+                        !cfg!(windows) && modifiers.platform,
+                        word_motion,
+                    ) {
                         ("backspace", true, _) => self.value[..self.cursor]
                             .rfind('\n')
                             .map_or(0, |index| index + 1),

@@ -216,6 +216,21 @@ The first macOS Cargo build downloads checksum-pinned Nayuki QR Code Generator a
 
 JDK 17 builds the launcher’s Java helpers. Minecraft may need a different Java version depending on the instance.
 
+## Windows development preview
+
+The shared GPUI launcher builds on Windows. The initial development target is Windows 11 ARM64. Install Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the matching ARM64 compiler, Windows SDK and Clang tools. Make sure `clang-cl` is on your PATH. From the repository root in PowerShell, run
+
+```powershell
+cd launcher
+cargo check --locked --workspace --tests
+cargo build --locked
+.\target\debug\minecraft-workspace.exe --dir "$env:TEMP\SheepPreview" --alive
+```
+
+With the default Cargo target directory, this starts the development build in a separate data directory and writes `live.check` there on startup. Without `--dir`, Sheep uses `%LOCALAPPDATA%\SheepLauncher`. Close Sheep before reopening the same directory. Windows prevents concurrent writers but lacks second-launch request forwarding.
+
+Windows does not yet support embedding game windows, live game previews or macOS-specific Dock controls. Building the launcher alone does not package the Java launch helpers. A successful startup check covers only the launcher window.
+
 ## Parallel development and test builds
 
 Keep `main` as the default branch. Feature and GUI agents each work on a

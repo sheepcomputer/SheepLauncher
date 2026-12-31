@@ -1,4 +1,5 @@
 use super::{config_snapshot, valid_label};
+use crate::platform_fs::Snapshot;
 use crate::{
     Engine, Reply,
     storage::documents::{Directory, Revision},
@@ -30,8 +31,8 @@ mod tests {
     use super::*;
     use crate::library::identity;
 
+    use crate::platform_fs::symlink;
     use std::fs;
-    use std::os::unix::fs::symlink;
 
     const LEGACY: &[u8] = br#"{
         "formatVersion":"1", "extra":42,
@@ -62,11 +63,11 @@ mod tests {
 
         let source = primary.join(GROUPS);
         fs::write(&source, LEGACY).unwrap();
-        let original = identity(&source.metadata().unwrap());
+        let original = identity(&source.snapshot().unwrap());
         let engine = open();
         assert_eq!(fs::read(&target).unwrap(), LEGACY);
         assert_eq!(fs::read(&source).unwrap(), LEGACY);
-        assert_eq!(identity(&source.metadata().unwrap()), original);
+        assert_eq!(identity(&source.snapshot().unwrap()), original);
         let library = engine.load_library().unwrap();
         assert_eq!(library.instances[0].group.as_deref(), Some("Hill"));
         assert_eq!(library.group_icons["Hill"], "grass");
@@ -74,12 +75,12 @@ mod tests {
             .edit_group(GroupChange::Create("New".into()))
             .unwrap();
         let saved = fs::read(&target).unwrap();
-        let edited = identity(&target.metadata().unwrap());
+        let edited = identity(&target.snapshot().unwrap());
         assert_eq!(fs::read(&source).unwrap(), LEGACY);
         fs::write(&source, br#"{"formatVersion":1,"groups":{}}"#).unwrap();
         let library = open().load_library().unwrap();
         assert_eq!(library.groups, ["Hill", "New"]);
-        assert_eq!(identity(&target.metadata().unwrap()), edited);
+        assert_eq!(identity(&target.snapshot().unwrap()), edited);
         assert_eq!(fs::read(&target).unwrap(), saved);
     }
 
@@ -174,9 +175,9 @@ mod tests {
         let original = source.read(GROUPS).unwrap().unwrap();
         let current = root.join(GROUPS);
         fs::write(&current, b"newer").unwrap();
-        let replacement = identity(&current.metadata().unwrap());
+        let replacement = identity(&current.snapshot().unwrap());
         assert!(publish_legacy_groups(&target, &source, &original).is_err());
-        assert_eq!(identity(&current.metadata().unwrap()), replacement);
+        assert_eq!(identity(&current.snapshot().unwrap()), replacement);
         assert_eq!(fs::read(current).unwrap(), b"newer");
         assert_eq!(fs::read(path).unwrap(), LEGACY);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
@@ -196,7 +197,7 @@ mod tests {
         let target = data.join(GROUPS);
         fs::write(&peer, current).unwrap();
         fs::hard_link(&peer, &target).unwrap();
-        let existing = identity(&target.metadata().unwrap());
+        let existing = identity(&target.snapshot().unwrap());
         let (engine, _) = Engine::open(data, root).unwrap();
         assert_eq!(engine.listing_groups().group_of("Seed"), "Current");
         assert_eq!(engine.read_groups().unwrap().group_of("Seed"), "Current");
@@ -205,8 +206,8 @@ mod tests {
                 .edit_group(GroupChange::Create("New".into()))
                 .is_err()
         );
-        assert_eq!(identity(&target.metadata().unwrap()), existing);
-        assert_eq!(identity(&peer.metadata().unwrap()), existing);
+        assert_eq!(identity(&target.snapshot().unwrap()), existing);
+        assert_eq!(identity(&peer.snapshot().unwrap()), existing);
         assert_eq!(fs::read(target).unwrap(), current);
         assert_eq!(fs::read(source).unwrap(), LEGACY);
     }
@@ -263,12 +264,12 @@ mod tests {
         later.groups.assign("Other", "Pasture");
         later.save().unwrap();
         let before = std::fs::read(&path).unwrap();
-        let existing = identity(&path.metadata().unwrap());
+        let existing = identity(&path.snapshot().unwrap());
         let result =
             stale.save_then(|| panic!("Cannot publish preferences after a stale group write"));
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert_eq!(identity(&path.metadata().unwrap()), existing);
+        assert_eq!(identity(&path.snapshot().unwrap()), existing);
 
         let mut retry = engine.group_update().unwrap();
         retry.groups.assign("Twin", "Pasture");
@@ -300,9 +301,9 @@ mod tests {
                 std::fs::remove_file(&path).unwrap();
             }
             std::fs::write(&path, b"original").unwrap();
-            let replacement = identity(&path.metadata().unwrap());
+            let replacement = identity(&path.snapshot().unwrap());
             assert!(file.publish(GROUPS, previous.as_ref(), b"updated").is_err());
-            assert_eq!(identity(&path.metadata().unwrap()), replacement);
+            assert_eq!(identity(&path.snapshot().unwrap()), replacement);
             assert_eq!(std::fs::read(&path).unwrap(), b"original");
             assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         }
@@ -464,7 +465,7 @@ impl Engine {
 
     fn current_group_file(&self) -> Reply<Option<PathBuf>> {
         let file = self.data.join(GROUPS);
-        match file.symlink_metadata() {
+        match file.linked_snapshot() {
             Ok(_) => Ok(Some(file)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.to_string()),

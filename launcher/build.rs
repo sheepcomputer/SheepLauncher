@@ -27,7 +27,7 @@ fn main() {
         println!("cargo:rustc-cfg=workspace_linux_lint");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
-    if target.as_deref() == Ok("macos") || linux_lint {
+    if matches!(target.as_deref(), Ok("macos" | "windows")) || linux_lint {
         build_dock_previews(&out);
     }
     if target.as_deref() != Ok("macos") {

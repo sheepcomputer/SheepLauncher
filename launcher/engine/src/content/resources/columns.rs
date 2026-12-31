@@ -2,14 +2,10 @@ use super::{MODS, Resource, metadata, valid_name};
 use crate::content::{
     ColumnEdit, ContentItem, ResourceColumn, ResourceColumnPreferences, ResourceSort, SortEdit,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Config, Engine, Reply, settings::flag, write_config};
 use serde_json::{Value, json};
-use std::{
-    cmp::Ordering,
-    collections::HashSet,
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::PathBuf,
-};
+use std::{cmp::Ordering, collections::HashSet, path::PathBuf};
 
 fn headings(section: &str) -> &'static [&'static str] {
     if MODS.contains(&section) {
@@ -156,12 +152,12 @@ impl ConfigStamp {
         let directory = path
             .parent()
             .ok_or("Invalid configuration directory.")?
-            .symlink_metadata()
+            .linked_snapshot()
             .map_err(|e| e.to_string())?;
         if !directory.is_dir() {
             return Err("Invalid configuration directory.".into());
         }
-        let revision = match path.symlink_metadata() {
+        let revision = match path.linked_snapshot() {
             Ok(m) => Some(crate::content::revision(&m)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
@@ -178,11 +174,11 @@ impl ConfigStamp {
     }
 
     pub(super) fn save(&self, config: &Config) -> Result<(), String> {
-        let directory = self.path.parent().and_then(|p| p.symlink_metadata().ok());
-        let unchanged = match self.path.symlink_metadata() {
+        let directory = self.path.parent().and_then(|p| p.linked_snapshot().ok());
+        let unchanged = match self.path.linked_snapshot() {
             Ok(m) => {
                 crate::content::regular(&m)
-                    && m.permissions().mode() & 0o222 != 0
+                    && crate::platform_fs::writable(&m)
                     && self.revision.as_ref() == Some(&crate::content::revision(&m))
             }
             Err(e) => e.kind() == std::io::ErrorKind::NotFound && self.revision.is_none(),
@@ -286,7 +282,11 @@ mod size;
 fn stamp(timestamp: i64) -> String {
     let seconds = timestamp.div_euclid(1000);
     let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
-    if unsafe { libc::localtime_r(&seconds, date.as_mut_ptr()) }.is_null() {
+    #[cfg(unix)]
+    let failed = unsafe { libc::localtime_r(&seconds, date.as_mut_ptr()) }.is_null();
+    #[cfg(windows)]
+    let failed = unsafe { libc::localtime_s(date.as_mut_ptr(), &seconds) } != 0;
+    if failed {
         return String::new();
     }
     let date = unsafe { date.assume_init() };

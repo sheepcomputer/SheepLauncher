@@ -50,7 +50,11 @@ fn event(input: &str) -> Option<(&'static str, String)> {
                     .unwrap_or_default()
                     .div_euclid(1000);
                 let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-                if !unsafe { libc::localtime_r(&seconds, local.as_mut_ptr()) }.is_null() {
+                #[cfg(unix)]
+                let valid = !unsafe { libc::localtime_r(&seconds, local.as_mut_ptr()) }.is_null();
+                #[cfg(windows)]
+                let valid = unsafe { libc::localtime_s(local.as_mut_ptr(), &seconds) } == 0;
+                if valid {
                     let t = unsafe { local.assume_init() };
                     time = format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec);
                 }

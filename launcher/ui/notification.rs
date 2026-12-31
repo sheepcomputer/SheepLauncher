@@ -136,7 +136,7 @@ impl Dismissals {
         let pending = self.clone();
         let messages = messages.to_vec();
         move |owner, cx| {
-            let Some(duration) = duration.filter(|_| !crate::macos::reduce_motion()) else {
+            let Some(duration) = duration.filter(|_| !crate::platform::reduce_motion()) else {
                 dismiss(owner, cx);
                 return;
             };

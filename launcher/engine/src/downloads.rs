@@ -1,4 +1,5 @@
 use crate::content::{FileSelection, WorldSelection, resources::InstalledResource};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply, game_root,
     metadata::{array, files, text},
@@ -9,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -272,7 +272,7 @@ const INSTANCE_CHANGED: &str =
     "The instance changed during download. Review the installation again.";
 
 fn instance_identity(root: &Path) -> Result<(u64, u64, String), String> {
-    let directory = root.symlink_metadata().map_err(|_| INSTANCE_CHANGED)?;
+    let directory = root.linked_snapshot().map_err(|_| INSTANCE_CHANGED)?;
     if !directory.is_dir() {
         return Err(INSTANCE_CHANGED.into());
     }
@@ -289,7 +289,7 @@ fn folder_identity(root: &Path, folder: &Path) -> Reply<Vec<(u64, u64)>> {
     let mut identities = Vec::new();
     for part in relative.components() {
         path.push(part);
-        match path.symlink_metadata() {
+        match path.linked_snapshot() {
             Ok(info) if info.is_dir() => identities.push((info.dev(), info.ino())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             _ => return Err("The selected content folder is unavailable or unsafe.".into()),
@@ -300,7 +300,7 @@ fn folder_identity(root: &Path, folder: &Path) -> Reply<Vec<(u64, u64)>> {
 
 struct Catalog<'a> {
     engine: &'a Engine,
-    _lock: Option<fs::File>,
+    _lock: Option<crate::InstanceLock>,
     missing_loader: bool,
     instance: String,
     root: PathBuf,
@@ -609,7 +609,7 @@ impl Engine {
         let lock = install.then(|| self.lock_instance(instance)).transpose()?;
         let identity = instance_identity(&root)?;
         if let Some(lock) = &lock {
-            let directory = lock.metadata().map_err(|_| INSTANCE_CHANGED)?;
+            let directory = lock.snapshot().map_err(|_| INSTANCE_CHANGED)?;
             if (directory.dev(), directory.ino()) != (identity.0, identity.1) {
                 return Err(INSTANCE_CHANGED.into());
             }
@@ -786,7 +786,7 @@ impl Catalog<'_> {
         )?;
         if !self.world_identity.is_empty() {
             let world = path.parent().ok_or("Invalid world.")?;
-            let stat = world.symlink_metadata().map_err(|e| e.to_string())?;
+            let stat = world.linked_snapshot().map_err(|e| e.to_string())?;
             if !stat.is_dir()
                 || format!("{}:{}", stat.dev(), stat.ino()) != self.world_identity
                 || !files::child(world, "level.dat")?.is_file()

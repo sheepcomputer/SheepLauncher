@@ -1,9 +1,8 @@
 use std::{
     cell::Cell,
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -253,12 +252,17 @@ impl ThemeDocument {
         }
 
         let folder = custom_theme::folder(&self.root, &self.id, Kind::Colors)?;
-        let guard = OpenOptions::new()
+        let path = folder.join(DEFINITION);
+        #[cfg(windows)]
+        let guard = crate::platform::open_file(&path)?;
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(unix)]
+        let guard = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
             .open(&folder)?;
         guard.lock()?;
-        let path = folder.join(DEFINITION);
         if read_document(&path)? != self.original {
             return Err(invalid(
                 "The theme changed on disk. Reopen the editor to edit the latest version.",
@@ -361,7 +365,7 @@ fn typed_color(value: &str) -> Option<u32> {
 impl Preferences {
     pub(super) fn open_theme_editor(&mut self, id: String, cx: &mut Context<Self>) {
         let root = self.launcher.data.join(Kind::Colors.directory());
-        let system_light = crate::macos::system_light();
+        let system_light = crate::platform::system_light();
         self.show_theme_editor(move || ThemeDocument::open(root, id, system_light), cx);
     }
 
@@ -376,7 +380,7 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
-        let size_options = crate::macos::settings_window_options(px(640.), px(510.), cx);
+        let size_options = crate::platform::settings_window_options(px(640.), px(510.), cx);
         cx.spawn(async move |weak, cx| {
             let result = cx.background_executor().spawn(async move { load() }).await;
             let doc = match result {
@@ -399,9 +403,9 @@ impl Preferences {
                         ..size_options
                     },
                     move |window, app| {
-                        crate::macos::configure_settings_window(
+                        crate::platform::configure_settings_window(
                             window,
-                            crate::macos::SettingsWindow::ThemeEditor,
+                            crate::platform::SettingsWindow::ThemeEditor,
                         );
                         app.new(|cx| {
                             let editor = cx.weak_entity();

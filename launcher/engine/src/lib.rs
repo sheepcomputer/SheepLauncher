@@ -1,9 +1,9 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use async_channel::{Receiver, Sender};
 use std::{
     fs::{self, File},
     io::Write,
     ops::Deref,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -13,6 +13,7 @@ use std::{
 };
 
 mod accounts;
+pub mod platform;
 pub use accounts::{
     AccountEdit, AccountSnapshot, CapeSummary, LoginRequest, ProfileName, ProfileSummary,
     RefreshRequest, SignInMethod, SignInProgress, SkinChange, SkinUpload,
@@ -58,6 +59,7 @@ mod nbt;
 mod network_tests;
 mod order;
 mod packs;
+mod platform_fs;
 pub use packs::{
     CreateRequest, CreateSource, ManagedPackCatalog, ManagedPackRelease, ManagedPackSnapshot,
     ModrinthProjectType, PackAction, PackApplyRequest, PackCatalog, PackCatalogRequest,
@@ -102,6 +104,25 @@ pub use versions::{
     ComponentUpdate, ConflictAction, LoaderConflict, LoaderInstallPreview, LoaderPreviewRequest,
     ManagedPack, ProblemSeverity, VersionFolder,
 };
+
+#[cfg(unix)]
+pub type InstanceLock = File;
+
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct InstanceLock {
+    directory: File,
+    _guard: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl Deref for InstanceLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.directory
+    }
+}
 
 pub const USER_AGENT: &str = concat!(
     "SheepLauncher/",
@@ -201,9 +222,8 @@ impl Engine {
         {
             return Err("An isolated SheepLauncher data directory is required.".into());
         }
-        fs::DirBuilder::new()
+        crate::platform_fs::private_directory()
             .recursive(true)
-            .mode(0o700)
             .create(&data)
             .map_err(|e| e.to_string())?;
         let data = data.canonicalize().map_err(|e| e.to_string())?;
@@ -265,7 +285,7 @@ impl Engine {
         let preferences = engine.data.join("sheeplauncher.cfg");
         #[cfg(target_os = "macos")]
         let writable = preferences
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|file| file.is_file() && !file.permissions().readonly());
         #[cfg(target_os = "macos")]
         engine
@@ -373,12 +393,8 @@ impl Engine {
             return None;
         }
         let path = instance.join(format!(".qa-{key}-{}", std::process::id()));
-        let mut file = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .ok()?;
-        let meta = file.metadata().ok()?;
+        let mut file = crate::platform_fs::open_read(&path).ok()?;
+        let meta = file.snapshot().ok()?;
         if !meta.is_file() || meta.len() != 1 || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
             return None;
         }
@@ -446,7 +462,7 @@ impl Engine {
         Err("Unknown instance".into())
     }
 
-    pub fn lock_instance(&self, id: &str) -> Result<File, String> {
+    pub fn lock_instance(&self, id: &str) -> Result<InstanceLock, String> {
         let path = self.instance(id)?;
         let _probe = self.library.lock_probe.lock().unwrap();
         Self::lock_instance_directory(&path)
@@ -457,19 +473,21 @@ impl Engine {
         Self::lock_instance_directory(path).map(drop).is_err()
     }
 
-    fn lock_instance_directory(path: &Path) -> Result<File, String> {
+    fn lock_instance_directory(path: &Path) -> Result<InstanceLock, String> {
         if path.canonicalize().ok().as_deref() != Some(path) {
             return Err("The instance folder changed. Try again.".into());
         }
-        let file = File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|e| e.to_string())?;
-        file.try_lock()
-            .map_err(|_| "This instance is in use. Stop the game and try again.".to_owned())?;
-        let opened = file.metadata().map_err(|e| e.to_string())?;
-        let current = path.symlink_metadata().map_err(|e| e.to_string())?;
+        let file = crate::platform_fs::open_directory(path).map_err(|e| e.to_string())?;
+        let busy = |_| "This instance is in use. Stop the game and try again.".to_owned();
+        #[cfg(unix)]
+        file.try_lock().map_err(busy)?;
+        #[cfg(windows)]
+        let file = InstanceLock {
+            _guard: platform_fs::directory_lock(&file).map_err(busy)?,
+            directory: file,
+        };
+        let opened = file.snapshot().map_err(|e| e.to_string())?;
+        let current = path.linked_snapshot().map_err(|e| e.to_string())?;
         if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
             return Err("The instance folder changed. Try again.".into());
         }
@@ -597,14 +615,13 @@ fn open_log(data: &Path) -> Result<File, String> {
     if logs.is_symlink() {
         return Err("Could not open the launcher log folder.".into());
     }
-    fs::DirBuilder::new()
+    crate::platform_fs::private_directory()
         .recursive(true)
-        .mode(0o700)
         .create(&logs)
         .map_err(|e| e.to_string())?;
     let log = |index| logs.join(format!("SheepLauncher-{index}.log"));
     for index in 0..=4 {
-        if let Ok(info) = log(index).symlink_metadata()
+        if let Ok(info) = log(index).linked_snapshot()
             && (!info.is_file() || info.nlink() != 1)
         {
             return Err("The launcher log path must contain a regular file.".into());
@@ -617,10 +634,9 @@ fn open_log(data: &Path) -> Result<File, String> {
             return Err("Could not rotate the launcher logs.".into());
         }
     }
-    File::options()
+    crate::platform_fs::private_file()
         .create_new(true)
         .write(true)
-        .mode(0o600)
         .open(log(0))
         .map_err(|e| e.to_string())
 }

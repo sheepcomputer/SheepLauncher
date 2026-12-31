@@ -1,15 +1,15 @@
 use super::{alternate, regular, revision, tree_entries, variant};
+use crate::platform_fs::rename_at;
+use crate::platform_fs::{Metadata, MetadataExt, Snapshot};
 use crate::{
     Reply,
     archive::fs::Folder,
     library::{identity, matches_path},
     storage::documents::Directory,
 };
-use rustix::fs::{FileType, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, Metadata},
-    os::unix::fs::MetadataExt,
+    fs::File,
     path::{Path, PathBuf},
 };
 
@@ -31,16 +31,16 @@ fn tree(
     for name in folder.names()? {
         let path = root.join(&name);
         let meta = folder.metadata(&name).map_err(|_| CHANGED)?;
-        match FileType::from_raw_mode(meta.st_mode) {
-            FileType::Directory => {
+        match meta {
+            meta if meta.is_dir() => {
                 let child = folder.child(&name).map_err(|_| CHANGED)?;
-                let file = File::from(child.0.try_clone().map_err(|_| CHANGED)?);
-                visit(&path, &file.metadata().map_err(|_| CHANGED)?)?;
+                let file = child.0.try_clone().map_err(|_| CHANGED)?;
+                visit(&path, &file.snapshot().map_err(|_| CHANGED)?)?;
                 tree(&child, &path, depth + 1, visit)?;
             }
-            FileType::RegularFile => {
+            meta if meta.is_file() => {
                 let file = folder.file(&name).map_err(|_| CHANGED)?;
-                visit(&path, &file.metadata().map_err(|_| CHANGED)?)?;
+                visit(&path, &file.snapshot().map_err(|_| CHANGED)?)?;
             }
             _ => return Err(CHANGED.into()),
         }
@@ -56,7 +56,7 @@ fn contents(file: &File, meta: &Metadata) -> Reply<Option<[u8; 32]>> {
         return Err(CHANGED.into());
     }
     let mut hash = Sha256::new();
-    let folder = Folder(file.try_clone().map_err(|_| CHANGED)?.into());
+    let folder = Folder(file.try_clone().map_err(|_| CHANGED)?);
     tree(&folder, Path::new(""), 0, &mut |path, meta| {
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
@@ -81,7 +81,7 @@ impl Entry {
             && matches_path(&self.file, &directory.root.join(name))
             && self
                 .file
-                .metadata()
+                .snapshot()
                 .is_ok_and(|m| revision(&m) == revision(&self.meta))
             && contents(&self.file, &self.meta).is_ok_and(|value| value == self.contents)
     }
@@ -91,15 +91,9 @@ impl Entry {
         if !self.current(from, source) || !to.current_directory() {
             return Err(CHANGED.into());
         }
-        renameat_with(
-            &from.directory,
-            source,
-            &to.directory,
-            &self.name,
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(|_| INSTALL)?;
-        let meta = self.file.metadata().map_err(|_| CHANGED)?;
+        rename_at(&from.directory, source, &to.directory, &self.name, false)
+            .map_err(|_| INSTALL)?;
+        let meta = self.file.snapshot().map_err(|_| CHANGED)?;
         if identity(&meta) != identity(&self.meta)
             || !matches_path(&self.file, &to.root.join(&self.name))
             || meta.len() != self.meta.len()
@@ -164,7 +158,7 @@ impl Batch {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(CHANGED)?;
-        let meta = file.metadata().map_err(|_| CHANGED)?;
+        let meta = file.snapshot().map_err(|_| CHANGED)?;
         let mut entry = Entry {
             name: name.to_owned(),
             contents: contents(&file, &meta)?,
@@ -240,7 +234,8 @@ impl Drop for Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::Write, os::unix::fs::symlink};
+    use crate::platform_fs::symlink;
+    use std::{fs, io::Write};
 
     fn prepare(root: &Path) -> Batch {
         let mut batch = Batch::new(root).unwrap();
