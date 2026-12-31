@@ -14,8 +14,8 @@ NATIVES = ("GLFW", "OpenAL", "SDL")
 
 
 @contextmanager
-def global_fixture(ui, app, seeds, *, mirrored=False):
-    with preserve_workspace(ui, app, playable=False) as root:
+def global_fixture(ui, app, seeds, *, mirrored=False, playable=False):
+    with preserve_workspace(ui, app, playable=playable) as root:
         keys = "^(" + "|".join(seeds) + ")="
         base = root + f"""
             cfg=../sheeplauncher.cfg

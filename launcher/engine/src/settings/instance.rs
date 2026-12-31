@@ -19,7 +19,6 @@ pub struct ProfileChoice {
 #[derive(Default)]
 pub struct InstanceCapabilities {
     pub pane_window_managed: bool,
-    pub legacy_window_maximize: bool,
     pub account_selection: bool,
     pub quick_play_singleplayer: bool,
     pub performance: bool,
@@ -539,8 +538,6 @@ impl Engine {
             system_memory_mib: system_memory(),
             capabilities: InstanceCapabilities {
                 pane_window_managed: true,
-                legacy_window_maximize: profile.traits.contains("legacyLaunch")
-                    || profile.traits.contains("alphaLaunch"),
                 account_selection: true,
                 quick_play_singleplayer: profile.quick_play(),
                 performance: cfg!(target_os = "linux"),

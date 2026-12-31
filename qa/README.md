@@ -643,8 +643,8 @@ a known windowed frame. In the Compact split and live game checks, group
 the other fixtures so the tagged cards stay visible at half width. Verify
 both libraries by AX ID before using the cards. Restore the original AppKit
 frame, workspace and groups after each case. Check that a single pane fits
-the requested dimensions and that a maximized or oversized launch fills
-the available display exactly. Keep split, multiple-tab and fullscreen
+the requested dimensions. An oversized launch fills the usable display.
+Maximized launches fill the display with Minecraft and leave Sheep windowed. Keep split, multiple-tab and fullscreen
 bounds unchanged.
 
 Measure AX and native frames in points. Scale the pointer positions and

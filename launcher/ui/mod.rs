@@ -1782,19 +1782,13 @@ impl Workspace {
             return;
         }
 
-        let viewport = if !instance.locked
+        let single_game = !instance.locked
             && self.sessions.is_empty()
             && self.tabs.iter().count() == 1
-            && self.tabs.tab_members(self.tabs.selected()).len() == 1
-        {
-            if instance.launch_maximized {
-                macos::fit_overview_content(None).unwrap_or(viewport)
-            } else if let Some(preferred) = instance.window_size {
-                macos::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
-                    .unwrap_or(viewport)
-            } else {
-                viewport
-            }
+            && self.tabs.tab_members(self.tabs.selected()).len() == 1;
+        let viewport = if single_game && let Some(preferred) = instance.window_size {
+            macos::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
+                .unwrap_or(viewport)
         } else {
             viewport
         };
@@ -1815,6 +1809,7 @@ impl Workspace {
         let [game_width, game_height] =
             panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            fullscreen: single_game && instance.launch_maximized,
             window_id,
             top_inset: f64::from(TAB_BAR_HEIGHT),
             width: game_width.max(64.) as u32,
