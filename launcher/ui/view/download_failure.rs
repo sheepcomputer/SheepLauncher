@@ -141,7 +141,7 @@ impl Workspace {
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .when(selected, |row| row.bg(color("window.selection")))
+                    .when(selected, |row| row.text_color(color("window.accentText")))
                     .when(!selected, |row| {
                         row.hover(|style| style.bg(color("controls.rowHover")))
                     })

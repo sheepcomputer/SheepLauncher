@@ -180,7 +180,7 @@ pub(super) fn table_row(
     })
     .border_1()
     .border_color(gpui::transparent_black())
-    .when(selected, |row| row.bg(color("controls.button")))
+    .when(selected, |row| row.text_color(color("window.accentText")))
     .when(enabled, |row| row.cursor_pointer())
 }
 

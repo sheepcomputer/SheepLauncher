@@ -126,10 +126,13 @@ impl Workspace {
                             .size(px(22.)),
                     )
                     .child(Self::instance_title(instance.name.clone().into()).flex_1());
-                element.child(table::row(
-                    cx,
-                    columns(name, div().child(instance.game_version.clone())),
-                ))
+                element.child(
+                    table::row(
+                        cx,
+                        columns(name, div().child(instance.game_version.clone())),
+                    )
+                    .when(chosen, |row| row.text_color(color("window.accentText"))),
+                )
             };
             let choice =
                 Button::new(element, available).on_workspace_action(cx, move |this, _, cx| {

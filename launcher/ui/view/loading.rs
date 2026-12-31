@@ -2,7 +2,7 @@ use std::{cell::OnceCell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
     App, Div, ImageSource, IntoElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
-    Stateful, Task, Window, div, img, prelude::*,
+    Stateful, Task, Window, div, img, prelude::*, px,
 };
 use image::{Frame, Rgba, RgbaImage};
 
@@ -10,6 +10,7 @@ use super::creation_feedback::{IconShine, artwork_shine, icon_alpha};
 use crate::icons::{INSTANCE_GRASS, resolve_artwork};
 
 const REVEAL_DELAY: Duration = Duration::from_millis(180);
+const ATLAS_EDGE_INSET: f32 = 1.;
 
 thread_local! {
     static SHEEP_ARTWORK: OnceCell<Arc<RenderImage>> = const { OnceCell::new() };
@@ -66,8 +67,13 @@ pub(super) fn artwork(id: SharedString, size: Pixels, animated: bool) -> Statefu
         .relative()
         .size(size)
         .flex_none()
-        .overflow_hidden()
-        .child(LoadingArtwork { id, animated })
+        .child(
+            div()
+                .absolute()
+                .inset(px(ATLAS_EDGE_INSET))
+                .overflow_hidden()
+                .child(LoadingArtwork { id, animated }),
+        )
 }
 
 struct Reveal {
@@ -96,12 +102,15 @@ impl RenderOnce for LoadingArtwork {
                 _timer: timer,
             }
         });
-        div().size_full().when(reveal.read(cx).visible, |icon| {
-            let artwork = sheep_artwork();
-            icon.child(img(artwork.clone()).size_full())
-                .when(self.animated, |icon| {
-                    icon.child(artwork_shine(artwork, SHEEP_SHINE.with(Rc::clone)))
-                })
-        })
+        div()
+            .absolute()
+            .inset(px(-ATLAS_EDGE_INSET))
+            .when(reveal.read(cx).visible, |icon| {
+                let artwork = sheep_artwork();
+                icon.child(img(artwork.clone()).size_full())
+                    .when(self.animated, |icon| {
+                        icon.child(artwork_shine(artwork, SHEEP_SHINE.with(Rc::clone)))
+                    })
+            })
     }
 }
