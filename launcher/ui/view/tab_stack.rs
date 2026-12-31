@@ -30,6 +30,7 @@ pub(super) struct TabLabel {
     pub(super) stack_upward: bool,
     pub(super) animate_appearance: bool,
     pub(super) ghost: bool,
+    pub(super) launching: bool,
 }
 
 fn render_card(source: ImageSource, scale: f32, grayscale: bool) -> Div {
@@ -412,13 +413,24 @@ impl RenderOnce for TabLabel {
                 )
                 .child(front);
         }
+        let title = self.title;
+        let text = div().flex_1().min_w_0().truncate().child(title.clone());
+        let text = if self.launching && !self.ghost && !cx.reduce_motion() {
+            text.relative()
+                .text_color(super::color("window.text").opacity(0.65))
+                .child(super::creation_feedback::title_shine(move || {
+                    div().truncate().child(title.clone())
+                }))
+        } else {
+            text
+        };
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
             .child(stack)
-            .child(div().flex_1().min_w_0().truncate().child(self.title))
+            .child(text)
     }
 }
 

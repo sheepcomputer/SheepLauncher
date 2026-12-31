@@ -405,7 +405,11 @@ fn fullscreen(path: &Path, key: &str, enable: bool) -> Result<bool, String> {
 pub(super) struct Preferences(Vec<(File, PathBuf, &'static str)>);
 
 impl Preferences {
-    pub(super) fn windowed(engine: &Engine, game: &Path) -> Result<Self, String> {
+    pub(super) fn prepare(
+        engine: &Engine,
+        game: &Path,
+        game_fullscreen: bool,
+    ) -> Result<Self, String> {
         let mut prefs = Self(Vec::new());
         for (file, key) in [
             ("options.txt", "fullscreen"),
@@ -413,6 +417,11 @@ impl Preferences {
         ] {
             let path = engine.game_path(game, file)?;
             if !path.exists() {
+                continue;
+            }
+            if game_fullscreen {
+                crate::library::config_snapshot(&path)
+                    .map_err(|_| format!("Could not read fullscreen preferences in {file}."))?;
                 continue;
             }
             let parent = File::open(path.parent().ok_or("Invalid preferences path.")?)
@@ -939,8 +948,9 @@ Launch anyway?"
         cmd: Command,
         args: &[String],
         script: &str,
+        fullscreen: bool,
     ) -> Result<(), String> {
-        let mut prefs = Preferences::windowed(&self.engine, &self.game)?;
+        let mut prefs = Preferences::prepare(&self.engine, &self.game, fullscreen)?;
         let result = self
             .run_client(java, cmd, args, script)
             .and_then(|()| self.custom("PostExitCommand", "Post-Launch", &java.path, args));
@@ -988,6 +998,12 @@ Launch anyway?"
         self.engine.log("Launch phase: game");
         self.event(LaunchState::Started {
             pid: client.pid,
+            identity: (!matches!(self.params.mode, LaunchMode::Demo(_))
+                && !self.account.name.trim().is_empty())
+            .then(|| crate::LaunchIdentity {
+                profile_id: self.account.id.clone(),
+                username: self.account.name.clone(),
+            }),
             hide_launcher: flag(&self.settings, "CloseAfterLaunch") && !self.params.show_window,
         });
         let status = self.wait(&mut game, true);
@@ -1106,7 +1122,7 @@ Launch anyway?"
         let cmd = self
             .game_command(&java, &artifacts, &args)
             .inspect_err(|_| self.failure_level = LogLevel::Fatal)?;
-        self.run_game(&java, cmd, &args, &script)
+        self.run_game(&java, cmd, &args, &script, self.game_fullscreen(&artifacts))
     }
 }
 
@@ -1142,9 +1158,12 @@ mod tests {
                             .contains("component profile")
                     );
                 } else {
-                    assert!(matches!(Preferences::windowed(&job.engine, &job.game),
+                    assert!(Preferences::prepare(&job.engine, &job.game, true).is_err());
+                    assert!(
+                        matches!(Preferences::prepare(&job.engine, &job.game, false),
                         Err(error) if error == "Could not apply windowed mode in options.txt."
-                            || error.contains("symbolic link")));
+                            || error.contains("symbolic link"))
+                    );
                 }
             };
             std::os::unix::fs::symlink(&original, &file).unwrap();
@@ -1169,7 +1188,7 @@ mod tests {
         }
         let prefs = job.game.join("options.txt");
         fs::hard_link(&original, &prefs).unwrap();
-        let restore = Preferences::windowed(&job.engine, &job.game).unwrap();
+        let restore = Preferences::prepare(&job.engine, &job.game, false).unwrap();
         assert_eq!(fs::read(&original).unwrap(), b"fullscreen:false\n");
         drop(restore);
         assert_eq!(fs::read(&original).unwrap(), b"fullscreen:true\n");
@@ -1553,7 +1572,7 @@ mod lifecycle_tests {
             cmd.arg("-c").arg(format!(
                 "exec 0<&-; /bin/sleep 0.1; printf 'wrapper done\\n'; {end}"
             ));
-            let result = job.run_game(&wrapper_java(), cmd, &[], &script);
+            let result = job.run_game(&wrapper_java(), cmd, &[], &script, false);
             assert_eq!(job.exit_code, code);
             let output = messages(&events);
             assert!(output.iter().any(|(_, line)| line == "wrapper done"));
@@ -1690,7 +1709,7 @@ mod lifecycle_tests {
                 "fixture\n".repeat(131072)
             };
             let error = job
-                .run_game(&wrapper_java(), cmd, &[], &script)
+                .run_game(&wrapper_java(), cmd, &[], &script, false)
                 .unwrap_err();
             assert_eq!(
                 error,
@@ -1732,7 +1751,9 @@ mod lifecycle_tests {
         job.settings
             .insert("PostExitCommand".into(), "/usr/bin/touch post".into());
         let cmd = Command::new(job.game.join("absent-client"));
-        let error = job.run_game(&wrapper_java(), cmd, &[], "").unwrap_err();
+        let error = job
+            .run_game(&wrapper_java(), cmd, &[], "", false)
+            .unwrap_err();
         assert!(error.starts_with("Could not launch Minecraft: "));
         assert_eq!(job.failure_level, LogLevel::Fatal);
         assert_eq!(job.exit_code, -1);
@@ -1866,7 +1887,7 @@ mod lifecycle_tests {
             let config = job.path.join("instance.cfg");
             let options = job.game.join("options.txt");
             fs::write(&options, "fullscreen:true\n").unwrap();
-            let prefs = Preferences::windowed(&job.engine, &job.game).unwrap();
+            let prefs = Preferences::prepare(&job.engine, &job.game, false).unwrap();
             job.settings
                 .insert("PostExitCommand".into(), "/usr/bin/touch unexpected".into());
             job.start_playtime(Instant::now() - Duration::from_secs(5))
@@ -1909,7 +1930,7 @@ mod lifecycle_tests {
         let (_temp, job, _) = super::super::tests::fixture();
         let options = job.game.join("options.txt");
         fs::write(&options, "fullscreen:true\n").unwrap();
-        let mut prefs = Preferences::windowed(&job.engine, &job.game).unwrap();
+        let mut prefs = Preferences::prepare(&job.engine, &job.game, false).unwrap();
         let unrelated = job.path.join("other");
         fs::write(&unrelated, "fullscreen:false\n").unwrap();
         fs::remove_file(&options).unwrap();
@@ -1964,7 +1985,7 @@ exit "$1"
                 .arg(r#"read line && test "$line" = launch || exit 94; exit "$1""#)
                 .arg("client")
                 .arg(game_exit.to_string());
-            let result = job.run_game(&java, cmd, &[], "");
+            let result = job.run_game(&java, cmd, &[], "", false);
             assert!(job.session.playtime.lock().unwrap().is_none());
             let recorded = crate::read_config(&job.path.join("instance.cfg")).unwrap();
             assert_eq!(recorded["lastTimePlayed"], recorded["totalTimePlayed"]);

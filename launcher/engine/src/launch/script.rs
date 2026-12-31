@@ -206,14 +206,9 @@ impl Job {
                 args.push("-XstartOnFirstThread".into());
             }
         }
-        let min = setting(&self.settings, "MinMemAlloc")
-            .parse::<u64>()
-            .unwrap_or(512);
-        let max = setting(&self.settings, "MaxMemAlloc")
-            .parse::<u64>()
-            .unwrap_or(4096);
-        args.push(format!("-Xms{}m", min.min(max)));
-        args.push(format!("-Xmx{}m", min.max(max)));
+        let (min, max) = java_memory(&self.settings);
+        args.push(format!("-Xms{min}m"));
+        args.push(format!("-Xmx{max}m"));
     }
 
     pub(super) fn java_args(
@@ -342,6 +337,15 @@ impl Job {
         }))
     }
 
+    pub(super) fn game_fullscreen(&self, artifacts: &Artifacts) -> bool {
+        launcher(artifacts) == "standard"
+            && self
+                .params
+                .window_agent
+                .as_ref()
+                .is_some_and(|agent| agent.fullscreen)
+    }
+
     pub(super) fn launch_script(
         &self,
         profile: &Profile,
@@ -375,6 +379,9 @@ impl Job {
                 line("worldName", name)?;
             }
             None => {}
+        }
+        if self.game_fullscreen(artifacts) {
+            line("param", "--fullscreen")?;
         }
         for arg in minecraft_arguments(profile) {
             line("param", &profile_tokens(arg, &variables))?;
@@ -446,7 +453,7 @@ impl Job {
             cmd
         };
         cmd.args(args);
-        self.configure_window(&mut cmd);
+        self.configure_window(&mut cmd, self.game_fullscreen(artifacts));
         cmd.arg(format!(
             "-Djava.library.path={}",
             self.path.join("natives").display()
@@ -457,7 +464,12 @@ impl Job {
         Ok(cmd)
     }
 
-    pub(super) fn configure_window(&self, cmd: &mut Command) {
+    pub(super) fn configure_window(&self, cmd: &mut Command, fullscreen: bool) {
+        if fullscreen {
+            cmd.env("SHEEP_GAME_FULLSCREEN", "1");
+        } else {
+            cmd.env_remove("SHEEP_GAME_FULLSCREEN");
+        }
         if let Some(path) = &self.params.tab_selection {
             cmd.env("MINECRAFT_WORKSPACE_TAB_SELECTION", path);
         }
@@ -468,7 +480,10 @@ impl Job {
             cmd.env("SHEEP_PLAYER_READY", marker);
         }
         if let Some(agent) = &self.params.window_agent {
-            cmd.args(["-Duser.language=en", "-Dapple.awt.UIElement=true"]);
+            cmd.arg("-Duser.language=en");
+            if !fullscreen {
+                cmd.arg("-Dapple.awt.UIElement=true");
+            }
             cmd.arg(format!(
                 "-agentpath:{}={},{},{:.6}",
                 agent.path.display(),

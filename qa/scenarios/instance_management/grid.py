@@ -100,12 +100,48 @@ def verify_selection(ui, app, root):
     # clear of the window's left-edge shading. Restore both settings on exit.
     with preferences(ui, app, root) as base:
         ui.shell(base + r"""
-            sed -Ei '' '/^(ColorScheme|LightTheme|Theme|IconTheme|InterfaceStyle|InstSortMode)=/d' "$localcfg"
+            sed -Ei '' '/^(ColorScheme|LightTheme|Theme|IconTheme|InterfaceStyle|InstSortMode|InstanceCardSize)=/d' "$localcfg"
             printf '\n%s\n' ColorScheme=light LightTheme=bright Theme=bright IconTheme=workspace \
                 InterfaceStyle=classic InstSortMode=Name >> "$localcfg"
             sed -i '' '/^InstSortMode=/d' ../sheeplauncher.cfg
         """)
+        verify_card_sizes(ui, app)
         verify_grid(ui, app, root)
+
+
+def verify_card_sizes(ui, app):
+    from ..launcher_settings import open_page
+
+    def check_width(expected):
+        card = ax.get_by_id("instance/Seed").wait_until_visible(45)
+        deadline = time.monotonic() + 5
+        while abs(card.frame()[2] - expected) > 1:
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Expected a {expected}-point instance card")
+            time.sleep(.1)
+
+    def control(size):
+        return ax.get_by_id("InstanceCardSize", name="Instance card size · " + size).wait_until_actionable()
+
+    ui.launch(app)
+    ax = ui.ax(app)
+    check_width(136)
+    for previous, choice, width in (("Medium", "Small", 104), ("Small", "Large", 176), ("Large", "Medium", 136)):
+        open_page(ui, app, "General")
+        button = control(previous)
+        if not {"AXButton", "id", "AXPress"}.issubset(button.inspect()):
+            raise AssertionError("Instance card size control missing action or role")
+        button.click()
+        ax.get_by_id("InstanceCardSize/" + choice.lower()).click()
+        control(choice)
+        ui.command_key("w")
+        ax.get_by_id("launcher-settings-search").expect_absent(20)
+        check_width(width)
+        ui.stop(app, menu=False)
+        ui.launch(app)
+        ax = ui.ax(app)
+        check_width(width)
+    ui.stop(app, menu=False)
 
 
 def verify_grid(ui, app, root):

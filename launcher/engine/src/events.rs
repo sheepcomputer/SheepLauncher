@@ -59,6 +59,12 @@ pub struct LaunchResponse {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct LaunchIdentity {
+    pub profile_id: String,
+    pub username: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum LaunchState {
     Progress(LaunchProgress),
     Log {
@@ -67,6 +73,7 @@ pub enum LaunchState {
     },
     Started {
         pid: u32,
+        identity: Option<LaunchIdentity>,
         hide_launcher: bool,
     },
     ProfilerWait {

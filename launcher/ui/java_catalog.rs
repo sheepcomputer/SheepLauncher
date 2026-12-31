@@ -279,7 +279,7 @@ impl CatalogView {
                                             .tab_stop(true)
                                             .cursor_pointer()
                                             .rounded(px(5.))
-                                            .when(current, |row| row.bg(color("controls.button")))
+                                            .when(current, |row| row.text_color(color("window.accentText")))
                                             .focus_visible(|row| {
                                                 row.border_color(color("controls.focus"))
                                             })

@@ -44,7 +44,6 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
                 Field::Toggle("LaunchMaximized", "Start Minecraft maximized", false),
                 Field::Number("MinecraftWinWidth", "Window width (pixels)", "854"),
                 Field::Number("MinecraftWinHeight", "Window height (pixels)", "480"),
-                Field::Custom("Maximized window compatibility"),
                 Field::Toggle(
                     "CloseAfterLaunch",
                     "Hide the launcher when the game opens",
@@ -399,7 +398,6 @@ impl Preferences {
             AUTO_DOWNLOAD
             | AUTO_UPDATE
             | "Download, remove and refresh managed Java installations" => self.java_downloader,
-            "Maximized window compatibility" => self.runtime_flag("LaunchMaximized", cx),
             "Embedded game window visibility" => self.runtime_flag("CloseAfterLaunch", cx),
             _ => true,
         }
@@ -432,11 +430,6 @@ impl Preferences {
             "Download, remove and refresh managed Java installations" => {
                 self.managed_java_control(cx)
             }
-            "Maximized window compatibility" => return Some(runtime_status(
-                "preferences-maximized-warning",
-                "Embedded games use the pane dimensions. Maximizing applies to standalone game windows.",
-                false,
-            ).into_any_element()),
             "Embedded game window visibility" => runtime_notice(
                 "The game fills the workspace. Select Show Launcher to bring back its tabs and panels.",
             ),

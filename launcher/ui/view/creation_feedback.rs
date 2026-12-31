@@ -157,7 +157,8 @@ impl Workspace {
             .relative()
             .text_color(color("window.accentText").opacity(0.65))
             .when(animated, |title| {
-                title.child(title_shine(preview.name.clone()))
+                let name = preview.name.clone();
+                title.child(title_shine(move || Workspace::instance_title(name.clone())))
             });
         self.instance_card(
             div()
@@ -232,11 +233,11 @@ pub(super) fn artwork_shine(source: ImageSource, shine: Rc<IconShine>) -> impl I
     )
 }
 
-fn title_shine(name: SharedString) -> impl IntoElement {
+pub(super) fn title_shine(text: impl Fn() -> Div + 'static) -> impl IntoElement {
     const STRIPS: usize = 16;
     const WIDTH: f32 = 2. * HALF_WIDTH / STRIPS as f32;
     div().absolute().inset_0().overflow_hidden().with_animation(
-        "creation-title-shine",
+        "title-shine",
         shine_animation(),
         move |overlay, phase| {
             let center = sweep(phase);
@@ -254,7 +255,7 @@ fn title_shine(name: SharedString) -> impl IntoElement {
                         .h_full()
                         .overflow_hidden()
                         .child(
-                            Workspace::instance_title(name.clone())
+                            text()
                                 .absolute()
                                 .left(relative(-x / WIDTH))
                                 .w(relative(1. / WIDTH))

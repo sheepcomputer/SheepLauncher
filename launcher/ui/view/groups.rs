@@ -6,8 +6,7 @@ use gpui::{
 };
 
 use super::{
-    INSTANCE_ARTWORK_MAX_SIZE, INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, INSTANCE_TILE_WIDTH,
-    disabled_control,
+    INSTANCE_CORNER_RADIUS, INSTANCE_TILE_PADDING, disabled_control, instance_tile_width,
     library_keyboard::{CardGeometry, CardId, CardRows},
     pane_units, workspace_action,
 };
@@ -46,6 +45,7 @@ struct CardPreview {
     name: String,
     selected: bool,
     icon: ImageSource,
+    artwork: f32,
     grab: Grab,
 }
 
@@ -68,12 +68,12 @@ impl Render for CardPreview {
                         pane_units(INSTANCE_CORNER_RADIUS).into(),
                     )
                     .flex_none()
-                    .size(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                    .size(pane_units(self.artwork)),
                 )
                 .child(
                     Workspace::card_title(self.name.clone().into(), self.environment)
                         .text_color(Workspace::instance_title_color(self.selected))
-                        .max_w(pane_units(INSTANCE_ARTWORK_MAX_SIZE)),
+                        .max_w(pane_units(self.artwork)),
                 ),
         )
     }
@@ -90,17 +90,17 @@ pub(super) fn draggable_tile(
     let environment = matches!(id, CardId::Environment(_));
     tile.on_grab_drag(id, move |_, grab, _, cx| {
         let owner = workspace.upgrade();
-        let icon = library_icon_source(
-            owner
-                .as_ref()
-                .and_then(|owner| owner.read(cx).launcher.as_ref()),
-            &key,
-        );
+        let workspace = owner.as_ref().map(|owner| owner.read(cx));
+        let icon = library_icon_source(workspace.and_then(|owner| owner.launcher.as_ref()), &key);
+        let artwork = workspace
+            .map_or_default(|owner| owner.instance_card_size)
+            .artwork();
         cx.new(|_| CardPreview {
             environment,
             selected,
             name: name.clone(),
             icon,
+            artwork,
             grab,
         })
     })
@@ -108,25 +108,27 @@ pub(super) fn draggable_tile(
 
 struct LibraryGrid {
     columns: u16,
+    tile_width: f32,
     keyboard_rows: CardRows,
 }
 
 const CARD_GAP: f32 = 8.;
 
 impl LibraryGrid {
-    fn new(pane_width: f32) -> Self {
+    fn new(pane_width: f32, tile_width: f32) -> Self {
         let available = pane_width - 2. - crate::workspace::scrollbar::TRACK_WIDTH;
-        let columns = ((available + CARD_GAP) / (INSTANCE_TILE_WIDTH + CARD_GAP))
+        let columns = ((available + CARD_GAP) / (tile_width + CARD_GAP))
             .floor()
             .max(1.) as u16;
         Self {
             columns,
+            tile_width,
             keyboard_rows: CardRows::default(),
         }
     }
 
     fn width(&self) -> f32 {
-        f32::from(self.columns) * (INSTANCE_TILE_WIDTH + CARD_GAP) - CARD_GAP
+        f32::from(self.columns) * (self.tile_width + CARD_GAP) - CARD_GAP
     }
 }
 
@@ -138,7 +140,10 @@ impl Workspace {
         ready: bool,
         cx: Option<&Context<Self>>,
     ) -> Vec<AnyElement> {
-        let layout = LibraryGrid::new(width);
+        let layout = LibraryGrid::new(
+            width,
+            instance_tile_width(self.instance_card_size.artwork()),
+        );
         if cx.is_some()
             && let Some(navigation) = self.library_keyboard.borrow_mut().get_mut(&pane)
         {

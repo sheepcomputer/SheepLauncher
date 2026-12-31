@@ -194,9 +194,11 @@ def new_tab(ui, app):
 
 
 def library_tab_center(ui):
+    scale = pointer_scale(ui)
     _, top = window_controls(ui)
     ui.words()
-    titles = [(x, y) for title, x, y in ui.labels if "sheep launcher" in title.casefold() and abs(y - top) < 14]
+    titles = [(x, y) for title, x, y in ui.labels
+              if "sheep launcher" in title.casefold() and abs(y - top * scale) < 14 * scale]
     if len(titles) != 1:
         raise RuntimeError("Expected one visible library tab label")
     return titles[0]

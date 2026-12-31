@@ -339,8 +339,13 @@ impl Preferences {
             pane_appearance::CONTENT_OPACITY | pane_appearance::SURFACE_OPACITY
         ) {
             let id = format!("preferences-reset/{key}");
-            let enabled = value != 100;
-            let hint = translate("Reset to Default");
+            let default = pane_appearance::DEFAULT_INACTIVE_OPACITY.to_string();
+            let keys = [
+                pane_appearance::CONTENT_OPACITY,
+                pane_appearance::SURFACE_OPACITY,
+            ];
+            let enabled = keys.iter().any(|key| self.get(key, cx) != default);
+            let hint = translate("Reset both inactive pane opacities to 70%");
             let button = editor::button(id.clone(), "", enabled)
                 .size(px(24.))
                 .px_0()
@@ -348,7 +353,11 @@ impl Preferences {
                 .child(glyph("undo-2", color("window.mutedText").into()).size(px(14.)));
             controls = controls.child(hint_below(
                 shell::action(button, id, enabled, cx, move |prefs, _, cx| {
-                    prefs.set_appearance_slider(control, 100, cx)
+                    for key in keys {
+                        prefs.update_value(key, &default, cx);
+                    }
+                    prefs.operation_error = None;
+                    prefs.autosave(cx);
                 }),
                 hint,
             ));

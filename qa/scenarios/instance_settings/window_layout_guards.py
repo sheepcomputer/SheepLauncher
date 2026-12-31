@@ -72,7 +72,7 @@ def launch(ui, ax, base):
     wait_game(ui, base)
 
 
-def quit_game(ui, base):
+def quit_game(ui, base, *, require_click=False):
     # After a pane resizes, the first click can just focus the resized client.
     from ..modpacks.import_launch import click, labels, menu, request_client_quit
 
@@ -88,12 +88,16 @@ def quit_game(ui, base):
             fi
         """)
         if state == "stopped":
+            if require_click and not retry:
+                raise AssertionError("Minecraft stopped before the Quit Game click.")
             return
         if state == "playing" and time.monotonic() >= retry:
             point = menu(labels(ui))
             if point:
                 if retry and time.monotonic() > deadline - 56:
                     request_client_quit(ui, base)
+                    if require_click:
+                        raise AssertionError("The game required a macOS Quit fallback.")
                     continue
                 click(ui, point)
                 retry = time.monotonic() + 6

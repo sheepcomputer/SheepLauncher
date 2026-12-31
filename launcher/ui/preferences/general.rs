@@ -11,6 +11,7 @@ use crate::{
     icons::glyph,
     workspace::{
         account_window::hint_below,
+        instance_cards,
         preferences::{color, editor, shell},
         view::reveal::Reveal,
     },
@@ -49,6 +50,12 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
                         ("LastLaunch", "Last launched"),
                         ("Playtime", "Playtime"),
                     ],
+                ),
+                Field::Choice(
+                    instance_cards::KEY,
+                    "Instance card size",
+                    "medium",
+                    instance_cards::OPTIONS,
                 ),
                 Field::Choice(
                     "InstRenamingMode",
@@ -138,6 +145,11 @@ pub(in crate::workspace::preferences) static LAUNCHER_PAGE: PageSpec = PageSpec 
 pub(in crate::workspace::preferences) fn normalize_preferences(
     values: &mut BTreeMap<&'static str, String>,
 ) {
+    if let Some(value) = values.get_mut(instance_cards::KEY)
+        && !instance_cards::OPTIONS.iter().any(|(key, _)| *key == value)
+    {
+        *value = "medium".into();
+    }
     if let Some(value) = values.get_mut("ModUpdateReleaseTypes") {
         let types: Vec<String> = serde_json::from_str(value).unwrap_or_default();
         let release = types

@@ -15,6 +15,7 @@ mod environments;
 mod export;
 mod input;
 mod instance_actions;
+mod instance_cards;
 mod instance_icons;
 mod java_catalog;
 mod launch_account;
@@ -81,7 +82,7 @@ use gpui::{
 
 use crate::{
     client::{Instance, LauncherSettings, QuickPlay, WorkspaceStore},
-    keybindings::{TabBinding, TabCommand, TabKeybindings},
+    keybindings::{PaneAction, TabBinding, TabCommand, TabKeybindings},
     launch::{self, GameExit, RunningGame},
     macos::{self, TabSelection, TabTarget},
 };
@@ -94,6 +95,92 @@ const TAB_RAIL_WIDTH: f32 = 164.;
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
+
+struct GameShortcutOrigin {
+    pid: u32,
+    launch_id: String,
+}
+
+impl GameShortcutOrigin {
+    fn is_current(
+        &self,
+        sessions: &[Session],
+        frontmost: u32,
+        visible: impl Fn(u32) -> bool,
+    ) -> bool {
+        self.pid == frontmost
+            && sessions.iter().any(|session| {
+                session.backend_id == self.launch_id
+                    && session.game.as_ref().map(RunningGame::id) == Some(self.pid)
+                    && session.exit.is_none()
+                    && !session.launch_stop_pending()
+            })
+            && visible(self.pid)
+    }
+}
+
+enum CloseTarget {
+    Tab(u64),
+    Pane { tab_id: u64, selected: Tab },
+    Others { tab_id: u64, selected: Tab },
+}
+
+impl CloseTarget {
+    fn members<'a>(
+        &self,
+        tabs: &Tabs,
+        creating: impl Fn(&Tab) -> bool,
+        session_for: impl Fn(&Tab) -> Option<&'a Session>,
+    ) -> Vec<CloseMember> {
+        let panes = match self {
+            Self::Tab(id) => tabs
+                .tab_by_id(*id)
+                .map(|tab| tabs.tab_members(tab))
+                .unwrap_or_default(),
+            Self::Pane { tab_id, selected }
+                if tabs.selected() == selected
+                    && tabs.tab_id(selected) == Some(*tab_id)
+                    && !tabs.is_sole_library_pane()
+                    && !creating(selected) =>
+            {
+                vec![selected]
+            }
+            Self::Others { tab_id, selected }
+                if tabs.selected() == selected && tabs.tab_id(selected) == Some(*tab_id) =>
+            {
+                tabs.tab_members(selected)
+                    .into_iter()
+                    .filter(|pane| *pane != selected && !creating(pane))
+                    .collect()
+            }
+            _ => return Vec::new(),
+        };
+        panes
+            .into_iter()
+            .map(|pane| {
+                let session = session_for(pane);
+                CloseMember {
+                    pane: pane.clone(),
+                    launch_id: session.map(|session| session.backend_id.clone()),
+                    pid: session
+                        .and_then(|session| session.game.as_ref())
+                        .map(RunningGame::id),
+                    stopping: session.is_some_and(|session| {
+                        session.launch_stop_pending() || session.exit.is_some()
+                    }),
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct CloseMember {
+    pane: Tab,
+    launch_id: Option<String>,
+    pid: Option<u32>,
+    stopping: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Restart {
@@ -433,7 +520,7 @@ pub struct Workspace {
     tab_drag: Option<TabStripDrag>,
     tab_preview: Option<(u64, Entity<view::DraggedTabPill>)>,
     tab_landing: Option<(u64, gpui::Point<Pixels>)>,
-    tab_close_pending: bool,
+    close_pending: bool,
     pane_size: [f32; 2],
     pane_resize: Option<panes::PaneDrag>,
     hovered_game: Option<u32>,
@@ -467,6 +554,7 @@ pub struct Workspace {
     creating_environment: Option<environments::PendingEnvironment>,
     ungrouped_collapsed: bool,
     global_play_time: Option<String>,
+    instance_card_size: instance_cards::Size,
     edit_instance_on_double_click: bool,
     pending_errors: VecDeque<String>,
     settings: LauncherSettings,
@@ -665,23 +753,13 @@ impl Workspace {
                 }
             })
         });
-        let (game_shortcuts, shortcut_error) = match macos::GameShortcuts::listen() {
-            Ok(shortcuts) => {
-                let task = cx.spawn_in(window, async move |workspace, cx| {
-                    while let Some(shortcut) = shortcuts.receive().await {
-                        let updated = cx.update(|window, app| {
-                            workspace.update(app, |workspace, cx| {
-                                workspace.game_shortcut(shortcut, window, cx)
-                            })
-                        });
-                        if !matches!(updated, Ok(Ok(()))) {
-                            break;
-                        }
-                    }
-                });
-                (Some(task), None)
-            }
-            Err(error) => (None, Some(format!("Game shortcuts unavailable: {error}"))),
+        let home = overview.downcast::<Self>().expect("library window");
+        let (game_shortcuts, shortcut_error) = match Self::listen_for_shortcuts(home, None, cx) {
+            Ok(task) => (Some(task), None),
+            Err(error) => (
+                None,
+                Some(format!("Focus Tab Bar shortcut unavailable: {error}")),
+            ),
         };
         let root = cx.weak_entity();
         let host = window.window_handle();
@@ -722,7 +800,7 @@ impl Workspace {
             editors: Default::default(),
             console_window_requests: Default::default(),
             console_panes: Default::default(),
-            home: host.downcast::<Self>().expect("library window"),
+            home,
             overview_dismissed: false,
             focus: cx.focus_handle(),
             tab_bar_focus: cx.focus_handle(),
@@ -767,7 +845,7 @@ impl Workspace {
             tab_drag: None,
             tab_preview: None,
             tab_landing: None,
-            tab_close_pending: false,
+            close_pending: false,
             pane_size: [1., 1.],
             pane_resize: None,
             hovered_game: None,
@@ -801,6 +879,7 @@ impl Workspace {
             creating_environment: None,
             ungrouped_collapsed: false,
             global_play_time: None,
+            instance_card_size: instance_cards::Size::default(),
             edit_instance_on_double_click: false,
             pending_errors: shortcut_error.into_iter().collect(),
             settings: LauncherSettings::default(),
@@ -819,13 +898,34 @@ impl Workspace {
         workspace
     }
 
+    fn listen_for_shortcuts(
+        home: WindowHandle<Self>,
+        origin: Option<GameShortcutOrigin>,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Task<()>> {
+        let shortcuts = macos::GameShortcuts::listen(origin.as_ref().map(|origin| origin.pid))?;
+        Ok(cx.spawn(async move |_, cx| {
+            while let Some(shortcut) = shortcuts.receive().await {
+                if home
+                    .update(cx, |workspace, window, cx| {
+                        workspace.game_shortcut(shortcut, origin.as_ref(), window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }))
+    }
+
     fn game_shortcut(
         &mut self,
         shortcut: macos::GameShortcut,
+        origin: Option<&GameShortcutOrigin>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab_close_pending {
+        if self.close_pending {
             return;
         }
         if matches!(shortcut, macos::GameShortcut::FocusTabBar) {
@@ -838,13 +938,23 @@ impl Workspace {
             }
             return;
         }
-        self.reflect_game_focus(macos::frontmost_pid(), cx);
-        let game = self
+        let Some(origin) = origin else {
+            return;
+        };
+        if !origin.is_current(&self.sessions, macos::frontmost_pid(), |pid| {
+            !self.game_overlay_open()
+                && self
+                    .visible_games()
+                    .iter()
+                    .any(|(visible, _)| *visible == pid)
+        }) {
+            return;
+        }
+        self.reflect_game_focus(origin.pid, cx);
+        if self
             .selected_session()
-            .and_then(|session| session.game.as_ref());
-        if self.palette.is_some()
-            || self.dialog.is_some()
-            || game.map(RunningGame::id) != Some(macos::frontmost_pid())
+            .is_none_or(|session| session.backend_id != origin.launch_id)
+            || macos::frontmost_pid() != origin.pid
         {
             return;
         }
@@ -1119,7 +1229,21 @@ impl Workspace {
             .collect()
     }
 
+    fn tab_identity(&self, tab: &Tab) -> Option<&sheep_engine::LaunchIdentity> {
+        if !self.tab_icon_preferences.use_username {
+            return None;
+        }
+        self.pane_session(tab)?.game.as_ref()?.identity.as_ref()
+    }
+
     fn tab_title<'a>(&'a self, tab: &'a Tab) -> &'a str {
+        self.tab_identity(tab).map_or_else(
+            || self.pane_name(tab),
+            |identity| identity.username.as_str(),
+        )
+    }
+
+    fn pane_name<'a>(&'a self, tab: &'a Tab) -> &'a str {
         match tab {
             Tab::Library(_) => LAUNCHER_TITLE,
             Tab::Console(path) if !self.instances.iter().any(|instance| instance.path == *path) => {
@@ -1353,22 +1477,6 @@ impl Workspace {
         self.tab_selected(cx);
     }
 
-    fn remove_workspace_tab(&mut self, id: u64) -> bool {
-        let Some(tab) = self.tabs.tab_by_id(id).cloned() else {
-            return false;
-        };
-        for member in self
-            .tabs
-            .tab_members(&tab)
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            self.detach_session(&member);
-        }
-        self.tabs.remove_tab(&tab)
-    }
-
     fn detach_session(&mut self, pane: &Tab) {
         let Tab::Game(key) = pane else {
             return;
@@ -1393,39 +1501,67 @@ impl Workspace {
     }
 
     fn request_close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_close_pending || !self.can_close_tab(id) {
+        self.request_close(CloseTarget::Tab(id), window, cx);
+    }
+
+    fn close_members(&self, target: &CloseTarget) -> Vec<CloseMember> {
+        if let CloseTarget::Tab(id) = target
+            && !self.can_close_tab(*id)
+        {
+            return Vec::new();
+        }
+        target.members(
+            &self.tabs,
+            |pane| self.creating_in_pane(pane),
+            |pane| self.pane_session(pane),
+        )
+    }
+
+    fn request_close(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_pending {
             return;
         }
-        let Some(tab) = self.tabs.tab_by_id(id) else {
+        let members = self.close_members(&target);
+        if members.is_empty() {
             return;
-        };
-        if !self
-            .tabs
-            .tab_members(tab)
+        }
+        if !members
             .iter()
-            .any(|pane| matches!(pane, Tab::Game(_)))
+            .any(|member| matches!(member.pane, Tab::Game(_)))
         {
-            if self.remove_workspace_tab(id) {
-                self.publish_selection();
-            }
-            cx.notify();
+            self.apply_close(target, &members, false, window, cx);
             return;
         }
 
-        let title = format!("Close tab “{}”?", self.display_tab_title(tab));
-        let detail = if self.tabs.tab_members(tab).iter().any(|pane| {
-            self.pane_session(pane)
-                .is_some_and(|session| session.game.is_none())
-        }) {
+        let (title, button) = match &target {
+            CloseTarget::Tab(id) => {
+                let Some(tab) = self.tabs.tab_by_id(*id) else {
+                    return;
+                };
+                (
+                    format!("Close tab “{}”?", self.display_tab_title(tab)),
+                    "Close Tab",
+                )
+            }
+            CloseTarget::Pane { selected, .. } => (
+                format!("Close pane “{}”?", self.tab_title(selected)),
+                "Close Pane",
+            ),
+            CloseTarget::Others { .. } => ("Close other panes?".into(), "Close Other Panes"),
+        };
+        let detail = if members
+            .iter()
+            .any(|member| member.launch_id.is_some() && member.pid.is_none())
+        {
             "Pending launches will be cancelled. Running Minecraft sessions will continue in the background."
         } else {
-            "Minecraft sessions in this tab will keep running in the background."
+            "Running Minecraft sessions will continue in the background."
         };
         let resume_game = self
             .selected_session()
             .and_then(|session| session.game.as_ref())
             .is_some_and(|game| game.id() == macos::frontmost_pid());
-        self.tab_close_pending = true;
+        self.close_pending = true;
         self.publish_launcher_focus();
         cx.activate(true);
         window.activate_window();
@@ -1433,20 +1569,56 @@ impl Workspace {
             PromptLevel::Warning,
             &title,
             Some(detail),
-            &["Cancel", "Close Tab"],
+            &["Cancel", button],
             cx,
         );
-        cx.spawn(async move |workspace, cx| {
+        let home = self.home;
+        cx.spawn(async move |_, cx| {
             let confirmed = reply.await == Ok(1);
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.tab_close_pending = false;
-                let selection_changed = confirmed && workspace.remove_workspace_tab(id);
-                workspace.publish_selection_with_activation(selection_changed || resume_game);
-                cx.notify();
+            let _ = home.update(cx, |workspace, window, cx| {
+                workspace.close_pending = false;
+                if confirmed && workspace.close_members(&target) == members {
+                    workspace.apply_close(target, &members, resume_game, window, cx);
+                } else {
+                    workspace.publish_selection_with_activation(resume_game);
+                    cx.notify();
+                }
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn apply_close(
+        &mut self,
+        target: CloseTarget,
+        members: &[CloseMember],
+        resume_game: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for member in members {
+            self.detach_session(&member.pane);
+        }
+        match target {
+            CloseTarget::Tab(id) => {
+                let changed = self
+                    .tabs
+                    .tab_by_id(id)
+                    .cloned()
+                    .is_some_and(|tab| self.tabs.remove_tab(&tab));
+                if changed || resume_game {
+                    self.publish_selection();
+                }
+                cx.notify();
+            }
+            CloseTarget::Pane { .. } => {
+                self.apply_pane_action(PaneAction::Close, members, window, cx);
+            }
+            CloseTarget::Others { .. } => {
+                self.apply_pane_action(PaneAction::CloseOthers, members, window, cx);
+            }
+        }
     }
 
     fn launch(&mut self, id: &str, viewport: Size<Pixels>, cx: &mut Context<Self>) {
@@ -1610,19 +1782,13 @@ impl Workspace {
             return;
         }
 
-        let viewport = if !instance.locked
+        let single_game = !instance.locked
             && self.sessions.is_empty()
             && self.tabs.iter().count() == 1
-            && self.tabs.tab_members(self.tabs.selected()).len() == 1
-        {
-            if instance.launch_maximized {
-                macos::fit_overview_content(None).unwrap_or(viewport)
-            } else if let Some(preferred) = instance.window_size {
-                macos::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
-                    .unwrap_or(viewport)
-            } else {
-                viewport
-            }
+            && self.tabs.tab_members(self.tabs.selected()).len() == 1;
+        let viewport = if single_game && let Some(preferred) = instance.window_size {
+            macos::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
+                .unwrap_or(viewport)
         } else {
             viewport
         };
@@ -1643,6 +1809,7 @@ impl Workspace {
         let [game_width, game_height] =
             panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            fullscreen: single_game && instance.launch_maximized,
             window_id,
             top_inset: f64::from(TAB_BAR_HEIGHT),
             width: game_width.max(64.) as u32,
@@ -2379,5 +2546,132 @@ impl crate::backend::Account {
         } else {
             self.name.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod pane_command_tests {
+    use super::*;
+    use tabs::Direction;
+
+    fn session(launch_id: &str, pid: u32) -> Session {
+        Session {
+            restart: Restart::None,
+            canceling_preparation: false,
+            preparation: LaunchPreparation {
+                environment: None,
+                profile: None,
+                target: None,
+            },
+            deferred_start_error: None,
+            temporary_player_name: false,
+            uuid: String::new(),
+            id: String::new(),
+            key: launch_id.into(),
+            name: String::new(),
+            game: Some(RunningGame {
+                pid,
+                identity: None,
+                _shortcut_task: None,
+            }),
+            backend_id: launch_id.into(),
+            progress: None,
+            replaced_tab: None,
+            console: ConsoleBehavior {
+                show_on_launch: false,
+                show_on_error: false,
+                close_on_exit: false,
+            },
+            profiler_wait: None,
+            hide_launcher_pending: false,
+            exit: None,
+        }
+    }
+
+    #[test]
+    fn game_shortcuts_require_the_original_visible_launch() {
+        let mut tabs = Tabs::new();
+        let mut games = [session("first", 10), session("second", 20)];
+        let first = Tab::Game(games[0].key.clone());
+        let second = Tab::Game(games[1].key.clone());
+        let origin = GameShortcutOrigin {
+            pid: 10,
+            launch_id: "first".into(),
+        };
+        let accepts = |tabs: &Tabs, sessions: &[Session], frontmost: u32| {
+            origin.is_current(sessions, frontmost, |pid| {
+                pid == 10 && tabs.layout(800., 600.).rect(&first).is_some()
+            })
+        };
+        tabs.open_game(first.clone(), None);
+        assert!(accepts(&tabs, &games, 10));
+        tabs.open_game(second.clone(), None);
+        assert!(!accepts(&tabs, &games, 10));
+        tabs.select(first.clone());
+        tabs.split(Direction::Right);
+        tabs.open_game(second, None);
+        assert!(accepts(&tabs, &games, 10));
+        assert!(!accepts(&tabs, &games, 20));
+        assert!(!origin.is_current(&games, 10, |_| false));
+        tabs.toggle_zoom();
+        assert!(!accepts(&tabs, &games, 10));
+        tabs.toggle_zoom();
+        games[0].restart = Restart::Requesting;
+        assert!(!accepts(&tabs, &games, 10));
+        games[0].restart = Restart::None;
+        games[0].backend_id = "replacement".into();
+        assert!(!accepts(&tabs, &games, 10));
+        assert!(!accepts(&tabs, &games[1..], 10));
+    }
+
+    #[test]
+    fn close_confirmation_tracks_launch_and_pane_identity() {
+        let mut tabs = Tabs::new();
+        let mut game = session("first", 10);
+        let pane = Tab::Game(game.key.clone());
+        tabs.open_game(pane.clone(), None);
+        let tab_id = tabs.tab_id(&pane).unwrap();
+        let close = CloseTarget::Pane {
+            tab_id,
+            selected: pane.clone(),
+        };
+        let tab = CloseTarget::Tab(tab_id);
+        let members = |target: &CloseTarget, tabs: &Tabs, game: &Session| {
+            target.members(tabs, |_| false, |leaf| (leaf == &pane).then_some(game))
+        };
+        let running = members(&close, &tabs, &game);
+        assert_eq!(running.len(), 1);
+        assert_eq!(running, members(&tab, &tabs, &game));
+        game.game = None;
+        assert_ne!(running, members(&close, &tabs, &game));
+        game.game = Some(RunningGame {
+            pid: 10,
+            identity: None,
+            _shortcut_task: None,
+        });
+        game.backend_id = "replacement".into();
+        assert_ne!(running, members(&tab, &tabs, &game));
+        let selected = tabs.split(Direction::Right);
+        assert!(members(&close, &tabs, &game).is_empty());
+        let others = CloseTarget::Others {
+            tab_id,
+            selected: selected.clone(),
+        };
+        let siblings = members(&others, &tabs, &game);
+        assert_eq!(siblings.len(), 1);
+        assert_eq!(siblings[0].pane, pane);
+        let protected = tabs.split(Direction::Down);
+        tabs.select(selected);
+        assert_ne!(siblings, members(&others, &tabs, &game));
+        assert_eq!(
+            siblings,
+            others.members(
+                &tabs,
+                |leaf| leaf == &protected,
+                |leaf| (leaf == &pane).then_some(&game)
+            )
+        );
+        tabs.select(pane.clone());
+        assert!(members(&others, &tabs, &game).is_empty());
     }
 }

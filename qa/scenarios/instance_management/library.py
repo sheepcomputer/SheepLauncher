@@ -105,8 +105,8 @@ def check_instance_menu(ax):
     scope = ax.within(menu)
     actions = (
         ("launch", "Launch"),
-        ("rename", "Rename"),
         ("edit", "Edit Instance"),
+        ("rename", "Rename"),
         ("change-icon", "Change Icon"),
         ("change-group", "Change Group"),
         ("delete", "Delete"),

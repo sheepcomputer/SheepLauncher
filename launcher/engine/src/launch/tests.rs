@@ -321,6 +321,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Job, async_channel::Receiver<Even
         temporary_offline: false,
         inherited_revision: Some(0),
         player: None,
+        minimum_mib: AtomicU64::new(0),
         server: false,
         ready: None,
         resource_settings: None,
@@ -522,6 +523,7 @@ fn native_script_and_console_preserve_options_without_exposing_session() {
         assert!(!environment["INST_JAVA_ARGS"].contains(private));
     }
     job.params.window_agent = Some(WindowAgent {
+        fullscreen: false,
         path: job.path.join("agent.dylib"),
         window_id: 9,
         frontend_pid: 42,
@@ -532,7 +534,7 @@ fn native_script_and_console_preserve_options_without_exposing_session() {
     session.resource_settings = Some(job.path.join("policy"));
     session.ready = Some(job.path.join("ready"));
     let mut command = std::process::Command::new(&java.path);
-    job.configure_window(&mut command);
+    job.configure_window(&mut command, false);
     let expected_agent = format!(
         "-agentpath:{}/agent.dylib=9,42,25.500000",
         job.path.display()
@@ -553,6 +555,11 @@ fn native_script_and_console_preserve_options_without_exposing_session() {
     let script = job.launch_script(&profile, &artifacts).unwrap();
     assert!(script.contains("windowParams 960x480\n") && script.contains("worldName Wool World\n"));
     assert!(script.contains("param fixture-game-token\n"));
+    assert!(!script.contains("param --fullscreen\n"));
+    job.params.window_agent.as_mut().unwrap().fullscreen = true;
+    let fullscreen = job.launch_script(&profile, &artifacts).unwrap();
+    assert!(fullscreen.contains("param --fullscreen\n"));
+    job.params.window_agent.as_mut().unwrap().fullscreen = false;
     job.log("INFO", &script);
     let Event::Launch(event) = events.recv_blocking().unwrap() else {
         panic!("Unexpected event")
@@ -729,6 +736,7 @@ fn synthetic_auth_recovery_and_validation_precede_java() {
 
     let mut params = LaunchRequest::new("first", "Seed");
     params.window_agent = Some(WindowAgent {
+        fullscreen: false,
         path: path.join("instance.cfg"),
         window_id: 1,
         frontend_pid: 1,
@@ -1131,7 +1139,11 @@ fn linked_copy_preserves_shared_options_and_rejects_unlisted_paths() {
         job.engine.game_path(&job.game, "mods").unwrap(),
         game.join("mods")
     );
-    let prefs = super::process::Preferences::windowed(&job.engine, &job.game).unwrap();
+    let fullscreen = super::process::Preferences::prepare(&job.engine, &job.game, true).unwrap();
+    assert_eq!(fs::read(&options).unwrap(), b"fullscreen:true\n");
+    assert_eq!(fs::read(&config).unwrap(), b"startInFullscreen=true\n");
+    drop(fullscreen);
+    let prefs = super::process::Preferences::prepare(&job.engine, &job.game, false).unwrap();
     assert_eq!(fs::read(&options).unwrap(), b"fullscreen:false\n");
     assert_eq!(fs::read(&config).unwrap(), b"startInFullscreen=false\n");
     drop(prefs);
@@ -1141,8 +1153,75 @@ fn linked_copy_preserves_shared_options_and_rejects_unlisted_paths() {
     assert!(job.game.join("config").is_symlink());
     fs::remove_file(job.game.join("options.txt")).unwrap();
     std::os::unix::fs::symlink(&config, job.game.join("options.txt")).unwrap();
-    assert!(super::process::Preferences::windowed(&job.engine, &job.game).is_err());
+    assert!(super::process::Preferences::prepare(&job.engine, &job.game, false).is_err());
     assert_eq!(fs::read(&config).unwrap(), b"startInFullscreen=true\n");
+}
+
+#[test]
+fn environment_memory_uses_snapshot_overrides_and_live_session_allocations() {
+    let (_temp, mut job, _) = fixture();
+    let environment = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let player = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let fresh = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let uuid = "1111111111114111811111111111111a";
+    let source = job.path.join("instance.cfg");
+    let mut config = crate::read_config(&source).unwrap();
+    config.insert("uuid".into(), uuid.into());
+    config.insert("OverrideMemory".into(), "true".into());
+    config.insert("MinMemAlloc".into(), "4096".into());
+    config.insert("MaxMemAlloc".into(), "256".into());
+    crate::write_config(&source, &config).unwrap();
+    let engine = &job.engine;
+    let minimum = |id| engine.player_minimum(&job.path, uuid, environment, id);
+    assert_eq!(minimum(player).unwrap(), 256);
+    let (copy, lock, _) = engine
+        .player_snapshot(&job.path, uuid, environment, player, &|| false)
+        .unwrap();
+    drop(lock);
+    config.remove("OverrideMemory");
+    crate::write_config(&source, &config).unwrap();
+    engine
+        .settings_update(Config::from([
+            ("MinMemAlloc".into(), "768".into()),
+            ("MaxMemAlloc".into(), "2048".into()),
+        ]))
+        .unwrap();
+    assert_eq!(minimum(player).unwrap(), 256);
+    assert_eq!(minimum(fresh).unwrap(), 768);
+
+    Arc::get_mut(&mut job.session).unwrap().player = Some(LaunchPlayer {
+        environment_id: environment.into(),
+        player_id: player.into(),
+    });
+    let active = &engine.launches.active;
+    active
+        .lock()
+        .unwrap()
+        .insert(job.session.id.clone(), job.session.clone());
+    let settings = engine.launch_settings(&copy).unwrap();
+    engine
+        .launches
+        .update_memory(&job.session, &settings)
+        .unwrap();
+    let total = crate::settings::system_memory();
+    if total >= 1024 {
+        engine.launches.check_memory(total - 256, None).unwrap();
+        assert!(engine.launches.check_memory(total - 255, None).is_err());
+        assert!(
+            engine
+                .launches
+                .check_memory(total, Some(&job.session))
+                .is_ok()
+        );
+    }
+    active.lock().unwrap().clear();
+    fs::remove_file(copy.join("instance.cfg")).unwrap();
+    assert!(minimum(player).is_err());
+    assert!(
+        engine
+            .check_environment_memory(environment, [(player, "Seed", uuid)].into_iter())
+            .is_err()
+    );
 }
 
 #[test]

@@ -233,7 +233,6 @@ impl Workspace {
                                         this.choose_creation_version(selected, cx)
                                     },
                                 )
-                                .when(selected, |row| row.text_color(color("window.accentText")))
                                 .when(this.busy, disabled_control)
                             })
                             .collect()
@@ -351,8 +350,7 @@ impl Workspace {
                                     selected,
                                     !this.busy,
                                     cx,
-                                )
-                                .when(selected, |row| row.text_color(color("window.accentText")));
+                                );
                                 Some(if this.busy {
                                     disabled_control(row)
                                 } else {

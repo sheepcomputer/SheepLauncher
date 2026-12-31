@@ -105,12 +105,13 @@ JSON
         print("The external edit survived launch validation and shutdown after one command.", flush=True)
 
 
-def nonregular(ui, app, *, options=False):
+def nonregular(ui, app, *, options=False, fullscreen=False):
     """A command cannot leave the launcher waiting for a writer to a named pipe."""
     if options:
         target = "options.txt"
-        setup = ""
-        message = "Could not apply windowed mode in options.txt."
+        setup = f"echo OverrideWindow=true >> instance.cfg\necho LaunchMaximized={str(fullscreen).lower()} >> instance.cfg"
+        message = ("Could not read fullscreen preferences in options.txt." if fullscreen
+                   else "Could not apply windowed mode in options.txt.")
     else:
         target = "../mmc-pack.json"
         setup = r"""
@@ -140,6 +141,8 @@ touch qa-replaced
             test ! -e logs/latest.log
         """, "The launch rewrote the pipe, repeated the command or started Minecraft")
     print("Sheep rejected a named pipe, released the instance and quit.", flush=True)
+    if options and not fullscreen:
+        nonregular(ui, app, options=True, fullscreen=True)
 
 
 def latest(ui, app, *, conflict=False):

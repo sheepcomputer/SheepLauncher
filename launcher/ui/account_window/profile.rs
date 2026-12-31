@@ -303,7 +303,7 @@ impl AccountsWindow {
                         |this, window, cx| this.create_profile(window, cx),
                     )),
             );
-        Some(crate::workspace::editor::undimmed_modal(dialog))
+        Some(crate::workspace::editor::modal(dialog))
     }
 }
 
