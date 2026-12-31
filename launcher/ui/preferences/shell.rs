@@ -487,11 +487,33 @@ pub(in crate::workspace) fn preferences_row(
     icon: &'static str,
     active: bool,
 ) -> Stateful<Div> {
+    preferences_nav_row(id, label, settings_icon(icon), active)
+}
+
+pub(super) fn preferences_section_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    active: bool,
+) -> Stateful<Div> {
+    preferences_nav_row(id, label, div().w(px(20.)).flex_none(), active)
+        .h(px(28.))
+        .text_size(px(12.))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|row| row.border_color(color("controls.focus")))
+}
+
+fn preferences_nav_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    icon: impl IntoElement,
+    active: bool,
+) -> Stateful<Div> {
     nav_row(
         id,
         label,
         None,
-        settings_icon(icon),
+        icon,
         active,
         if active {
             preset_color("settings.navText", "sidebar.text")
@@ -603,7 +625,7 @@ pub(super) fn page_with_background(
                 .flex_1()
                 .min_h_0()
                 .child(body)
-                .child(header_fade(background)),
+                .child(header_fade(background).right(px(scrollbar::TRACK_WIDTH))),
         )
 }
 
@@ -664,7 +686,7 @@ pub(in crate::workspace) fn heading_with_status(
         .into_any_element()
 }
 
-pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement {
+pub(in crate::workspace) fn header_fade(background: Rgba) -> impl IntoElement + gpui::Styled {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

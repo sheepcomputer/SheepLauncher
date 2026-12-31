@@ -42,6 +42,25 @@ def general(ui, app):
     sort_label(ui, ax)
     ui.wait("When renaming an instance")
 
+    search = ax.get_by_id("launcher-settings-search")
+    search.fill("Folders")
+    folders = ax.get_by_id("preferences-section/General/Folders", name="Folders")
+    folders.wait_until_actionable().click()
+    folders.expect_selected()
+    heading = ax.get_by_id("preferences-heading/General/Folders", name="Folders")
+    heading.wait_until_visible()
+    ax.get_by_id("add-instance-folder").wait_until_actionable()
+    search.fill("folder")
+    mods = ax.get_by_id("preferences-section/General/Mods and Modpacks")
+    mods.wait_until_actionable().click()
+    mods.expect_selected()
+    ax.get_by_id("preferences-heading/General/Mods and Modpacks").wait_until_visible()
+    folders.click()
+    folders.expect_selected()
+    search.fill("")
+    folders.expect_absent()
+    ax.get_by_id("preferences-navigation/General").wait_until_actionable()
+
 
 def minecraft(ui, app):
     open_page(ui, app, "Minecraft")

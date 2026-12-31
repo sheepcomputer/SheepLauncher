@@ -21,8 +21,7 @@ use super::{
     translate,
 };
 
-const RESOURCE_MANAGEMENT_SUPPORT: &str = "Minecraft resource management support";
-const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
+pub(super) const ACTIVE_INSTANCE_FPS: &str = "ActiveInstanceFPS";
 const INACTIVE_INSTANCE_FPS: &str = "InactiveInstanceFPS";
 const HIDDEN_INSTANCE_FPS: &str = "HiddenInstanceFPS";
 const ENVIRONMENT: &str = "Environment Variables";
@@ -61,7 +60,10 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
         Group {
             label: "Resource Management",
             fields: &[
-                Field::Custom(RESOURCE_MANAGEMENT_SUPPORT),
+                Field::SectionNotice(
+                    "resource-management",
+                    "Limit frame rates and mute background audio across all Minecraft instances.",
+                ),
                 Field::Toggle("ResourceManagement", "Manage Minecraft resources", true),
                 Field::Number(ACTIVE_INSTANCE_FPS, "Active instance FPS", "0"),
                 Field::Number(INACTIVE_INSTANCE_FPS, "Inactive visible instance FPS", "30"),
@@ -376,6 +378,21 @@ pub(super) fn validate(changes: &Edits, values: &Edits) -> Result<(), String> {
 }
 
 impl Preferences {
+    pub(super) fn restore_invalid_fps(&mut self, cx: &mut Context<Self>) {
+        for key in [
+            ACTIVE_INSTANCE_FPS,
+            INACTIVE_INSTANCE_FPS,
+            HIDDEN_INSTANCE_FPS,
+        ] {
+            if let Some((min, max)) = resource_fps_bounds(key)
+                && number(&self.values[key], min..=max).is_none()
+            {
+                let saved = self.initial[key].clone();
+                self.update_value(key, &saved, cx);
+            }
+        }
+    }
+
     pub(super) fn runtime_field_visible(&self, field: Field, cx: &Context<Self>) -> bool {
         match field.label() {
             AUTO_DOWNLOAD
@@ -413,9 +430,6 @@ impl Preferences {
             "Download, remove and refresh managed Java installations" => {
                 self.managed_java_control(cx)
             }
-            RESOURCE_MANAGEMENT_SUPPORT => runtime_notice(translate(
-                "Applies to all instances. Set active FPS to 0 to use Minecraft’s own limit.",
-            )),
             "Embedded game window visibility" => runtime_notice(
                 "The game fills the workspace. Select Show Launcher to bring back its tabs and panels.",
             ),
@@ -439,6 +453,11 @@ impl Preferences {
             _ => return None,
         };
         Some(control.into_any_element())
+    }
+
+    pub(super) fn resource_control_enabled(&self, key: &str, cx: &Context<Self>) -> bool {
+        (key != "MuteBackgroundInstances" && resource_fps_bounds(key).is_none())
+            || self.runtime_flag("ResourceManagement", cx)
     }
 
     fn runtime_flag(&self, key: &'static str, cx: &Context<Self>) -> bool {

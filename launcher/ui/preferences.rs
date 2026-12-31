@@ -740,6 +740,9 @@ impl Preferences {
     }
 
     fn set(&mut self, key: &'static str, value: &str, cx: &mut Context<Self>) {
+        if key == "ResourceManagement" && value == "false" {
+            self.restore_invalid_fps(cx);
+        }
         if key == toolbar::BEHAVIOR_KEY && self.initial[key] == value {
             let _ = self.owner.update(cx, |workspace, cx| {
                 workspace.side_toolbar_open = None;
@@ -949,10 +952,11 @@ impl Preferences {
     }
 
     fn select(&mut self, page: &'static PageSpec, section: Option<usize>, cx: &mut Context<Self>) {
+        let page_changed = self.page.label != page.label;
         if page.label == LAUNCHER_LOGS_PAGE.label {
             self.launcher_logs = None;
         }
-        if self.page.label != page.label && !self.finish_environments(cx) {
+        if page_changed && !self.finish_environments(cx) {
             return;
         }
         self.shortcut_recording = None;
@@ -960,7 +964,7 @@ impl Preferences {
         self.closing_shortcut_rows.clear();
         self.open_choice = None;
         self.highlighted_choice = None;
-        if self.page.label != page.label {
+        if page_changed {
             self.finish_java_pin_edit(cx);
             self.back.push(self.page);
             self.forward.clear();
@@ -969,7 +973,11 @@ impl Preferences {
         if self.page.label == launcher::APPEARANCE_PAGE {
             self.invalidate_theme_gallery();
         }
-        self.prepare_page(cx);
+        if page_changed || section.is_none() {
+            self.prepare_page(cx);
+        } else {
+            self.popup_menu = None;
+        }
         self.scroll = editor::SectionScroll::default();
         if let Some(index) = section {
             self.scroll.jump_to(index);
@@ -1057,6 +1065,7 @@ impl Preferences {
         let mut navigation = shell::navigation("preferences-navigation", &self.navigation);
         let mut count = 0;
         let mut previous_group = None;
+        let active_section = editor::active_section_index(&self.scroll);
         let grouped_pages = PAGE_GROUPS
             .iter()
             .enumerate()
@@ -1066,47 +1075,60 @@ impl Preferences {
                 || (page.label == launcher::APPEARANCE_PAGE && matches("Themes"))
                 || (page.label == shortcuts::SHORTCUTS_PAGE.label && matches("Keyboard Shortcuts"));
             let matches_section = |group: &Group| {
-                matches(group.label)
-                    || group.fields.iter().any(|field| {
-                        matches(field.label())
+                group.fields.iter().any(|&field| {
+                    self.runtime_field_visible(field, cx)
+                        && (matches(group.label)
+                            || matches(field.label())
                             || matches!(field, Field::Folder("InstanceDir", ..))
                                 && matches("Additional Instance Folders")
                             || matches!(field, Field::Custom(command_variables::TITLE))
-                                && command_variables::matches(matches)
-                    })
+                                && command_variables::matches(matches))
+                })
             };
-            let mut destination = page;
-            let matching_section = if page_match {
-                None
-            } else if let Some(index) = page.sections.iter().position(matches_section) {
-                Some(index)
-            } else {
-                let subpage_match = (page.label == launcher::INTERFACE_SETTINGS.label)
-                    .then(|| {
-                        launcher::CUSTOMIZE_PANES
+            let mut sections = Vec::new();
+            if !query.is_empty() {
+                let mut collect = |target: &'static PageSpec| {
+                    sections.extend(
+                        target
                             .sections
                             .iter()
-                            .position(matches_section)
-                    })
-                    .flatten();
-                let Some(index) = subpage_match else {
-                    continue;
+                            .enumerate()
+                            .filter(|(_, section)| matches_section(section))
+                            .map(|(index, _)| (target, index)),
+                    );
                 };
-                destination = &launcher::CUSTOMIZE_PANES;
-                Some(index)
+                collect(page);
+                if page.label == launcher::INTERFACE_SETTINGS.label {
+                    collect(&launcher::CUSTOMIZE_PANES);
+                }
+            }
+            if !page_match && sections.is_empty() {
+                continue;
+            }
+            let (destination, matching_section) = if page_match {
+                (page, None)
+            } else {
+                let (target, index) = sections[0];
+                (target, Some(index))
             };
             let active = self.page.label == page.label
                 || (self.page.label == launcher::CUSTOMIZE_PANES.label
                     && page.label == launcher::INTERFACE_SETTINGS.label)
                 || (self.page.label == runtime::JAVA_DOWNLOAD_PAGE.label
                     && page.label == runtime::JAVA_PAGE.label);
+            let selected_section = sections.iter().any(|(target, index)| {
+                self.page.label == target.label
+                    && *index == active_section
+                    && !target.sections[*index].label.is_empty()
+                    && target.sections[*index].label != page.label
+            });
             let label = translate(page.label);
             let index = count;
             count += 1;
             let starts_group = previous_group.is_some_and(|previous| previous != group);
             previous_group = Some(group);
             let row = shell::action(
-                shell::preferences_row(page.label, label, page.icon, active)
+                shell::preferences_row(page.label, label, page.icon, active && !selected_section)
                     .when(page.label == ENVIRONMENTS_PAGE.label, |row| {
                         row.focusable()
                             .tab_stop(true)
@@ -1133,6 +1155,23 @@ impl Preferences {
                 },
             );
             navigation = navigation.child(row);
+            for (target, section) in sections {
+                let name = target.sections[section].label;
+                if name.is_empty() || name == page.label {
+                    continue;
+                }
+                let id = format!("preferences-section/{}/{name}", target.label);
+                let selected = self.page.label == target.label && active_section == section;
+                let row = shell::preferences_section_row(id.clone(), translate(name), selected)
+                    .aria_description(translate(target.label));
+                let index = count;
+                count += 1;
+                navigation =
+                    navigation.child(shell::action(row, id, true, cx, move |this, _, cx| {
+                        this.select(target, Some(section), cx);
+                        this.navigation.scroll_to_item(index);
+                    }));
+            }
         }
         if count == 0 {
             navigation = navigation.child(div().p_2().child("No matching settings"));
@@ -1164,6 +1203,20 @@ impl Preferences {
         cx: &Context<Self>,
     ) -> AnyElement {
         let value = self.get(key, cx);
+        let editable = self.resource_control_enabled(key, cx);
+        let field = if editable {
+            self.inputs[key].clone().into_any_element()
+        } else {
+            super::view::disabled_control(
+                shell::environment_cell(value.clone())
+                    .id(key)
+                    .accessibility_id(key)
+                    .role(Role::TextInput)
+                    .aria_label(translate(label))
+                    .aria_value(value.clone()),
+            )
+            .into_any_element()
+        };
         shell::NumberStepper {
             id: key,
             label,
@@ -1171,9 +1224,9 @@ impl Preferences {
             fallback: self.initial.get(key).map_or("", String::as_str),
             bounds: (minimum, maximum),
             step: if key == "ConsoleMaxLines" { 10_000 } else { 1 },
-            editable: true,
+            editable,
         }
-        .render(self.inputs[key].clone(), cx, move |this, value, cx| {
+        .render(field, cx, move |this, value, cx| {
             this.set(key, &value.to_string(), cx);
         })
         .into_any_element()
@@ -1329,13 +1382,21 @@ impl Preferences {
                         | super::background::PAUSE_KEY
                         | super::restoration::KEY
                 ) {
+                    let resource_enabled = self.resource_control_enabled(key, cx);
                     let enabled = !matches!(
                         key,
                         "DownloadsDirWatchRecursive" | "MoveModsFromDownloadsDir"
-                    );
+                    ) && resource_enabled;
                     let control = shell::launcher_toggle(key, translate(label), on, enabled);
                     return shell::setting_row()
-                        .child(div().min_w_0().child(translate(label)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(!resource_enabled, |label| {
+                                    label.opacity(theme::DISABLED_OPACITY)
+                                })
+                                .child(translate(label)),
+                        )
                         .child(shell::action(
                             control,
                             format!("preferences-toggle/{key}"),
@@ -1524,8 +1585,28 @@ impl Preferences {
                 .into_any_element()
             }
         };
+        let enabled =
+            !matches!(field, Field::Number(key, ..) if !self.resource_control_enabled(key, cx));
+        let title = div()
+            .min_w_0()
+            .when(!enabled, |label| label.opacity(theme::DISABLED_OPACITY))
+            .child(translate(label));
         shell::setting_row()
-            .child(div().min_w_0().child(translate(label)))
+            .child(
+                if matches!(field, Field::Number(runtime::ACTIVE_INSTANCE_FPS, ..)) {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(title)
+                        .child(section_notice(
+                            "active-instance-fps",
+                            "Active FPS to 0 uses Minecraft's own limit",
+                        ))
+                } else {
+                    title
+                },
+            )
             .child(control)
             .into_any_element()
     }
@@ -1721,7 +1802,11 @@ impl Render for Preferences {
                             !group.label.is_empty()
                                 && !matches!(group.fields, [Field::ThemeGallery(_)]),
                             |section| {
-                                let title = editor::section_title(translate(group.label));
+                                let title = editor::section_title(translate(group.label))
+                                    .accessibility_id(format!(
+                                        "preferences-heading/{}/{}",
+                                        self.page.label, group.label
+                                    ));
                                 let notice = group.fields.iter().find_map(|field| match field {
                                     Field::SectionNotice(id, text) => {
                                         Some(section_notice(id, text))

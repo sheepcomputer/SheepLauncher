@@ -347,6 +347,8 @@ def resource_management(ui, app):
 
         ax.get_by_id("preferences-toggle/SuspendBackgroundRendering").expect_absent()
         ax.get_by_role("AXCheckBox", "Suspend background rendering (experimental)").expect_absent()
+        for key in ("resource-management", "active-instance-fps"):
+            ax.get_by_id(f"settings-section-info/{key}").run("visible", role="AXImage")
         for key, label, minimum, initial, target in limits:
             field = identified(ax.get_by_id(key, name=label), "AXTextField")
             field.run("value", value=str(initial))
@@ -364,6 +366,17 @@ def resource_management(ui, app):
             ax.get_by_id(f"{key}/Increase", name=f"Increase {label}").expect_disabled()
             field.fill(str(target))
             verify_limit(field, key, target)
+        master = ax.get_by_id("preferences-toggle/ResourceManagement")
+        active = ax.get_by_id("ActiveInstanceFPS", name="Active instance FPS")
+        active.fill("1001")
+        master.click()
+        active.expect_disabled()
+        active.run("value", value="120")
+        saved(ui, base, "ActiveInstanceFPS", "120")
+        ax.get_by_id("preferences-status-dialog").expect_absent()
+        master.click()
+        master.expect_checked()
+        active.run("value", value="120")
         for key, label, initial in switches:
             toggle = identified(ax.get_by_id(f"preferences-toggle/{key}", name=label), "AXCheckBox", press=True)
             checked(toggle, initial)
@@ -376,8 +389,15 @@ def resource_management(ui, app):
         ax.get_by_role("AXCheckBox", "Suspend background rendering (experimental)").expect_absent()
         for key, label, initial in reversed(switches):
             checked(ax.get_by_id(f"preferences-toggle/{key}", name=label), not initial)
+        ax.get_by_id("preferences-toggle/MuteBackgroundInstances").expect_disabled()
+        ax.get_by_id("settings-section-info/active-instance-fps").run("visible", role="AXImage")
         for key, label, _, _, target in limits:
-            ax.get_by_id(key, name=label).run("value", value=str(target))
+            field = ax.get_by_id(key, name=label)
+            field.expect_disabled()
+            field.run("value", value=str(target))
+            for direction in ("Decrease", "Increase"):
+                ax.get_by_id(f"{key}/{direction}").expect_disabled()
+            saved(ui, base, key, str(target))
         stop(ui, app)
         guest_check(ui, base + r"""
             sed -i '' -e 's/^ResourceManagement=false$/ResourceManagement=TrUe/' \
@@ -388,4 +408,9 @@ def resource_management(ui, app):
         ax = open_runtime(ui, app, "Resource Management")
         for key, label, _ in switches:
             checked(ax.get_by_id(f"preferences-toggle/{key}", name=label), key == "ResourceManagement")
+        ax.get_by_id("preferences-toggle/MuteBackgroundInstances").wait_until_actionable()
+        for key, label, _, _, target in limits:
+            ax.get_by_id(key, name=label).run("value", value=str(target))
+            for direction in ("Decrease", "Increase"):
+                ax.get_by_id(f"{key}/{direction}").wait_until_actionable()
         print("Resource switches, mixed-case values and frame limits persisted across restart.", flush=True)
