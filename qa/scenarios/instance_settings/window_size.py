@@ -192,8 +192,7 @@ def play(ui, app, base, *, split=False):
     game.wait_for(ui, base, r"""grep -q 'Setting user: ' "$log" &&
         /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .""",
         "The signed-in Minecraft client did not start.", 600, starting=True)
-    ui.wait("Singleplayer", timeout=180)
-    ui.wait("Quit Game")
+    game.wait_title(ui)
     try:
         game.check_player(ui, base, False)
         if split:

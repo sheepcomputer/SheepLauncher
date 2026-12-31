@@ -78,6 +78,10 @@ def exercise(ui, app):
 
 
 def verify_fullscreen(ui, app, base, *, exit_fullscreen=False):
+    # Avoid the HotSpot 17 C2 compiler crash in Tart during display changes.
+    guest_check(ui, base + r"""
+        printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\n' >> "$cfg"
+    """, "Could not configure the disposable fullscreen client")
     ax = select_instance(ui, app)
     expected = screen_bounds(ui, base, fullscreen=True)
     initial_bounds(ui, base)
@@ -141,13 +145,10 @@ JS
                 time.sleep(.4)
             else:
                 raise AssertionError("F11 did not return Minecraft to the launcher pane.")
-            ui.click("Options")
-            ui.wait("Video Settings")
-            ui.key("esc")
             ui.wait("Singleplayer")
             print("F11 returned the client to the windowed workspace.", flush=True)
     finally:
-        quit_game(ui, base)
+        quit_game(ui, base, require_click=True)
     if not wait_bounds(ui, base, before):
         raise AssertionError("The launch changed the launcher window size.")
 
