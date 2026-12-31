@@ -36,6 +36,14 @@ enum PaneResizeCursor {
 }
 
 unsafe extern "C" {
+    fn mw_set_launcher_menu_icons(
+        settings: *const u8,
+        settings_len: usize,
+        palette: *const u8,
+        palette_len: usize,
+        quit: *const u8,
+        quit_len: usize,
+    );
     fn mw_bind_overview_window(view: *mut c_void);
     fn mw_restore_overview_frame(bounds: *mut f64, min_width: f64, min_height: f64) -> u32;
     fn mw_copy_screenshots(paths: *const *const libc::c_char, count: usize, image: bool) -> bool;
@@ -108,6 +116,22 @@ fn native_view(window: &Window) -> Option<*mut c_void> {
         return None;
     };
     Some(handle.ns_view.as_ptr())
+}
+
+pub(crate) fn set_launcher_menu_icons(cx: &App) {
+    let settings = crate::icons::menu_icon(cx, "settings").unwrap_or_default();
+    let palette = crate::icons::menu_icon(cx, "command-palette").unwrap_or_default();
+    let quit = crate::icons::menu_icon(cx, "close-tab").unwrap_or_default();
+    unsafe {
+        mw_set_launcher_menu_icons(
+            settings.as_ptr(),
+            settings.len(),
+            palette.as_ptr(),
+            palette.len(),
+            quit.as_ptr(),
+            quit.len(),
+        );
+    }
 }
 
 pub fn copy_screenshots(paths: &[PathBuf], image: bool) -> bool {
@@ -519,6 +543,7 @@ impl Drop for PaneFocus {
 }
 
 pub struct TabTarget {
+    pub fullscreen: bool,
     pub window_id: u32,
     pub top_inset: f64,
     pub width: u32,

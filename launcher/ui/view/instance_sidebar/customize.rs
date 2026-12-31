@@ -167,8 +167,6 @@ fn sidebar_widget_content(
             },
         )
     };
-    // GPUI snaps glyphs vertically to physical pixels. Give the label enough
-    // travel to cross a pixel boundary even on a 1× display.
     row.children(icon.map(|icon| wiggle("sidebar-widget-icon", icon, -0.325)))
         .child(wiggle("sidebar-widget-label", text, 0.75))
 }

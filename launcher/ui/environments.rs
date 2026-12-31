@@ -110,33 +110,3 @@ impl Workspace {
         }
     }
 }
-
-impl Workspace {
-    pub(super) fn environment_memory(&self, players: &[Player]) -> (u64, u64, u64) {
-        let sessions = self.sessions.iter().map(|session| session.uuid.as_str());
-        let requested = players
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| p.instance_uuid.as_str());
-        let (min, max) = sessions
-            .chain(requested)
-            .filter_map(|id| self.instances.iter().find(|i| i.uuid == id))
-            .fold((0u64, 0u64), |(min, max), i| {
-                (
-                    min.saturating_add(i.min_mib.unwrap_or(self.sheep.default_min_mib)),
-                    max.saturating_add(i.max_mib.unwrap_or(self.sheep.default_max_mib)),
-                )
-            });
-        (min, max, self.sheep.system_memory_mib)
-    }
-
-    pub(super) fn check_environment_memory(&self, players: &[Player]) -> Result<(), String> {
-        let (min, _, total) = self.environment_memory(players);
-        if total > 0 && min > total {
-            return Err(format!(
-                "Running and selected games need at least {min} MiB of Java memory. This computer has {total} MiB. Reduce the minimum memory or start fewer players."
-            ));
-        }
-        Ok(())
-    }
-}

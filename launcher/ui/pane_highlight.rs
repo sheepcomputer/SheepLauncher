@@ -192,3 +192,62 @@ pub(super) fn outline(layer: Layer, prefs: Preferences, extension: f32, dimmed: 
         .border(rems(2. / 16.))
         .border_color(prefs.highlight_color.resolve().opacity(alpha))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::tabs::{Direction, Tabs};
+
+    #[test]
+    fn focus_changes_fade_move_and_rebound_or_snap_without_animation() {
+        let mut tabs = Tabs::new();
+        let left = tabs.selected().clone();
+        let right = tabs.split(Direction::Right);
+        let layout = tabs.layout(1000., 600.);
+        let start = Instant::now();
+        let a = layout.rect(&left).unwrap();
+        let b = layout.rect(&right).unwrap();
+        let mut highlight = Highlight::default();
+        let fade = HighlightAnimation::Fade;
+        highlight.layers(&layout, &left, a, fade, start);
+        highlight.layers(&layout, &right, b, fade, start);
+        let (active, previous) =
+            highlight.layers(&layout, &right, b, fade, start + FADE_DURATION / 2);
+        assert_eq!((active.rect, active.weight), (b, 0.5));
+        let previous = previous.unwrap();
+        assert_eq!((previous.rect, previous.weight), (a, 0.5));
+        let (still, previous) = highlight.layers(&layout, &right, b, fade, start + FADE_DURATION);
+        assert_eq!(still.weight, 1.);
+        assert!(previous.is_none());
+
+        let moving = HighlightAnimation::Move;
+        let start = start + FADE_DURATION;
+        highlight.layers(&layout, &left, a, moving, start);
+        let (between, previous) =
+            highlight.layers(&layout, &left, a, moving, start + Duration::from_millis(30));
+        assert!(previous.is_none());
+        assert!(a.x < between.rect.x && between.rect.x < b.x);
+        let (peak, _) = highlight.layers(
+            &layout,
+            &left,
+            a,
+            moving,
+            start + Duration::from_millis(135),
+        );
+        assert_eq!(peak.rect.x, a.x);
+        assert!(peak.rect.width < a.width);
+        let (settled, _) = highlight.layers(&layout, &left, a, moving, start + MOVE_DURATION);
+        assert_eq!(settled.rect, a);
+        assert!(!highlight.animating());
+
+        let (instant, previous) = highlight.layers(
+            &layout,
+            &right,
+            b,
+            HighlightAnimation::Off,
+            start + MOVE_DURATION,
+        );
+        assert_eq!((instant.rect, instant.weight), (b, 1.));
+        assert!(previous.is_none() && !highlight.animating());
+    }
+}

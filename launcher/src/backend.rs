@@ -195,6 +195,7 @@ pub fn launch_parameters(
 ) -> sheep_engine::LaunchRequest {
     let mut request = sheep_engine::LaunchRequest::new(launch_id, instance_id);
     request.window_agent = Some(sheep_engine::WindowAgent {
+        fullscreen: tab.fullscreen,
         path: agent.to_owned(),
         frontend_pid: std::process::id(),
         window_id: tab.window_id,

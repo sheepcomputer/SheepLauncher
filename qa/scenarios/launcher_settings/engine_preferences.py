@@ -29,7 +29,6 @@ ALT = "qa-alternate"
 EXTRA = "qa-extra"
 ROOT_ERROR = "Choose separate, non-linked instance folders inside the Sheep data folder."
 DIMENSION_ERROR = "Enter a whole number between 1 and 65536 pixels."
-WARNING = "Embedded games use the pane dimensions. Maximizing applies to standalone game windows."
 COMMANDS = (
     ("PreLoadCommand", "instance-pre-load-command", "Pre-load command", "/usr/bin/true qa-pre-load"),
     ("PreLaunchCommand", "instance-pre-launch-command", "Pre-launch command", "/usr/bin/true qa-pre-launch"),
@@ -745,14 +744,13 @@ def game_window(ui, app):
     with _library(ui, app, **defaults) as base:
         _launch(ui, app, HOME_TILE)
         ax = _open(ui, app, "Minecraft", "Game Window")
-        warning = ax.get_by_id("preferences-maximized-warning", name=WARNING)
         ax.get_by_id("preferences-maximized-warning").expect_absent()
         _toggle(ax, "LaunchMaximized", maximized, False)
         _toggle(ax, "QuitAfterGameStop", quit_label, False)
         for key, _, label, initial, target in fields:
             _dimension(ui, ax, base, key, label, initial, target)
         _toggle(ax, "LaunchMaximized", maximized, False).click()
-        identified(warning, "AXGroup")
+        ax.get_by_id("preferences-maximized-warning").expect_absent()
         _saved(ui, base, LaunchMaximized="true", MinecraftWinWidth="710", MinecraftWinHeight="390")
         _toggle(ax, "QuitAfterGameStop", quit_label, False).click()
         _saved(ui, base, QuitAfterGameStop="true", LaunchMaximized="true")
@@ -760,7 +758,7 @@ def game_window(ui, app):
         ax = _restart(ui, app, "Minecraft", "Game Window")
         _toggle(ax, "LaunchMaximized", maximized, True)
         _toggle(ax, "QuitAfterGameStop", quit_label, True)
-        identified(ax.get_by_id("preferences-maximized-warning", name=WARNING), "AXGroup")
+        ax.get_by_id("preferences-maximized-warning").expect_absent()
         for key, _, label, _, target in fields:
             _field(ax, key, label, target)
         ax = _instance_editor(ui, app, None)
@@ -1204,7 +1202,7 @@ def cases(grouped_checks):
         )),
         *grouped_checks(game_window, (
             ("launcher_settings.minecraft_maximized", "Persist maximization and verify instance inheritance"),
-            ("launcher_settings.minecraft_maximized_warning", "Show and hide the maximized compatibility notice"),
+            ("launcher_settings.minecraft_maximized_warning", "Verify the fullscreen switch has no subtitle"),
             ("launcher_settings.minecraft_window_width", "Validate and reload the inherited default window width"),
             ("launcher_settings.minecraft_window_height", "Validate and reload the inherited default window height"),
             ("launcher_settings.minecraft_quit_launcher", "Verify the persisted and inherited quit preference"),

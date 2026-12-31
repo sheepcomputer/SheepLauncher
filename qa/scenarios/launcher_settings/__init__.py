@@ -18,10 +18,14 @@ def open_page(ui, app, page):
 
 
 def sort_label(ui, ax):
-    ax.get_by_id("preferences-instance-sort").wait_until_actionable()
-    x, y = ui.wait("General", exact=True, leftmost=True)
-    # Limit enlarged OCR to General's first settings card, beside the sidebar.
-    for title, col, row in ui.enlarged_words((x + 145, y - 40, x + 740, y + 145)):
+    from ..workspace import pointer_scale
+
+    control = ax.get_by_id("preferences-instance-sort").wait_until_actionable()
+    x, y, _, height = control.frame()
+    scale = pointer_scale(ui)
+    # Anchor the label to its own row so the crop follows the window and display scale.
+    region = ((x - 440) * scale, (y - 5) * scale, x * scale, (y + height + 5) * scale)
+    for title, col, row in ui.enlarged_words(region):
         if title.casefold().startswith("sort"):
             return col, row
     raise AssertionError("Sort label missing from the General settings card")
@@ -31,15 +35,12 @@ def general(ui, app):
     open_page(ui, app, "General")
     ax = ui.ax(app)
     controls = ("preferences-toggle/RestoreWorkspace", "preferences-toggle/EditInstanceOnDoubleClick",
-                "preferences-instance-sort", "InstRenamingMode", "clear-metadata")
+                "preferences-instance-sort", "InstanceCardSize", "InstRenamingMode", "clear-metadata")
     positions = [ax.get_by_id(control).frame()[1] for control in controls]
     if any(a >= b for a, b in zip(positions, positions[1:])):
         raise AssertionError("Unexpected Workspaces row order")
-    x, y = sort_label(ui, ax)
-    # Verify the visible rename label below the sort control.
-    rows = ui.enlarged_words((x - 100, y + 15, x + 400, y + 170))
-    if not any("when renaming an instance" in title.casefold() for title, _, _ in rows):
-        ui.wait("When renaming an instance")
+    sort_label(ui, ax)
+    ui.wait("When renaming an instance")
 
 
 def minecraft(ui, app):

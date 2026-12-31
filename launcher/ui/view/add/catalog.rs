@@ -494,7 +494,10 @@ impl Workspace {
         .min_w_0()
         .overflow_hidden()
         .when(cards, |tile| tile.bg(color("controls.card")))
-        .when(selected, |tile| tile.bg(color("window.selection")))
+        .when(selected && cards, |tile| tile.bg(color("window.selection")))
+        .when(selected && !cards, |tile| {
+            tile.text_color(color("window.accentText"))
+        })
         .when(cards, |tile| tile.flex_col())
         .child(if cards {
             div()
@@ -525,7 +528,7 @@ impl Workspace {
                         div()
                             .text_size(px(12.))
                             .line_height(px(16.))
-                            .text_color(color("window.mutedText"))
+                            .text_color(table::row_text(selected && !cards, "window.mutedText"))
                             .when(cards, |text| text.mt_1().h(px(32.)))
                             .when(!compact, |text| text.line_clamp(2).overflow_hidden())
                             .when(compact, |text| text.truncate())

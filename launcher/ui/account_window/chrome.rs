@@ -169,7 +169,6 @@ fn anchored_hint(
 pub(super) enum Symbol {
     Folder,
     Import,
-    Download,
     Refresh,
     More,
 }
@@ -185,7 +184,6 @@ pub(super) fn tool(
     let key = match symbol {
         Symbol::Folder => "folder",
         Symbol::Import => "import",
-        Symbol::Download => "download",
         Symbol::Refresh => "refresh",
         Symbol::More => "more",
     };
@@ -224,5 +222,5 @@ pub(super) fn tool(
         })
         .child(glyph(key, color("controls.text").into()).size(px(18.)))
         .when(show_label, |b| b.px(px(11.)).child(label.clone()))
-        .when(!show_label, |b| b.w(px(34.)).tooltip(hint(label)))
+        .when(!show_label, |b| hint_below(b.w(px(34.)), label))
 }

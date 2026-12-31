@@ -25,6 +25,10 @@ def group_frame(locator):
 
 def slots(ax, key, labels):
     left, top, width, height = group_frame(ax.get_by_id("environment-preview", name=LABELS[key]))
+    title = ax.get_by_id("environment-preview-title", name="Layout preview").frame()
+    layout = ax.get_by_id("environment-preview-layout", name=LABELS[key]).frame()
+    if not 0 <= layout[0] - (title[0] + title[2]) <= 10:
+        raise AssertionError("Expected the active layout directly beside the preview title")
     frames = []
     for index, label in enumerate(labels):
         item = ax.within("environment-preview").get_by_id(f"environment-preview-{index}", name=label)
@@ -38,6 +42,11 @@ def slots(ax, key, labels):
     empty = ax.get_by_id("environment-preview-empty")
     if frames:
         empty.expect_absent()
+        _, card_top, _, card_height = group_frame(ax.get_by_id("environment-preview-card"))
+        first = min(y for _, y, _, _ in frames)
+        bottom = max(y + h for _, y, _, h in frames)
+        if not (8 <= first - card_top <= 12 and 8 <= card_top + card_height - bottom <= 12):
+            raise AssertionError("Expected even vertical padding inside the preview card")
     else:
         ax.get_by_id("environment-preview-empty", name="Enable an account to preview the layout.").wait_until_visible()
     return frames

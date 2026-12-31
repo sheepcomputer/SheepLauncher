@@ -174,6 +174,7 @@ struct Draft {
     players: Vec<PlayerField>,
     mode: DraftMode,
     next_index: usize,
+    keep_player: bool,
 }
 
 struct PlayerField {
@@ -327,6 +328,18 @@ impl EnvironmentWindow {
                         && let Some(previous) = editor.list.iter().find(|e| e.id == draft.env.id)
                     {
                         if let Some(updated) = cards.iter().find(|e| e.id == previous.id) {
+                            if let Some(baseline) = &mut editor.baseline
+                                && baseline.players == previous.players
+                                && updated.players.starts_with(&previous.players)
+                            {
+                                for player in &updated.players[previous.players.len()..] {
+                                    let field =
+                                        PlayerField::new(player.clone(), draft.next_index, cx);
+                                    draft.next_index += 1;
+                                    draft.players.push(field);
+                                    baseline.players.push(player.clone());
+                                }
+                            }
                             draft.env.group = updated.group.clone();
                             if let Some(baseline) = &mut editor.baseline {
                                 baseline.group = updated.group.clone();
@@ -553,13 +566,24 @@ impl EnvironmentWindow {
             name,
             players,
             mode,
+            keep_player: runtime,
         });
         self.pending_save = None;
-        self.baseline = self
-            .draft
-            .as_ref()
-            .filter(|draft| matches!(draft.mode, DraftMode::Edit | DraftMode::Import))
-            .map(|draft| draft.value(cx));
+        self.baseline = self.draft.as_ref().and_then(|draft| match draft.mode {
+            DraftMode::Edit | DraftMode::Import => Some(draft.value(cx)),
+            DraftMode::Player => self
+                .owner
+                .read_with(cx, |workspace, _| {
+                    workspace
+                        .environment_cards
+                        .iter()
+                        .find(|env| env.id == draft.env.id)
+                        .cloned()
+                })
+                .ok()
+                .flatten(),
+            _ => None,
+        });
         self.scroll = ScrollHandle::default();
         self.error = None;
         cx.notify();
@@ -647,11 +671,36 @@ impl EnvironmentWindow {
 
     fn launch_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = &self.draft else { return };
+        if draft.composing(cx) {
+            self.error("Finish editing the text before closing.".into(), cx);
+            cx.notify();
+            return;
+        }
         let env = draft.value(cx);
-        if let Err(error) = self.validate(&env, cx) {
-            self.error(error, cx);
-        } else {
-            self.launch(env, true, window, cx);
+        let result = self.validate(&env, cx).and_then(|()| {
+            let saved = if draft.keep_player {
+                Some(
+                    self.baseline
+                        .as_ref()
+                        .ok_or("Reopen the environment and try again.")?,
+                )
+            } else {
+                None
+            };
+            let home = self
+                .owner
+                .read_with(cx, |workspace, _| workspace.home)
+                .map_err(|error| error.to_string())?;
+            home.update(cx, |workspace, home, cx| {
+                workspace.add_environment_player(env, saved, home, cx)?;
+                home.activate_window();
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?
+        });
+        match result {
+            Ok(()) => window.remove_window(),
+            Err(error) => self.error(error, cx),
         }
         cx.notify();
     }
@@ -734,23 +783,13 @@ impl EnvironmentWindow {
         saved
     }
 
-    fn launch(
-        &mut self,
-        env: Environment,
-        runtime: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn launch(&mut self, env: Environment, window: &mut Window, cx: &mut Context<Self>) {
         let result = self
             .owner
             .read_with(cx, |workspace, _| workspace.home)
             .and_then(|handle| {
                 handle.update(cx, |workspace, home, cx| {
-                    if runtime {
-                        workspace.add_environment_player(env, home, cx);
-                    } else {
-                        workspace.launch_environment(env, home, cx);
-                    }
+                    workspace.launch_environment(env, home, cx);
                     home.activate_window();
                 })
             });
@@ -999,7 +1038,7 @@ impl EnvironmentWindow {
                             launch_enabled,
                             false,
                             cx,
-                            move |this, window, cx| this.launch(env.clone(), false, window, cx),
+                            move |this, window, cx| this.launch(env.clone(), window, cx),
                         )),
                 );
             }
@@ -1259,6 +1298,7 @@ impl EnvironmentWindow {
     }
 
     fn layout_picker(&self, selected: Layout, cx: &Context<Self>) -> Div {
+        const PREVIEW_WIDTH: f32 = 112.;
         let region = super::scrollbar::Axis::Horizontal
             .region("environment-layout", &self.layouts)
             .accessibility_id("environment-layout")
@@ -1289,6 +1329,8 @@ impl EnvironmentWindow {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_none()
+                .when(layout == Layout::Grid, |card| card.ml_auto())
+                .when(layout == Layout::Tabs, |card| card.mr_auto())
                 .flex()
                 .flex_col()
                 .min_w_0()
@@ -1303,8 +1345,12 @@ impl EnvironmentWindow {
                         cx.stop_propagation();
                     }
                 }))
-                .child(shell::picker_preview(120., ring).child(layout_preview(layout)))
-                .child(shell::picker_caption(label, active).w(px(120.)));
+                .child(
+                    shell::picker_preview(PREVIEW_WIDTH, ring)
+                        .h(px(68.))
+                        .child(layout_preview(layout)),
+                )
+                .child(shell::picker_caption(label, active).w(px(PREVIEW_WIDTH)));
             shell::action(card, id, true, cx, move |this, _, cx| {
                 this.choose_layout(layout, cx)
             })
@@ -1333,13 +1379,26 @@ impl EnvironmentWindow {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
+                            .id("environment-preview-title")
+                            .accessibility_id("environment-preview-title")
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(translate("Layout preview"))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(translate("Layout preview")),
                     )
-                    .child(div().text_color(color("controls.secondary")).child(label)),
+                    .child(
+                        div()
+                            .id("environment-preview-layout")
+                            .accessibility_id("environment-preview-layout")
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .text_color(color("controls.secondary"))
+                            .child(label),
+                    ),
             );
         if slots.is_empty() {
             let message = translate("Enable an account to preview the layout.");
@@ -1470,16 +1529,22 @@ impl EnvironmentWindow {
             .child(model.min_w(px(columns as f32 * 122.)));
         frame = frame.child(
             shell::preferences_card()
-                .py_2()
+                .id("environment-preview-card")
+                .accessibility_id("environment-preview-card")
+                .role(Role::Group)
+                .relative()
+                .py(px(10.))
                 .min_w_0()
                 .overflow_hidden()
                 .child(super::scrollbar::horizontal_viewport(
                     &self.preview_scroll,
                     viewport,
                 ))
-                .child(super::scrollbar::horizontal_track(
-                    "account-preview-track",
-                    &self.preview_scroll,
+                .child(div().absolute().left_0().right_0().bottom_0().px_3().child(
+                    super::scrollbar::horizontal_track(
+                        "account-preview-track",
+                        &self.preview_scroll,
+                    ),
                 )),
         );
         div().flex_none().child(frame)
@@ -1673,44 +1738,31 @@ impl EnvironmentWindow {
         let mut form = column();
         if !draft.runtime() {
             form = form.child(self.account_preview(draft, cx));
-            let estimate = self.owner.read_with(cx, |workspace, _| {
-                workspace.environment_memory(&draft.value(cx).players)
-            });
-            if let Ok((min, max, ram)) = estimate
-                && max > 0
-            {
-                form = form.child(
-                    div()
-                        .text_color(color(if ram > 0 && max > ram {
-                            "window.danger"
-                        } else {
-                            "controls.secondary"
-                        }))
-                        .child(format!(
-                            "{} {min}–{max} MiB",
-                            translate("Estimated Java heap")
-                        ))
-                        .when(ram > 0 && max > ram, |row| {
-                            row.child(format!(
-                                " · {} {ram} MiB",
-                                translate("Exceeds physical memory of")
-                            ))
-                        }),
-                );
-            }
         }
-        form = form.child(
-            div().text_color(color("controls.secondary")).child(translate(
-                "Players keep their own copy of the instance from first launch. Names label panes in Sheep.",
-            )),
-        );
         form = form.children(
             draft
                 .players
                 .iter()
                 .map(|field| self.player(field, draft.runtime(), cx)),
         );
-        if !draft.runtime() {
+        if draft.runtime() {
+            let id = "environment-player-keep";
+            let label = translate("Keep player for future launches");
+            let toggle = shell::launcher_toggle(id, label.clone(), draft.keep_player, !self.busy);
+            form = form.child(
+                card()
+                    .child(shell::setting_row().child(label).child(shell::dropdown_action(
+                        toggle, id, !self.busy, false, cx, |this, _, cx| {
+                            if let Some(draft) = &mut this.draft {
+                                draft.keep_player = !draft.keep_player;
+                                this.error = None;
+                                cx.notify();
+                            }
+                        },
+                    )))
+                    .child(translate("Temporary players keep their files in .environment-players but are omitted from future launches.")),
+            );
+        } else {
             form = form.child(self.action(
                 "environment-add-player",
                 "Add Player",

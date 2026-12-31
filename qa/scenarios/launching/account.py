@@ -824,11 +824,15 @@ def refresh_recovery(ui, app):
         verify_secondary()
         refresh = button(ax, "refresh-account", "Refresh Account")
         position = refresh.frame()
+        grid = ax.get_by_id("appearance-grid").wait_until_visible()
+        grid_position = grid.frame()
 
         def state(message):
             status = ax.get_by_id("account-recovery-status", name=message).wait_until_visible()
             if "id" not in status.inspect() or refresh.frame() != position:
                 raise AssertionError("Missing recovery status or shifted refresh control")
+            if grid.frame() != grid_position:
+                raise AssertionError("Account recovery shifted the wardrobe")
             default.wait_until_visible()
 
         refresh.click()

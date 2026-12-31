@@ -157,32 +157,38 @@ impl Workspace {
     pub(super) fn add_environment_player(
         &mut self,
         env: Environment,
+        saved: Option<&Environment>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self
+    ) -> Result<(), String> {
+        let index = self
             .environment_runs
             .iter()
             .position(|run| run.env.id == env.id)
-        else {
-            return self.report_error("The environment has ended.".into(), cx);
-        };
+            .ok_or("The environment has ended.")?;
         let run = &self.environment_runs[index];
-        let Some(player) = env
+        let player = env
             .players
             .last()
             .filter(|p| p.enabled && !run.env.players.iter().any(|old| old.id == p.id))
-        else {
-            return self.report_error("Choose a new, enabled player.".into(), cx);
-        };
+            .ok_or("Choose a new, enabled player.")?;
         let mut updated = run.env.clone();
         updated.players.push(player.clone());
-        let clients = match self.prepare_environment(&updated, &[player]) {
-            Ok(clients) => clients,
-            Err(error) => return self.report_error(error, cx),
-        };
+        let clients = self.prepare_environment(&updated, &[player])?;
+        if let Some(original) = saved {
+            let index = self
+                .environment_cards
+                .iter()
+                .position(|card| card == original)
+                .ok_or("The environment changed. Reopen Add Player and try again.")?;
+            let mut definition = original.clone();
+            definition.players.push(player.clone());
+            self.save_environment(Some(original), &definition)?;
+            self.environment_cards[index] = definition;
+        }
         self.environment_runs[index].env = updated;
         self.start_environment_clients(&env.id, clients, window.viewport_size(), cx);
+        Ok(())
     }
 
     pub(super) fn environment_profile(
@@ -227,12 +233,20 @@ impl Workspace {
             .map(|client| client.profile.as_str())
             .collect();
         let mut clients = Vec::new();
+        let mut requested = Vec::new();
         for player in players {
             let profile = self.environment_profile(player)?;
-            let joins_server = self.instances.iter().any(|instance| {
-                instance.uuid == player.instance_uuid
-                    && matches!(instance.quick_play, Some(QuickPlay::Server(_)))
-            });
+            let instance = self
+                .instances
+                .iter()
+                .find(|instance| instance.uuid == player.instance_uuid)
+                .ok_or("The source instance is unavailable.")?;
+            let joins_server = matches!(instance.quick_play, Some(QuickPlay::Server(_)));
+            requested.push((
+                player.id.as_str(),
+                instance.id.as_str(),
+                instance.uuid.as_str(),
+            ));
             if joins_server && !server_profiles.insert(profile.id.as_str()) {
                 return Err(format!(
                     "Choose a different account for {} before joining a server.",
@@ -246,7 +260,9 @@ impl Workspace {
                 joins_server,
             });
         }
-        self.check_environment_memory(&players.iter().map(|p| (*p).clone()).collect::<Vec<_>>())?;
+        self.sheep_backend()
+            .ok_or("The launcher is unavailable.")?
+            .check_environment_memory(&env.id, requested.into_iter())?;
         Ok(clients)
     }
 
@@ -356,6 +372,7 @@ impl Workspace {
             .ok_or("The player pane is hidden.")?;
         let [width, height] = panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            fullscreen: false,
             window_id,
             top_inset: self.pane_insets[1] as f64,
             width: width.max(64.) as u32,

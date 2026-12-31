@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check maximized launch, persistence, and Prism's version-dependent warning."""
+"""Check game-only fullscreen, persistence, input and legacy fallback."""
 
 import json
 import shlex
+import time
 
 from ..accounts.instance_profile import select_instance
 from ..launching.stop import preserve_workspace
-from .window_layout_guards import fixture_paths, launch, quit_game, set_dimensions, wait_display_fit
-from .window_size import guest_check, initial_bounds, open_settings, wait_for_saved_settings, window_fixture
-
-
-WARNING = "This Minecraft version approximates maximized mode using the available screen size."
+from .window_layout_guards import fixture_paths, launch, quit_game, screen_bounds, set_dimensions, wait_bounds
+from .window_size import guest_check, initial_bounds, launcher_bounds, open_settings, wait_for_saved_settings, window_fixture
 
 
 def maximized(ax):
@@ -33,9 +31,7 @@ def exercise(ui, app):
         warning.expect_absent()
         control.click()
         control.expect_checked()
-        ax.get_by_id("instance-window-maximized-warning", name=WARNING).wait_until_visible()
-        if warning.inspect() != ["AXGroup", "id"]:
-            raise AssertionError("Expected a read-only maximized compatibility warning.")
+        warning.expect_absent()
         control.click()
         warning.expect_absent()
         control.wait_until_actionable()
@@ -54,24 +50,10 @@ def exercise(ui, app):
         ax = select_instance(ui, app)
         open_settings(ax)
         maximized(ax).expect_checked()
-        ax.get_by_id("instance-window-maximized-warning", name=WARNING).wait_until_visible()
+        ax.get_by_id("instance-window-maximized-warning").expect_absent()
         ui.stop(app, menu=False)
 
-        ax = select_instance(ui, app)
-        expected = initial_bounds(ui, base)
-        launch(ui, ax, base)
-        try:
-            if not wait_display_fit(ui, base, expected):
-                raise AssertionError("The live maximized launch did not use the visible screen bounds.")
-            guest_check(ui, base + r'''
-                pid=$(/usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | sort -u)
-                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
-                "$HOME/SheepQA/runtime/window-bounds" "$pid" |
-                    awk 'NF==2 && $1>700 && $2>440 {found=1} END {exit !found}'
-            ''', "The maximized launch did not enlarge both dimensions of the live game pane")
-            print("Maximized launch took precedence over the saved dimensions on a signed-in client.", flush=True)
-        finally:
-            quit_game(ui, base)
+        verify_fullscreen(ui, app, base, exit_fullscreen=True)
         ui.stop(app, menu=False)
 
         guest_check(ui, base + r'''
@@ -85,8 +67,90 @@ def exercise(ui, app):
         maximized(ax).expect_checked()
         ax.get_by_id("instance-window-maximized-warning").expect_absent()
         ui.stop(app, menu=False)
-        print("Prism's synthetic legacy trait suppresses the compatibility warning.", flush=True)
+        print("Legacy clients also omit the subtitle.", flush=True)
 
+    with window_fixture(ui, app, defaults={"LaunchMaximized": "true"}) as root:
+        base = fixture_paths(root)
+        guest_check(ui, base + r"""
+            sed -i '' -E '/^(OverrideWindow|OverrideMiscellaneous|LaunchMaximized)=/d' "$cfg"
+        """, "Could not prepare inherited maximization")
+        verify_fullscreen(ui, app, base)
+
+
+def verify_fullscreen(ui, app, base, *, exit_fullscreen=False):
+    # Avoid the HotSpot 17 C2 compiler crash in Tart during display changes.
+    guest_check(ui, base + r"""
+        printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\n' >> "$cfg"
+    """, "Could not configure the disposable fullscreen client")
+    ax = select_instance(ui, app)
+    expected = screen_bounds(ui, base, fullscreen=True)
+    initial_bounds(ui, base)
+    before = launcher_bounds(ui, base)
+    try:
+        launch(ui, ax, base)
+    except TimeoutError:
+        from ..modpacks.import_launch import labels, request_client_quit
+
+        words = labels(ui)
+        visible = [name for name in ("singleplayer", "single player", "multiplayer", "quit game")
+                   if any(name in text for text, _, _ in words)]
+        print("Title timeout. Host", launcher_bounds(ui, base), "screen", expected,
+              "recognized menu labels", visible, flush=True)
+        request_client_quit(ui, base)
+        raise
+    try:
+        client = base + r"""
+            pid=$(/usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | sort -u)
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 70
+            bounds="$HOME/SheepQA/runtime/window-bounds"
+        """
+        probe = client + r"""
+            test "$pid" = "$("$bounds" frontmost)" || exit 71
+            "$bounds" "$pid"
+        """
+        if guest_check(ui, probe, "Minecraft did not receive focus") != expected:
+            raise AssertionError("Minecraft itself did not fill the display")
+        if launcher_bounds(ui, base) != before:
+            raise AssertionError("Sheep resized during full-screen gameplay.")
+        ui.click("Options")
+        ui.wait("Video Settings")
+        ui.key("esc")
+        ui.wait("Singleplayer")
+        print("Minecraft owns the display and accepts input while Sheep stays windowed.", flush=True)
+        if exit_fullscreen:
+            # macOS reserves global F11 for Show Desktop. Target only this fixture.
+            guest_check(ui, client + r"""
+                test "$pid" = "$("$bounds" frontmost)" || exit 71
+                /usr/bin/osascript -l JavaScript - "$pid" <<'JS'
+ObjC.import("CoreGraphics")
+function run(args) {
+    for (const down of [true, false]) {
+        const event = $.CGEventCreateKeyboardEvent(null, 103, down)
+        $.CGEventPostToPid(Number(args[0]), event)
+    }
+}
+JS
+            """, "Could not send F11 to Minecraft")
+            deadline = time.monotonic() + 15
+            frames = client + r"""
+                "$bounds" sheep frame
+                "$bounds" "$pid" frame
+            """
+            while time.monotonic() < deadline:
+                hx, hy, hw, hh, x, y, w, h = map(int, guest_check(
+                    ui, frames, "Could not locate the returning game pane").split())
+                if (x >= hx and y > hy and w > 0 and h > 0
+                        and x + w <= hx + hw + 1 and y + h <= hy + hh + 1):
+                    break
+                time.sleep(.4)
+            else:
+                raise AssertionError("F11 did not return Minecraft to the launcher pane.")
+            ui.wait("Singleplayer")
+            print("F11 returned the client to the windowed workspace.", flush=True)
+    finally:
+        quit_game(ui, base, require_click=True)
+    if not wait_bounds(ui, base, before):
+        raise AssertionError("The launch changed the launcher window size.")
 
 
 def legacy_dimensions(ui, app):
@@ -133,7 +197,7 @@ PROBE
 
 
 def combined(ui, app):
-    # Share the modern launch, synthetic compatibility warning and legacy probe.
+    # Share the modern launch, synthetic legacy check and legacy probe.
     if not hasattr(ui, "maximized_result"):
         try:
             exercise(ui, app)

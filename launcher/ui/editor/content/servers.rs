@@ -76,7 +76,7 @@ impl ServerView {
             .accessibility_id(format!("instance-server-player-count/{index}"))
             .role(Role::Status)
             .aria_label(count.clone())
-            .child(muted(count))
+            .child(div().text_size(px(12.)).child(count))
     }
 
     pub(super) fn summary(&self) -> Option<Stateful<Div>> {

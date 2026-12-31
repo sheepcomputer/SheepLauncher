@@ -140,7 +140,7 @@ impl AccountsWindow {
             session: session::Session::new(owner),
             sign_in_window: None,
             opening_sign_in: false,
-            wardrobe: wardrobe::Wardrobe::new(),
+            wardrobe: wardrobe::Wardrobe::new(cx),
             dismissals: Default::default(),
         };
         if let Some(workspace) = workspace {

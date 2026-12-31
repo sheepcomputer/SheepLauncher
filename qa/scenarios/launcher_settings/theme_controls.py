@@ -114,13 +114,18 @@ def settings_page(ax, label):
     ax.get_by_id("launcher-settings-page", name=label).wait_until_visible()
 
 
-def library_pane_colors(frame, x, y, name, expected):
+def sample_box(x, y, scale, left, top, right, bottom):
+    """Anchor a point-sized sample at a framebuffer position."""
+    return (x + left * scale, y + top * scale, x + right * scale, y + bottom * scale)
+
+
+def library_pane_colors(frame, x, y, scale, name, expected):
     """Compare the 34px header and body in one frame relative to the window controls."""
     from PIL import ImageStat
 
     # Sample a blank part of the header and the padding just above the grid.
-    header = ImageStat.Stat(frame.crop((x+110, y+37, x+170, y+47))).median
-    body = ImageStat.Stat(frame.crop((x+110, y+62, x+170, y+66))).median
+    header = ImageStat.Stat(frame.crop(sample_box(x, y, scale, 110, 37, 170, 47))).median
+    body = ImageStat.Stat(frame.crop(sample_box(x, y, scale, 110, 62, 170, 66))).median
     if header != body or max(abs(a-b) for a, b in zip(body, expected)) > 1:
         raise AssertionError(f"{name} library header {header}, body {body}, expected {expected}")
     print(name, "library header and body RGB", header, body, flush=True)
@@ -128,29 +133,29 @@ def library_pane_colors(frame, x, y, name, expected):
 
 def merino_launcher(ui, ax):
     from PIL import Image, ImageStat
-    from ..workspace import library_tab_center, window_controls
+    from ..workspace import library_tab_center, pointer_scale, window_controls
 
     ax.get_by_id("workspace-tab/0", name="Sheep Launcher").expect_checked()
+    scale = pointer_scale(ui)
     x, y = library_tab_center(ui)
     frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-    tab = ImageStat.Stat(frame.crop((x-35, y+9, x+35, y+12))).median
+    tab = ImageStat.Stat(frame.crop(sample_box(x, y, scale, -35, 9, 35, 12))).median
     if max(abs(a-b) for a, b in zip(tab, (45, 48, 52))) > 1:
         raise AssertionError(f"Merino Dark active tab RGB {tab} differs from #2d3034")
     # Locate the two straight horizontal runs around the 32px tab. The
     # title center can move a few pixels with OCR and font metrics.
     for side in (-1, 1):
-        rows = [ImageStat.Stat(frame.crop((x-24, row, x+24, row+1))).median
-                for row in (y + side * offset for offset in range(11, 22))]
+        rows = [ImageStat.Stat(frame.crop((x-24*scale, row, x+24*scale, row+1))).median
+                for row in (y + side * offset for offset in range(11*scale, 22*scale))]
         if not any(max(abs(a-b) for a, b in zip(rgb, (58, 61, 65))) <= 1 for rgb in rows):
             raise AssertionError("Merino Dark active tab is missing its #3a3d41 outline")
-    title_x, title_y = window_controls(ui)
-    frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-    library_pane_colors(frame, title_x, title_y, "Merino Dark", (13, 17, 23))
+    title_x, title_y = (point * scale for point in window_controls(ui))
+    library_pane_colors(frame, title_x, title_y, scale, "Merino Dark", (13, 17, 23))
     # The straight left edge separates the outside gutter and the pane.
     expected = [(9, 13, 19), (42, 46, 51), (13, 17, 23)]
-    for edge in range(max(1, title_x-60), title_x-30):
-        strip = [ImageStat.Stat(frame.crop((col, title_y+68, col+1, title_y+148))).median
-                 for col in (edge-1, edge, edge+1)]
+    for edge in range(max(scale, title_x-60*scale), title_x-30*scale):
+        strip = [ImageStat.Stat(frame.crop(sample_box(edge, title_y, scale, col, 68, col+1, 148))).median
+                 for col in (-1, 0, 1)]
         if all(max(abs(a-b) for a, b in zip(actual, rgb)) <= 1
                for actual, rgb in zip(strip, expected)):
             print("Merino Dark tab with #3a3d41 outline, launcher canvas, 1px outline and pane RGB", tab, strip, flush=True)
@@ -161,8 +166,10 @@ def merino_launcher(ui, ax):
 def merino_settings(ui, ax):
     """Check the sidebar edges and adjacent Settings surfaces in one live frame."""
     from PIL import Image, ImageStat
+    from ..workspace import pointer_scale
 
     ax.get_by_id("launcher-settings-page", name="General").wait_until_visible()
+    scale = pointer_scale(ui)
     field(ax, "launcher-settings-search", "Search launcher settings")
     card_x, card_y = sort_label(ui, ax)
     x, y = ui.wait("General", exact=True, leftmost=True)
@@ -181,20 +188,22 @@ def merino_settings(ui, ax):
     canvas, sidebar, outline = (9, 13, 19), (13, 17, 23), (36, 45, 59)
     def edge_matches(column):
         return sum(max(abs(a-b) for a, b in zip(frame.getpixel((column, row)), outline)) <= 1
-                   for row in range(y, y + 100)) >= 95
+                   for row in range(y, y + 100 * scale)) >= 95 * scale
 
-    lefts = [left for left in range(x-105, x-35) if edge_matches(left) and edge_matches(left+207)]
+    lefts = [left for left in range(x-105*scale, x-35*scale)
+             if edge_matches(left) and not edge_matches(left-1)
+             and edge_matches(left+208*scale-1) and not edge_matches(left+208*scale)]
     if len(lefts) != 1:
         raise AssertionError("Expected two matching 1px Merino Dark outline edges on the 208px sidebar")
     left = lefts[0]
-    for edge, inward in ((left, 1), (left+207, -1)):
-        sample("outline", (edge, y, edge+1, y+100), outline)
+    for edge, inward in ((left, 1), (left+207*scale, -1)):
+        sample("outline", sample_box(edge, y, scale, 0, 0, 1, 100), outline)
         for delta, label, rgb in ((-1, "canvas", canvas), (1, "sidebar", sidebar)):
-            column = edge + inward * delta
-            sample(label, (column, y, column+1, y+100), rgb)
-    sample("active navigation", (left+130, y-5, left+165, y+5), (23, 28, 34))
-    sample("search", (left+140, y-42, left+170, y-34), (30, 35, 41))
-    sample("card", (card_x-36, card_y-9, card_x+36, card_y+9), (16, 20, 26))
+            column = edge + inward * delta * scale
+            sample(label, sample_box(column, y, scale, 0, 0, 1, 100), rgb)
+    sample("active navigation", sample_box(left, y, scale, 130, -5, 165, 5), (23, 28, 34))
+    sample("search", sample_box(left, y, scale, 140, -42, 170, -34), (30, 35, 41))
+    sample("card", sample_box(card_x, card_y, scale, -36, -9, 36, 9), (16, 20, 26))
     print("Merino Dark Settings with 1px sidebar edges", samples, flush=True)
 
 
@@ -229,7 +238,7 @@ def toggle_appearance(ui, ax, base, key, label):
 def rex_presets(ui, app):
     """Check saved theme IDs, gallery selection and restored tab and pane colors."""
     from PIL import Image, ImageStat
-    from ..workspace import library_tab_center, window_controls
+    from ..workspace import library_tab_center, pointer_scale, window_controls
 
     def gallery_mode(mode):
         label = mode.title() + " Mode"
@@ -315,15 +324,15 @@ def rex_presets(ui, app):
             time.sleep(.8)
             # AX does not expose paint. Sample inside the sole active tab,
             # just below its title, away from the glyph and rounded corners.
+            scale = pointer_scale(ui)
             x, y = library_tab_center(ui)
             frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-            actual = ImageStat.Stat(frame.crop((x-35, y+9, x+35, y+12))).median
+            actual = ImageStat.Stat(frame.crop(sample_box(x, y, scale, -35, 9, 35, 12))).median
             if max(abs(a-b) for a, b in zip(actual, expected)) > 4:
                 raise AssertionError(f"{name} active tab RGB {actual} differs from {expected}")
             if pane is not None:
-                title_x, title_y = window_controls(ui)
-                frame = Image.open(BytesIO(ui.frame)).convert("RGB")
-                library_pane_colors(frame, title_x, title_y, name, pane)
+                title_x, title_y = (point * scale for point in window_controls(ui))
+                library_pane_colors(frame, title_x, title_y, scale, name, pane)
             open_settings(ui, ax)
             settings_page(ax, "Appearance")
             gallery_mode(mode)
@@ -407,16 +416,22 @@ def glass_backdrop(ui):
     command = 'cd "$HOME/SheepQA/runtime" && touch glass-running && exec ./glass-backdrop'
     process = subprocess.Popen([*ui.remote, command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(1)
-        if process.poll() is not None:
-            raise RuntimeError("Could not start the synthetic backdrop")
-        ui.words()
-        image = Image.open(BytesIO(ui.frame)).convert("RGB")
-        colors = image.getcolors(image.width * image.height)
-        orange = sum(n for n, (r, g, b) in colors if r > 210 and g > 80 and b < 70)
-        blue = sum(n for n, (r, g, b) in colors if b > 210 and g > 60 and r < 85)
-        if min(orange, blue) < image.width * image.height // 5:
-            raise AssertionError("Synthetic blue and orange stripes not visible behind Sheep")
+        # Wait for the guest compositor and the queued VNC frames to catch up.
+        deadline = time.monotonic() + 12
+        while True:
+            if process.poll() is not None:
+                raise RuntimeError("Could not start the synthetic backdrop")
+            ui.words()
+            image = Image.open(BytesIO(ui.frame)).convert("RGB")
+            area = image.width * image.height
+            colors = image.getcolors(area)
+            orange = sum(n for n, (r, g, b) in colors if r > 210 and g > 80 and b < 70)
+            blue = sum(n for n, (r, g, b) in colors if b > 210 and g > 60 and r < 85)
+            if min(orange, blue) >= area // 5:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Backdrop coverage orange {orange/area:.1%}, blue {blue/area:.1%}")
+            time.sleep(.4)
         yield
     finally:
         ui.shell('rm -f "$HOME/SheepQA/runtime/glass-running"')
@@ -426,6 +441,8 @@ def glass_backdrop(ui):
 def glass_controls(ui, app):
     """Exercise Glass on disposable preferences, including restored slider values."""
     from PIL import Image, ImageChops
+    from ..workspace import pointer_scale
+    from .interface import plain_background
 
     controls = (
         ("Transparency", 0, 100),
@@ -472,7 +489,8 @@ def glass_controls(ui, app):
         width, height = map(int, ui.shell('"$HOME/SheepQA/runtime/window-bounds" sheep').split())
         left -= 54
         top -= 15
-        return frame(), (left, top, width, height), center
+        bounds = tuple(value * scale for value in (left, top, width, height))
+        return frame(), bounds, center
 
     def check_focus(active, center, bounds):
         x, y = center
@@ -489,9 +507,9 @@ def glass_controls(ui, app):
         ui.words()
         inactive = frame()
         left, top, _, _ = bounds
-        tab_box = (x-35, y-7, x+35, y+9)
-        strip_box = (x+165, y+9, x+245, y+12)
-        header_box = (left+18, top+44, left+145, top+67)
+        tab_box = sample_box(x, y, scale, -35, -7, 35, 9)
+        strip_box = sample_box(x, y, scale, 165, 9, 245, 12)
+        header_box = sample_box(left, top, scale, 18, 44, 145, 67)
         if sum(active.crop(header_box).convert("L").histogram()[120:]) < 50:
             raise AssertionError("Pane header sample lacks visible foreground")
         tab_delta = ImageChops.difference(active.crop(tab_box), inactive.crop(tab_box))
@@ -508,7 +526,7 @@ def glass_controls(ui, app):
         if ui.shell(front) != "SheepLauncher":
             raise AssertionError("Sheep did not regain focus")
 
-    with glass_backdrop(ui), packs(ui, app) as base:
+    with glass_backdrop(ui), packs(ui, app) as base, plain_background(ui, app, base):
         guest(ui, base + r"""
             sed -Ei '' '/^(InterfaceStyle|GlassFullWorkspace|GlassTransparency|GlassBlur|GlassSaturation|GlassBrightness)=/d' "$localcfg"
             printf '\nInterfaceStyle=classic\n' >> "$localcfg"
@@ -535,6 +553,7 @@ def glass_controls(ui, app):
         transparency = ax.get_by_id("GlassTransparency", name="Transparency")
         transparency.run("fill", value="100")
         saved("GlassTransparency", 100)
+        scale = pointer_scale(ui)
         before, bounds, center = library(locate_tab=True)
         check_focus(before, center, bounds)
         open_settings(ui, ax)
@@ -550,10 +569,10 @@ def glass_controls(ui, app):
         # Use Merino Dark's known pane fill to exclude opaque instance artwork,
         # labels and buttons. Also sample the same blank strips as merino_launcher.
         for area, box in (
-            ("header", (x+164, y+52, x+224, y+62)),
-            ("padding", (x+164, y+77, x+224, y+81)),
-            ("pane", (x+30, y+h//3, x+w//2, y+h-50)),
-            ("sidebar", (x+w-125, y+h//3, x+w-35, y+h-50)),
+            ("header", sample_box(x, y, scale, 164, 52, 224, 62)),
+            ("padding", sample_box(x, y, scale, 164, 77, 224, 81)),
+            ("pane", (x+30*scale, y+h//3, x+w//2, y+h-50*scale)),
+            ("sidebar", (x+w-125*scale, y+h//3, x+w-35*scale, y+h-50*scale)),
         ):
             original = before.crop(box)
             delta = ImageChops.difference(original, after.crop(box)).convert("L")

@@ -343,7 +343,7 @@ impl TabCommand {
             Self::Palette => "Open Command Palette",
             Self::Settings => "Launcher Settings",
             Self::FocusTabBar => "Focus Tab Bar",
-            Self::Quit => "Quit Minecraft Workspace",
+            Self::Quit => "Quit Sheep Launcher",
             Self::Pane(action) => action.shortcut().label,
             Self::Group(action) => action.shortcut().label,
             Self::Instance(action) => action.shortcut().label,

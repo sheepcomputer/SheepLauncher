@@ -4364,7 +4364,9 @@ impl Editor {
                     div().min_w_0().truncate().child(item.name.clone())
                 });
             let reorder = section == Servers && self.can_reorder_servers();
+            let secondary = super::super::table::row_text(selected, "window.mutedText");
             return row
+                .when(selected, |row| row.text_color(color("window.accentText")))
                 .when(reorder, |row| {
                     self.file_row_insertion(row, index, position, cx)
                         .on_drop(cx.listener(move |editor, drag: &FileRowDrag, _, cx| {
@@ -4378,8 +4380,8 @@ impl Editor {
                 } else {
                     name.into_any_element()
                 })
-                .child(detail.text_color(color("window.mutedText")))
-                .child(status.text_color(color("window.mutedText")))
+                .child(detail.text_color(secondary))
+                .child(status.text_color(secondary))
                 .child(
                     actions
                         .flex()
