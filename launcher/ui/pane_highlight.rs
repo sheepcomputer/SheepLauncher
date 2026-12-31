@@ -211,7 +211,8 @@ mod tests {
         let fade = HighlightAnimation::Fade;
         highlight.layers(&layout, &left, a, fade, start);
         highlight.layers(&layout, &right, b, fade, start);
-        let (active, previous) = highlight.layers(&layout, &right, b, fade, start + FADE_DURATION / 2);
+        let (active, previous) =
+            highlight.layers(&layout, &right, b, fade, start + FADE_DURATION / 2);
         assert_eq!((active.rect, active.weight), (b, 0.5));
         let previous = previous.unwrap();
         assert_eq!((previous.rect, previous.weight), (a, 0.5));
@@ -226,17 +227,26 @@ mod tests {
             highlight.layers(&layout, &left, a, moving, start + Duration::from_millis(30));
         assert!(previous.is_none());
         assert!(a.x < between.rect.x && between.rect.x < b.x);
-        let (peak, _) =
-            highlight.layers(&layout, &left, a, moving, start + Duration::from_millis(135));
-        // The outside edge stops at the viewport while the inside edge overshoots.
+        let (peak, _) = highlight.layers(
+            &layout,
+            &left,
+            a,
+            moving,
+            start + Duration::from_millis(135),
+        );
         assert_eq!(peak.rect.x, a.x);
         assert!(peak.rect.width < a.width);
         let (settled, _) = highlight.layers(&layout, &left, a, moving, start + MOVE_DURATION);
         assert_eq!(settled.rect, a);
         assert!(!highlight.animating());
 
-        let (instant, previous) =
-            highlight.layers(&layout, &right, b, HighlightAnimation::Off, start + MOVE_DURATION);
+        let (instant, previous) = highlight.layers(
+            &layout,
+            &right,
+            b,
+            HighlightAnimation::Off,
+            start + MOVE_DURATION,
+        );
         assert_eq!((instant.rect, instant.weight), (b, 1.));
         assert!(previous.is_none() && !highlight.animating());
     }
