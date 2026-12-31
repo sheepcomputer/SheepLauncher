@@ -69,6 +69,66 @@ fn copy_tree(
 }
 
 impl Engine {
+    fn player_destination(
+        &self,
+        uuid: &str,
+        environment: &str,
+        player: &str,
+    ) -> Result<PathBuf, String> {
+        if !valid_id(environment)
+            || !valid_id(player)
+            || uuid.len() != 32
+            || !uuid.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("Choose a valid environment, player and Minecraft instance.".into());
+        }
+        crate::metadata::files::child(
+            &self.data,
+            &format!(
+                ".environment-players/{environment}/{player}/{}",
+                uuid.to_ascii_lowercase()
+            ),
+        )
+    }
+
+    pub(super) fn player_minimum(
+        &self,
+        source: &Path,
+        uuid: &str,
+        environment: &str,
+        player: &str,
+    ) -> Result<u64, String> {
+        let destination = self.player_destination(uuid, environment, player)?;
+        let path = if destination.try_exists().map_err(|e| e.to_string())? {
+            destination.as_path()
+        } else {
+            source
+        };
+        let config = path.join("instance.cfg");
+        if !config
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
+        {
+            return Err("The player instance is missing a readable configuration.".into());
+        }
+        let settings = self.effective_settings(path)?;
+        Ok(java_memory(&settings).0)
+    }
+
+    pub fn check_environment_memory<'a>(
+        &self,
+        environment: &str,
+        players: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> Result<(), String> {
+        let mut requested = 0u64;
+        for (player, instance, uuid) in players {
+            let source = self.instance(instance)?;
+            let minimum = self.player_minimum(&source, uuid, environment, player)?;
+            requested = requested.saturating_add(minimum);
+        }
+        self.launches.check_memory(requested, None)
+    }
+
     pub(super) fn player_snapshot(
         &self,
         source: &Path,
@@ -77,32 +137,24 @@ impl Engine {
         player: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(PathBuf, File, String), String> {
-        if !valid_id(environment)
-            || !valid_id(player)
-            || uuid.len() != 32
-            || !uuid.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return Err("Choose a valid environment, player and Minecraft instance.".into());
-        }
+        let destination = self.player_destination(uuid, environment, player)?;
         self.check_player_source(source, uuid)?;
         let _worker = self.begin_staging()?;
         let cancelled = || self.stopping() || cancelled();
         if cancelled() {
             return Err("Aborted".into());
         }
-        let parent = crate::metadata::files::child(
-            &self.data,
-            &format!(".environment-players/{environment}/{player}"),
-        )?;
-        fs::create_dir_all(&parent).map_err(|_| "Cannot access the player data directory.")?;
-        let destination = crate::metadata::files::child(&parent, &uuid.to_ascii_lowercase())?;
-        let staging = if destination.exists() {
+        let parent = destination
+            .parent()
+            .ok_or("Cannot access the player data directory.")?;
+        fs::create_dir_all(parent).map_err(|_| "Cannot access the player data directory.")?;
+        let staging = if destination.try_exists().map_err(|e| e.to_string())? {
             None
         } else {
             Some(
                 tempfile::Builder::new()
                     .prefix(".snapshot-")
-                    .tempdir_in(&parent)
+                    .tempdir_in(parent)
                     .map_err(|_| "Cannot create the player instance.")?,
             )
         };

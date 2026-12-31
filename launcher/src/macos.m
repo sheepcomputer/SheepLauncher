@@ -11,6 +11,23 @@
 #include "pane_corners.h"
 #include "shortcut_keys.h"
 
+static NSImage *mw_menu_icon(const uint8_t *bytes, size_t length) {
+    if (!length) return nil;
+    NSImage *icon = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
+    icon.size = NSMakeSize(16, 16);
+    icon.template = YES;
+    return icon;
+}
+
+void mw_set_launcher_menu_icons(const uint8_t *settings, size_t settingsLength,
+                                const uint8_t *palette, size_t paletteLength,
+                                const uint8_t *quit, size_t quitLength) {
+    NSMenu *menu = NSApp.mainMenu.itemArray.firstObject.submenu;
+    [menu itemWithTitle:@"Settings…"].image = mw_menu_icon(settings, settingsLength);
+    [menu itemWithTitle:@"Command Palette…"].image = mw_menu_icon(palette, paletteLength);
+    [menu itemWithTitle:@"Quit Sheep Launcher"].image = mw_menu_icon(quit, quitLength);
+}
+
 bool mw_copy_screenshots(const char *const *paths, size_t count, bool image) {
     if (count == 0 || (image && count != 1)) {
         return false;

@@ -9,6 +9,7 @@ from .stop import preserve_workspace
 from ..accounts.instance_profile import select_instance
 from ..fixture_files import preserve_workspace as preserve_files
 from ..instance_management.shortcut_game import mark_launch
+from ..modpacks.archives import checked
 from ..workspace import library_menu
 
 @contextmanager
@@ -1288,14 +1289,14 @@ def launcher_active(ui):
     return ui.shell(f"{WINDOW_BOUNDS} launcher-active") == "yes"
 
 
-def add_player(ui, ax, name):
+def add_player(ui, ax, name, *, keep=True, number=3):
     environment_commands(ax)
     ax.get_by_id("palette-environment-add-player").click()
     launch = control(ax, "environment-save", "Launch Player")
     field = ax.get_by_id("environment-player-0-name", name="Player name").wait_until_visible(20)
     if not {"AXTextField", "id"}.issubset(field.inspect()):
         raise AssertionError("Add Player needs an identified, editable player name.")
-    field.run("value", value="Player 3", timeout=15)
+    field.run("value", value=f"Player {number}", timeout=15)
     # Game windows can retry activation briefly after a Command Palette action.
     time.sleep(.6)
     if not launcher_active(ui):
@@ -1305,7 +1306,85 @@ def add_player(ui, ax, name):
     if not launcher_active(ui):
         raise AssertionError("Add Player lost focus during editing")
     field.run("value", value=name)
+    switch = ax.get_by_id("environment-player-keep", name="Keep player for future launches")
+    if not {"AXCheckBox", "id", "AXPress"}.issubset(switch.wait_until_actionable().inspect()):
+        raise AssertionError("Missing accessible player persistence switch")
+    switch.expect_checked()
+    if not keep:
+        switch.click()
+        checked(switch, False)
     return launch
+
+
+def reopen_saved_player(ui, app, ax, base):
+    """Keep the new copy, then prove that a cold launch reuses its save and identity."""
+    manager(ax)
+    mark_launch(ui, base)
+    ax.get_by_id("environment-0-launch").click()
+    wait_pair(ui, base)
+    wait_titles(ui, base, 2)
+    add_player(ui, ax, "Saved Third").click()
+    ax.get_by_role("AXButton", name="Saved Third · Running").wait_until_visible(120)
+    wait_titles(ui, base, 3)
+    saved = base + SAVED + OWNERS + r'''
+        test "$(get players.2.name)" = 'Saved Third' && test "$(get players.2.instance_uuid)" = "$uuid" || exit 87
+        c=$(player_game 2)
+        test -f "$c/../$tag" && test ! -L "$c" || exit 88
+        identity() { get players.2.id; grep '^uuid=' "$c/../instance.cfg"; }
+    '''
+    ui.shell(saved + r'''
+        identity > "WoolSource/third-$tag"
+        mkdir -p "$c/saves"
+        printf kept > "$c/saves/$tag"
+        cp "$doc" "WoolSource/updated-$tag"
+    ''')
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-stop").click()
+    ax.get_by_role("AXButton", name="Continue").click()
+    wait_pair(ui, base, stopped=True)
+    ax.get_by_id("environment-status").expect_absent(30)
+    ui.stop(app, menu=False)
+    # A fresh player would exceed the guest's memory limit. All three snapshots
+    # have their own overrides and should still be admitted.
+    ui.shell(saved + r'''
+        memory=$(($(sysctl -n hw.memsize) / 1048576 + 1))
+        test "$memory" -le 1048576 || exit 89
+        sed -Ei '' '/^(MinMemAlloc|MaxMemAlloc)=/d' WoolSource/instance.cfg
+        printf 'MinMemAlloc=%s\nMaxMemAlloc=%s\n' "$memory" "$memory" >> WoolSource/instance.cfg
+    ''')
+    ax = open_environments(ui, app)
+    mark_launch(ui, base)
+    ax.get_by_id("environment-0-launch").click()
+    wait_pair(ui, base)
+    wait_titles(ui, base, 3)
+    ax.get_by_role("AXButton", name="Saved Third · Running").wait_until_visible(120)
+    ui.shell(saved + r'''
+        set -o pipefail
+        identity | cmp -s - "WoolSource/third-$tag"
+        cmp -s "$doc" "WoolSource/updated-$tag"
+        test "$(cat "$c/saves/$tag")" = kept && test -n "$(owners "$c")" || exit 90
+        test ! -e "WoolSource/.minecraft/saves/$tag"
+    ''')
+    # A new player would inherit the source's oversized minimum. Keep the
+    # three running players and their definition intact after the rejection.
+    add_player(ui, ax, "Too large", number=4).click()
+    total = int(ui.shell("echo $(($(sysctl -n hw.memsize) / 1048576))"))
+    minimum = total + 1 + 3 * 256
+    popup(ax, f"Running and selected games need at least {minimum} MiB of Java memory. "
+          f"This computer has {total} MiB. Reduce the minimum memory or start fewer players.", dismiss=True)
+    ui.command_key("w")
+    ax.get_by_id("environment-save").expect_absent()
+    ui.shell(saved + r'''
+        cmp -s "$doc" "WoolSource/updated-$tag" || exit 91
+        test "$(find "$clients/$id" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 4 || exit 92
+    ''')
+    wait_titles(ui, base, 3)
+    environment_commands(ax)
+    ax.get_by_id("palette-environment-stop").click()
+    ax.get_by_role("AXButton", name="Continue").click()
+    wait_pair(ui, base, stopped=True)
+    ax.get_by_id("environment-status").expect_absent(30)
+    print("Reopened the saved third player with its own memory settings, identity and save.", flush=True)
 
 
 def restored_player_source(ui, ax, base, roots, identities):
@@ -1369,7 +1448,11 @@ def pair(ui, app):
     with (configured_root(ui, app, "woolplayers") as (roots, _),
           environment_fixture(ui, app, playable=True) as base):
         # Avoid a HotSpot 17 C2 compiler crash under Tart during the recovery test.
-        ui.shell(base + r'''printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\nshortcuts=[]\nlinkedInstances=[]\n' >> WoolSource/instance.cfg''')
+        ui.shell(base + r'''
+            sed -Ei '' '/^(OverrideMemory|MinMemAlloc|MaxMemAlloc)=/d' WoolSource/instance.cfg
+            printf '\nOverrideMemory=true\nMinMemAlloc=256\nMaxMemAlloc=1024\n' >> WoolSource/instance.cfg
+            printf 'OverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\nJoinServerOnLaunch=false\nJoinWorldOnLaunch=MissingFixtureWorld\nshortcuts=[]\nlinkedInstances=[]\n' >> WoolSource/instance.cfg
+        ''')
         ax = open_environments(ui, app)
         new_pair(ax)
         ui.shell(base + SAVED + 'cp WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
@@ -1448,7 +1531,7 @@ def pair(ui, app):
             test "$(find "$clients/$id" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2 || exit 89
         """)
         print("Add Player kept focus, accepted AX input and discarded the closed draft.", flush=True)
-        add_player(ui, ax, "Third").click()
+        add_player(ui, ax, "Third", keep=False).click()
         ax.get_by_role("AXButton", name="Third · Running").wait_until_visible(120)
         wait_titles(ui, base, 3)
         ui.shell(base + SAVED + r'''
@@ -1461,6 +1544,7 @@ def pair(ui, app):
         ax.get_by_id("environment-status").expect_absent(30)
         ui.shell(base + SAVED + 'cmp -s WoolSource/.minecraft/options.txt "WoolSource/original-$tag"')
         restored_player_source(ui, ax, base, roots, identities)
+        reopen_saved_player(ui, app, ax, base)
 
 
 def wrapped_players(ui, app):

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check Interface preferences and Compact split controls with a disposable library."""
 from io import BytesIO
+from contextlib import contextmanager
 import time
 
 from PIL import Image, ImageChops
@@ -8,6 +9,40 @@ from PIL import Image, ImageChops
 from . import open_page
 from .sorting import preferences
 from ..launching.stop import preserve_workspace
+
+
+@contextmanager
+def plain_background(ui, app, base):
+    """Keep custom and animated guest library artwork out of pixel checks."""
+    from ..fixture_files import cleanup_guard
+
+    # The preference guard owns this backup directory until the test exits.
+    base += r'''
+        cd "$HOME/SheepQA/sheep/instances"
+        backgrounds="$prefs/backgrounds"
+        test -f "WoolSource/$tag" && test -f "$backup/local-original" || exit 71
+        test ! -L "$backgrounds" && test ! -L "$backup/backgrounds" || exit 72
+    '''
+    with cleanup_guard(ui):
+        ui.shell(base + r'''
+            test ! -e "$backup/backgrounds" || exit 72
+            if test -d "$backgrounds"; then mv "$backgrounds" "$backup/backgrounds"; fi
+            mkdir "$backgrounds"
+            touch "$backgrounds/$tag"
+        ''')
+    try:
+        yield
+    finally:
+        with cleanup_guard(ui):
+            if ui.process and ui.process.poll() is None:
+                ui.stop(app, menu=False)
+            ui.shell(base + r'''
+                test -f "$backgrounds/$tag" && test ! -L "$backgrounds/$tag" || exit 73
+                test "$(find "$backgrounds" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 || exit 74
+                rm "$backgrounds/$tag"
+                rmdir "$backgrounds"
+                if test -d "$backup/backgrounds"; then mv "$backup/backgrounds" "$backgrounds"; fi
+            ''')
 
 
 def start(ui, app):
@@ -200,13 +235,17 @@ def toolbar_menu(ui, app):
 
 
 def active_edges(ui, app):
+    from ..launching.environments import library_groups
+
     def customize():
         ax = start(ui, app)
         open_page(ui, app, "Interface")
         ax.get_by_id("preferences-customize-panes").click()
         return ax
 
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    with (preserve_workspace(ui, app, playable=False) as root, library_groups(ui, app, root),
+          preferences(ui, app, root) as base,
+          plain_background(ui, app, base)):
         ui.shell(base + r"""
             # Measure red intensity against a consistent opaque background.
             sed -Ei '' '/^PaneActiveEdges=/d; /^PaneHighlight/d; /^(InterfaceStyle|ColorScheme|DarkTheme|Theme)=/d' "$localcfg"
@@ -244,19 +283,37 @@ def active_edges(ui, app):
         check_edge_focus(ui)
 
 
-def red_edge_rows(ui, *, min_width=None):
-    # Measure the long red horizontal strokes, ignoring text and icons.
-    ui.words()
+def red_edge_rows(ui, *, min_width=None, scale=None):
+    from ..workspace import pointer_scale
+    from ..workspace.pane_regression import native_frame
+
+    # Keep the guest desktop outside the sample. The wallpaper itself can
+    # contain long red bands, particularly on a high-density display.
+    if scale is None:
+        scale = pointer_scale(ui)
+    x, y, width, height = native_frame(ui)
     active = frame(ui)
-    pixels = active.load()
+    left, top = max(0, x * scale), max(0, y * scale)
+    right = min(active.width, (x + width) * scale)
+    bottom = min(active.height, (y + height) * scale)
+    red, green, blue = active.crop((left, top, right, bottom)).split()
+    mask = ImageChops.subtract(red, ImageChops.lighter(green, blue)).point(
+        lambda channel: 255 if channel > 105 else 0)
+    raw = mask.tobytes()
+    threshold = min_width * scale if min_width else mask.width // 4
     rows = {}
-    for y in range(active.height):
-        xs = [x for x in range(active.width)
-              if pixels[x, y][0] - max(pixels[x, y][1:]) > 105]
-        if len(xs) > (min_width or active.width // 4):
-            rows[y] = xs
-    if len(rows) != 4:
-        raise AssertionError(f"Expected two 2px horizontal edges, got {len(rows)} red rows")
+    for row in range(mask.height):
+        start = row * mask.width
+        stripe = raw[start:start + mask.width]
+        longest = max(stripe.split(b"\x00"), key=len)
+        if len(longest) > threshold:
+            edge = left + stripe.index(longest)
+            rows[top + row] = range(edge, edge + len(longest))
+    if len(rows) != 4 * scale:
+        raise AssertionError(f"Expected two 2-point horizontal edges at {scale}x, got {len(rows)} red rows")
+    stroke = 2 * scale
+    if list(rows) != [*range(min(rows), min(rows) + stroke), *range(max(rows) - stroke + 1, max(rows) + 1)]:
+        raise AssertionError("Expected two continuous horizontal strokes")
 
     return active, rows
 
@@ -292,33 +349,40 @@ def check_edge_focus(ui):
             break
     else:
         raise AssertionError(f"Highlight did not recover after focus returned ({restored:.2f})")
-    print("Verified 2px edges, dimming and focus recovery", flush=True)
+    print("Verified 2-point edges, dimming and focus recovery", flush=True)
 
 
 def inactive_opacity(ui, app):
-    with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
+    from ..launching.environments import library_groups
+    from ..workspace import pointer_scale
+
+    with (preserve_workspace(ui, app, playable=False) as root, library_groups(ui, app, root),
+          preferences(ui, app, root) as base,
+          plain_background(ui, app, base)):
         ui.shell(base + r"""
             sed -Ei '' '/^(InterfaceStyle|ColorScheme|DarkTheme|Theme)=/d' "$localcfg"
             printf '\nInterfaceStyle=classic\nColorScheme=dark\nDarkTheme=dark\nTheme=dark\n' >> "$localcfg"
-            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|ToolbarLayout|ShowPaneSplitRight|ShowPaneClose|PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
+            sed -Ei '' '/^(PaneStyle|PaneHeaderBehavior|ToolbarLayout|ShowPaneSplitRight|ShowPaneClose|PaneActiveEdges|PaneHighlightColor|PaneHighlightOpacity|PaneHighlightAnimation|PaneAnimation|InactivePaneContentOpacity|InactivePaneSurfaceOpacity)=/d' "$localcfg"
             printf '%s\n' PaneStyle=comfortable PaneHeaderBehavior=always ToolbarLayout=above \
                 PaneActiveEdges=true PaneHighlightColor=red PaneHighlightOpacity=100 \
+                PaneHighlightAnimation=off PaneAnimation=off \
                 InactivePaneContentOpacity=10 InactivePaneSurfaceOpacity=100 >> "$localcfg"
         """)
         ax = start(ui, app)
         # Locate the single pane before splitting it evenly. Only sample inside
         # the left pane, away from changing borders, controls and the divider.
+        scale = pointer_scale(ui)
         _, rows = red_edge_rows(ui)
         top = min(rows)
         x, right = rows[top][0], rows[top][-1]
         middle = (x + right) // 2
-        title = (x + 4, top + 6, x + 125, top + 28)
-        card = (x + 12, top + 50, middle - 25, max(rows) - 20)
+        title = (x + 4*scale, top + 6*scale, x + 125*scale, top + 28*scale)
+        card = (x + 12*scale, top + 50*scale, middle - 25*scale, max(rows) - 20*scale)
         ax.get_by_id("split_pane_right").click()
         ax.get_by_id("pane/1/instance/WoolSource").wait_until_visible()
 
         def focus_header(left):
-            ui.screen.mouseMove(left + 30, top + 17)
+            ui.screen.mouseMove(left + 30*scale, top + 17*scale)
             ui.screen.mousePress(1)
             ui.screen.mouseMove(5, 5)
             time.sleep(.5)
@@ -370,16 +434,18 @@ def inactive_opacity(ui, app):
         ax.get_by_id("close_pane", name="Close Pane").wait_until_actionable()
         restored = focus_header(x)
         ax.get_by_id("pane-divider/0").wait_until_visible()
-        canvas = shaded.getpixel((x + 40, max(rows) + 4))
-        header = (x + 8, top + 6, x + 125, top + 28)
-        border = (x + 40, top, middle - 40, top + 2)
-        body = (x + 12, top + 50, middle - 25, max(rows) - 20)
-        header_background = (x + 8, top + 2, middle - 25, top + 5)
-        for box in (header_background, border):
+        canvas = shaded.getpixel((x + 40*scale, max(rows) + 4*scale))
+        header = (x + 8*scale, top + 6*scale, x + 125*scale, top + 28*scale)
+        border = (x + 40*scale, top, middle - 40*scale, top + 2*scale)
+        body = (x + 12*scale, top + 50*scale, middle - 25*scale, max(rows) - 20*scale)
+        header_background = (x + 8*scale, top + 2*scale, middle - 25*scale, top + 5*scale)
+        for label, box in (("header", header_background), ("border", border)):
+            sample = shaded.crop(box)
             difference = max(max(abs(lo - c), abs(hi - c))
-                             for (lo, hi), c in zip(shaded.crop(box).getextrema(), canvas))
+                             for (lo, hi), c in zip(sample.getextrema(), canvas))
             if difference > 10:
-                raise AssertionError(f"Inactive header or border differs from canvas (delta {difference})")
+                raise AssertionError(f"Inactive {label} differs from canvas {canvas} "
+                                     f"(range {sample.getextrema()}, delta {difference})")
         for label, box in (("header content", header), ("library content", body)):
             baseline = contrast(restored.crop(box))
             if baseline < 50 or contrast(shaded.crop(box)) < .9 * baseline:

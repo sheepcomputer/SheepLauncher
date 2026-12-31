@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -29,6 +29,16 @@ mod player;
 mod prepare;
 mod process;
 mod script;
+
+fn java_memory(settings: &Config) -> (u64, u64) {
+    let min = setting(settings, "MinMemAlloc")
+        .parse::<u64>()
+        .unwrap_or(512);
+    let max = setting(settings, "MaxMemAlloc")
+        .parse::<u64>()
+        .unwrap_or(4096);
+    (min.min(max), min.max(max))
+}
 
 #[derive(Clone, Default)]
 pub struct LaunchRequest {
@@ -178,6 +188,7 @@ struct Session {
     temporary_offline: bool,
     inherited_revision: Option<u64>,
     player: Option<LaunchPlayer>,
+    minimum_mib: AtomicU64,
     server: bool,
     ready: Option<PathBuf>,
     resource_settings: Option<PathBuf>,
@@ -379,6 +390,38 @@ impl Session {
     }
     fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
+    }
+}
+
+impl Registry {
+    fn check_memory(&self, requested: u64, replacing: Option<&Session>) -> Reply<()> {
+        let active = self.active.lock().unwrap();
+        let minimum = active.values().fold(requested, |sum, session| {
+            if replacing.is_some_and(|current| current.id == session.id) {
+                return sum;
+            }
+            sum.saturating_add(session.minimum_mib.load(Ordering::Relaxed))
+        });
+        let total = crate::settings::system_memory();
+        if total > 0 && minimum > total {
+            return Err(format!(
+                "Running and selected games need at least {minimum} MiB of Java memory. This computer has {total} MiB. Reduce the minimum memory or start fewer players."
+            ));
+        }
+        if let Some(session) = replacing {
+            session.minimum_mib.store(requested, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn update_memory(&self, session: &Session, settings: &Config) -> Reply<()> {
+        let minimum = java_memory(settings).0;
+        if session.player.is_some() {
+            self.check_memory(minimum, Some(session))
+        } else {
+            session.minimum_mib.store(minimum, Ordering::Relaxed);
+            Ok(())
+        }
     }
 }
 
@@ -642,6 +685,12 @@ impl Engine {
         }
         let player = params.player.clone();
         let settings = self.launch_settings(&source)?;
+        let minimum = match &player {
+            Some(player) => {
+                self.player_minimum(&source, &uuid, &player.environment_id, &player.player_id)?
+            }
+            None => java_memory(&settings).0,
+        };
         let (account, inherited_revision) = self.launch_options(&source, &settings, &mut params)?;
         let server = matches!(params.quick_play, Some(QuickPlay::Server(_)));
         let resource_settings = params
@@ -663,6 +712,7 @@ impl Engine {
             temporary_offline: matches!(params.mode, LaunchMode::Offline(_)),
             inherited_revision,
             player,
+            minimum_mib: AtomicU64::new(minimum),
             server,
             ready,
             resource_settings,
@@ -755,6 +805,7 @@ impl Engine {
         let game = GameDirectory::selected(&path, uuid)?;
         options::check_world(self, &game, &params)?;
         let settings = self.launch_settings(&path)?;
+        self.launches.update_memory(&session, &settings)?;
         let profiler = setting(&settings, "Profiler");
         if matches!(profiler, "jvisualvm" | "jprofiler") {
             self.profiler_command(profiler, 1).map_err(|error| {
@@ -1006,6 +1057,9 @@ impl Job {
                 );
             }
         }
+        self.engine
+            .launches
+            .update_memory(&self.session, &settings)?;
         self.settings = settings;
         Ok(())
     }

@@ -1441,7 +1441,8 @@ int Agent_OnLoad(__unused void *vm, char *options, __unused void *reserved) {
                         [NSApp yieldActivationToApplication:launcher];
                     }
                 }
-                NSString *notification = [NSString stringWithFormat:@"com.minecraft-workspace.%@.%d", shortcut, launcherPID];
+                NSString *notification = [NSString stringWithFormat:@"com.minecraft-workspace.%@.%d.%d",
+                    shortcut, launcherPID, getpid()];
                 notify_post(notification.UTF8String);
             }
             return nil;
