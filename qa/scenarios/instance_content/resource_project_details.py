@@ -27,7 +27,6 @@ def browser(ui, project, *, modpack=False, release=None):
     slug = metadata["slug"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
         raise AssertionError("Invalid public project slug")
-    description = re.sub("[^a-z0-9]", "", metadata["description"].casefold())
     kind = "modpack" if modpack else "mod"
     suffixes = [""]
     if release is not None:
@@ -39,8 +38,10 @@ def browser(ui, project, *, modpack=False, release=None):
         suffixes = ["/version/" + release]
         if re.fullmatch(r"[A-Za-z0-9.+_-]{1,96}", version["version_number"]):
             suffixes.append("/version/" + version["version_number"])
-    expected = "|".join(shlex.quote(f"https://modrinth.com/{kind}/{name}{suffix}")
-                        for name in (project, slug) for suffix in suffixes)
+    expected = "|".join(
+        shlex.quote(f"https://modrinth.com/{kind}/{name}{suffix}")
+        for name in (project, slug) for suffix in suffixes
+    )
     for attempt in range(8):
         key = ("meta", "super")[attempt % 2]
         if attempt % 2 == 0:
@@ -66,23 +67,6 @@ def browser(ui, project, *, modpack=False, release=None):
             esac
         """) == "yes":
             print("Project QA exact browser URL", flush=True)
-            break
-        if modpack or release:
-            time.sleep(.5)
-            continue
-        frame = ui.words() + ui.enlarged_words()
-        normalized = [re.sub("[^a-z0-9]", "", word.casefold()) for word, _, _ in frame]
-        exact = any(("modrinthcommod" + suffix) in word for word in normalized
-                    for suffix in (slug.lower(), project.lower()))
-        official = any("modrinth.com" in word.casefold() and y < 170 for word, _, y in frame)
-        project_title = any(slug.lower() in word and ("modrinth" in word or "minecraftmod" in word) for word in normalized)
-        print("Project QA synthetic title and route", any(slug.lower() in word for word in normalized), any("modrinthcommod" in word for word in normalized), flush=True)
-        print("Project QA expected URL title and host", exact, project_title, official, flush=True)
-        heading = any(re.sub("[^a-z0-9]", "", word.casefold()) == slug.lower() and y > 120
-                      for word, _, y in frame)
-        caption = len(description) > 30 and description in "".join(normalized)
-        if exact or (official and (project_title or (heading and caption))):
-            print("Project QA verified official browser landing in memory", flush=True)
             break
         time.sleep(.5)
     else:
