@@ -560,7 +560,7 @@ impl Workspace {
             {
                 continue;
             }
-            let label = translate(Self::session_action_label(session, action));
+            let label = translate(sidebar_action_label(session, action));
             let row = div()
                 .flex()
                 .flex_none()
@@ -690,7 +690,7 @@ impl Workspace {
             .id(key)
             .accessibility_id(key)
             .role(Role::Button)
-            .aria_label(translate(Self::session_action_label(
+            .aria_label(translate(sidebar_action_label(
                 player.or_else(|| self.session_for(id)),
                 action,
             )));
@@ -766,6 +766,16 @@ impl Workspace {
             },
             cx,
         )
+    }
+}
+
+fn sidebar_action_label(
+    session: Option<&crate::workspace::Session>,
+    action: InstanceAction,
+) -> &'static str {
+    match action {
+        Export => "Export Instance",
+        _ => Workspace::session_action_label(session, action),
     }
 }
 

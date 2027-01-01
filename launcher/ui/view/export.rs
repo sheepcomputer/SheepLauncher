@@ -1,9 +1,8 @@
-use super::add::{dropdown_menu, dropdown_trigger, menu_choice};
 use super::*;
 use crate::workspace::{
     TextInput,
     export::{ExportDialog, Selection},
-    preferences::{shell, translate},
+    preferences::translate,
 };
 
 impl Workspace {
@@ -14,31 +13,17 @@ impl Workspace {
     ) -> Div {
         let enabled = !self.busy;
         form()
-            .child(section_title(translate("Instance Details")))
-            .child(export_section().child(self.export_controls(export, cx)))
-            .child(section_title(translate("Files to Include")))
+            .child(self.export_controls(export, cx))
+            .child(div().flex().items_center().justify_between().h(px(30.))
+                .child(section_title(translate("Files to Include")))
+                .when(export.selection.as_ref().is_some_and(Selection::changed), |row| {
+                    row.child(button("export-preview", "Reset file selection", enabled, Style::Control)
+                        .on_workspace_action(cx, |this, _, cx| this.reset_export_selection(cx)))
+                }))
             .child(
-                export_section()
+                form().gap_2()
                     .when_some(export.selection.as_ref(), |section, selection| {
-                        let query = export.search.read(cx).value().trim().to_lowercase();
-                        section
-                            .child(
-                                div().flex().items_center().gap_2()
-                                    .child(shell::search_field(export_input(
-                                        "export-file-search",
-                                        "Search files",
-                                        &export.search,
-                                        enabled,
-                                        cx,
-                                    )).flex_1().min_w_0())
-                                    .child(button(
-                                        "export-refresh",
-                                        "Refresh file list",
-                                        enabled,
-                                        Style::Control,
-                                    ).on_workspace_action(cx, |this, _, cx| this.preview_export(cx))),
-                            )
-                            .child(export_tree(selection, &query, enabled, cx))
+                        section.child(export_tree(selection, &export.file_scroll, enabled, cx))
                     })
                     .when(enabled && export.selection.is_none(), |section| {
                         section.child(
@@ -46,25 +31,15 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(color("window.mutedText"))
                                 .child(translate("File list unavailable. Saving will use the default file selection.")),
-                        ).child(
+                        )
+                    })
+                    .when(enabled && (export.selection.is_none() || self.dialog_error.as_deref()
+                        .is_some_and(|error| error.contains("Refresh the file list"))), |section| {
+                        section.child(
                             button("export-retry", "Retry file list", true, Style::Control)
                                 .on_workspace_action(cx, |this, _, cx| this.preview_export(cx)),
                         )
-                    })
-                    .when(
-                        export.selection.as_ref().is_some_and(Selection::changed),
-                        |section| {
-                            section.child(
-                                button(
-                                    "export-preview",
-                                    "Reset file selection",
-                                    enabled,
-                                    Style::Control,
-                                )
-                                .on_workspace_action(cx, |this, _, cx| this.reset_export_selection(cx)),
-                            )
-                        },
-                    ),
+                    }),
             )
             .child(
                 div()
@@ -84,8 +59,7 @@ impl Workspace {
         let curseforge = export.format == "curseforge";
         form()
             .gap_2()
-            .child(section_title(export.name.clone()).min_w_0().truncate())
-            .child(export_format_dropdown(export, enabled, cx))
+            .child(export_formats(export, enabled, cx))
             .when(export.format != "instance", |body| {
                 body.child(field(
                     "Pack name",
@@ -164,63 +138,73 @@ impl Workspace {
     }
 }
 
-fn export_section() -> Div {
-    form()
-        .gap_2()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(color("window.border"))
-        .p_3()
-}
-
-const FORMATS: [(&str, &str, &str); 3] = [
-    ("instance", "Instance ZIP", "format-instance"),
-    ("modrinth", "Modrinth", "format-modrinth"),
-    ("curseforge", "CurseForge", "format-curseforge"),
-];
-
-fn dismiss_export_format(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    workspace.change_export(cx, |export| export.format_open = false);
-}
-
-fn export_format_dropdown(export: &ExportDialog, enabled: bool, cx: &Context<Workspace>) -> Div {
-    let label = FORMATS
-        .iter()
-        .find(|(format, _, _)| *format == export.format)
-        .map_or("Instance ZIP", |(_, label, _)| *label);
-    let open = enabled && export.format_open;
-    let trigger = dropdown_trigger(
-        "export-format",
-        translate("Export format"),
-        translate(label),
-        open,
-    )
-    .w(px(200.));
-    let trigger = if enabled {
-        workspace_button_action(trigger, cx, |this, _, cx| {
-            this.change_export(cx, |export| export.format_open = !export.format_open);
-        })
-    } else {
-        disabled_control(trigger.opacity(crate::workspace::theme::DISABLED_OPACITY))
-    };
-    let menu = open.then(|| {
-        div()
+fn export_formats(export: &ExportDialog, enabled: bool, cx: &Context<Workspace>) -> Div {
+    let formats = [
+        ("instance", "Instance ZIP", "format-instance"),
+        ("modrinth", "Modrinth (.mrpack)", "format-modrinth"),
+        ("curseforge", "CurseForge (.zip)", "format-curseforge"),
+    ];
+    let tabs = formats.into_iter().map(|(format, label, id)| {
+        let selected = export.format == format;
+        let tab = div()
+            .id(id)
+            .accessibility_id(id)
+            .role(Role::RadioButton)
+            .aria_label(translate(label))
+            .aria_toggled(checked_state(selected))
             .flex()
-            .flex_col()
-            .children(FORMATS.into_iter().map(|(format, label, id)| {
-                workspace_button_action(
-                    menu_choice(id.into(), translate(label), export.format == format),
-                    cx,
-                    move |this, _, cx| {
-                        this.change_export(cx, |export| {
-                            export.format = format;
-                            export.format_open = false;
-                        });
-                    },
-                )
-            }))
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .h(px(32.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_sm()
+            .text_color(color("window.mutedText"))
+            .when(selected, |tab| {
+                tab.bg(color("window.hover"))
+                    .border_color(color("window.accent").opacity(0.65))
+                    .text_color(color("window.text"))
+            })
+            .child(export_icon(format).size(px(16.)).flex_none())
+            .child(div().min_w_0().truncate().child(translate(label)));
+        export_action(tab, enabled, cx, move |export| export.format = format)
     });
-    dropdown_menu(trigger, menu, 200., cx, dismiss_export_format)
+    div().child(
+        div()
+            .id("export-format")
+            .accessibility_id("export-format")
+            .role(Role::RadioGroup)
+            .aria_label(translate("Export format"))
+            .flex()
+            .w_full()
+            .p(px(3.))
+            .rounded(px(8.))
+            .bg(color("window.control"))
+            .gap(px(3.))
+            .children(tabs),
+    )
+}
+
+fn export_icon(format: &str) -> Div {
+    use crate::icons::tinted_svg;
+    const ANVIL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M1 5h22l-2 4h-2c-3 0-4 2-4 4s1 3 4 4v2H6v-2c3-1 4-2 4-5C5 12 2 9 1 5Z"/></svg>"#;
+    match format {
+        "modrinth" => crate::icons::icon("providers/modrinth"),
+        "curseforge" => div().child(tinted_svg(
+            "export-anvil.svg",
+            ANVIL,
+            Some(gpui::rgb(0xf57842).into()),
+        )),
+        _ => div().child(tinted_svg(
+            "lucide/package.svg",
+            include_bytes!("../../src/icons/lucide/package.svg"),
+            None,
+        )),
+    }
 }
 
 fn export_file_size(bytes: u64) -> String {
@@ -280,15 +264,12 @@ fn export_input(
             .aria_value(value.clone())
             .min_w_0()
             .truncate()
-            .when(id != "export-file-search", |field| {
-                field
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(color("controls.inputBorder"))
-                    .bg(color("window.background"))
-                    .px_2()
-                    .py_1()
-            })
+            .rounded(px(5.))
+            .border_1()
+            .border_color(color("controls.inputBorder"))
+            .bg(color("window.background"))
+            .px_2()
+            .py_1()
             .opacity(crate::workspace::theme::DISABLED_OPACITY)
             .child(value),
     )
@@ -297,7 +278,7 @@ fn export_input(
 
 fn export_tree(
     selection: &Selection,
-    query: &str,
+    scroll: &ScrollHandle,
     enabled: bool,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
@@ -324,7 +305,8 @@ fn export_tree(
                 .flex()
                 .items_center()
                 .h(px(24.))
-                .px_2()
+                .pl_2()
+                .pr(px(18.))
                 .border_b_1()
                 .border_color(color("window.border"))
                 .bg(color("window.control"))
@@ -333,115 +315,113 @@ fn export_tree(
                 .child(div().w(px(84.)).text_right().child(translate("Size"))),
         )
         .child(
-            div()
-                .id("export-file-rows")
-                .max_h(px(300.))
-                .overflow_y_scroll()
-                .children(
-                    selection
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (path, _))| {
-                            if query.is_empty() {
-                                selection.visible(path)
-                            } else {
-                                !path.ends_with('/') && path.to_lowercase().contains(query)
-                            }
-                        })
-                        .enumerate()
-                        .map(|(visible_index, (index, (path, files)))| {
-                            let folder = path.ends_with('/');
-                            let path = path.trim_end_matches('/');
-                            let depth = path.matches('/').count();
-                            let label = if query.is_empty() {
-                                path.rsplit('/').next().unwrap_or(path)
-                            } else {
-                                path
-                            }
-                            .to_owned();
-                            let size = selection
-                                .sizes
-                                .get(path)
-                                .copied()
-                                .map_or_else(|| "—".to_owned(), export_file_size);
-                            let total = files.len();
-                            let count = selection.files[files.clone()]
-                                .iter()
-                                .filter(|file| selection.selected.contains(*file))
-                                .count();
-                            let (mark, toggled) = match count {
-                                0 => ("☐", gpui::Toggled::False),
-                                count if count == total => ("☑", gpui::Toggled::True),
-                                _ => ("−", gpui::Toggled::Mixed),
-                            };
-                            let checkbox = div()
-                                .id(("export-file", index))
-                                .accessibility_id(if !folder && path == "debug-profile.json" {
-                                    "export-debug-profile".to_owned()
-                                } else {
-                                    format!("export-file-{index}")
-                                })
-                                .role(Role::CheckBox)
-                                .aria_label(label.clone())
-                                .aria_toggled(toggled)
-                                .aria_description(if folder {
-                                    format!("{count} of {total} files selected")
-                                } else {
-                                    size.clone()
-                                })
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .px_1()
-                                .child(div().w(px(14.)).flex_none().child(mark))
-                                .child(
-                                    glyph(
-                                        if folder { "folder" } else { "log" },
-                                        color("window.mutedText").into(),
+            with_scrollbar(
+                "export-file-scrollbar",
+                scroll,
+                div()
+                    .id("export-file-rows")
+                    .size_full()
+                    .track_scroll(scroll)
+                    .pr(px(10.))
+                    .overflow_y_scroll()
+                    .children(
+                        selection
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (path, _))| selection.visible(path))
+                            .enumerate()
+                            .map(|(visible_index, (index, (path, files)))| {
+                                let folder = path.ends_with('/');
+                                let path = path.trim_end_matches('/');
+                                let depth = path.matches('/').count();
+                                let label = path.rsplit('/').next().unwrap_or(path).to_owned();
+                                let size = selection
+                                    .sizes
+                                    .get(path)
+                                    .copied()
+                                    .map_or_else(|| "—".to_owned(), export_file_size);
+                                let total = files.len();
+                                let count = selection.files[files.clone()]
+                                    .iter()
+                                    .filter(|file| selection.selected.contains(*file))
+                                    .count();
+                                let (mark, toggled) = match count {
+                                    0 => ("☐", gpui::Toggled::False),
+                                    count if count == total => ("☑", gpui::Toggled::True),
+                                    _ => ("−", gpui::Toggled::Mixed),
+                                };
+                                let checkbox = div()
+                                    .id(("export-file", index))
+                                    .accessibility_id(if !folder && path == "debug-profile.json" {
+                                        "export-debug-profile".to_owned()
+                                    } else {
+                                        format!("export-file-{index}")
+                                    })
+                                    .role(Role::CheckBox)
+                                    .aria_label(label.clone())
+                                    .aria_toggled(toggled)
+                                    .aria_description(if folder {
+                                        format!("{count} of {total} files selected")
+                                    } else {
+                                        size.clone()
+                                    })
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1()
+                                    .child(div().w(px(14.)).flex_none().child(mark))
+                                    .child(
+                                        glyph(
+                                            if folder { "folder" } else { "log" },
+                                            color("window.mutedText").into(),
+                                        )
+                                        .size(px(14.)),
                                     )
-                                    .size(px(14.)),
-                                )
-                                .child(div().min_w_0().truncate().child(label.clone()));
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .h(px(23.))
-                                .pr_2()
-                                .pl(px(4. + 12. * depth.min(12) as f32))
-                                .when(visible_index % 2 == 1, |row| {
-                                    row.bg(color("window.control"))
-                                })
-                                .when(folder, |row| {
-                                    let (path, _) = &selection.nodes[index];
-                                    row.child(export_disclosure(
-                                        index,
-                                        &label,
-                                        selection.expanded(path),
-                                        enabled,
-                                        cx,
-                                    ))
-                                })
-                                .when(!folder, |row| row.child(div().w(px(22.)).flex_none()))
-                                .child(export_action(checkbox, enabled, cx, move |export| {
-                                    if let Some(tree) = &mut export.selection {
-                                        tree.toggle_selected(index);
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .w(px(84.))
-                                        .flex_none()
-                                        .text_right()
-                                        .text_xs()
-                                        .text_color(color("window.mutedText"))
-                                        .child(size),
-                                )
-                        }),
-                ),
+                                    .child(div().min_w_0().truncate().child(label.clone()));
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_none()
+                                    .h(px(23.))
+                                    .pr_2()
+                                    .pl(px(4. + 12. * depth.min(12) as f32))
+                                    .when(visible_index % 2 == 1, |row| {
+                                        row.bg(color("window.control"))
+                                    })
+                                    .when(folder, |row| {
+                                        let (path, _) = &selection.nodes[index];
+                                        row.child(export_disclosure(
+                                            index,
+                                            &label,
+                                            selection.expanded(path),
+                                            enabled,
+                                            cx,
+                                        ))
+                                    })
+                                    .when(!folder, |row| row.child(div().w(px(22.)).flex_none()))
+                                    .child(export_action(checkbox, enabled, cx, move |export| {
+                                        if let Some(tree) = &mut export.selection {
+                                            tree.toggle_selected(index);
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(84.))
+                                            .flex_none()
+                                            .text_right()
+                                            .text_xs()
+                                            .text_color(color("window.mutedText"))
+                                            .child(size),
+                                    )
+                            }),
+                    ),
+            )
+            .flex_none()
+            .h(px(230.)),
         )
         .child(
             div()

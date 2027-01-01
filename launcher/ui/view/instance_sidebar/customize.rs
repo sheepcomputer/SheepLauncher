@@ -99,9 +99,9 @@ impl SidebarComponent {
         }
     }
 
-    fn label(self, workspace: &Workspace) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Action(action, _) => workspace.instance_action_label("", action),
+            Self::Action(action, _) => super::sidebar_action_label(None, action),
             Self::Page(page) => page.info().0,
             Self::Divider => "Divider",
         }
@@ -297,7 +297,7 @@ impl Workspace {
                 SidebarComponentDrag {
                     component,
                     index: Some(index),
-                    label: translate(component.label(self)),
+                    label: translate(component.label()),
                     wiggle_period: self.sidebar_wiggle_period(),
                     grab: Grab::default(),
                 },
@@ -647,7 +647,7 @@ impl Workspace {
         let sections = PickerSection::ALL.map(|(section, key, title)| {
             let mut options: Vec<_> = SidebarComponent::all()
                 .filter(|component| component.section() == section)
-                .map(|component| (component, translate(component.label(self))))
+                .map(|component| (component, translate(component.label())))
                 .collect();
             options.sort_by_cached_key(|(_, label)| label.to_lowercase());
             (key, title, options)
