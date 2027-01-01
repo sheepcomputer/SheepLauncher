@@ -603,12 +603,6 @@ impl Render for Workspace {
                     return;
                 }
                 match event.keystroke.key.as_str() {
-                    "escape"
-                        if matches!(&this.dialog, Some(Dialog::Export(export)) if export.format_open) =>
-                    {
-                        this.change_export(cx, |export| export.format_open = false);
-                        window.prevent_default();
-                    }
                     "escape" | "enter" if matches!(this.dialog, Some(Dialog::Icon(_))) => {
                         window.prevent_default();
                     }
@@ -3566,7 +3560,12 @@ impl Workspace {
                             .py_3()
                             .border_b_1()
                             .border_color(color("window.border"))
-                            .child(section_title(title)),
+                            .child(match dialog {
+                                Dialog::Export(export) => {
+                                    section_title(format!("{title} — {}", export.name)).truncate()
+                                }
+                                _ => section_title(title),
+                            }),
                     )
                     .child(body)
                     .when_some(
