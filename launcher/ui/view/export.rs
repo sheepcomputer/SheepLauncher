@@ -31,7 +31,11 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(color("window.mutedText"))
                                 .child(translate("File list unavailable. Saving will use the default file selection.")),
-                        ).child(
+                        )
+                    })
+                    .when(enabled && (export.selection.is_none() || self.dialog_error.as_deref()
+                        .is_some_and(|error| error.contains("Refresh the file list"))), |section| {
+                        section.child(
                             button("export-retry", "Retry file list", true, Style::Control)
                                 .on_workspace_action(cx, |this, _, cx| this.preview_export(cx)),
                         )
