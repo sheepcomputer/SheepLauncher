@@ -78,7 +78,7 @@ impl Editor {
         });
         cx.observe(&link, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
-            TextInput::new("", "Search versions…", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search modpack versions")
                 .accessible_id("managed-pack-version-search")

@@ -468,7 +468,7 @@ impl Creation {
         });
         cx.observe(&new_group, |_, _, cx| cx.notify()).detach();
         let version_search = cx.new(|cx| {
-            TextInput::new("", "Search versions", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_id("creation-version-search")
                 .accessible_label("Search Minecraft versions")
@@ -491,7 +491,7 @@ impl Creation {
         })
         .detach();
         let loader_search = cx.new(|cx| {
-            TextInput::new("", "Search versions", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_id("creation-loader-search")
                 .accessible_label("Search loader versions")
@@ -515,7 +515,7 @@ impl Creation {
         })
         .detach();
         let search = cx.new(|cx| {
-            TextInput::new("", "Search modpacks or #project", cx)
+            TextInput::search(cx)
                 .accessible_label("Search modpacks")
                 .accessible_id("pack-query")
         });

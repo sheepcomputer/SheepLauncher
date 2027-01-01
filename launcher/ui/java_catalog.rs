@@ -52,7 +52,7 @@ pub(super) struct CatalogView {
 impl CatalogView {
     pub(super) fn new<T: 'static>(cx: &mut Context<T>) -> Self {
         let release_search = cx.new(|cx| {
-            TextInput::new("", "Search releases…", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search releases")
                 .accessible_id("java-catalog-release-search")

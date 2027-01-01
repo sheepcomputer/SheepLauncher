@@ -179,7 +179,7 @@ pub(super) struct Wardrobe {
 impl Wardrobe {
     pub(super) fn new(cx: &mut Context<AccountsWindow>) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("", translate("Search skins"), cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_id("skin-search")
                 .accessible_label("Search skins")

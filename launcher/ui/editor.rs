@@ -964,7 +964,7 @@ impl Editor {
             }
         });
         let navigation_search = cx.new(|cx| {
-            TextInput::new("", "Search Settings", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search instance settings")
                 .accessible_id("editor-settings-search")
