@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::{
     creation::ftb_app::{FtbApp, FtbAppInstance, SOURCE, Sort},
-    preferences::translate,
+    preferences::{shell, translate},
 };
 
 impl Workspace {
@@ -66,12 +66,9 @@ impl Workspace {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(!self.busy, |field| field.child(state.search.clone())),
-                    )
+                    .child(div().flex_1().min_w_0().when(!self.busy, |field| {
+                        field.child(shell::search_field(state.search.clone()))
+                    }))
                     .child(self.ftb_app_sort_control(state, enabled, cx)),
             )
             .when(

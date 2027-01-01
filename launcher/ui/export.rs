@@ -168,7 +168,8 @@ impl Workspace {
                 .accessible_label(super::preferences::translate("Pack summary"))
         });
         let search = cx.new(|cx| {
-            TextInput::new("", "Search files…", cx)
+            TextInput::search(cx)
+                .inline()
                 .accessible_id("export-file-search")
                 .accessible_label(super::preferences::translate("Search files"))
         });

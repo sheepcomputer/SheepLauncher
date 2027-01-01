@@ -261,7 +261,7 @@ impl PaletteSearch {
             Page::CreateChoice(kind) => kind.search_label(),
         };
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("", format!("{label}…"), cx);
+            let mut input = TextInput::search(cx);
             input.present_in_palette(label);
             match &page {
                 Page::Commands => input.accessible_id("palette-command-search"),
@@ -274,7 +274,11 @@ impl PaletteSearch {
                 Page::CreateChoice(ChoiceKind::Version) => {
                     input.accessible_id("palette-creation-version-search")
                 }
-                _ => input,
+                Page::Shortcuts => input.accessible_id("palette-shortcut-search"),
+                Page::Picker(_) => input.accessible_id("palette-picker-search"),
+                Page::CreateChoice(ChoiceKind::Group) => {
+                    input.accessible_id("palette-creation-group-search")
+                }
             }
         });
         let observe_query = cx.observe(&input, move |workspace, input, cx| {

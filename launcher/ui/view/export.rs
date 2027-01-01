@@ -3,7 +3,7 @@ use super::*;
 use crate::workspace::{
     TextInput,
     export::{ExportDialog, Selection},
-    preferences::translate,
+    preferences::{shell, translate},
 };
 
 impl Workspace {
@@ -24,13 +24,13 @@ impl Workspace {
                         section
                             .child(
                                 div().flex().items_center().gap_2()
-                                    .child(div().flex_1().min_w_0().child(export_input(
+                                    .child(shell::search_field(export_input(
                                         "export-file-search",
                                         "Search files",
                                         &export.search,
                                         enabled,
                                         cx,
-                                    )))
+                                    )).flex_1().min_w_0())
                                     .child(button(
                                         "export-refresh",
                                         "Refresh file list",
@@ -280,12 +280,15 @@ fn export_input(
             .aria_value(value.clone())
             .min_w_0()
             .truncate()
-            .rounded(px(5.))
-            .border_1()
-            .border_color(color("controls.inputBorder"))
-            .bg(color("window.background"))
-            .px_2()
-            .py_1()
+            .when(id != "export-file-search", |field| {
+                field
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(color("controls.inputBorder"))
+                    .bg(color("window.background"))
+                    .px_2()
+                    .py_1()
+            })
             .opacity(crate::workspace::theme::DISABLED_OPACITY)
             .child(value),
     )

@@ -158,7 +158,7 @@ impl LogView {
 
     fn new_view(archived: bool, cx: &mut Context<Editor>) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("", "Find in console", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Find in console")
                 .accessible_id(if archived {

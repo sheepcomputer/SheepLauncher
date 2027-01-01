@@ -44,7 +44,7 @@ impl Workspace {
             return;
         };
         let query = cx.new(|cx| {
-            TextInput::new("", "Filter instances", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Filter instances")
                 .accessible_id("resource-target-search")

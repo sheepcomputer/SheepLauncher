@@ -716,7 +716,7 @@ fn settings(style: &theme::Resolved) -> Div {
                 .p_1()
                 .rounded(px(6.))
                 .bg(color("settings.card"))
-                .child(sample_label("Search launcher settings").bg(color("settings.search")))
+                .child(sample_label("Search").bg(color("settings.search")))
                 .child(
                     div().p_1().child(
                         div()
@@ -777,7 +777,7 @@ fn controls(style: &theme::Resolved) -> Div {
         .bg(color("controls.card"))
         .text_color(color("controls.text"))
         .child(
-            sample_label("Search instances")
+            sample_label("Search")
                 .rounded(px(4.))
                 .border_1()
                 .border_color(color("controls.inputBorder"))
@@ -862,8 +862,7 @@ fn command_palette(style: &theme::Resolved) -> Div {
                                 .child("⌕"),
                         )
                         .child(
-                            sample_label("Search commands")
-                                .text_color(color("commandPalette.mutedText")),
+                            sample_label("Search").text_color(color("commandPalette.mutedText")),
                         ),
                 )
                 .child(

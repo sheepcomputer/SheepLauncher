@@ -110,14 +110,19 @@ fn component_table_row(
             .w(px(78.))
             .flex_none()
             .child(div().truncate().child(version.into())),
-        status.w(px(88.)).flex_none(),
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(status.w(px(88.)).flex_none())
+            .child(actions.w(px(24.)).flex_none()),
     ];
-    let row = if header {
+    if header {
         table::header(columns)
     } else {
         table::row(cx, columns)
-    };
-    row.child(actions.w(px(24.)).flex_none())
+    }
 }
 
 trait SeverityDisplay {
@@ -407,7 +412,7 @@ impl Drop for Versions {
 impl Versions {
     pub(super) fn new(cx: &mut Context<Editor>) -> Self {
         let component_search = cx.new(|cx| {
-            TextInput::new("", "Search installed components", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search installed components")
                 .accessible_id("instance-version-component-search")
@@ -426,7 +431,7 @@ impl Versions {
         })
         .detach();
         let search = cx.new(|cx| {
-            TextInput::new("", "Search versions", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search versions")
                 .accessible_id("instance-version-catalog-search")
