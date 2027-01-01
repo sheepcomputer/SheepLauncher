@@ -516,6 +516,7 @@ impl Creation {
         .detach();
         let search = cx.new(|cx| {
             TextInput::search(cx)
+                .inline()
                 .accessible_label("Search modpacks")
                 .accessible_id("pack-query")
         });

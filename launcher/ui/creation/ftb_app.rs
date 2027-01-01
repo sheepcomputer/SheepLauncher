@@ -47,6 +47,7 @@ impl FtbApp {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| {
             TextInput::search(cx)
+                .inline()
                 .accessible_id("ftb-app-search")
                 .accessible_label("Search FTB App instances")
         });

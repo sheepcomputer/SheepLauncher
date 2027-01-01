@@ -169,6 +169,7 @@ impl Workspace {
         });
         let search = cx.new(|cx| {
             TextInput::search(cx)
+                .inline()
                 .accessible_id("export-file-search")
                 .accessible_label(super::preferences::translate("Search files"))
         });
