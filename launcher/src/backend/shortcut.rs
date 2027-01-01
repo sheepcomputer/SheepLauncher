@@ -3,21 +3,26 @@ use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::{File, TryLockError},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 #[cfg(unix)]
 use std::{
-    io::Read,
     net::Shutdown,
     os::fd::AsRawFd,
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    thread,
-    time::{Duration, Instant},
 };
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use UnixStream as Pipe;
+#[cfg(windows)]
+use std::fs::File as Pipe;
 use url::Url;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -324,13 +329,10 @@ impl Invocation {
     }
 }
 
-#[cfg(unix)]
 const OPEN_LIMIT: usize = 256 * 1024;
-#[cfg(unix)]
 const FORWARD_FAILED: &str = "Couldn’t forward the request to the running Sheep Launcher.";
 const LOCK: &str = ".sheep-frontend.lock";
 
-#[cfg(unix)]
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,8 +344,7 @@ pub enum OpenPolicy {
 
 struct PendingOpen {
     request: OpenRequest,
-    #[cfg(unix)]
-    reply: Option<(UnixStream, Instant)>,
+    reply: Option<(Pipe, Instant)>,
 }
 
 #[derive(Clone)]
@@ -361,7 +362,6 @@ impl OpenQueue {
     pub fn push(&self, request: OpenRequest) {
         let _ = self.sender.try_send(PendingOpen {
             request,
-            #[cfg(unix)]
             reply: None,
         });
     }
@@ -374,16 +374,12 @@ impl OpenQueue {
         while let Ok(pending) = self.receiver.try_recv() {
             let accept = match policy {
                 OpenPolicy::Ready => true,
-                #[cfg(unix)]
                 OpenPolicy::Starting => pending.reply.is_none(),
-                #[cfg(windows)]
-                OpenPolicy::Starting => true,
                 OpenPolicy::Failed => false,
             };
             if !accept && !matches!(pending.request, OpenRequest::Activate) {
                 continue;
             }
-            #[cfg(unix)]
             if let Some((mut stream, deadline)) = pending.reply
                 && (Instant::now() >= deadline || stream.write_all(b"OK").is_err())
             {
@@ -399,7 +395,7 @@ impl OpenQueue {
         while self.receiver.try_recv().is_ok() {}
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) fn wait_for_request(&self) {
         let start = Instant::now();
         while self.receiver.is_empty() {
@@ -413,6 +409,8 @@ pub struct Owner {
     _lock: File,
     #[cfg(unix)]
     directory: tempfile::TempDir,
+    #[cfg(windows)]
+    server: Option<thread::JoinHandle<()>>,
     pub requests: OpenQueue,
 }
 
@@ -427,12 +425,14 @@ impl Drop for Owner {
         self.stop_accepting();
         #[cfg(unix)]
         let _ = UnixStream::connect(self.directory.path().join("open"));
+        #[cfg(windows)]
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
     }
 }
 
-#[cfg(unix)]
 const MAX_PEERS: usize = 16;
-#[cfg(unix)]
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(unix)]
@@ -526,7 +526,6 @@ fn serve(listener: UnixListener, sender: async_channel::Sender<PendingOpen>) {
     }
 }
 
-#[cfg(any(unix, test))]
 fn read_open(input: &[u8]) -> Option<OpenRequest> {
     let request: OpenRequest = serde_json::from_slice(input).ok()?;
     if !request.valid()
@@ -540,11 +539,6 @@ fn read_open(input: &[u8]) -> Option<OpenRequest> {
 }
 
 impl Configuration {
-    #[cfg(windows)]
-    pub fn forward(&self, _: &OpenRequest) -> Result<(), String> {
-        Err("Sheep is already running. Open this request from the existing window.".into())
-    }
-
     pub fn claim_frontend(
         &mut self,
         invocation: &mut Invocation,
@@ -557,12 +551,6 @@ impl Configuration {
         else {
             return Ok(None);
         };
-        #[cfg(windows)]
-        return Ok(Some(Owner {
-            _lock: lock,
-            requests,
-        }));
-        #[cfg(unix)]
         Self::listen(lock, requests)
             .map(Some)
             .map_err(|e| format!("Couldn’t start single-instance forwarding: {e}"))
@@ -590,14 +578,13 @@ impl Configuration {
         })
     }
 
-    #[cfg(unix)]
     pub fn forward(&self, request: &OpenRequest) -> Result<(), String> {
         let payload = serde_json::to_vec(request).map_err(|_| INVALID)?;
         if !request.valid() || payload.len() > OPEN_LIMIT {
             return Err(INVALID.into());
         }
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut stream = loop {
+        let stream = loop {
             if let Some(stream) = self.open_peer() {
                 break stream;
             }
@@ -606,19 +593,25 @@ impl Configuration {
             }
             thread::sleep(Duration::from_millis(25));
         };
-        let timeout = Some(REPLY_TIMEOUT);
-        let mut reply = [0; 2];
-        stream
-            .set_read_timeout(timeout)
-            .and_then(|_| stream.set_write_timeout(timeout))
-            .and_then(|_| stream.write_all(&payload))
-            .and_then(|_| stream.shutdown(Shutdown::Write))
-            .and_then(|_| stream.read_exact(&mut reply))
-            .map_err(|_| FORWARD_FAILED)?;
-        if reply == *b"OK" {
-            Ok(())
-        } else {
-            Err(FORWARD_FAILED.into())
+        #[cfg(windows)]
+        return windows::exchange(stream, &payload).map_err(|_| FORWARD_FAILED.into());
+        #[cfg(unix)]
+        {
+            let mut stream = stream;
+            let timeout = Some(REPLY_TIMEOUT);
+            let mut reply = [0; 2];
+            stream
+                .set_read_timeout(timeout)
+                .and_then(|_| stream.set_write_timeout(timeout))
+                .and_then(|_| stream.write_all(&payload))
+                .and_then(|_| stream.shutdown(Shutdown::Write))
+                .and_then(|_| stream.read_exact(&mut reply))
+                .map_err(|_| FORWARD_FAILED)?;
+            if reply == *b"OK" {
+                Ok(())
+            } else {
+                Err(FORWARD_FAILED.into())
+            }
         }
     }
 
@@ -664,24 +657,7 @@ fn claim(data: &Path) -> std::io::Result<Option<File>> {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     #[cfg(windows)]
-    let lock = {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        };
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(data.join(LOCK))?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        file
-    };
+    let lock = windows::open_lock(data, true)?;
     #[cfg(unix)]
     let lock = File::options()
         .read(true)
@@ -887,7 +863,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn failed_startup_drops_work_without_acknowledging_or_replaying_it() {
         let temp = tempfile::tempdir().unwrap();
         let config = Configuration {

@@ -944,6 +944,10 @@ impl Workspace {
             .unwrap_or_default();
         let console = launch::console::writer(key, &console_defaults);
         let mut parameters = backend::launch_parameters(launch_id, instance, tab, agent.as_deref());
+        #[cfg(windows)]
+        {
+            parameters.window_size = Some([tab.width, tab.height]);
+        }
         parameters.interactive_downloads = true;
         parameters.instance_uuid = options
             .restart
@@ -1072,12 +1076,16 @@ impl Workspace {
             LaunchState::Progress(_) => {}
             LaunchState::Started {
                 pid,
+                #[cfg(windows)]
+                process,
                 identity,
                 hide_launcher,
             } if pid > 0 && session.game.is_none() => {
                 session.hide_launcher_pending =
                     hide_launcher && session.preparation.environment.is_none();
                 let key = session.key.clone();
+                #[cfg(windows)]
+                self.games.track(pid, process);
                 #[cfg(not(windows))]
                 let origin = super::GameShortcutOrigin {
                     pid,

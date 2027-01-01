@@ -72,7 +72,11 @@ impl Workspace {
             (
                 Destination::Applications,
                 "shortcut-applications",
-                "Applications",
+                if cfg!(windows) {
+                    "Start Menu"
+                } else {
+                    "Applications"
+                },
             ),
             (Destination::Other, "shortcut-other", "Other Folder…"),
         ];

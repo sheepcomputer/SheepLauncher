@@ -1,0 +1,143 @@
+use super::{Workspace, color};
+use crate::platform::PaneOcclusion;
+use gpui::{Context, Div, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px};
+
+impl Workspace {
+    pub(super) fn windows_game_layout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !self.games.has_games() {
+            return None;
+        }
+        let panes = self.visible_games();
+        let mut cutouts = self.game_occlusions(&panes);
+        let [width, height] = self.pane_size;
+        let [left, top, _, _] = self.pane_insets;
+        let mut exclude = |x: f32, y: f32, w: f32, h: f32| {
+            for &(pid, [gx, gy, gw, gh]) in &panes {
+                let x0 = ((x - left - 1.) / width).max(gx);
+                let y0 = ((y - top) / height).max(gy);
+                let x1 = ((x + w - left - 1.) / width).min(gx + gw);
+                let y1 = ((y + h - top) / height).min(gy + gh);
+                if x0 < x1 && y0 < y1 {
+                    cutouts.push(PaneOcclusion {
+                        pid,
+                        bounds: [x0, y0, x1 - x0, y1 - y0],
+                        pointer_only: false,
+                    });
+                }
+            }
+        };
+        if let Some((hovered, _)) = &self.hovered_pane_header {
+            for ((pane, _), bounds, _) in self.pane_header_hover_zones.borrow().iter() {
+                if pane == hovered {
+                    exclude(
+                        bounds.origin.x.into(),
+                        bounds.origin.y.into(),
+                        bounds.size.width.into(),
+                        bounds.size.height.into(),
+                    );
+                }
+            }
+        }
+        let preview = self
+            .hovered_game_preview(window, cx)
+            .map(|(bounds, preview)| {
+                let [x, y, w, h] = bounds;
+                exclude(x, y, w, h);
+                preview
+            });
+        self.games.layout(
+            window,
+            &panes,
+            &cutouts,
+            self.pane_size,
+            self.pane_insets,
+            self.game_corner_radius(),
+            self.round_game_pane_top(),
+            self.requires_game_underlay(),
+            cx,
+        );
+        preview
+    }
+
+    fn hovered_game_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<([f32; 4], Stateful<Div>)> {
+        if self.game_overlay_open() || self.game_only.is_some() || cx.has_active_drag() {
+            return None;
+        }
+        let tab = self.hovered_tab?;
+        let index = self
+            .tabs
+            .iter()
+            .position(|entry| self.tabs.tab_id(entry) == Some(tab))?;
+        let anchor = self.tab_scroll_handle.bounds_for_item(index)?;
+        if !anchor.contains(&window.mouse_position()) {
+            return None;
+        }
+        let pids: Vec<_> = self
+            .tabs
+            .tab_members(self.tabs.tab_by_id(tab)?)
+            .into_iter()
+            .filter_map(|pane| self.pane_session(pane)?.game.as_ref().map(|game| game.id()))
+            .collect();
+        let frames: Vec<_> = pids
+            .into_iter()
+            .filter_map(|pid| self.games.preview(pid, cx))
+            .collect();
+        if frames.is_empty() {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let w = 256_f32.min(f32::from(viewport.width) - 16.);
+        let h = 160_f32.min(f32::from(viewport.height) - 16.);
+        if w <= 0. || h <= 0. {
+            return None;
+        }
+        let (mut x, mut y) = (f32::from(anchor.origin.x), f32::from(anchor.origin.y));
+        if self.vertical_tab_bar() {
+            x = if x + f32::from(anchor.size.width) + w + 8. < f32::from(viewport.width) {
+                x + f32::from(anchor.size.width) + 8.
+            } else {
+                x - w - 8.
+            };
+        } else {
+            y = if y + f32::from(anchor.size.height) + h + 8. < f32::from(viewport.height) {
+                y + f32::from(anchor.size.height) + 8.
+            } else {
+                y - h - 8.
+            };
+        }
+        let x = x.clamp(0., f32::from(viewport.width) - w);
+        let y = y.clamp(0., f32::from(viewport.height) - h);
+        let preview = div()
+            .id(("game-hover-preview", tab))
+            .accessibility_id(format!("game-hover-preview/{tab}"))
+            .role(Role::Image)
+            .aria_label("Game preview")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .p_1()
+            .flex()
+            .gap_1()
+            .bg(color("window.background"))
+            .rounded_md()
+            .overflow_hidden()
+            .children(frames.into_iter().map(|frame| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(img(frame).size_full().object_fit(ObjectFit::Contain))
+            }));
+        Some(([x, y, w, h], preview))
+    }
+}

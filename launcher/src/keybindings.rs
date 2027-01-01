@@ -271,10 +271,7 @@ const INSTANCE_SHORTCUTS: &[Shortcut<InstanceAction>] = &[
 
 impl InstanceAction {
     pub fn all() -> impl Iterator<Item = Self> {
-        INSTANCE_SHORTCUTS
-            .iter()
-            .map(|shortcut| shortcut.action)
-            .filter(|action| !cfg!(windows) || *action != Self::CreateShortcut)
+        INSTANCE_SHORTCUTS.iter().map(|shortcut| shortcut.action)
     }
 
     fn shortcut(self) -> &'static Shortcut<Self> {
@@ -791,6 +788,7 @@ impl TabKeybindings {
 #[cfg(all(test, windows))]
 #[test]
 fn windows_default_bindings_are_valid() {
+    assert!(InstanceAction::all().any(|action| action == InstanceAction::CreateShortcut));
     let bindings = TabKeybindings::default();
     bindings.validate().unwrap();
     assert_eq!(

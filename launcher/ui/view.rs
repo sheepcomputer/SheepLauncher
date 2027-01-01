@@ -29,6 +29,8 @@ mod shortcut;
 mod tab_motion;
 mod tab_preview;
 mod tab_stack;
+#[cfg(windows)]
+mod windows_games;
 pub(super) use tab_stack::TITLE_GAP;
 use tab_stack::TabLabel;
 mod tooltip;
@@ -145,6 +147,8 @@ fn instance_panel_content() -> Div {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.onboarding.is_some() {
+            #[cfg(windows)]
+            self.games.hide(cx);
             self.sync_window_controls(window, true);
             return self.render_onboarding(window, cx);
         }
@@ -172,6 +176,8 @@ impl Render for Workspace {
         theme::sync_appearance(window.appearance());
         platform::dock_icon::sync(theme::light_mode());
         if let Some(prompt) = self.packwiz_warning(cx) {
+            #[cfg(windows)]
+            self.games.hide(cx);
             return prompt.text_color(color("window.text")).text_size(px(14.0));
         }
         self.show_memory_prompt(window, cx);
@@ -359,6 +365,8 @@ impl Render for Workspace {
             .get_mut()
             .retain(|pane, _| keep_library(pane));
         let tooltip = self.render_tooltip(window, cx);
+        #[cfg(windows)]
+        let game_preview = self.windows_game_layout(window, cx);
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
         #[cfg(windows)]
@@ -850,6 +858,8 @@ impl Render for Workspace {
                 )
             })
             .when(self.tab_drag.is_none(), |root| {
+                #[cfg(windows)]
+                let root = root.children(game_preview);
                 root.when_some(self.tab_preview.as_ref(), |root, (_, preview)| {
                     root.child(div().absolute().inset_0().child(preview.clone()))
                 })
@@ -2255,25 +2265,30 @@ impl Workspace {
             })
             .w_full()
             .cursor_pointer()
-            .when(!active && self.tab_drag.is_none(), |tab| {
-                tab.when(self.hovered_tab == Some(id), |tab| {
-                    tab.text_color(color("tabs.activeText").opacity(chrome_opacity))
-                })
-                .on_mouse_move(
-                    cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if event.pressed_button.is_none() && this.hovered_tab != Some(id) {
-                            this.hovered_tab = Some(id);
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if !hovered && this.hovered_tab == Some(id) {
-                        this.hovered_tab = None;
-                        cx.notify();
-                    }
-                }))
-            })
+            .when(
+                (!active || cfg!(windows)) && self.tab_drag.is_none(),
+                |tab| {
+                    tab.when(self.hovered_tab == Some(id), |tab| {
+                        tab.text_color(color("tabs.activeText").opacity(chrome_opacity))
+                    })
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            if event.pressed_button.is_none() && this.hovered_tab != Some(id) {
+                                this.hovered_tab = Some(id);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_hover(cx.listener(
+                        move |this, hovered: &bool, _, cx| {
+                            if !hovered && this.hovered_tab == Some(id) {
+                                this.hovered_tab = None;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                },
+            )
             .focus_visible(move |tab| {
                 let key = if active {
                     "window.accent"
@@ -2547,9 +2562,16 @@ impl Workspace {
             }
         };
         #[cfg(windows)]
-        if session.game.is_some() && matches!(session.restart, super::Restart::None) {
+        if let Some(game) = &session.game
+            && matches!(session.restart, super::Restart::None)
+            && let Some(embedded) = self.games.status(game.id())
+        {
             let id = accessible_id("launch-status");
-            let label = format!("{} is running in a separate window.", session.name);
+            let label = if embedded {
+                format!("{} is running in this pane.", session.name)
+            } else {
+                format!("{} is running in a separate window.", session.name)
+            };
             return div()
                 .size_full()
                 .flex()
@@ -2560,7 +2582,7 @@ impl Workspace {
                 .role(Role::Status)
                 .aria_label(label.clone())
                 .text_color(color("window.mutedText"))
-                .child(label)
+                .when(!embedded, |status| status.child(label))
                 .into_any_element();
         }
         div()

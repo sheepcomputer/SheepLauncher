@@ -306,8 +306,10 @@ impl Artifacts {
                             } else {
                                 format!("={arg}")
                             };
-                            out.agents
-                                .push(format!("-javaagent:{}{suffix}", artifact.path.display()));
+                            out.agents.push(format!(
+                                "-javaagent:{}{suffix}",
+                                crate::runtime::java::argument_path(&artifact.path).display()
+                            ));
                         } else if key == "jarMods" {
                             out.add_jar_mod(artifact);
                             continue;

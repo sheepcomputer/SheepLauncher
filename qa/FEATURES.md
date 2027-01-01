@@ -2,7 +2,8 @@
 
 These tables track user-facing behavior against Prism Launcher
 [`2dc9d80eb`](https://github.com/PrismLauncher/PrismLauncher/tree/2dc9d80eb8054303bc6b96161897448997ab1511/launcher).
-Recorded desktop results below cover macOS. Windows end-to-end scenarios are **Not run**.
+Recorded desktop results below cover macOS. Windows checks are tracked separately.
+
 Prism is a source reference only. The desktop runner verifies Sheep.
 Prism toolbar layouts, cat packs, legacy FTB and private codes are excluded.
 Modrinth project links and direct HTTPS archive imports are covered separately.
@@ -65,3 +66,25 @@ Reset a changed behavior to `Not run` until it is verified again. To extend
 coverage, add a row with a unique `area.action` ID and `Not run` as its
 initial result. Register the associated scenario using the identical ID in
 [`scenarios/__init__.py`](scenarios/__init__.py). Preserve IDs across changes to labels.
+
+### Windows development checks
+
+The Windows build and synthetic JVM check are documented in the
+[development guide](../README.md#windows-development-preview). Run the
+following checks from an interactive Windows desktop in the launcher directory.
+
+```powershell
+cargo test --locked -p sheep-engine --lib -- launch::process::windows:: shortcuts:: runtime::java:: launch::prepare::tests::native_selection
+cargo test --locked -p minecraft-workspace --bin minecraft-workspace -- backend::shortcut:: windows_game_ keybindings::windows_default_bindings_are_valid
+```
+
+For a second-process check, start the packaged executable with a separate
+`--dir`, then start it again with the same directory and `--show` plus a
+synthetic instance ID. Verify the original launcher displays that editor,
+the secondary process exits successfully and only one launcher remains.
+
+The native window fixture uses GDI. A real game check also requires a
+working OpenGL driver. Verify title-screen input, a moving preview in a
+visible pane, last-frame previews in hidden tabs, resizing, modal occlusion,
+and graceful game exit. Keep Windows results separate from the signed-in
+macOS checklist. A successful JVM start alone does not verify rendering.

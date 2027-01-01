@@ -69,6 +69,15 @@ pub(crate) fn executable(path: &Path) -> bool {
     crate::platform_fs::executable(&real)
 }
 
+// Keep canonical paths for identity checks. Java tools can reject Win32
+// verbatim prefixes, so simplify only safe paths at the process boundary.
+pub(crate) fn argument_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    return dunce::simplified(path);
+    #[cfg(not(windows))]
+    path
+}
+
 pub(crate) fn jar(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("Missing executable directory.")?;
@@ -165,7 +174,9 @@ pub(super) fn check(
     cmd.current_dir(&engine.data);
     cmd.env_clear().envs(clean_environment());
     cmd.env("SHEEP_CHECK_JAVA_HOME", "1");
-    cmd.args(args).arg("-jar").arg(jar("JavaCheck.jar")?);
+    cmd.args(args)
+        .arg("-jar")
+        .arg(argument_path(&jar("JavaCheck.jar")?));
     #[cfg(unix)]
     cmd.process_group(0);
     cmd.stdin(Stdio::null())

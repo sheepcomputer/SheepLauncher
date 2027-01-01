@@ -214,7 +214,6 @@ impl Workspace {
         ]
     }
 
-    #[cfg(not(windows))]
     pub(super) fn preferred_viewport_size(&self, [width, height]: [u32; 2]) -> [f32; 2] {
         let [pad_x, pad_y] = self.pane_appearance.game_padding();
         let [edge, top_edge] = frame_insets(self.pane_appearance);
@@ -336,7 +335,6 @@ impl Workspace {
             .collect()
     }
 
-    #[cfg(not(windows))]
     pub(super) fn game_occlusions(
         &self,
         games: &[(u32, [f32; 4])],
@@ -442,7 +440,6 @@ impl Workspace {
         cutouts
     }
 
-    #[cfg(not(windows))]
     pub(super) fn reflect_game_focus(&mut self, pid: u32, cx: &mut Context<Self>) {
         if self.game_only.is_some() || self.game_overlay_open() || !self.tabs.has_split() {
             return;
@@ -465,7 +462,10 @@ impl Workspace {
             && &target != self.tabs.selected()
         {
             self.tabs.select(target);
+            #[cfg(not(windows))]
             self.publish_launcher_focus();
+            #[cfg(windows)]
+            self.scroll_to_selected_tab();
             cx.notify();
         }
     }
@@ -799,7 +799,24 @@ impl Workspace {
                                     div()
                                         .size_full()
                                         .opacity(opacity)
-                                        .child(self.session_body(leaf, Some(cx))),
+                                        .child(self.session_body(leaf, Some(cx)))
+                                        .map(|panel| {
+                                            #[cfg(windows)]
+                                            let panel = panel.when_some(
+                                                pid.filter(|_| self.requires_game_underlay())
+                                                    .and_then(|pid| self.games.cached_preview(pid)),
+                                                |panel, image| {
+                                                    panel.child(
+                                                        gpui::img(image)
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .size_full()
+                                                            .object_fit(gpui::ObjectFit::Contain),
+                                                    )
+                                                },
+                                            );
+                                            panel
+                                        }),
                                 ),
                         )
                     })

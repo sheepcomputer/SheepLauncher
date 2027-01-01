@@ -218,18 +218,23 @@ JDK 17 builds the launcher’s Java helpers. Minecraft may need a different Java
 
 ## Windows development preview
 
-The shared GPUI launcher builds on Windows. The initial development target is Windows 11 ARM64. Install Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the matching ARM64 compiler, Windows SDK and Clang tools. Make sure `clang-cl` is on your PATH. From the repository root in PowerShell, run
+The initial Windows development target is Windows 11 ARM64. Install Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the matching ARM64 compiler, Windows SDK and Clang tools. Put `clang-cl`, CMake, Ninja and a JDK 17 on your PATH. Set `JAVA_HOME` to the JDK directory. From the repository root in PowerShell, run
 
 ```powershell
-cd launcher
-cargo check --locked --workspace --tests
-cargo build --locked
-.\target\debug\minecraft-workspace.exe --dir "$env:TEMP\SheepPreview" --alive
+.\tools\build-sheep.cmd
+.\build\windows\debug\SheepLauncher.exe --dir "$env:TEMP\SheepPreview" --alive
 ```
 
-With the default Cargo target directory, this starts the development build in a separate data directory and writes `live.check` there on startup. Without `--dir`, Sheep uses `%LOCALAPPDATA%\SheepLauncher`. Close Sheep before reopening the same directory. Windows prevents concurrent writers but lacks second-launch request forwarding.
+Keep the adjacent `jars` directory with the executable. It contains JavaCheck, NewLaunch and NewLaunchLegacy. Use `--release` for a release build or `--helpers-only` to rebuild just the debug helpers. The example writes `live.check` in a separate preview data folder. Without `--dir`, Sheep uses `%LOCALAPPDATA%\SheepLauncher`. A second invocation targeting the same data folder forwards its request to the running launcher.
 
-Windows does not yet support embedding game windows, live game previews or macOS-specific Dock controls. Building the launcher alone does not package the Java launch helpers. A successful startup check covers only the launcher window.
+The Windows launcher can create .lnk shortcuts. It looks for a single supported Minecraft window in the launched Java process. If the window cannot be embedded safely, leave the game in its standalone window. The preview for a hidden tab uses the last captured frame. macOS Dock controls are unavailable on Windows.
+
+To check the Java launch protocol without an account or game download, build the helpers and run
+
+```powershell
+$env:SHEEP_TEST_JARS = (Resolve-Path .\build\windows\debug\jars).Path
+cargo test --locked --manifest-path launcher/Cargo.toml -p sheep-engine --lib windows_jvm_launch_protocol -- --ignored
+```
 
 ## Parallel development and test builds
 

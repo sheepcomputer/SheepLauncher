@@ -30,6 +30,11 @@ impl OperatingSystem {
     }
 }
 
+#[cfg(windows)]
+pub use crate::platform_fs::security::{
+    create_frontend_pipe, frontend_pipe_name, open_frontend_pipe,
+};
+
 #[cfg(test)]
 mod tests {
     use super::OperatingSystem::*;

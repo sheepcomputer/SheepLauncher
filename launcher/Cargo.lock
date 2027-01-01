@@ -5044,6 +5044,7 @@ dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "crc32fast",
+ "dunce",
  "flate2",
  "hex",
  "image",
@@ -5072,6 +5073,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zip",
 ]

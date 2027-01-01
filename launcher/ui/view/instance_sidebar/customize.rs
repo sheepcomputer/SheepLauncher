@@ -34,7 +34,6 @@ const OPTIONAL_COMPONENTS: &[SidebarComponent] = &[
     SidebarComponent::Action(Worlds, "sidebar-worlds"),
     SidebarComponent::Action(ConfigFolder, "sidebar-config-folder"),
     SidebarComponent::Action(ChangeGroup, "sidebar-group"),
-    #[cfg(not(windows))]
     SidebarComponent::Action(Shortcut, "sidebar-create-shortcut"),
 ];
 

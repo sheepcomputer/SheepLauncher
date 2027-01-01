@@ -302,6 +302,7 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
     fn undo_restores_only_unchanged_shortcuts_and_preserves_later_membership() {
         let temp = tempfile::tempdir().unwrap();

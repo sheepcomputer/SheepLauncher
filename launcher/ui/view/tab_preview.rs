@@ -26,7 +26,6 @@ use crate::workspace::panes::{pane_frame, surface_color};
 const PREVIEW_BORDER: Pixels = px(4.);
 const PREVIEW_TITLE_GAP: Pixels = px(8.);
 const PREVIEW_SCALE: f32 = 0.25;
-#[cfg(not(windows))]
 const GAME_REFRESH: Duration = Duration::from_millis(200);
 
 fn preview_size([width, height]: [f32; 2], sidebar: f32) -> Size<Pixels> {
@@ -58,7 +57,6 @@ pub(in crate::workspace) struct DraggedTabPill {
     reveal: Reveal,
     last_origin: Point<Pixels>,
     returning: Option<ReturnToSlot>,
-    #[cfg(not(windows))]
     game_refresh: Option<gpui::Task<()>>,
 }
 
@@ -84,6 +82,7 @@ impl DraggedTabPill {
     ) -> Self {
         #[cfg(windows)]
         let _ = cx;
+
         #[cfg(not(windows))]
         cx.on_release(|this, app| {
             #[cfg(not(windows))]
@@ -102,7 +101,6 @@ impl DraggedTabPill {
             reveal: Reveal::new(Instant::now()),
             last_origin: Point::default(),
             returning: None,
-            #[cfg(not(windows))]
             game_refresh: None,
         }
     }
@@ -155,10 +153,7 @@ impl Render for DraggedTabPill {
             .reveal
             .step(opening, Instant::now(), cx.reduce_motion());
         if !opening && expansion == 0. {
-            #[cfg(not(windows))]
-            {
-                self.game_refresh = None;
-            }
+            self.game_refresh = None;
             if let Some(landing) = &self.returning {
                 self.finish(cx);
                 return self.position_pill(pill, origin, landing.to);
@@ -188,7 +183,10 @@ impl Render for DraggedTabPill {
             );
         };
         #[cfg(not(windows))]
-        if !self.preview.games.is_empty() && self.game_refresh.is_none() {
+        let has_game = !self.preview.games.is_empty();
+        #[cfg(windows)]
+        let has_game = self.preview.has_game;
+        if has_game && self.game_refresh.is_none() {
             let timer = cx.background_executor().timer(GAME_REFRESH);
             self.game_refresh = Some(cx.spawn(async move |view, cx| {
                 timer.await;
@@ -301,6 +299,8 @@ pub(super) struct TabPreview {
     vertical: bool,
     #[cfg(not(windows))]
     games: HashMap<u32, GamePreview>,
+    #[cfg(windows)]
+    has_game: bool,
 }
 
 impl TabPreview {
@@ -311,6 +311,8 @@ impl TabPreview {
             vertical,
             #[cfg(not(windows))]
             games: HashMap::new(),
+            #[cfg(windows)]
+            has_game: false,
         }
     }
 
@@ -329,8 +331,6 @@ impl TabPreview {
         let rendered = self
             .workspace
             .update(cx, |workspace, cx| {
-                #[cfg(windows)]
-                let _ = cx;
                 let [source_width, source_height] = workspace.content_size();
                 let sidebar = workspace.sidebar_width();
                 let body_size = preview_size([source_width, source_height], sidebar);
@@ -366,6 +366,14 @@ impl TabPreview {
 
                 #[cfg(not(windows))]
                 let mut present_games = HashSet::new();
+                #[cfg(windows)]
+                {
+                    self.has_game = layout
+                        .split
+                        .panes
+                        .iter()
+                        .any(|(pane, _)| matches!(pane, Tab::Game(_)));
+                }
                 for (leaf, rect, geometry) in layout.panes() {
                     let id = match leaf {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
@@ -398,7 +406,11 @@ impl TabPreview {
                                         .image(window, cx)
                                 });
                             #[cfg(windows)]
-                            let frame: Option<gpui::ImageSource> = None;
+                            let frame = workspace
+                                .pane_session(leaf)
+                                .and_then(|session| session.game.as_ref())
+                                .map(|game| game.id())
+                                .and_then(|pid| workspace.games.preview(pid, cx));
                             match frame {
                                 Some(image) => img(image)
                                     .size_full()

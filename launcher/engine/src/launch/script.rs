@@ -95,12 +95,22 @@ impl Job {
                 setting(&self.settings, "name").to_owned(),
             ),
             ("INST_ID".into(), self.session.instance.clone()),
-            ("INST_DIR".into(), self.path.to_string_lossy().into_owned()),
+            (
+                "INST_DIR".into(),
+                java::argument_path(&self.path)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             (
                 "INST_MC_DIR".into(),
-                self.game.to_string_lossy().into_owned(),
+                java::argument_path(&self.game)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
-            ("INST_JAVA".into(), java.to_string_lossy().into_owned()),
+            (
+                "INST_JAVA".into(),
+                java::argument_path(java).to_string_lossy().into_owned(),
+            ),
         ])
     }
 
@@ -207,7 +217,10 @@ impl Job {
 
     fn append_platform_args(&self, args: &mut Vec<String>, first_thread: bool) {
         for (_, library, path) in self.platform_libraries() {
-            args.push(format!("-Dorg.lwjgl.{library}.libname={}", path.display()));
+            args.push(format!(
+                "-Dorg.lwjgl.{library}.libname={}",
+                java::argument_path(&path).display()
+            ));
         }
         if cfg!(target_os = "macos") {
             args.push("-Xdock:icon=icon.png".into());
@@ -280,17 +293,19 @@ impl Job {
             ),
             (
                 "game_directory".into(),
-                self.game.to_string_lossy().into_owned(),
+                java::argument_path(&self.game)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
             (
                 "game_assets".into(),
-                artifacts.assets.to_string_lossy().into_owned(),
+                java::argument_path(&artifacts.assets)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
             (
                 "assets_root".into(),
-                self.engine
-                    .data
-                    .join("assets")
+                java::argument_path(&self.engine.data.join("assets"))
                     .to_string_lossy()
                     .into_owned(),
             ),
@@ -300,9 +315,7 @@ impl Job {
             ),
             (
                 "library_directory".into(),
-                self.engine
-                    .data
-                    .join("libraries")
+                java::argument_path(&self.engine.data.join("libraries"))
                     .to_string_lossy()
                     .into_owned(),
             ),
@@ -465,17 +478,20 @@ impl Job {
             cmd
         } else {
             let mut cmd = self.wrapper_command(wrapper, &java.path, args)?;
-            cmd.arg(&java.path);
+            cmd.arg(java::argument_path(&java.path));
             cmd
         };
         cmd.args(args);
         self.configure_window(&mut cmd, self.game_fullscreen(artifacts));
         cmd.arg(format!(
             "-Djava.library.path={}",
-            self.path.join("natives").display()
+            java::argument_path(&self.path.join("natives")).display()
         ));
         cmd.arg("-cp")
-            .arg(std::env::join_paths(classpath).map_err(|e| e.to_string())?)
+            .arg(
+                std::env::join_paths(classpath.iter().map(|path| java::argument_path(path)))
+                    .map_err(|e| e.to_string())?,
+            )
             .arg("org.prismlauncher.EntryPoint");
         Ok(cmd)
     }

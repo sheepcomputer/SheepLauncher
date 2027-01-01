@@ -804,7 +804,7 @@ pub(crate) fn private_owner(file: &File) -> bool {
 pub(crate) use security::{create_user_file, owned_by_user, owner, private_owner};
 
 #[cfg(windows)]
-mod security {
+pub(crate) mod security {
     use super::*;
     use std::{
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -813,7 +813,7 @@ mod security {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::{
-            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE},
             *,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -842,6 +842,121 @@ mod security {
             }
             use_sid((*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid)
         }
+    }
+
+    /// Derive a local endpoint from the account and physical frontend lock.
+    /// A Windows exclusive file lock also prevents reading a rendezvous file.
+    pub fn frontend_pipe_name(lock: &File) -> io::Result<String> {
+        use sha2::{Digest, Sha256};
+
+        let metadata = lock.snapshot()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        with_user_sid(|sid| {
+            // The SID belongs to the live token buffer for this callback.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize) };
+            let mut digest = Sha256::new();
+            digest.update(bytes);
+            digest.update(metadata.dev().to_le_bytes());
+            digest.update(metadata.ino().to_le_bytes());
+            Ok(format!(
+                r"\\.\pipe\SheepLauncher-{}",
+                hex::encode(digest.finalize())
+            ))
+        })
+    }
+
+    pub fn create_frontend_pipe(
+        name: &str,
+        first: bool,
+        instances: u32,
+        limit: u32,
+    ) -> io::Result<File> {
+        use windows_sys::Win32::{
+            Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+            Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
+            System::Pipes::*,
+        };
+
+        let name: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
+        with_user_sid(|sid| {
+            // The ACL and descriptor stay on the stack until CreateNamedPipeW
+            // copies them. Only this account gets access to the local pipe.
+            unsafe {
+                let mut storage = [0u32; 64];
+                let acl = storage.as_mut_ptr().cast::<ACL>();
+                let mut descriptor = SECURITY_DESCRIPTOR::default();
+                let ptr = std::ptr::from_mut(&mut descriptor).cast();
+                if InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION) == 0
+                    || AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, sid)
+                        == 0
+                    || InitializeSecurityDescriptor(ptr, 1) == 0
+                    || SetSecurityDescriptorOwner(ptr, sid, 0) == 0
+                    || SetSecurityDescriptorDacl(ptr, 1, acl, 0) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                let attributes = SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: ptr,
+                    bInheritHandle: 0,
+                };
+                let flags = if first {
+                    FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    0
+                };
+                let handle = CreateNamedPipeW(
+                    name.as_ptr(),
+                    PIPE_ACCESS_DUPLEX | flags,
+                    PIPE_TYPE_MESSAGE
+                        | PIPE_READMODE_MESSAGE
+                        | PIPE_NOWAIT
+                        | PIPE_REJECT_REMOTE_CLIENTS,
+                    instances,
+                    2,
+                    limit,
+                    100,
+                    &attributes,
+                );
+                if handle == INVALID_HANDLE_VALUE {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(File::from_raw_handle(handle))
+            }
+        })
+    }
+
+    pub fn open_frontend_pipe(name: &str) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::{
+            Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
+            System::Pipes::{PIPE_NOWAIT, PIPE_READMODE_MESSAGE, SetNamedPipeHandleState},
+        };
+
+        let pipe = File::options()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(name)?;
+        // Named pipes are kernel objects. SE_FILE_OBJECT fails with
+        // ERROR_INVALID_PARAMETER on Windows even for a private endpoint.
+        if !Descriptor::read_object(&pipe, true, SE_KERNEL_OBJECT)
+            .is_some_and(|info| info.private())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // Keep the client read bounded even if the GUI stops processing work.
+        let mode = PIPE_NOWAIT | PIPE_READMODE_MESSAGE;
+        if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, null_mut(), null_mut()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pipe)
     }
 
     // Elevated tokens can default to Administrators as owner. Set the account
@@ -908,6 +1023,10 @@ mod security {
 
     impl Descriptor {
         fn read(file: &File, private: bool) -> Option<Self> {
+            Self::read_object(file, private, SE_FILE_OBJECT)
+        }
+
+        fn read_object(file: &File, private: bool, object_type: SE_OBJECT_TYPE) -> Option<Self> {
             let mut descriptor = null_mut();
             let mut owner = null_mut();
             let mut acl = null_mut();
@@ -921,7 +1040,7 @@ mod security {
             if unsafe {
                 GetSecurityInfo(
                     file.as_raw_handle(),
-                    SE_FILE_OBJECT,
+                    object_type,
                     flags,
                     &mut owner,
                     null_mut(),

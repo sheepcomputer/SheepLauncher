@@ -541,6 +541,14 @@ impl Job {
                         close = Some(Instant::now());
                     }
                 }
+                #[cfg(windows)]
+                if game
+                    && close.is_none()
+                    && !(closing && self.cancelled())
+                    && process.3.request_close()
+                {
+                    close = Some(Instant::now());
+                }
                 if close.is_none_or(|time| time.elapsed() >= Duration::from_secs(20))
                     || (closing && self.cancelled())
                 {
@@ -1057,8 +1065,41 @@ Launch anyway?"
         };
         self.session.process_started.store(true, Ordering::Release);
         self.engine.log("Launch phase: game");
+        #[cfg(windows)]
+        let process = {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::{
+                JobObjects::IsProcessInJob,
+                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
+            };
+            // Retain the actual process object across delivery to the UI. An
+            // exited Java PID could otherwise be recycled before the first poll.
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    client.pid,
+                )
+            };
+            if handle.is_null() {
+                None
+            } else {
+                let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+                let mut member = 0;
+                (unsafe { IsProcessInJob(handle.as_raw_handle(), game.3.handle(), &mut member) }
+                    != 0
+                    && member != 0)
+                    .then_some(crate::GameProcess(handle))
+            }
+        };
+        #[cfg(windows)]
+        if let Some(client_process) = &process {
+            game.3.track_game(client_process);
+        }
         self.event(LaunchState::Started {
             pid: client.pid,
+            #[cfg(windows)]
+            process,
             identity: (!matches!(self.params.mode, LaunchMode::Demo(_))
                 && !self.account.name.trim().is_empty())
             .then(|| crate::LaunchIdentity {

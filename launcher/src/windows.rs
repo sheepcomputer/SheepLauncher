@@ -1,3 +1,6 @@
+#[path = "windows/games.rs"]
+mod games;
+pub(crate) use games::{GameWindows, PaneOcclusion};
 #[path = "macos/dock_icon.rs"]
 pub(crate) mod dock_icon;
 

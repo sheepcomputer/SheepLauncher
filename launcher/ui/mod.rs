@@ -505,6 +505,8 @@ pub struct Workspace {
     focus_dialog: bool,
     #[cfg(not(windows))]
     selection: std::io::Result<platform::TabSelection>,
+    #[cfg(windows)]
+    games: platform::GameWindows,
     sessions: Vec<Session>,
     environment_runs: Vec<environment_runtime::Run>,
     tabs: Tabs,
@@ -609,13 +611,22 @@ impl Workspace {
         #[cfg(not(windows))]
         platform::bind_overview_window(window);
         window.on_window_should_close(cx, Self::should_close_overview);
-        cx.observe_window_activation(window, |workspace, window, _| {
+        cx.observe_window_activation(window, |workspace, window, _cx| {
             #[cfg(windows)]
             let dismissing = false;
             #[cfg(not(windows))]
             let dismissing = platform::overview_is_dismissing();
             if window.is_window_active() && !dismissing {
                 workspace.overview_dismissed = false;
+                #[cfg(windows)]
+                if !workspace.game_overlay_open()
+                    && workspace
+                        .selected_session()
+                        .is_some_and(|s| s.game.is_some())
+                {
+                    workspace.publish_game_layout(true);
+                    _cx.notify();
+                }
             }
         })
         .detach();
@@ -667,7 +678,7 @@ impl Workspace {
                         workspace.refresh(cx);
                     }
                     #[cfg(windows)]
-                    return Duration::from_millis(400);
+                    return workspace.refresh_windows_games(cx);
                     #[cfg(not(windows))]
                     {
                         let watch_game_hover_header = workspace.pane_appearance.header_behavior
@@ -859,6 +870,8 @@ impl Workspace {
             focus_dialog: false,
             #[cfg(not(windows))]
             selection: platform::TabSelection::new(),
+            #[cfg(windows)]
+            games: platform::GameWindows::new(window),
             sessions: Vec::new(),
             environment_runs: Vec::new(),
             tabs: Tabs::new(),
@@ -1044,6 +1057,10 @@ impl Workspace {
             let message = exit.message(&session.name);
             let failed = !exit.succeeded();
             launch::console::report(&session.key, &message);
+            #[cfg(windows)]
+            if let Some(game) = &session.game {
+                self.games.forget(game.id(), cx);
+            }
             #[cfg(not(windows))]
             if let (Some(game), Ok(selection)) = (&session.game, &self.selection) {
                 selection.forget_game(game.id());
@@ -1072,7 +1089,6 @@ impl Workspace {
             self.environment_exit(&client, error);
         }
         if exited.is_empty() && restarts.is_empty() {
-            #[cfg(not(windows))]
             self.refresh_game_only(cx);
             return;
         }
@@ -1205,7 +1221,31 @@ impl Workspace {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(windows)]
+    fn refresh_windows_games(&mut self, cx: &mut Context<Self>) -> Duration {
+        if self.games.poll(cx) || (self.hovered_tab.is_some() && self.games.has_games()) {
+            cx.notify();
+        }
+        if let Some(pid) = self.games.focus_pid() {
+            self.reflect_game_focus(pid, cx);
+        }
+        if self.games.has_games() && !self.game_overlay_open() && self.game_only.is_none() {
+            let hovered = self
+                .games
+                .pointer()
+                .and_then(|point| self.pane_header_at(point));
+            if self.hovered_pane_header != hovered {
+                self.hovered_pane_header = hovered;
+                cx.notify();
+            }
+        }
+        if self.sessions.iter().any(|session| session.game.is_some()) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(400)
+        }
+    }
+
     fn refresh_game_only(&mut self, cx: &mut Context<Self>) {
         if self.game_overlay_open() || self.game_only.is_some() {
             return;
@@ -1219,17 +1259,21 @@ impl Workspace {
         let Some(pid) = session.game.as_ref().map(RunningGame::id) else {
             return;
         };
-        if session.hide_launcher_pending
-            && !session.launch_stop_pending()
-            && self
-                .selection
-                .as_ref()
-                .is_ok_and(|selection| selection.has_presented_pane(pid))
-        {
+        #[cfg(windows)]
+        let presented = self.games.visible(pid);
+        #[cfg(not(windows))]
+        let presented = self
+            .selection
+            .as_ref()
+            .is_ok_and(|selection| selection.has_presented_pane(pid));
+        if session.hide_launcher_pending && !session.launch_stop_pending() && presented {
             session.hide_launcher_pending = false;
             self.game_only = Some(pid);
             self.hovered_game = None;
             self.tooltip = None;
+            #[cfg(windows)]
+            self.publish_game_layout(self.games.focus_pid() == Some(pid));
+            #[cfg(not(windows))]
             self.publish_game_layout(platform::frontmost_pid() == pid);
             cx.notify();
         }
@@ -1380,6 +1424,9 @@ impl Workspace {
         if activate_game && pid.is_some() {
             self.tooltip = None;
         }
+        #[cfg(windows)]
+        self.games
+            .activate(if activate_game && !overlay { pid } else { None });
         #[cfg(not(windows))]
         {
             let panes = self.visible_games();
@@ -1608,6 +1655,9 @@ impl Workspace {
         } else {
             "Running Minecraft sessions will continue in the background."
         };
+        #[cfg(windows)]
+        let resume_game = self.games.focus_pid().is_some();
+        #[cfg(not(windows))]
         let resume_game = self
             .selected_session()
             .and_then(|session| session.game.as_ref())
@@ -1836,11 +1886,23 @@ impl Workspace {
             return;
         }
 
-        #[cfg(not(windows))]
         let single_game = !instance.locked
             && self.sessions.is_empty()
             && self.tabs.iter().count() == 1
             && self.tabs.tab_members(self.tabs.selected()).len() == 1;
+        #[cfg(windows)]
+        let viewport = if single_game {
+            self.games
+                .fit_first_game(
+                    instance
+                        .window_size
+                        .map(|size| self.preferred_viewport_size(size)),
+                    instance.launch_maximized,
+                )
+                .unwrap_or(viewport)
+        } else {
+            viewport
+        };
         #[cfg(not(windows))]
         let viewport = if single_game && let Some(preferred) = instance.window_size {
             platform::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
@@ -2073,6 +2135,11 @@ impl Workspace {
             if finished_palette {
                 self.publish_selection();
             } else if was_overlay {
+                // The native Windows client needs keyboard focus again once
+                // the blocking dialog has released the workspace.
+                #[cfg(windows)]
+                self.publish_game_layout(true);
+                #[cfg(not(windows))]
                 self.publish_launcher_focus();
             }
             self.focus_dialog = true;

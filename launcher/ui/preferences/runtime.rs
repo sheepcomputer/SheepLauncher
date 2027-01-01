@@ -44,13 +44,11 @@ pub(super) static MINECRAFT_PAGE: PageSpec = PageSpec {
                 Field::Toggle("LaunchMaximized", "Start Minecraft maximized", false),
                 Field::Number("MinecraftWinWidth", "Window width (pixels)", "854"),
                 Field::Number("MinecraftWinHeight", "Window height (pixels)", "480"),
-                #[cfg(not(windows))]
                 Field::Toggle(
                     "CloseAfterLaunch",
                     "Hide the launcher when the game opens",
                     false,
                 ),
-                #[cfg(not(windows))]
                 Field::Custom("Embedded game window visibility"),
                 Field::Toggle(
                     "QuitAfterGameStop",

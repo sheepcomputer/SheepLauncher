@@ -28,7 +28,7 @@ use windows_sys::Win32::System::{
 
 pub(super) const TERMINATED: i32 = 1;
 
-pub(crate) struct ProcessGroup(OwnedHandle);
+pub(crate) struct ProcessGroup(OwnedHandle, Option<OwnedHandle>);
 
 impl ProcessGroup {
     pub(crate) fn new(command: &mut Command) -> Result<Self, String> {
@@ -39,7 +39,7 @@ impl ProcessGroup {
         if job.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
-        Ok(Self(unsafe { OwnedHandle::from_raw_handle(job) }))
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(job) }, None))
     }
 
     pub(super) fn handle(&self) -> RawHandle {
@@ -60,6 +60,83 @@ impl ProcessGroup {
         Ok(())
     }
 
+    pub(super) fn track_game(&mut self, process: &crate::GameProcess) {
+        self.1 = process.0.try_clone().ok();
+    }
+
+    pub(super) fn request_close(&self) -> bool {
+        use windows_sys::Win32::{
+            Foundation::{HWND, LPARAM},
+            System::Threading::{GetCurrentProcessId, GetProcessId, WaitForSingleObject},
+            UI::WindowsAndMessaging::*,
+        };
+        struct Search {
+            pid: u32,
+            found: Option<HWND>,
+            ambiguous: bool,
+        }
+        unsafe extern "system" fn inspect(window: HWND, state: LPARAM) -> i32 {
+            // Enumeration is synchronous. Only inspect children of our own
+            // launcher windows, where the embedded client can be reparented.
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, &mut pid);
+                if pid == (*(state as *const Search)).pid {
+                    let mut name = [0u16; 32];
+                    let length = GetClassNameW(window, name.as_mut_ptr(), 32);
+                    if length > 0
+                        && matches!(
+                            String::from_utf16_lossy(&name[..length as usize]).as_str(),
+                            "GLFW30" | "LWJGL"
+                        )
+                    {
+                        let search = &mut *(state as *mut Search);
+                        if search.found.replace(window).is_some() {
+                            search.ambiguous = true;
+                        }
+                    }
+                }
+            }
+            1
+        }
+        unsafe extern "system" fn top(window: HWND, state: LPARAM) -> i32 {
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, &mut pid);
+                if pid == GetCurrentProcessId() {
+                    EnumChildWindows(window, Some(inspect), state);
+                } else {
+                    inspect(window, state);
+                }
+            }
+            1
+        }
+        let Some(process) = &self.1 else { return false };
+        let handle = process.as_raw_handle();
+        // This retained process object was checked against our job at startup.
+        // Revalidate the live PID and window after enumeration before posting.
+        unsafe {
+            let mut search = Search {
+                pid: GetProcessId(handle),
+                found: None,
+                ambiguous: false,
+            };
+            if search.pid == 0
+                || EnumWindows(Some(top), std::ptr::from_mut(&mut search) as LPARAM) == 0
+                || search.ambiguous
+            {
+                return false;
+            }
+            let Some(window) = search.found else {
+                return false;
+            };
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            pid == search.pid
+                && WaitForSingleObject(handle, 0) == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+                && PostMessageW(window, WM_CLOSE, 0, 0) != 0
+        }
+    }
     pub(crate) fn terminate(&self) -> bool {
         unsafe { TerminateJobObject(self.handle(), TERMINATED as u32) != 0 }
     }
@@ -300,5 +377,174 @@ mod tests {
         process.terminate();
         assert!(process.0.try_wait().unwrap().is_some());
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    #[ignore = "requires a JDK and SHEEP_TEST_JARS pointing to built Java helpers"]
+    fn windows_jvm_launch_protocol() {
+        use crate::{metadata::Profile, runtime::Java};
+        use serde_json::json;
+        let (_root, mut job, _events) = super::super::super::tests::fixture();
+        job.account.name = "Sheep fixture".into();
+        let jdk = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap());
+        let jars = PathBuf::from(std::env::var_os("SHEEP_TEST_JARS").unwrap());
+        let java = Java {
+            path: jdk.join("bin/java.exe"),
+            version: "17".into(),
+            arch: std::env::consts::ARCH.into(),
+            vendor: "Fixture".into(),
+            runtime_home: None,
+            warnings: String::new(),
+        };
+        assert!(
+            Command::new(&java.path)
+                .arg("-jar")
+                .arg(jars.join("JavaCheck.jar"))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let classes = job.game.join("client classes");
+        std::fs::create_dir(&classes).unwrap();
+        let source = classes.join("Client.java");
+        std::fs::write(&source, r#"
+            public class Client {
+                public static void main(String[] args) throws Exception {
+                    if (!java.util.Arrays.asList(args).contains("Sheep fixture")) throw new AssertionError();
+                    java.nio.file.Files.write(java.nio.file.Paths.get("client.started"), new byte[]{42});
+                }
+            }
+        "#).unwrap();
+        assert!(
+            Command::new(jdk.join("bin/javac.exe"))
+                .arg(crate::runtime::java::argument_path(&source))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let component = json!({"uid":"net.minecraft","version":"1.20.1",
+            "mainClass":"Client","minecraftArguments":"--name ${auth_player_name}",
+            "mainJar":{"name":"qa:client:1","MMC-hint":"local","MMC-filename":"client.jar"}});
+        let profile = Profile {
+            minecraft: component.clone(),
+            components: vec![component],
+            majors: vec![17],
+            java_name: String::new(),
+        };
+        let mut artifacts = super::super::super::prepare::Artifacts::new(
+            &job.engine,
+            &job.path,
+            &profile,
+            &java,
+            false,
+        )
+        .unwrap();
+        artifacts.main_jar = classes;
+        let script = job.launch_script(&profile, &artifacts).unwrap();
+        let marker = job.game.join("client.started");
+        for signal in ["abort", "launch"] {
+            let command = job
+                .game_command_with_jars(&java, &artifacts, &[], |name| Ok(jars.join(name)))
+                .unwrap();
+            let mut child = Running::spawn(command, true, true).unwrap();
+            child
+                .write(
+                    format!("{script}{signal}\n").as_bytes(),
+                    &|| false,
+                    |_, _| {},
+                )
+                .unwrap();
+            drop(child.0.stdin.take());
+            let start = Instant::now();
+            let status = loop {
+                child.drain(|_, _| {}).unwrap();
+                if let Some(status) = child.0.try_wait().unwrap() {
+                    break status;
+                }
+                if start.elapsed() > Duration::from_secs(30) {
+                    child.terminate();
+                    panic!("JVM did not exit");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            if signal == "abort" {
+                assert!(!marker.exists());
+            } else {
+                assert!(status.success(), "{status}");
+                assert_eq!(std::fs::read(&marker).unwrap(), [42]);
+            }
+        }
+    }
+
+    #[test]
+    fn windows_close_reaches_only_the_tracked_child() {
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::{
+            System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+        };
+        const FLAG: &str = "SHEEP_TEST_GAME_WINDOW";
+        if let Some(mode) = std::env::var_os(FLAG) {
+            // The child simulates either a responsive game or one ignoring WM_CLOSE.
+            unsafe {
+                let class = WNDCLASSW {
+                    hInstance: GetModuleHandleW(null()),
+                    lpfnWndProc: Some(DefWindowProcW),
+                    lpszClassName: windows_sys::w!("GLFW30"),
+                    ..Default::default()
+                };
+                assert_ne!(RegisterClassW(&class), 0);
+                let window = CreateWindowExW(
+                    0,
+                    class.lpszClassName,
+                    windows_sys::w!("Fixture"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    200,
+                    200,
+                    null_mut(),
+                    null_mut(),
+                    class.hInstance,
+                    null(),
+                );
+                assert!(!window.is_null());
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(12) {
+                    let mut message = MSG::default();
+                    if PeekMessageW(&mut message, window, WM_CLOSE, WM_CLOSE, PM_REMOVE) != 0
+                        && mode == "responsive"
+                    {
+                        DestroyWindow(window);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                panic!("expected WM_CLOSE or termination");
+            }
+        }
+        for mode in ["responsive", "hung"] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .env(FLAG, mode)
+                .arg("windows_close_reaches_only_the_tracked_child");
+            let mut game = Running::spawn(command, false, false).unwrap();
+            assert!(!game.3.request_close());
+            let handle = game.0.as_handle().try_clone_to_owned().unwrap();
+            game.3.track_game(&crate::GameProcess(handle));
+            let start = Instant::now();
+            while !game.3.request_close() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if mode == "responsive" {
+                assert!(game.0.wait().unwrap().success());
+            } else {
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(game.0.try_wait().unwrap().is_none());
+                game.terminate();
+                assert_eq!(game.0.wait().unwrap().code(), Some(TERMINATED));
+            }
+        }
     }
 }

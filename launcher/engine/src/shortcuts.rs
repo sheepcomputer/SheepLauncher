@@ -4,7 +4,9 @@ use crate::{
     library::{LockedInstance, filename, identity, matches_path, read_file, rename_exclusive},
     settings::canonical_account,
 };
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::DynamicImage;
+#[cfg(not(windows))]
+use image::{ImageFormat, RgbaImage};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,6 +15,14 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+const EXTENSION: &str = "lnk";
+#[cfg(not(windows))]
+const EXTENSION: &str = "app";
 
 const INVALID: &str = "A registered shortcut could not be verified. Remove its association before deleting this instance.";
 const LOCATION: &str = "The shortcut destination must be a writable folder without symbolic links.";
@@ -63,7 +73,9 @@ pub(crate) fn registered(config: &Config) -> Result<Vec<Value>, String> {
     entries.retain(|entry| {
         let path = Path::new(entry["filePath"].as_str().unwrap());
         !path.is_absolute()
-            || path.extension().is_none_or(|extension| extension != "app")
+            || path
+                .extension()
+                .is_none_or(|extension| extension != EXTENSION)
             || !path
                 .linked_snapshot()
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -71,6 +83,7 @@ pub(crate) fn registered(config: &Config) -> Result<Vec<Value>, String> {
     Ok(entries)
 }
 
+#[cfg(not(windows))]
 fn quote(value: &str) -> String {
     let mut text = String::from("\"");
     for c in value.chars() {
@@ -97,22 +110,33 @@ fn folder(path: &Path, create: bool) -> Option<PathBuf> {
     {
         return None;
     }
+    #[cfg(windows)]
+    let path = path.to_owned();
+    #[cfg(not(windows))]
     let path = if path.starts_with("/tmp") || path.starts_with("/var") {
         Path::new("/private").join(path.strip_prefix("/").ok()?)
     } else {
         path.to_owned()
     };
     let existing = path.ancestors().find(|p| p.exists() || p.is_symlink())?;
+    #[cfg(windows)]
+    let _pin = crate::platform_fs::pin_directory(existing).ok()?;
+    #[cfg(not(windows))]
+    if existing.canonicalize().ok()?.as_path() != existing {
+        return None;
+    }
     if (!create && path != existing)
-        || existing.canonicalize().ok()?.as_path() != existing
         || !existing.is_dir()
         || !crate::platform_fs::writable(&existing.snapshot().ok()?)
     {
         return None;
     }
+    #[cfg(windows)]
+    drop(_pin);
     Some(path)
 }
 
+#[cfg(not(windows))]
 fn icns(image: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut records = Vec::new();
     for (size, tag) in [(128, b"ic07"), (256, b"ic08"), (512, b"ic09")] {
@@ -135,6 +159,7 @@ fn icns(image: &DynamicImage) -> Result<Vec<u8>, String> {
 #[derive(PartialEq, Eq)]
 pub(crate) struct ShortcutRevision {
     path: PathBuf,
+    #[cfg(not(windows))]
     directory: (u64, u64),
     script: (u64, u64),
     digest: [u8; 32],
@@ -156,42 +181,56 @@ impl ShortcutRevision {
 
 pub(crate) struct OwnedShortcut {
     path: PathBuf,
+    #[cfg(not(windows))]
     directory: fs::File,
+    #[cfg(windows)]
+    icon: Option<tempfile::TempPath>,
     script: fs::File,
     digest: [u8; 32],
 }
 
 impl OwnedShortcut {
-    fn capture(path: &Path) -> Reply<(Self, String)> {
+    fn capture(path: &Path) -> Reply<(Self, Vec<u8>)> {
+        #[cfg(not(windows))]
         let directory = crate::platform_fs::open_directory(path).map_err(|_| INVALID)?;
+        #[cfg(not(windows))]
         let script_path = path.join("Contents/MacOS/Run.command");
-        if script_path.canonicalize().ok().as_ref() != Some(&script_path) {
+        #[cfg(not(windows))]
+        if script_path.canonicalize().ok().as_ref() != Some(&script_path)
+            || !matches_path(&directory, path)
+        {
             return Err(INVALID.into());
         }
+        #[cfg(windows)]
+        let script_path = path.to_owned();
         const LIMIT: u64 = 64 * 1024;
         let script = read_file(&script_path, LIMIT).map_err(|_| INVALID)?;
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         (&script)
             .take(LIMIT + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .map_err(|_| INVALID)?;
         let metadata = script.snapshot().map_err(|_| INVALID)?;
         if metadata.nlink() != 1
-            || text.len() as u64 > LIMIT
-            || metadata.len() != text.len() as u64
-            || !matches_path(&directory, path)
+            || bytes.len() as u64 > LIMIT
+            || metadata.len() != bytes.len() as u64
             || !matches_path(&script, &script_path)
         {
             return Err(INVALID.into());
         }
+        #[cfg(not(windows))]
+        std::str::from_utf8(&bytes).map_err(|_| INVALID)?;
         Ok((
             Self {
                 path: path.to_owned(),
+                #[cfg(not(windows))]
                 directory,
+                #[cfg(windows)]
+                icon: None,
                 script,
-                digest: Sha256::digest(text.as_bytes()).into(),
+                digest: Sha256::digest(&bytes).into(),
             },
-            text,
+            bytes,
         ))
     }
 
@@ -203,6 +242,7 @@ impl OwnedShortcut {
         };
         Ok(ShortcutRevision {
             path: path.to_owned(),
+            #[cfg(not(windows))]
             directory: file_id(&self.directory)?,
             script: file_id(&self.script)?,
             digest: self.digest,
@@ -228,9 +268,13 @@ impl OwnedShortcut {
         let path = self.verified_path()?;
         let staged = path.with_file_name(format!(".sheep-shortcut-{}", Uuid::new_v4()));
         rename_exclusive(path, &staged)?;
-        let result = self
-            .verify_at(&staged)
-            .and_then(|_| fs::remove_dir_all(&staged).map_err(|error| error.to_string()));
+        let result = self.verify_at(&staged).and_then(|_| {
+            #[cfg(windows)]
+            let removed = fs::remove_file(&staged);
+            #[cfg(not(windows))]
+            let removed = fs::remove_dir_all(&staged);
+            removed.map_err(|error| error.to_string())
+        });
         if let Err(error) = result {
             rename_exclusive(&staged, path).map_err(|_| {
                 format!("Could not restore the shortcut from {}.", staged.display())
@@ -241,6 +285,7 @@ impl OwnedShortcut {
     }
 }
 
+#[cfg(not(windows))]
 fn bundle(
     parent: &Path,
     name: &str,
@@ -300,7 +345,7 @@ fn bundle(
     );
     fs::write(contents.join("Info.plist"), plist).map_err(|e| e.to_string())?;
     let (mut owned, actual) = OwnedShortcut::capture(temp.path())?;
-    if actual != command {
+    if actual != command.as_bytes() {
         return Err(INVALID.into());
     }
     rename_exclusive(temp.path(), &destination).map_err(|_| {
@@ -325,38 +370,49 @@ impl Engine {
                 .filter(|s| !s.is_empty())
                 .ok_or(INVALID)?;
             if !path.is_absolute()
-                || path.extension().and_then(|v| v.to_str()) != Some("app")
+                || path.extension().and_then(|v| v.to_str()) != Some(EXTENSION)
                 || paths.iter().any(|item| item.path == path)
             {
                 return Err(INVALID.into());
             }
-            let (owned, text) = OwnedShortcut::capture(&path)?;
-            let command = text.strip_prefix("#!/bin/bash\n").ok_or(INVALID)?;
-            let command = command.strip_prefix("exec ").unwrap_or(command);
-            let command = command.strip_prefix('"').ok_or(INVALID)?;
-            let mut escaped = false;
-            let mut end = None;
-            for (i, c) in command.char_indices() {
-                if matches!(c, '\n' | '\r') {
+            let (owned, _bytes) = OwnedShortcut::capture(&path)?;
+            #[cfg(windows)]
+            {
+                let fingerprint = owned.fingerprint(uuid, &self.data)?;
+                if entry["fingerprint"].as_str() != Some(&fingerprint) {
                     return Err(INVALID.into());
                 }
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == '"' {
-                    end = Some(i + 1);
-                    break;
-                }
             }
-            let args = &command[end.ok_or(INVALID)?..];
-            let start = format!(" \"--launch\" {} ", quote(uuid));
-            let finish = format!(" \"--data\" {}\n", quote(&self.data.to_string_lossy()));
-            if !args.starts_with(&start)
-                || !args.ends_with(&finish)
-                || args.trim_end().contains('\n')
+            #[cfg(not(windows))]
             {
-                return Err(INVALID.into());
+                let text = std::str::from_utf8(&_bytes).map_err(|_| INVALID)?;
+                let command = text.strip_prefix("#!/bin/bash\n").ok_or(INVALID)?;
+                let command = command.strip_prefix("exec ").unwrap_or(command);
+                let command = command.strip_prefix('"').ok_or(INVALID)?;
+                let mut escaped = false;
+                let mut end = None;
+                for (i, c) in command.char_indices() {
+                    if matches!(c, '\n' | '\r') {
+                        return Err(INVALID.into());
+                    }
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        end = Some(i + 1);
+                        break;
+                    }
+                }
+                let args = &command[end.ok_or(INVALID)?..];
+                let start = format!(" \"--launch\" {} ", quote(uuid));
+                let finish = format!(" \"--data\" {}\n", quote(&self.data.to_string_lossy()));
+                if !args.starts_with(&start)
+                    || !args.ends_with(&finish)
+                    || args.trim_end().contains('\n')
+                {
+                    return Err(INVALID.into());
+                }
             }
             paths.push(owned);
         }
@@ -379,28 +435,45 @@ impl Engine {
             .collect())
     }
 
+    fn desktop_folder(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        return windows::desktop();
+        #[cfg(not(windows))]
+        Some(self.home.join("Desktop"))
+    }
+
+    fn applications_folder(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        let base = windows::programs()?;
+        #[cfg(not(windows))]
+        let base = self.home.join("Applications");
+        Some(base.join("Sheep Launcher Instances"))
+    }
+
     pub fn instances_shortcut_options(&self, instance_id: String) -> Reply<ShortcutOptions> {
-        if !cfg!(target_os = "macos") {
-            return Err("Instance shortcuts are supported on macOS.".into());
+        if !cfg!(any(target_os = "macos", windows)) {
+            return Err("Instance shortcuts are supported on macOS and Windows.".into());
         }
         let instance = self.locked_instance(&instance_id)?;
         let worlds = self
             .shortcut_worlds(&instance_id, &instance.path)
             .unwrap_or_default();
         Ok(ShortcutOptions {
-            desktop: folder(&self.home.join("Desktop"), false).is_some(),
-            applications: folder(
-                &self.home.join("Applications/Sheep Launcher Instances"),
-                true,
-            )
-            .is_some(),
+            desktop: self
+                .desktop_folder()
+                .and_then(|path| folder(&path, false))
+                .is_some(),
+            applications: self
+                .applications_folder()
+                .and_then(|path| folder(&path, true))
+                .is_some(),
             worlds,
         })
     }
 
     pub fn instances_shortcut(&self, request: ShortcutRequest) -> Reply<PathBuf> {
-        if !cfg!(target_os = "macos") {
-            return Err("Instance shortcuts are supported on macOS.".into());
+        if !cfg!(any(target_os = "macos", windows)) {
+            return Err("Instance shortcuts are supported on macOS and Windows.".into());
         }
         let id = request.instance_id.as_str();
         let _guard = self.library_mutation()?;
@@ -416,10 +489,8 @@ impl Engine {
             return Err("Enter a shortcut name of up to 128 characters.".into());
         }
         let (target, directory) = match request.destination {
-            ShortcutDestination::Desktop => (0, self.home.join("Desktop")),
-            ShortcutDestination::Applications => {
-                (1, self.home.join("Applications/Sheep Launcher Instances"))
-            }
+            ShortcutDestination::Desktop => (0, self.desktop_folder().ok_or(LOCATION)?),
+            ShortcutDestination::Applications => (1, self.applications_folder().ok_or(LOCATION)?),
             ShortcutDestination::Other(path) => (2, path),
         };
         let directory = folder(&directory, target == 1)
@@ -434,6 +505,7 @@ impl Engine {
                 crate::platform_fs::executable(p) && !p.to_string_lossy().contains(['\r', '\n'])
             })
             .ok_or(error)?;
+        #[cfg(not(windows))]
         if executable.to_string_lossy().contains("/AppTranslocation/") {
             return Err(
                 "Move the launcher out of its extracted location before creating a shortcut."
@@ -499,6 +571,16 @@ impl Engine {
             return Err(LOCATION.into());
         }
         let shortcuts = registered(&instance.config)?;
+        #[cfg(windows)]
+        let owned = windows::link(
+            &directory,
+            &instance.path,
+            name,
+            &executable,
+            &args,
+            &artwork,
+        )?;
+        #[cfg(not(windows))]
         let owned = bundle(&directory, name, &executable, &args, &artwork)?;
         self.register_shortcut(instance, owned, name, target, shortcuts)
     }
@@ -518,7 +600,14 @@ impl Engine {
             if crate::library::instance_config(&instance.path)? != instance.config {
                 return Err("The instance changed. Reopen the shortcut dialog.".into());
             }
-            shortcuts.push(json!({"name":name,"filePath":path,"target":target}));
+            let entry = json!({"name":name,"filePath":path,"target":target});
+            #[cfg(windows)]
+            let entry = {
+                let mut entry = entry;
+                entry["fingerprint"] = json!(owned.fingerprint(uuid, &self.data)?);
+                entry
+            };
+            shortcuts.push(entry);
             instance
                 .config
                 .insert("shortcuts".into(), json!(shortcuts).to_string());
@@ -529,6 +618,10 @@ impl Engine {
                 .remove()
                 .map_err(|cleanup| format!("{error} {cleanup}"))?;
             return Err(error);
+        }
+        #[cfg(windows)]
+        if let Some(icon) = owned.icon {
+            let _ = icon.keep();
         }
         self.changed();
         Ok(owned.path)
@@ -754,13 +847,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&cfg).unwrap(), original);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn shortcut_operations_report_unsupported_platform() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
         let (engine, _) = Engine::open(root.join("data"), root).unwrap();
-        let error = "Instance shortcuts are supported on macOS.";
+        let error = "Instance shortcuts are supported on macOS and Windows.";
         assert_eq!(
             engine
                 .instances_shortcut_options("Seed".into())
@@ -784,7 +877,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
         let (engine, _) = Engine::open(root.join("data"), root.clone()).unwrap();
-        let path = root.join("Removed.app");
+        let path = root.join(format!("Removed.{EXTENSION}"));
         let config = Config::from([
             ("uuid".into(), Uuid::new_v4().simple().to_string()),
             (
@@ -802,6 +895,7 @@ mod tests {
         assert!(path.is_dir());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn shortcut_cleanup_leaves_identical_replacements_and_edited_scripts_untouched() {
         let temporary = tempfile::tempdir().unwrap();
