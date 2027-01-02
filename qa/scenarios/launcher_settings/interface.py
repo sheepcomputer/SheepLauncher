@@ -583,14 +583,14 @@ def prepare_toolbar(ui, base):
     """)
 
 
-def toolbar_choice(ui, ax, base, key, value, *, anchor=None, checked=None):
+def toolbar_choice(ui, ax, base, scale, key, value, *, anchor=None, checked=None):
     from ..workspace.pane_regression import center
 
     target = anchor if anchor is not None else ax.get_by_id("workspace-toolbar")
     bar = target.frame()
     point = (bar[0]+180, center(bar)[1]) if bar[2] > 400 else center(bar)
     print("Choosing", key, value, "from toolbar frame", bar, flush=True)
-    ui.screen.mouseMove(*point)
+    ui.screen.mouseMove(point[0]*scale, point[1]*scale)
     time.sleep(.35)
     ui.screen.mousePress(3)
     ax.get_by_id("toolbar-menu/customize-view").wait_until_actionable().click()
@@ -619,7 +619,7 @@ def visible_toolbar(ax, host, side):
     return x, y, w, h
 
 
-def traffic_lights(ui, ax, host, visible, centers=None):
+def traffic_lights(ui, ax, host, scale, visible, centers=None):
     # Use native window coordinates. The guest AX helper does not expose AXSubrole.
     # Detect the active red and green controls, then measure all three discs
     # without depending on hue (Minimize and inactive lights can be gray).
@@ -628,7 +628,7 @@ def traffic_lights(ui, ax, host, visible, centers=None):
     x, y = host[:2]
     deadline = time.monotonic() + 3
     while True:
-        image = guest_pixels(ui).crop((x, y, x+90, y+44))
+        image = guest_pixels(ui).crop((x*scale, y*scale, (x+90)*scale, (y+44)*scale)).resize((90, 44))
         red, green = [], []
         for column in range(6, 82):
             for row in range(6, 36):
@@ -671,22 +671,47 @@ def traffic_lights(ui, ax, host, visible, centers=None):
     return centers
 
 
+def check_side_header(ax, side, bar, host, lights):
+    from ..workspace.pane_regression import center, right
+
+    keys = [f"toggle-{side}-sidebar", "open-command-palette", "toggle-instance-sidebar"]
+    if side == "right":
+        keys.reverse()
+    buttons = [ax.get_by_id(key).wait_until_actionable().frame() for key in keys]
+    print(side, "toolbar buttons", dict(zip(keys, buttons)), flush=True)
+    for button in buttons:
+        if not (bar[0] <= button[0] and right(button) <= right(bar)
+                and abs(center(button)[1] - (host[1] + lights[0][1])) <= 3):
+            raise AssertionError(f"{side} header control outside toolbar or off center: {button}, {bar}")
+    for first, second in zip(buttons, buttons[1:]):
+        if not -1 <= second[0] - right(first) <= 4:
+            raise AssertionError(f"Expected adjacent controls in order {keys}, got {buttons}")
+    if side == "right":
+        panel = ax.get_by_id("instance-sidebar").wait_until_visible().frame()
+        for x, y in lights:
+            if not (panel[0] <= host[0]+x < right(panel)
+                    and panel[1] <= host[1]+y < panel[1]+panel[3]):
+                raise AssertionError(f"Window controls {lights} must sit over the left instance sidebar {panel} in {host}")
+
+
 def toolbar_layout(ui, app):
-    from ..workspace.pane_regression import center, library, native_frame
+    from ..workspace import pointer_scale
+    from ..workspace.pane_regression import center, library, native_frame, pixels
 
     with preserve_workspace(ui, app, playable=False) as root, preferences(ui, app, root) as base:
         prepare_toolbar(ui, base)
         ui.shell(base + """sed -i '' 's/^ToolbarBehavior=.*/ToolbarBehavior=hover/' "$localcfg" """)
         ax = start(ui, app)
         host = native_frame(ui)
+        scale = pointer_scale(ui)
         initial = library(ax, 0).frame()
         visible_toolbar(ax, host, "above")
         for side in ("left", "right", "below", "above"):
-            toolbar_choice(ui, ax, base, "ToolbarLayout", side, checked="ToolbarBehavior/always")
-            ui.screen.mouseMove(*center(host))
+            toolbar_choice(ui, ax, base, scale, "ToolbarLayout", side, checked="ToolbarBehavior/always")
+            ui.screen.mouseMove(*pixels(center(host), scale))
             time.sleep(.6)
             bar = visible_toolbar(ax, host, side)
-            traffic_lights(ui, ax, host, True)
+            lights = traffic_lights(ui, ax, host, scale, True)
             pane = library(ax, 0).frame()
             print("Always toolbar and Library frames", side, bar, pane, flush=True)
             x, y, w, h = bar
@@ -694,14 +719,24 @@ def toolbar_layout(ui, app):
             if min(x+w, px+pw)-max(x, px) > 2 and min(y+h, py+ph)-max(y, py) > 2:
                 raise AssertionError("Always toolbar covered the Library")
             if side in ("left", "right"):
+                check_side_header(ax, side, bar, host, lights)
+                if side == "right":
+                    ax.get_by_id("toggle-instance-sidebar", name="Hide Instance Sidebar").click()
+                    ax.get_by_id("instance-sidebar").expect_absent()
+                    visible_toolbar(ax, host, side)
+                    ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").click()
+                    ax.get_by_id("instance-sidebar").wait_until_visible()
+                    check_side_header(ax, side, bar, host, lights)
                 toggle = ax.get_by_id(f"toggle-{side}-sidebar")
                 toggle.click()
                 ax.get_by_id("workspace-tab/0").expect_absent()
-                toolbar_choice(ui, ax, base, "ToolbarBehavior", "always", anchor=toggle)
+                if side == "right" and abs(library(ax, 0).frame()[1] - py) > 1:
+                    raise AssertionError("Collapsing the right rail moved the Library vertically")
+                toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "always", anchor=toggle)
                 visible_toolbar(ax, host, side)
         if library(ax, 0).frame() != initial:
             raise AssertionError("Switching back to Above did not restore Library geometry")
-        toolbar_choice(ui, ax, base, "ToolbarLayout", "below")
+        toolbar_choice(ui, ax, base, scale, "ToolbarLayout", "below")
         ui.stop(app, menu=False)
         ax = start(ui, app)
         visible_toolbar(ax, native_frame(ui), "below")
@@ -711,9 +746,9 @@ def toolbar_layout(ui, app):
         host = native_frame(ui)
         for side in ("below", "above"):
             if side == "above":
-                toolbar_choice(ui, ax, base, "ToolbarLayout", side)
-            toolbar_choice(ui, ax, base, "ToolbarBehavior", "hidden")
-            ui.screen.mouseMove(*center(host))
+                toolbar_choice(ui, ax, base, scale, "ToolbarLayout", side)
+            toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "hidden")
+            ui.screen.mouseMove(*pixels(center(host), scale))
             tab = ax.get_by_id("workspace-tab/0")
             tab.expect_absent()
             title = ax.get_by_id("pane-drag-handle/0")
@@ -732,33 +767,45 @@ def toolbar_layout(ui, app):
                 raise AssertionError("Escape did not restore the full pane heading")
             ui.key("meta-alt-m")
             visible_toolbar(ax, host, side)
-            toolbar_choice(ui, ax, base, "ToolbarBehavior", "always")
-        check_narrow_right(ui, ax, base)
+            toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "always")
+        check_narrow_right(ui, ax, base, scale)
 
 
-def resize_launcher(ui, width):
+def resize_launcher(ui, scale, width):
     from ..workspace.pane_regression import center, drag, native_frame, right
 
     before = native_frame(ui)
     start = right(before)-2, center(before)[1]
-    drag(ui, start, (before[0]+width-2, start[1]))
+    drag(ui, start, (before[0]+width-2, start[1]), scale=scale)
     actual = native_frame(ui)
     if abs(actual[2]-width) > 2 or actual[:2] != before[:2]:
         raise AssertionError(f"Launcher resize missed {width}pt target: {before} to {actual}")
     return actual
 
 
-def check_narrow_right(ui, ax, base):
-    from ..workspace.pane_regression import center, library, native_frame, right
+def check_narrow_right(ui, ax, base, scale):
+    from ..workspace.pane_regression import center, library, native_frame, pixels, right
 
-    toolbar_choice(ui, ax, base, "ToolbarLayout", "right")
+    host = native_frame(ui)
+    for side in ("left", "right"):
+        toolbar_choice(ui, ax, base, scale, "ToolbarLayout", side)
+        bar = visible_toolbar(ax, host, side)
+        lights = traffic_lights(ui, ax, host, scale, True)
+        check_side_header(ax, side, bar, host, lights)
+        # Comfortable has a 34pt heading and a 1pt border around the Library.
+        _, y, _, height = library(ax, 0).frame()
+        top = y - host[1] - 34 - 1
+        bottom = host[1] + host[3] - y - height - 1
+        print("Comfortable outer margins", side, top, bottom, flush=True)
+        if max(abs(top - 8), abs(bottom - 8), abs(top - bottom)) > 1:
+            raise AssertionError(f"Uneven Comfortable {side} margins: top {top}, bottom {bottom}")
     ax.get_by_id("instance/WoolSource").click()
     sidebar = ax.get_by_id("instance-sidebar", name="Selected instance: WoolSource")
     sidebar.wait_until_visible()
-    toolbar_choice(ui, ax, base, "ToolbarBehavior", "hidden")
+    toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "hidden")
     original = native_frame(ui)
-    host = resize_launcher(ui, 640)
-    ui.screen.mouseMove(*center(host))
+    host = resize_launcher(ui, scale, 640)
+    ui.screen.mouseMove(*pixels(center(host), scale))
     time.sleep(.6)
     title = ax.get_by_id("pane-drag-handle/0")
 
@@ -778,15 +825,21 @@ def check_narrow_right(ui, ax, base):
         ax.get_by_id("toggle-instance-sidebar").expect_absent()
         ui.key("meta-alt-m")
         check_rail(ax, host, "right", True)
-        toggle = ax.get_by_id("toggle-instance-sidebar").wait_until_actionable().frame()
-        if right(toggle) > body[0] or geometry() != initial:
+        lights = traffic_lights(ui, ax, host, scale, True)
+        check_side_header(ax, "right", visible_toolbar(ax, host, "right"), host, lights)
+        artwork = ax.get_by_id("sidebar-change-icon").frame()
+        for x, y in lights:
+            if not (artwork[0] <= host[0]+x < right(artwork)
+                    and artwork[1] <= host[1]+y < artwork[1]+artwork[3]):
+                raise AssertionError(f"Window controls must overlay the instance artwork: {lights}, {artwork}")
+        if geometry() != initial:
             raise AssertionError("Window controls covered or moved the narrow pane")
         ui.key("esc")
         check_rail(ax, host, "right", False)
         if geometry() != initial:
             raise AssertionError("Dismissing controls changed the narrow layout")
     finally:
-        if resize_launcher(ui, original[2]) != original:
+        if resize_launcher(ui, scale, original[2]) != original:
             raise AssertionError("Original launcher frame was not restored")
 
 
@@ -809,7 +862,8 @@ def check_rail(ax, host, side, expanded):
 def toolbar_behavior(ui, app):
     from ..instance_settings.window_layout_guards import fixture_paths, set_dimensions
     from ..modpacks.import_launch import request_client_quit
-    from ..workspace.pane_regression import center, launch_game, library, live_owner, native_frame
+    from ..workspace import pointer_scale
+    from ..workspace.pane_regression import center, launch_game, library, live_owner, native_frame, pixels
 
     with preserve_workspace(ui, app) as root, preferences(ui, app, root) as base:
         prepare_toolbar(ui, base)
@@ -817,14 +871,15 @@ def toolbar_behavior(ui, app):
         set_dimensions(ui, fixture, 800, 500)
         ui.shell(fixture + r"""printf '\nOverrideJavaArgs=true\nJvmArgs=-XX:TieredStopAtLevel=1\n' >> "$cfg" """)
         ax = start(ui, app)
+        scale = pointer_scale(ui)
         x, y, _, _ = library(ax, 0).frame()
-        ui.screen.mouseMove(x+25, y+18)
+        ui.screen.mouseMove((x+25)*scale, (y+18)*scale)
         ax.get_by_id("split_pane_right").wait_until_actionable().click()
         owner = launch_game(ui, ax, fixture, ax.get_by_id("pane/0/instance/WoolSource"))
         try:
             # Activate the launcher from the empty Library area after Java took focus.
             x, y, width, height = library(ax, 1).frame()
-            ui.screen.mouseMove(x+width//2, y+height-35)
+            ui.screen.mouseMove((x+width//2)*scale, (y+height-35)*scale)
             ui.screen.mousePress(1)
             time.sleep(.8)
             host = native_frame(ui)
@@ -842,28 +897,51 @@ def toolbar_behavior(ui, app):
                     raise AssertionError(f"Temporary toolbar changed pane geometry {expected} to {actual}")
 
             def away():
-                ui.screen.mouseMove(*center(host))
+                ui.screen.mouseMove(*pixels(center(host), scale))
                 time.sleep(.7)
 
             for side in TOOLBAR_SIDES:
                 if side != "above":
-                    toolbar_choice(ui, ax, base, "ToolbarLayout", side, checked="ToolbarBehavior/always")
+                    toolbar_choice(ui, ax, base, scale, "ToolbarLayout", side, checked="ToolbarBehavior/always")
                 visible_toolbar(ax, host, side)
-                lights = traffic_lights(ui, ax, host, True)
+                lights = traffic_lights(ui, ax, host, scale, True)
                 vertical = side in ("left", "right")
+
+                if side == "right":
+                    ax.get_by_id("toggle-instance-sidebar", name="Show Instance Sidebar").click()
+                    ax.get_by_id("instance-sidebar").wait_until_visible()
+                    away()
+                    check_side_header(ax, side, visible_toolbar(ax, host, side), host, lights)
+                    expanded = placement()
+                    ax.get_by_id("toggle-right-sidebar", name="Hide Right Sidebar").click()
+                    tab.expect_absent()
+                    away()
+                    resized = placement()
+                    if any(abs(before[1] - after[1]) > 1 or after[2] <= before[2]
+                           for before, after in zip(expanded, resized)):
+                        raise AssertionError(f"Right rail collapse moved or failed to widen panes: {expanded} to {resized}")
+                    reopen = ax.get_by_id("toggle-right-sidebar", name="Show Right Sidebar")
+                    ui.screen.mouseMove(*pixels(center(reopen.wait_until_actionable().frame()), scale))
+                    ui.screen.mousePress(1)
+                    tab.wait_until_visible()
+                    away()
+                    stable(expanded)
+                    ax.get_by_id("toggle-instance-sidebar", name="Hide Instance Sidebar").click()
+                    ax.get_by_id("instance-sidebar").expect_absent()
+                    away()
 
                 def collapsed():
                     if vertical:
                         check_rail(ax, host, side, False)
                     else:
                         tab.expect_absent()
-                    traffic_lights(ui, ax, host, False, lights)
+                    traffic_lights(ui, ax, host, scale, False, lights)
 
-                toolbar_choice(ui, ax, base, "ToolbarBehavior", "hidden", checked="ToolbarLayout/"+side)
+                toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "hidden", checked="ToolbarLayout/"+side)
                 away()
                 collapsed()
                 original = placement()
-                ui.screen.mouseMove(*toolbar_edge(host, side))
+                ui.screen.mouseMove(*pixels(toolbar_edge(host, side), scale))
                 time.sleep(.7)
                 collapsed()
                 stable(original)
@@ -872,7 +950,7 @@ def toolbar_behavior(ui, app):
                 stable(original)
                 ui.key("meta-alt-m")
                 visible_toolbar(ax, host, side)
-                lights = traffic_lights(ui, ax, host, True, lights)
+                lights = traffic_lights(ui, ax, host, scale, True, lights)
                 stable(original)
                 if vertical:
                     check_rail(ax, host, side, True)
@@ -893,7 +971,7 @@ def toolbar_behavior(ui, app):
                             raise AssertionError("A wider hidden-mode rail did not shrink both panes")
                     stable(original)
                 if side == "right":
-                    narrow = resize_launcher(ui, 640)
+                    narrow = resize_launcher(ui, scale, 640)
                     away()
                     try:
                         small = placement()
@@ -903,21 +981,21 @@ def toolbar_behavior(ui, app):
                         check_rail(ax, narrow, side, False)
                         ui.key("meta-alt-m")
                         check_rail(ax, narrow, side, True)
-                        traffic_lights(ui, ax, narrow, True)
+                        traffic_lights(ui, ax, narrow, scale, True)
                         stable(small)
                         ui.key("esc")
                         check_rail(ax, narrow, side, False)
                         stable(small)
                         print("Narrow Hidden Right native and Library frames stable", small, flush=True)
                     finally:
-                        if resize_launcher(ui, host[2]) != host:
+                        if resize_launcher(ui, scale, host[2]) != host:
                             raise AssertionError("Launcher did not recover after narrow game check")
                     stable(original)
                 print(side, "hidden", "edge and keyboard checked, stable frames", original, flush=True)
                 # Use the revealed toolbar to select the next preference.
                 ui.key("meta-alt-m")
                 visible_toolbar(ax, host, side)
-                toolbar_choice(ui, ax, base, "ToolbarBehavior", "always", checked="ToolbarBehavior/hidden")
+                toolbar_choice(ui, ax, base, scale, "ToolbarBehavior", "always", checked="ToolbarBehavior/hidden")
                 away()
                 visible_toolbar(ax, host, side)
             if live_owner(ui, fixture) != owner:

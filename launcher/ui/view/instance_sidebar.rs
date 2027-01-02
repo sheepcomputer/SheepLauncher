@@ -264,12 +264,7 @@ impl Workspace {
         workspace_action(button, |this, _, cx| this.toggle_instance_sidebar(cx), cx)
     }
 
-    pub(super) fn instance_sidebar(
-        &self,
-        leading_chrome: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    pub(super) fn instance_sidebar(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let width = self.sidebar_width();
         if width == 0. {
             return None;
@@ -322,11 +317,6 @@ impl Workspace {
             .mb(pane_units(edge + 1.))
             .when(extension > 0., |panel| {
                 panel.mt(px(-extension)).pt(px(extension))
-            })
-            .when(leading_chrome, |panel| {
-                panel.pt(px(extension + self.pane_chrome_height()
-                    - top
-                    - self.pane_chrome_top_inset()))
             });
         let panel = self.sidebar_panel(panel, Some(cx), 1.);
         let bounds = self.sidebar_bounds.clone();

@@ -68,7 +68,7 @@ impl Onboarding {
         }
     }
 
-    fn layout(&self) -> Layout {
+    pub(super) fn layout(&self) -> Layout {
         Layout::parse(&self.values[toolbar::LAYOUT_KEY])
     }
 
@@ -362,7 +362,7 @@ impl Workspace {
             });
         let controls = window
             .is_fullscreen()
-            .then(|| view::window_controls_position(self.pane_appearance));
+            .then(|| view::window_controls_position(self.pane_appearance, layout));
         let tab = view::tab_pill(true, 1.)
             .gap(px(view::TITLE_GAP))
             .when(layout.is_vertical(), |tab| tab.w_full())
