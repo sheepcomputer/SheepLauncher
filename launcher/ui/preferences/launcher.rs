@@ -579,6 +579,7 @@ pub(in crate::workspace) fn apply_theme(
         (preferences["InterfaceStyle"] == "glass")
             .then(|| crate::workspace::theme::glass::Glass::from_preferences(preferences)),
         preferences["TintWithTheme"] != "false",
+        if cfg!(windows) { appearance } else { None },
     );
     crate::workspace::theme::sync_appearance(appearance.unwrap_or_else(|| cx.window_appearance()));
     cx.refresh_windows();

@@ -34,7 +34,7 @@ Keep the mouse and keyboard idle. Run this suite separately from benchmarks.
 powershell.exe -ExecutionPolicy RemoteSigned -NoProfile -NonInteractive -MTA -File .\qa\windows\run.ps1 -Data $qaData -WindowFrame -Layout
 ```
 
-After the signed-in and restart checks, `-Layout` launches 17 cases. It compares
+After the signed-in and restart checks, `-Layout` launches 23 cases. It compares
 client-relative UI Automation bounds and samples pixels in memory for the pane
 edges and both nested split gaps. Each split must show five pixels of background
 and expose a ten-pixel resize target. The tests cover all four toolbar positions,
@@ -153,7 +153,10 @@ process exit. CPU and sampled memory cover the launcher process only.
 ## Right toolbar and window spacing
 
 With the default buttons enabled and a client width of at least 672 logical
-pixels, resize the Windows Right toolbar from 140 to 360. Check both sides
+pixels, verify both side toolbars default to 171, clamp a saved width of
+140 to 171, and preserve widths of 171 and 172. At minimum width, More
+must fit inside the Right toolbar with a 5-pixel inset. Resize the Right
+toolbar up to 360. Check both sides
 of each threshold. At 208 Instance Sidebar appears, at 230 Command Palette
 appears, at 252 Hide Right Sidebar appears, and at 282 Previous and Next
 appear together and More disappears. Remaining actions stay in More in

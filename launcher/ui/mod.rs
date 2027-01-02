@@ -93,7 +93,11 @@ const TAB_BAR_HEIGHT: f32 = if cfg!(windows) {
 } else {
     44.
 };
-const TAB_RAIL_WIDTH: f32 = 164.;
+const TAB_RAIL_WIDTH: f32 = if cfg!(windows) {
+    toolbar::MIN_SIDE_WIDTH
+} else {
+    164.
+};
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";

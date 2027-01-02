@@ -49,11 +49,19 @@ fn native_window(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND
 
 pub(crate) fn round_window(window: &Window) {
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute,
     };
     if let Some(hwnd) = native_window(window) {
         let preference = DWMWCP_ROUND;
+        let border = DWMWA_COLOR_NONE;
         unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&raw const border).cast(),
+                size_of_val(&border) as u32,
+            );
             let result = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,

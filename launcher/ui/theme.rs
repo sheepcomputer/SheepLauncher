@@ -112,6 +112,7 @@ thread_local! {
 #[derive(Default)]
 struct Current {
     modes: [Option<Resolved>; 2],
+    appearance_override: Option<WindowAppearance>,
     light: bool,
     glass: Option<glass::Glass>,
     neutral: bool,
@@ -637,15 +638,23 @@ pub(super) fn sidebar_panel() -> Div {
 }
 
 pub(super) fn sync_appearance(appearance: WindowAppearance) {
-    let light = matches!(
-        appearance,
-        WindowAppearance::Light | WindowAppearance::VibrantLight
-    );
-    CURRENT.with_borrow_mut(|state| state.light = light);
+    CURRENT.with_borrow_mut(|state| {
+        state.light = matches!(
+            state.appearance_override.unwrap_or(appearance),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+    });
 }
 
-pub(super) fn install(dark: Resolved, light: Resolved, glass: Option<glass::Glass>, tint: bool) {
+pub(super) fn install(
+    dark: Resolved,
+    light: Resolved,
+    glass: Option<glass::Glass>,
+    tint: bool,
+    appearance_override: Option<WindowAppearance>,
+) {
     CURRENT.with_borrow_mut(|state| {
+        state.appearance_override = appearance_override;
         state.modes = [Some(dark), Some(light)];
         state.glass = glass;
         state.neutral = !tint;
@@ -885,6 +894,41 @@ mod log_tests {
             ("text with Error: inside", "Message"),
         ] {
             assert_eq!(infer_log_level(line), expected, "{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_scheme_survives_window_redraw_until_auto_is_selected() {
+        use WindowAppearance::{Dark, Light};
+        for (choice, system, expected) in [
+            (Some(Dark), Light, false),
+            (Some(Light), Dark, true),
+            (None, Dark, false),
+            (None, Light, true),
+        ] {
+            install(
+                resolve(&Palette::new(), &Value::Null, false),
+                resolve(&Palette::new(), &Value::Null, true),
+                None,
+                true,
+                choice,
+            );
+            sync_appearance(system);
+            assert_eq!(light_mode(), expected);
+            sync_appearance(if system == Dark { Light } else { Dark });
+            assert_eq!(
+                light_mode(),
+                if choice.is_some() {
+                    expected
+                } else {
+                    !expected
+                }
+            );
         }
     }
 }

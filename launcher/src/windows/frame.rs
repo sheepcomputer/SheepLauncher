@@ -75,10 +75,10 @@ fn refresh(hwnd: HWND) {
         let y = origin.y - rect.top;
         let diameter = (20 * GetDpiForWindow(hwnd) as i32 + 48) / 96;
         let region = CreateRoundRectRgn(
-            x - 1,
+            x,
             y,
-            x + client.right + 2,
-            y + client.bottom + 2,
+            x + client.right + 1,
+            y + client.bottom + 1,
             diameter,
             diameter,
         );

@@ -40,6 +40,9 @@ function Check-RightRail([int] $Inline, [int] $Width) {
     }
     if ($overflow) {
         $box = Get-Box $more
+        $inset = [Math]::Max(171, $Width) - $box[2] - $box[4]
+        Assert-Layout 'More inside rail' ($inset -ge 5) $true
+        if ($Width -le 171) { Assert-Layout 'minimum More inset' $inset 5 }
         Assert-Layout 'More after inline actions' ($box[0] -ge $end) $true
         $end = $box[0] + $box[4]
     }
@@ -96,9 +99,9 @@ function Check-LayoutCase([string] $Position, [int] $Width = 164, [int] $Inline 
     $script:phase = "$case / setup"
     $behavior = if ($Hidden) { 'hidden' } else { 'always' }
     $nav = if ($NoNavigation) { 'false' } else { 'true' }
-    $prefs = @($base, "ToolbarLayout=$Position", "ToolbarBehavior=$behavior", "RightToolbarWidth=$Width",
-        'LeftToolbarWidth=164', "ShowTabNavigation=$nav", 'ShowCommandPalette=true',
+    $prefs = @($base, "ToolbarLayout=$Position", "ToolbarBehavior=$behavior", "ShowTabNavigation=$nav", 'ShowCommandPalette=true',
         'PaneHeaderBehavior=always', 'PaneStyle=comfortable')
+    if ($Width) { $prefs += "LeftToolbarWidth=$Width", "RightToolbarWidth=$Width" }
     Confirm-LayoutPath $config
     [IO.File]::WriteAllLines($config, [string[]]$prefs)
     if ($Split) {
@@ -127,6 +130,7 @@ function Check-LayoutCase([string] $Position, [int] $Width = 164, [int] $Inline 
         $leading = if ($NoNavigation) { $tab } else { Get-Box 'previous-tab' }
         Assert-Layout 'leading control' $leading[0] 5
     } else {
+        Assert-Layout 'rail width' ($tab[$edge] + $tab[4]) ([Math]::Max(171, $Width))
         $footer = Get-Box 'open-launcher-settings'
         Assert-Layout 'footer edge' $footer[$edge] 5
         Assert-Layout 'footer bottom' $footer[3] 5
@@ -138,7 +142,6 @@ function Check-LayoutCase([string] $Position, [int] $Width = 164, [int] $Inline 
     Assert-Layout 'sidebar plus border' $art[$outer] 6
     if ($Position -ne 'above') { Assert-Layout 'sidebar top plus border' $art[1] 6 }
     if ($Position -eq 'right') {
-        Assert-Layout 'rail width' ($tab[2] + $tab[4]) $Width
         Check-RightRail $Inline $Width
     }
     if ($Split) {
@@ -188,11 +191,11 @@ function Test-LauncherLayout {
         }
         Check-LayoutCase above
         Check-LayoutCase below
-        Check-LayoutCase left
+        foreach ($w in 0,140,171,172) { Check-LayoutCase left $w }
         Check-LayoutCase above -NoNavigation
         Check-LayoutCase below -NoNavigation
         Check-LayoutCase left -Hidden
-        foreach ($w in 140,207,208,229,230,251,252,281,282,360) {
+        foreach ($w in 0,140,171,172,207,208,229,230,251,252,281,282,360) {
             $count = if ($w -lt 208) { 0 } elseif ($w -lt 230) { 1 } elseif ($w -lt 252) { 2 }
                      elseif ($w -lt 282) { 3 } else { 5 }
             Check-LayoutCase right $w $count
