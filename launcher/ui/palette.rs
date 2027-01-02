@@ -1252,8 +1252,6 @@ impl Workspace {
                         .justify_end()
                         .gap(px(8.))
                         .px(px(6.))
-                        .border_t_1()
-                        .border_color(color("commandPalette.divider"))
                         .child(footer_action(
                             "palette-change-keybinding",
                             "Change Keybinding",

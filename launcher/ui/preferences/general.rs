@@ -239,15 +239,17 @@ impl Preferences {
             .child(div().min_w_0().child(translate(label)))
             .child(
                 div()
-                    .w(gpui::relative(0.70))
+                    .w(px(shell::DROPDOWN_WIDTH))
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child(Self::browse_folder_button(
                         self.folder_name(format!("preferences-folder/{key}"), &self.get(key, cx)),
-                    )
-                    .child(Self::browse_folder_button(key, label, cx)),
+                        key,
+                        label,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -302,20 +304,19 @@ impl Preferences {
             .child(div().min_w_0().child(translate("Workspace")))
             .child(
                 div()
-                    .w(gpui::relative(0.70))
+                    .w(px(shell::DROPDOWN_WIDTH))
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.folder_name(
-                        "preferences-workspace-folder",
-                        &self.launcher.root.to_string_lossy(),
-                    ))
-                    .child(shell::dropdown_action(
-                        editor::button(id, label, true),
+                    .child(shell::browse_path(
+                        self.folder_name(
+                            "preferences-workspace-folder",
+                            &self.launcher.root.to_string_lossy(),
+                        ),
                         id,
+                        translate(label),
                         true,
-                        false,
                         cx,
                         move |this, window, cx| this.launcher_action(id, window, cx),
                     )),
@@ -324,18 +325,16 @@ impl Preferences {
     }
 
     fn browse_folder_button(
+        path: gpui::Stateful<Div>,
         key: &'static str,
         label: &'static str,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        shell::dropdown_action(
-            editor::button(key, "Browse…", true)
-                .w(px(FOLDER_BUTTON_WIDTH))
-                .px_1()
-                .aria_label(format!("Browse for {}", translate(label))),
+        shell::browse_path(
+            path,
             format!("preferences-folder/{key}/browse"),
+            format!("Browse for {}", translate(label)).into(),
             true,
-            false,
             cx,
             move |this, window, cx| this.browse_launcher_folder(key, window, cx),
         )
@@ -408,15 +407,19 @@ impl Preferences {
                     .child(div().min_w_0().child(translate("Instances")))
                     .child(
                         div()
-                            .w(gpui::relative(0.70))
+                            .w(px(shell::DROPDOWN_WIDTH))
                             .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
                             .relative()
                             .child(add.absolute().left(px(-38.)))
-                            .child(self.folder_name("preferences-instance-folder", &primary))
-                            .child(Self::browse_folder_button("InstanceDir", "Instances", cx)),
+                            .child(Self::browse_folder_button(
+                                self.folder_name("preferences-instance-folder", &primary),
+                                "InstanceDir",
+                                "Instances",
+                                cx,
+                            )),
                     ),
             )
             .children(folders.into_iter().enumerate().map(|(index, folder)| {
@@ -424,7 +427,7 @@ impl Preferences {
                 let displayed = display_folder_path(&folder, self.folder_base());
                 div().pt(px(FOLDER_ROW_GAP)).flex().justify_end().child(
                     div()
-                        .w(gpui::relative(0.70))
+                        .w(px(shell::DROPDOWN_WIDTH))
                         .min_w_0()
                         .flex()
                         .items_center()

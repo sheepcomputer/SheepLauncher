@@ -9,6 +9,7 @@ from ax import AXError
 from .global_installation import dismiss_error, native_picker, persisted, preferences
 from .instance_detect import guest_check
 from ..launcher_settings import open_page
+from ..settings_paths import browse_path
 from ..launcher_settings.service_settings import isolated_settings, seed
 
 
@@ -102,8 +103,7 @@ def choose_folder(ui, app):
 
         ax = general()
         folder = "preferences-folder/JavaDir"
-        browse = action(ax.get_by_id(folder + "/browse", name="Browse for Java"))
-        ax.get_by_id(folder, name="java").wait_until_visible()
+        browse = browse_path(ax, folder + "/browse", "Browse for Java", folder, "java")
         native_picker(ui, ax, browse)
         persisted(ui, base, "JavaDir", "java")
         ax.get_by_id(folder, name="java").wait_until_visible()
@@ -112,7 +112,7 @@ def choose_folder(ui, app):
         persisted(ui, base, "JavaDir", root)
         ui.stop(app, menu=False)
         ax = general()
-        ax.get_by_id(folder, name=root).wait_until_visible()
+        browse_path(ax, folder + "/browse", "Browse for Java", folder, root)
         ui.stop(app, menu=False)
         persisted(ui, base, "JavaDir", root)
 

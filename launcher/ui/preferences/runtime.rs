@@ -253,7 +253,7 @@ impl RuntimePreferences {
             variable_adding: false,
             confirm_clear: false,
             pinned_path: cx.new(|cx| {
-                TextInput::new("", "", cx)
+                TextInput::new("", "Path to Java executable", cx)
                     .inset()
                     .accessible_label("Pinned Java executable")
                     .accessible_id("java-pin-path")
@@ -870,7 +870,7 @@ impl Preferences {
                     && (self.runtime.pending_pin != Some(major) || self.global.pin_save_failed);
                 let value = if editing {
                     div()
-                        .flex_1()
+                        .w(px(shell::DROPDOWN_WIDTH))
                         .min_w_0()
                         .child(self.runtime.pinned_path.clone())
                         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -905,20 +905,11 @@ impl Preferences {
                         }))
                         .into_any_element()
                 } else {
-                    let id = format!("java-pin-edit/{major}");
-                    let path = path.clone();
-                    shell::dropdown_action(
-                        self.java_path_name(id.clone(), &path)
-                            .role(Role::Button)
-                            .aria_label(format!("Edit Java {major} pin"))
-                            .cursor_pointer(),
-                        id,
-                        can_edit,
-                        false,
+                    Self::java_browse_button(
+                        self.java_path_name(format!("java-pin-value/{major}"), &path),
+                        target,
+                        can_edit && self.runtime_ready() && !self.java_busy,
                         cx,
-                        move |this: &mut Self, window, cx| {
-                            this.edit_java_pin(major, &path, window, cx);
-                        },
                     )
                     .into_any_element()
                 };
@@ -950,7 +941,7 @@ impl Preferences {
                                                 ))
                                                 .role(Role::Group)
                                                 .aria_label(translate("Automatic"))
-                                                .flex_1()
+                                                .w(px(shell::DROPDOWN_WIDTH))
                                                 .min_w_0()
                                                 .child(value)
                                                 .into_any_element()
@@ -958,7 +949,42 @@ impl Preferences {
                                             value
                                         },
                                     )
-                                    .children(Self::java_path_buttons(
+                                    .child({
+                                        let id: SharedString =
+                                            format!("java-pin-edit/{major}").into();
+                                        let label: SharedString =
+                                            format!("Edit Java {major} pin").into();
+                                        hint_below(
+                                            shell::dropdown_action(
+                                                editor::button(id.clone(), "", can_edit)
+                                                    .size(px(30.))
+                                                    .px_0()
+                                                    .when(editing, |button| {
+                                                        button.on_mouse_down(
+                                                            gpui::MouseButton::Left,
+                                                            |_, window, _| window.prevent_default(),
+                                                        )
+                                                    })
+                                                    .aria_label(label.clone())
+                                                    .child(
+                                                        glyph(
+                                                            "rename",
+                                                            color("window.mutedText").into(),
+                                                        )
+                                                        .size(px(14.)),
+                                                    ),
+                                                id,
+                                                can_edit,
+                                                false,
+                                                cx,
+                                                move |this: &mut Self, window, cx| {
+                                                    this.edit_java_pin(major, &path, window, cx)
+                                                },
+                                            ),
+                                            label,
+                                        )
+                                    })
+                                    .child(Self::java_detect_button(
                                         target,
                                         can_edit && self.runtime_ready() && !self.java_busy,
                                         cx,
@@ -1127,6 +1153,10 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) {
         if !self.can_edit_java_pin(major) {
+            return;
+        }
+        if self.edited_java_major() == Some(major) {
+            window.focus(&self.runtime.pinned_path.read(cx).focus_handle(), cx);
             return;
         }
         self.runtime
@@ -1649,11 +1679,16 @@ impl Preferences {
                                     .role(Role::Group)
                                     .aria_label(translate(JAVA_EXECUTABLE))
                                     .a11y_synthetic_children(|tree| tree.parent_node().set_busy())
-                                    .flex_1()
+                                    .w(px(shell::DROPDOWN_WIDTH))
                             } else {
-                                self.java_path_name("java-executable-path", active)
+                                Self::java_browse_button(
+                                    self.java_path_name("java-executable-path", active),
+                                    PathTarget::Executable,
+                                    available,
+                                    cx,
+                                )
                             })
-                            .children(Self::java_path_buttons(
+                            .child(Self::java_detect_button(
                                 PathTarget::Executable,
                                 available,
                                 cx,
@@ -1732,39 +1767,41 @@ impl Preferences {
         )
     }
 
-    fn java_path_buttons(
+    fn java_path_id(target: PathTarget, action: &str) -> SharedString {
+        match target {
+            PathTarget::Executable => format!("java-executable/{action}").into(),
+            PathTarget::Pinned(major) => format!("java-pin/{major}/{action}").into(),
+        }
+    }
+
+    fn java_browse_button(
+        path: Stateful<Div>,
         target: PathTarget,
         enabled: bool,
         cx: &Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        let id = match target {
-            PathTarget::Executable => "java-executable".to_owned(),
-            PathTarget::Pinned(major) => format!("java-pin/{major}"),
-        };
-        let browse: SharedString = format!("{id}/browse").into();
-        let detect: SharedString = format!("{id}/detect").into();
-        [
-            shell::dropdown_action(
-                editor::button(browse.clone(), "Browse", enabled)
-                    .w(px(super::general::FOLDER_BUTTON_WIDTH))
-                    .px_1(),
-                browse,
-                enabled,
-                false,
-                cx,
-                move |this: &mut Self, window, cx| this.browse_java(target, window, cx),
-            ),
-            shell::dropdown_action(
-                editor::button(detect.clone(), "Detect", enabled)
-                    .w(px(super::general::FOLDER_BUTTON_WIDTH))
-                    .px_1(),
-                detect,
-                enabled,
-                false,
-                cx,
-                move |this: &mut Self, window, cx| this.open_java_detection(target, window, cx),
-            ),
-        ]
+    ) -> Stateful<Div> {
+        shell::browse_path(
+            path,
+            Self::java_path_id(target, "browse"),
+            translate("Browse"),
+            enabled,
+            cx,
+            move |this: &mut Self, window, cx| this.browse_java(target, window, cx),
+        )
+    }
+
+    fn java_detect_button(target: PathTarget, enabled: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let detect = Self::java_path_id(target, "detect");
+        shell::dropdown_action(
+            editor::button(detect.clone(), "Detect", enabled)
+                .w(px(super::general::FOLDER_BUTTON_WIDTH))
+                .px_1(),
+            detect,
+            enabled,
+            false,
+            cx,
+            move |this: &mut Self, window, cx| this.open_java_detection(target, window, cx),
+        )
     }
 
     pub(super) fn load_sheep_java(&mut self, cx: &mut Context<Self>) {
@@ -1863,12 +1900,7 @@ impl Preferences {
 }
 
 fn java_path_controls() -> Div {
-    div()
-        .w(gpui::relative(0.70))
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap_2()
+    div().min_w_0().flex().items_center().gap_2()
 }
 
 fn runtime_action(

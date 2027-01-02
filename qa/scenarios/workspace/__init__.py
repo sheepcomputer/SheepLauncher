@@ -467,7 +467,7 @@ def check_picker_sections(ui, ax, scale):
         ("instance", "Instance", (
             ("sidebar-group", "Change Group"), ("sidebar-copy", "Copy Instance"),
             ("sidebar-delete", "Delete"), ("sidebar-overview", "Edit Instance"),
-            ("sidebar-export-instance", "Export Instance…"), ("sidebar-memory", "Java Memory"),
+            ("sidebar-export-instance", "Export Instance"), ("sidebar-memory", "Java Memory"),
             ("sidebar-rename", "Rename"),
         )),
         ("pages", "Instance Settings", (
@@ -719,7 +719,7 @@ def check_sidebar_details(ui, app, root):
         ("rename", "Rename", "rename-instance-name", "Name"),
         ("group", "Change Group", "instance-overview-group", "Change group"),
         ("copy", "Copy Instance", "copy-instance-dialog", "Copy Instance: WoolTest"),
-        ("export-instance", "Export Instance…", "export-instance-dialog", "Export Instance: WoolTest"),
+        ("export-instance", "Export Instance", "export-instance-dialog", "Export Instance: WoolTest"),
         ("create-shortcut", "Create Shortcut", "shortcut-dialog", None),
         ("delete", "Delete", "delete-instance-dialog", "Remove Instance: WoolTest"),
     )

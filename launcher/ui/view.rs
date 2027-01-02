@@ -3376,16 +3376,6 @@ impl Workspace {
         );
         let icon_dialog = matches!(dialog, Dialog::Icon(_));
         let export_dialog = matches!(dialog, Dialog::Export(_));
-        let create_group = matches!(dialog, Dialog::CreateGroup { .. });
-        let memory_warning = matches!(dialog, Dialog::MemoryPressure(_));
-        let show_footer_border = !memory_warning
-            && !create_group
-            && !flat_launch_dialog
-            && !download_failure
-            && !export_dialog
-            && !shortcut_dialog
-            && !icon_dialog
-            && !matches!(dialog, Dialog::RemoveGroup { .. } | Dialog::Copy(_));
         let form_dialog = match dialog {
             Dialog::DeleteEnvironment { .. } => {
                 Some(("environment-delete-error", "environment-delete-working"))
@@ -3862,9 +3852,6 @@ impl Workspace {
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .when(show_footer_border, |footer| {
-                                footer.border_t_1().border_color(color("window.border"))
-                            })
                             .when_some(form_dialog.zip(footer_error), |footer, ((id, _), error)| {
                                 footer.child(
                                     dialog_alert(div().child(error.to_owned()), id, error)
