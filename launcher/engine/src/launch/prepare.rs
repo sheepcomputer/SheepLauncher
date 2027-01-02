@@ -60,7 +60,7 @@ struct Artifact {
     check: files::FileCheck,
 }
 
-fn arch(java: &Java) -> &str {
+pub(crate) fn arch(java: &Java) -> &str {
     match java.arch.as_str() {
         "amd64" | "x64" => "x86_64",
         "aarch64" => "arm64",
@@ -166,9 +166,12 @@ fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
     allowed
 }
 
-pub(crate) fn requires_windows_x64(profile: &Profile) -> bool {
+pub(crate) fn requires_windows_x64(profile: &Profile, arch: &str) -> bool {
+    if arch == "x86_64" {
+        return false;
+    }
     let mut x64 = BTreeSet::new();
-    let mut arm64 = BTreeSet::new();
+    let mut available = BTreeSet::new();
     for component in &profile.components {
         for lib in array(&component["libraries"])
             .iter()
@@ -185,12 +188,12 @@ pub(crate) fn requires_windows_x64(profile: &Profile) -> bool {
             if active_for(lib, "windows", "x86_64") {
                 x64.insert(name.artifact);
             }
-            if active_for(lib, "windows", "arm64") {
-                arm64.insert(name.artifact);
+            if active_for(lib, "windows", arch) {
+                available.insert(name.artifact);
             }
         }
     }
-    !x64.is_subset(&arm64)
+    !x64.is_subset(&available)
 }
 
 struct Coordinates<'a> {
@@ -1806,19 +1809,46 @@ mod tests {
             majors: vec![17],
             java_name: "fixture".into(),
         };
-        assert!(requires_windows_x64(&profile));
+        assert!(requires_windows_x64(&profile, "arm64"));
         profile.components[0]["+libraries"] = json!([
             {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows-arm64"}
         ]);
-        assert!(requires_windows_x64(&profile));
+        assert!(requires_windows_x64(&profile, "arm64"));
         profile.components[0]["libraries"][2]["natives"]["windows-arm64"] =
             json!("natives-windows-arm64");
-        assert!(!requires_windows_x64(&profile));
+        assert!(!requires_windows_x64(&profile, "arm64"));
         profile.components[0]["+libraries"][0]["rules"] =
             json!([{"action":"allow","os":{"name":"linux"}}]);
-        assert!(requires_windows_x64(&profile));
+        assert!(requires_windows_x64(&profile, "arm64"));
         profile.components.clear();
-        assert!(!requires_windows_x64(&profile));
+        assert!(!requires_windows_x64(&profile, "arm64"));
+    }
+
+    #[test]
+    fn windows_x86_requires_coverage_for_each_native_module() {
+        let mut profile = Profile {
+            components: vec![json!({"libraries":[
+                {"name":"org.lwjgl:lwjgl:3.3.3:natives-windows"},
+                {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows"},
+                {"name":"org.lwjgl:lwjgl:3.3.3:natives-windows-x86"}
+            ]})],
+            minecraft: json!({}),
+            majors: vec![17],
+            java_name: "fixture".into(),
+        };
+        assert!(requires_windows_x64(&profile, "x86"));
+        profile.components[0]["+libraries"] = json!([
+            {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows-32"}
+        ]);
+        assert!(!requires_windows_x64(&profile, "x86"));
+        profile.components[0]["+libraries"][0]["rules"] =
+            json!([{"action":"allow","os":{"name":"windows","arch":"amd64"}}]);
+        assert!(requires_windows_x64(&profile, "x86"));
+        profile.components[0] = json!({"libraries":[
+            {"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4","natives":{"windows":"natives-windows-${arch}"}}
+        ]});
+        assert!(!requires_windows_x64(&profile, "x86"));
+        assert!(requires_windows_x64(&profile, "arm64"));
     }
 
     #[test]

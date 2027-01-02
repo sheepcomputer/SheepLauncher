@@ -26,7 +26,7 @@ mod linked;
 mod logs;
 mod options;
 pub(crate) use options::supports_demo;
-pub(crate) use prepare::requires_windows_x64;
+pub(crate) use prepare::{arch as java_arch, requires_windows_x64};
 mod player;
 mod prepare;
 mod process;

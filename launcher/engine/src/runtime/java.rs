@@ -346,7 +346,7 @@ fn sort_detected(versions: &mut [Java]) {
 
 fn runtime_target(profile: &Profile) -> (std::borrow::Cow<'_, str>, &'static str) {
     let platform = super::install::platform();
-    if platform == "windows-arm64" && crate::launch::requires_windows_x64(profile) {
+    if platform == "windows-arm64" && crate::launch::requires_windows_x64(profile, "arm64") {
         return (
             format!("{}-windows-x64", profile.java_name).into(),
             "windows-x64",
@@ -358,8 +358,7 @@ fn runtime_target(profile: &Profile) -> (std::borrow::Cow<'_, str>, &'static str
 impl Java {
     fn supports_natives(&self, profile: &Profile) -> bool {
         !cfg!(windows)
-            || !matches!(self.arch.as_str(), "aarch64" | "arm64")
-            || !crate::launch::requires_windows_x64(profile)
+            || !crate::launch::requires_windows_x64(profile, crate::launch::java_arch(self))
     }
 
     pub(crate) fn major(&self) -> u64 {
@@ -378,7 +377,10 @@ impl Java {
         report: &dyn Fn(&str, &str),
     ) -> Result<(), String> {
         if !self.supports_natives(profile) {
-            return Err("This instance requires x64 Java because its LWJGL libraries lack Windows ARM64 natives. Select an x64 Java executable or enable automatic Java selection and download.".into());
+            return Err(format!(
+                "This instance lacks Windows {} LWJGL natives. Select an x64 Java executable or enable automatic Java selection and download.",
+                crate::launch::java_arch(self)
+            ));
         }
         if !self.is_64bit() && crate::settings::number(settings, "MaxMemAlloc") > 2048 {
             report(
@@ -986,10 +988,10 @@ mod tests {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, b"fixture").unwrap();
             }
-            let select = |explicit: &str| {
+            let select = |profile: &Profile, explicit: &str, preferred_arch: &str| {
                 engine.select_java(
                     &Config::new(),
-                    &profile,
+                    profile,
                     Selection {
                         override_path: explicit,
                         preferred_path: Some(&preferred),
@@ -998,11 +1000,20 @@ mod tests {
                     },
                     &|| false,
                     |path| {
-                        let arm = path == preferred;
+                        let is_preferred = path == preferred;
                         Ok(Java {
                             path: path.to_owned(),
-                            version: if arm { "17".into() } else { major.to_string() },
-                            arch: if arm { "aarch64" } else { "amd64" }.into(),
+                            version: if is_preferred && major == 21 {
+                                "17".into()
+                            } else {
+                                major.to_string()
+                            },
+                            arch: if is_preferred {
+                                preferred_arch
+                            } else {
+                                "amd64"
+                            }
+                            .into(),
                             runtime_home: None,
                             vendor: String::new(),
                             warnings: String::new(),
@@ -1010,8 +1021,25 @@ mod tests {
                     },
                 )
             };
-            assert_eq!(select("").unwrap().path, managed);
-            assert!(select(preferred.to_str().unwrap()).is_err());
+            let explicit = preferred.to_str().unwrap();
+            assert_eq!(select(&profile, "", "aarch64").unwrap().path, managed);
+            assert!(select(&profile, explicit, "aarch64").is_err());
+            if legacy {
+                for arch in ["x86", "i386", "i586", "i686"] {
+                    assert_eq!(select(&profile, "", arch).unwrap().path, managed);
+                    let error = select(&profile, explicit, arch).err().unwrap();
+                    assert!(error.contains("Windows x86") && error.contains("x64 Java"));
+                }
+                let mut profile = profile;
+                profile.components[0]["+libraries"] = serde_json::json!([
+                    {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows-x86"}
+                ]);
+                assert_eq!(select(&profile, "", "x86").unwrap().path, preferred);
+                profile.components[0] = serde_json::json!({"libraries":[
+                    {"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4","natives":{"windows":"natives-windows-${arch}"}}
+                ]});
+                assert_eq!(select(&profile, explicit, "i386").unwrap().path, preferred);
+            }
         }
     }
 

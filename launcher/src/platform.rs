@@ -42,19 +42,21 @@ pub enum GameShortcut {
     Instance(InstanceAction),
 }
 
-pub fn executable(path: &std::path::Path) -> bool {
+pub fn executable(path: &std::path::Path) -> std::io::Result<bool> {
+    let metadata = path.metadata()?;
+    if !metadata.is_file() {
+        return Ok(false);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        Ok(metadata.permissions().mode() & 0o111 != 0)
     }
     #[cfg(windows)]
     {
-        path.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        Ok(path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
     }
 }
 

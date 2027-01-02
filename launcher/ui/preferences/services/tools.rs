@@ -78,7 +78,7 @@ impl ToolPath {
 }
 
 fn executable(path: &Path) -> bool {
-    crate::platform::executable(path)
+    crate::platform::executable(path).unwrap_or(false)
 }
 
 pub(super) fn resolve_editor(value: &str) -> Option<String> {
