@@ -607,6 +607,14 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                if matches!(event.keystroke.key.as_str(), "escape" | "enter")
+                    && matches!(&this.dialog, Some(Dialog::Shortcut(shortcut)) if shortcut.choosing_profile)
+                {
+                    this.dismiss_shortcut_accounts(cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.palette.is_some() {
                     this.command_palette_key(event, window, cx);
                     return;
@@ -3197,16 +3205,11 @@ impl Workspace {
 
     fn icon_strip(
         &self,
-        current_icon: &str,
+        picker: &super::instance_icons::IconDialog,
         enabled: bool,
         cx: &Context<Self>,
-        activate: impl Fn(&mut Self, &str, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
-        let prefix = match self.dialog {
-            Some(Dialog::Copy(_)) => "copy-icon-built-in",
-            Some(Dialog::Shortcut(_)) => "shortcut-icon-built-in",
-            _ => "instance-icon-built-in",
-        };
+        let current_icon = picker.selected.as_str();
         let has_custom = self
             .launcher
             .as_ref()
@@ -3223,12 +3226,10 @@ impl Workspace {
                     .map(|(key, label, _)| (*key, SharedString::from(*label))),
             );
         let tiles = choices.enumerate().map(|(index, (key, label))| {
-            if let Some(Dialog::Icon(picker)) = &self.dialog
-                && selected_key == key
-            {
+            if selected_key == key {
                 instance_icons::reveal_initial_icon(&picker.built_in_scroll, index);
             }
-            let id = format!("{prefix}/{key}");
+            let id = format!("instance-icon-built-in/{key}");
             let selected = selected_key == key;
             let can_apply = enabled && current_icon != key;
             let tile = div()
@@ -3261,29 +3262,17 @@ impl Workspace {
             if !can_apply {
                 return disabled_control(tile);
             }
-            let activate = activate.clone();
-            workspace_button_action(tile, cx, move |this, _, cx| activate(this, key, cx))
+            workspace_button_action(tile, cx, move |this, _, cx| {
+                this.select_instance_icon(key, cx)
+            })
         });
-        if let Some(Dialog::Icon(picker)) = &self.dialog {
-            return instance_icons::icon_picker_row(
-                &picker.built_in_scroll,
-                "general-instance-icon-strip",
-                "instance-icon-built-in-scrollbar",
-                "Default instance icons",
-                tiles.collect(),
-                enabled,
-            );
-        }
-        general_group().child(
-            div()
-                .id("general-instance-icon-strip")
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .p_2()
-                .children(tiles),
+        instance_icons::icon_picker_row(
+            &picker.built_in_scroll,
+            "general-instance-icon-strip",
+            "instance-icon-built-in-scrollbar",
+            "Default instance icons",
+            tiles.collect(),
+            enabled,
         )
     }
 
@@ -3394,8 +3383,9 @@ impl Workspace {
             && !flat_launch_dialog
             && !download_failure
             && !export_dialog
+            && !shortcut_dialog
             && !icon_dialog
-            && !matches!(dialog, Dialog::RemoveGroup { .. });
+            && !matches!(dialog, Dialog::RemoveGroup { .. } | Dialog::Copy(_));
         let form_dialog = match dialog {
             Dialog::DeleteEnvironment { .. } => {
                 Some(("environment-delete-error", "environment-delete-working"))
@@ -3452,13 +3442,14 @@ impl Workspace {
                 "Change Icon",
                 form()
                     .child(section_title("Instance icon"))
-                    .child(self.icon_strip(
-                        &picker.selected,
-                        ready && !picker.loading && !picker.instance.locked && self.session_for(&picker.instance.id).is_none(),
-                        cx,
-                        Self::select_instance_icon,
-                    ))
+                    .child(self.icon_strip(picker, ready && self.can_select_icon(picker), cx))
                     .child(self.custom_instance_icons(picker, cx))
+                    .when_some(picker.shortcut_source_icon(), |body, original| {
+                        let enabled = self.can_select_icon(picker) && original != picker.selected;
+                        let original = original.to_owned();
+                        body.child(control("shortcut-instance-icon", "Use Instance Icon", enabled)
+                            .on_workspace_action(cx, move |this, _, cx| this.select_instance_icon(&original, cx)))
+                    })
                     .into_any_element(),
                 None,
             ),
@@ -4261,16 +4252,6 @@ fn icon_navigation(
         window.refresh();
         cx.stop_propagation();
     })
-}
-
-fn general_group() -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .rounded(px(12.0))
-        .bg(color("controls.card"))
 }
 
 fn section_title(label: impl Into<SharedString>) -> Div {

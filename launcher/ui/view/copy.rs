@@ -18,6 +18,43 @@ const MODES: [(CopyMode, &str, &str); 4] = [
 ];
 
 impl Workspace {
+    pub(super) fn draft_icon_button(
+        &self,
+        id: &'static str,
+        description: &'static str,
+        icon: &str,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        copy_action(
+            div()
+                .id(id)
+                .accessibility_id(id)
+                .role(Role::Button)
+                .aria_label("Change Icon")
+                .aria_description(description)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(color("window.border"))
+                .bg(color("window.control"))
+                .child(
+                    library_icon(self.launcher.as_ref(), icon)
+                        .size(px(17.))
+                        .flex_none(),
+                )
+                .child(div().truncate().child("Change Icon")),
+            enabled,
+            cx,
+            |this, _, cx| this.open_draft_icons(cx),
+        )
+    }
+
     pub(in crate::workspace) fn copy_body(&self, copy: &CopyDialog, cx: &Context<Self>) -> Div {
         let enabled = !self.busy;
         let all = copy.all_contents();
@@ -36,24 +73,12 @@ impl Workspace {
             div().min_w_0().truncate().child(group),
             |copy| copy.choosing_group = !copy.choosing_group,
         );
-        let icon_trigger = copy_disclosure(
+        let icon_trigger = self.draft_icon_button(
             "copy-icon",
-            ("Icon", "Choose an instance icon".into()),
-            copy.choosing_icon,
+            "Choose an icon for the copy",
+            icon,
             enabled,
             cx,
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .child(
-                    library_icon(self.launcher.as_ref(), icon)
-                        .size(px(17.))
-                        .flex_none(),
-                )
-                .child(div().truncate().child("Change Icon")),
-            |copy| copy.choosing_icon = !copy.choosing_icon,
         );
         form()
             .child(
@@ -68,18 +93,6 @@ impl Workspace {
             })
             .when(copy.group == GroupChoice::New, |form| {
                 form.child(field("Group name", copy.new_group.clone()))
-            })
-            .when(copy.choosing_icon, |form| {
-                form.child(
-                    self.icon_strip(icon, enabled, cx, |this, icon, cx| {
-                        this.update_copy(cx, |copy| copy.icon = Some(icon.to_owned()));
-                    })
-                    .on_key_down(|event, _, cx| {
-                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
             })
             .child(
                 div()

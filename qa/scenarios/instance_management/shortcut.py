@@ -35,9 +35,18 @@ def create_sheep(ui, mode, row, name=None):
     control = open_dialog(ui).get_by_id
     if mode == "desktop":
         control("shortcut-icon").click()
-        control("shortcut-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
-        control("shortcut-icon-built-in/stone").expect_absent()
+        picker = ui.ax("sheep").within("instance-icon-dialog").get_by_id
+        picker("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
+        picker("instance-icon-built-in/stone").expect_absent()
+        picker("instance-icon-add").wait_until_actionable()
+        picker("instance-icon-built-in/sheep-gradient:benibana").click()
+        picker("instance-icon-done").click()
         control("shortcut-icon").click()
+        picker("instance-icon-built-in/sheep-gradient:benibana", name="Benibana, selected").wait_until_visible()
+        picker("shortcut-instance-icon").wait_until_actionable().click()
+        picker("instance-icon-built-in/grass", name="Sheep · Default, selected").wait_until_visible()
+        picker("instance-icon-done").click()
+        control("shortcut-desktop").expect_checked()
     if name:
         print("Sheep shortcut dialog ready for independent fixture name", flush=True)
         control("shortcut-name").fill(name)
@@ -54,18 +63,41 @@ def create_sheep(ui, mode, row, name=None):
         # folder in the generated command and the running game separately.
         control("shortcut-world/0").expect_checked()
     elif mode in ("options", "secondary"):
-        control("shortcut-account").click()
-        control(f"shortcut-profile/{row + 1}").click()
+        ax = ui.ax("sheep")
+        account = control("shortcut-account")
+
+        def geometry():
+            return ax.get_by_id("shortcut-dialog").frame(), account.frame(), control("shortcut-submit").frame()
+
+        initial = geometry()
+        account.click()
+        ax.get_by_id("shortcut-profile/0", name="Default Account").expect_checked()
+        if geometry() != initial:
+            raise AssertionError("Opening the account menu moved the shortcut form")
+        ui.key("esc")
+        ax.get_by_id("shortcut-accounts").expect_absent()
+        account.click()
+        selected = ax.get_by_id(f"shortcut-profile/{row + 1}")
+        selected.click()
+        ax.get_by_id("shortcut-accounts").expect_absent()
+        if geometry() != initial:
+            raise AssertionError("Selecting an account moved the shortcut form")
+        account.click()
+        selected.expect_checked()
+        ui.key("enter")
+        ax.get_by_id("shortcut-accounts").expect_absent()
+        control("shortcut-submit").wait_until_actionable()
     control("shortcut-submit").click()
     control("shortcut-created").wait_until_visible()
     control("shortcut-close").click()
 
 
 def destinations(ui, app):
+    from .creation_icon import creation_fixture
     from ..launcher_settings.engine_preferences import _pick
     from ..modpacks.archives import action
 
-    with shortcut_fixture(ui, app, playable=False) as root:
+    with shortcut_fixture(ui, app, playable=False) as root, creation_fixture(ui) as (_, _, icon_key):
         ident = uuid.uuid4().hex
         name = "WoolLocal" + ident[:12]
         base = root + f'''
@@ -125,6 +157,11 @@ def destinations(ui, app):
             target.click()
             target.expect_checked()
             dialog.get_by_id("shortcut-name").fill(name)
+            dialog.get_by_id("shortcut-icon").click()
+            picker = ax.within("instance-icon-dialog")
+            picker.get_by_role("AXRadioButton", name=icon_key).wait_until_actionable().click()
+            picker.get_by_id("instance-icon-done").click()
+            target.expect_checked()
             dialog.get_by_id("shortcut-submit").click()
             dialog.get_by_id("shortcut-created").wait_until_visible(25)
             dialog.get_by_id("shortcut-close").click()
@@ -138,6 +175,15 @@ def destinations(ui, app):
                     test -x "$script" && test ! -L "$bundle" || exit 74
                     test "$(cat "$folder/Occupied.app")" = "$id"
                 ''')
+            ui.shell(applications + r'''
+                grep -Fxq 'iconKey=grass' "$cfg" || exit 76
+                original="$folder/$(basename "$bundle")/Contents/Resources/Icon.icns"
+                chosen="$bundle/Contents/Resources/Icon.icns"
+                test -s "$original" && test -s "$chosen" || exit 77
+                status=0
+                cmp -s "$original" "$chosen" || status=$?
+                test "$status" -eq 1 || exit 78
+            ''')
         finally:
             if ui.process and ui.process.poll() is None:
                 ui.stop(app, menu=False)
