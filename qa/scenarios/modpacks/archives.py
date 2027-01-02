@@ -615,7 +615,7 @@ def checked(element, expected):
 
 
 def open_export_dialog(ax):
-    action(ax, "sidebar-export-instance", "Export Instance…").click()
+    action(ax, "sidebar-export-instance", "Export Instance").click()
     ax.get_by_id("export-instance-dialog", name="Export Instance: WoolSource").wait_until_visible()
     return ax.within("export-instance-dialog")
 
@@ -640,7 +640,6 @@ def retry_export_preview(ui, ax, base):
         )).wait_until_visible()
         retry = action(dialog, "export-retry", "Retry file list")
         retry.wait_until_actionable()
-        dialog.get_by_id("export-refresh").expect_absent()
         dialog.get_by_id("export-file-tree").expect_absent()
     finally:
         check(ui, base + r'''
@@ -657,7 +656,7 @@ def retry_export_preview(ui, ax, base):
     dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
     dialog.get_by_id("export-instance-error").expect_absent()
     retry.expect_absent()
-    action(dialog, "export-refresh", "Refresh file list").wait_until_actionable()
+    dialog.get_by_id("export-instance-confirm").wait_until_actionable()
     check(ui, base + 'test ! -e "$homezip" && test "$(cat "$src/bin/modpack.jar")" = "$tag"',
           "Retry changed the source or published a ZIP")
     print("Recovered an unavailable initial file list using Retry", flush=True)
@@ -851,9 +850,8 @@ def export(ui, app, *, selection):
             ''', "Linked bin entry left a ZIP or changed source")
             print("Rejected a linked selected bin file with no partial output", flush=True)
             check(ui, base + 'mv "$src/config/$key" "$dir/held"', "Could not hold a default-selected file")
-            refresh = action(dialog, "export-refresh", "Refresh file list")
-            search = dialog.get_by_id("export-file-search")
-            selected = dialog.get_by_role("AXCheckBox", name=f"config/{key}")
+            dialog.get_by_role("AXButton", name="Expand config").click()
+            selected = dialog.get_by_role("AXCheckBox", name=key)
             try:
                 save.click()
                 ax.get_by_role("AXButton", name="Save").click()
@@ -863,26 +861,24 @@ def export(ui, app, *, selection):
                 save.wait_until_actionable()
                 check(ui, base + 'test ! -e "$homezip" && test ! -L "$homezip"',
                       "A stale default selection left a ZIP")
-                search.fill(key)
+                refresh = action(dialog, "export-retry", "Retry file list")
                 selected.expect_checked()
                 with held_engine(ui):
                     refresh.click()
                     dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
-                    refresh.expect_disabled()
-                    search.expect_disabled()
+                    refresh.expect_absent()
                     save.expect_disabled()
-                refresh.wait_until_actionable()
+                save.wait_until_actionable()
                 dialog.get_by_id("export-instance-error").expect_absent()
-                search.run("value", value=key)
+                refresh.expect_absent()
                 selected.expect_absent()
             finally:
                 check(ui, base + 'mv "$dir/held" "$src/config/$key"', "Could not restore the previewed file")
-            refresh.click()
-            selected.wait_until_actionable()
-            checked(selected, False)
-            selected.click()
+            action(dialog, "export-instance-cancel", "Cancel").click()
+            ax.get_by_id("export-instance-dialog").expect_absent()
+            dialog = open_export(ax)
+            dialog.get_by_role("AXButton", name="Expand config").click()
             selected.expect_checked()
-            search.fill("")
             dialog.get_by_id("export-preview").expect_absent()
             check(ui, base + r'''
                 printf unseen > "$src/config/added-after-preview"

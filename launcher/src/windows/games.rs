@@ -20,7 +20,8 @@ use windows_sys::Win32::{
     },
 };
 
-const DISCOVERY: Duration = Duration::from_secs(60);
+const RETRY_LIMIT: Duration = Duration::from_secs(60);
+const INITIAL_DISCOVERY: Duration = Duration::from_secs(300);
 const STABLE: Duration = Duration::from_millis(200);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -97,7 +98,7 @@ impl Retry {
     }
 
     fn defer(&mut self, now: Instant) -> bool {
-        if now.duration_since(*self.started.get_or_insert(now)) >= DISCOVERY {
+        if now.duration_since(*self.started.get_or_insert(now)) >= RETRY_LIMIT {
             return false;
         }
         self.next = Some(now + STABLE);
@@ -970,8 +971,17 @@ impl Game {
     }
 }
 
+fn discovery_interval(elapsed: Duration) -> Duration {
+    if elapsed < RETRY_LIMIT {
+        STABLE
+    } else {
+        Duration::from_secs(1)
+    }
+}
+
 fn run_client(process: GameProcess, pid: u32, host: HWND, state: Arc<Mutex<Client>>) {
     let mut started = Instant::now();
+    let mut discovery_limit = INITIAL_DISCOVERY;
     let mut candidate = None;
     let mut embedded: Option<Embedded> = None;
     let mut retry = Retry::default();
@@ -990,17 +1000,18 @@ fn run_client(process: GameProcess, pid: u32, host: HWND, state: Arc<Mutex<Clien
             state.lock().unwrap().clear_window();
             embedded = None;
             started = now;
+            discovery_limit = RETRY_LIMIT;
             next_preview = now;
             retry = Retry::default();
             focus_retry = Retry::default();
         }
         if embedded.is_none() {
-            if now.duration_since(started) >= DISCOVERY {
+            if now.duration_since(started) >= discovery_limit {
                 break;
             }
             let Some(hwnd) = discover(pid) else {
                 candidate = None;
-                thread::park_timeout(STABLE);
+                thread::park_timeout(discovery_interval(now.duration_since(started)));
                 continue;
             };
             let (previous, since) = candidate.get_or_insert((hwnd, now));
@@ -1122,6 +1133,15 @@ mod tests {
     use windows_sys::{Win32::System::LibraryLoader::GetModuleHandleW, w};
 
     #[test]
+    fn windows_game_slow_start_reduces_polling_before_fallback() {
+        assert_eq!(discovery_interval(Duration::ZERO), STABLE);
+        let slow = Duration::from_secs(150);
+        assert!(slow < INITIAL_DISCOVERY);
+        assert_eq!(discovery_interval(slow), Duration::from_secs(1));
+        assert_eq!(RETRY_LIMIT, Duration::from_secs(60));
+    }
+
+    #[test]
     fn windows_game_retry_is_bounded() {
         let mut retry = Retry::default();
         let start = Instant::now();
@@ -1131,7 +1151,7 @@ mod tests {
         assert!(retry.due(start + STABLE));
         assert!(retry.defer(start + STABLE));
         assert!(!retry.due(start + STABLE));
-        assert!(!retry.defer(start + DISCOVERY));
+        assert!(!retry.defer(start + RETRY_LIMIT));
     }
 
     #[test]

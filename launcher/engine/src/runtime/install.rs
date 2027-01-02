@@ -30,6 +30,28 @@ pub(super) enum AutomaticRuntime {
     DownloadFailed(String),
 }
 
+#[cfg(any(windows, test))]
+fn publish_windows_runtime(
+    mut publish: impl FnMut() -> std::io::Result<()>,
+    mut wait_and_validate: impl FnMut(std::time::Duration) -> Result<(), String>,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let mut delay = 40;
+    loop {
+        match publish() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                    && start.elapsed() < std::time::Duration::from_secs(8) =>
+            {
+                wait_and_validate(std::time::Duration::from_millis(delay))?;
+                delay = (delay * 2).min(400);
+            }
+            Err(error) => return Err(format!("Could not publish the Java runtime. {error}")),
+        }
+    }
+}
+
 struct RuntimeStage {
     root: PathBuf,
     root_id: (u64, u64),
@@ -894,6 +916,8 @@ impl Engine {
         persist: impl FnOnce() -> Result<(), String>,
     ) -> Result<PathBuf, String> {
         let _config_guard = self.library_mutation()?;
+        #[cfg(windows)]
+        let mut config_guard_slot = Some(_config_guard);
         let RuntimeStage {
             root,
             root_id,
@@ -933,6 +957,31 @@ impl Engine {
         if previous.is_some() {
             exchange(&dest, &target)?;
         } else {
+            #[cfg(windows)]
+            if download.is_none() {
+                publish_windows_runtime(
+                    || crate::platform_fs::rename_exclusive(&dest, &target),
+                    |delay| {
+                        drop(config_guard_slot.take());
+                        std::thread::sleep(delay);
+                        if cancelled() || self.stopping() {
+                            return Err("Aborted".into());
+                        }
+                        config_guard_slot = Some(self.library_mutation()?);
+                        if self.java_dir()? != root
+                            || super::directory_identity(&root) != Some(root_id)
+                            || target.try_exists().map_err(|e| e.to_string())?
+                            || runtime_tree(&dest, cancelled)? != installed
+                        {
+                            return Err("The Java installation changed during publication.".into());
+                        }
+                        Ok(())
+                    },
+                )?;
+            } else {
+                rename_exclusive(&dest, &target)?;
+            }
+            #[cfg(not(windows))]
             rename_exclusive(&dest, &target)?;
         }
         let result = previous
@@ -976,6 +1025,44 @@ impl Engine {
 #[cfg(test)]
 mod windows_runtime_tests {
     use super::*;
+
+    #[test]
+    fn windows_runtime_rechecks_before_retrying_a_locked_move() {
+        let mut attempts = 0;
+        publish_windows_runtime(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(std::io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        for code in [32, 33] {
+            let mut calls = 0;
+            let error = publish_windows_runtime(
+                || {
+                    calls += 1;
+                    Err(std::io::Error::from_raw_os_error(code))
+                },
+                |_| Err("Aborted".into()),
+            )
+            .unwrap_err();
+            assert_eq!(error, "Aborted");
+            assert_eq!(calls, 1);
+        }
+        assert!(
+            publish_windows_runtime(
+                || Err(std::io::Error::from_raw_os_error(183)),
+                |_| panic!("must not retry an occupied destination"),
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn windows_runtime_prefers_native_arm_and_allows_x64_fallback() {
