@@ -507,6 +507,8 @@ pub struct Workspace {
     selection: std::io::Result<platform::TabSelection>,
     #[cfg(windows)]
     games: platform::GameWindows,
+    #[cfg(windows)]
+    taskbar: platform::Taskbar,
     sessions: Vec<Session>,
     environment_runs: Vec<environment_runtime::Run>,
     tabs: Tabs,
@@ -872,6 +874,8 @@ impl Workspace {
             selection: platform::TabSelection::new(),
             #[cfg(windows)]
             games: platform::GameWindows::new(window),
+            #[cfg(windows)]
+            taskbar: platform::Taskbar::default(),
             sessions: Vec::new(),
             environment_runs: Vec::new(),
             tabs: Tabs::new(),
@@ -1228,6 +1232,29 @@ impl Workspace {
         }
         if let Some(pid) = self.games.focus_pid() {
             self.reflect_game_focus(pid, cx);
+        }
+        if let Some((pid, command)) = self.games.keyboard_command(
+            !self.close_pending && !self.game_overlay_open(),
+            &self.settings.keybindings,
+        ) {
+            let bindings = self.settings.keybindings.clone();
+            let home = self.home;
+            cx.defer(move |cx| {
+                let _ = home.update(cx, |workspace, window, cx| {
+                    if bindings == workspace.settings.keybindings
+                        && !workspace.close_pending
+                        && !workspace.game_overlay_open()
+                        && workspace.games.focus_pid() == Some(pid)
+                        && workspace
+                            .selected_session()
+                            .and_then(|s| s.game.as_ref())
+                            .map(RunningGame::id)
+                            == Some(pid)
+                    {
+                        workspace.run_command(command, window, cx);
+                    }
+                });
+            });
         }
         if self.games.has_games() && !self.game_overlay_open() && self.game_only.is_none() {
             let hovered = self
@@ -2135,8 +2162,6 @@ impl Workspace {
             if finished_palette {
                 self.publish_selection();
             } else if was_overlay {
-                // The native Windows client needs keyboard focus again once
-                // the blocking dialog has released the workspace.
                 #[cfg(windows)]
                 self.publish_game_layout(true);
                 #[cfg(not(windows))]

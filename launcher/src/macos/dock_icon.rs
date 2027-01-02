@@ -143,6 +143,21 @@ unsafe extern "C" {
     fn mw_copy_application_icon(pixels: *mut u8, side: usize) -> bool;
 }
 
+#[cfg(windows)]
+pub(crate) fn window_artwork(light: bool) -> (&'static str, &'static [u8]) {
+    let (id, artwork) = SELECTED.get().map_or_else(
+        || {
+            if light {
+                ("Default", &DYNAMIC[0])
+            } else {
+                ("Dark", &DYNAMIC[1])
+            }
+        },
+        |icon| (icon.id, &icon.artwork),
+    );
+    (id, artwork.closest(128).pixels)
+}
+
 pub(crate) fn active_preview(side: u32) -> Arc<RenderImage> {
     if let Some(icon) = SELECTED.get() {
         return icon.artwork.closest(side).image();

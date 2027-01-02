@@ -254,7 +254,7 @@ impl ThemeDocument {
         let folder = custom_theme::folder(&self.root, &self.id, Kind::Colors)?;
         let path = folder.join(DEFINITION);
         #[cfg(windows)]
-        let guard = crate::platform::open_file(&path)?;
+        let _guard = sheep_engine::platform::lock_preferences_directory(&folder)?;
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         #[cfg(unix)]
@@ -262,6 +262,7 @@ impl ThemeDocument {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
             .open(&folder)?;
+        #[cfg(unix)]
         guard.lock()?;
         if read_document(&path)? != self.original {
             return Err(invalid(

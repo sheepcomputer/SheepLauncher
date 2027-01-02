@@ -41,8 +41,6 @@ impl Configuration {
     }
 }
 
-// std::fs::File maps both ERROR_NO_DATA and a broken pipe to Ok(0).
-// Peek first so a slow but connected peer can still finish its message.
 fn read_message(pipe: &mut File, bytes: &mut [u8]) -> io::Result<Option<usize>> {
     let mut available = 0;
     if unsafe {
@@ -65,7 +63,6 @@ fn read_message(pipe: &mut File, bytes: &mut [u8]) -> io::Result<Option<usize>> 
 }
 
 pub(super) fn exchange(mut stream: File, payload: &[u8]) -> io::Result<()> {
-    // A single message is the entire request. Never retry a partial write.
     if stream.write(payload)? != payload.len() {
         return Err(io::ErrorKind::WriteZero.into());
     }
@@ -84,16 +81,13 @@ fn serve(mut listener: File, name: &str, sender: async_channel::Sender<PendingOp
     let mut peers = Vec::<(File, Instant)>::new();
     let mut input = vec![0; OPEN_LIMIT];
     while !sender.is_closed() {
-        // PIPE_NOWAIT lets an incomplete client expire without blocking others.
         let connected =
             unsafe { ConnectNamedPipe(listener.as_raw_handle(), std::ptr::null_mut()) } != 0;
         let status = io::Error::last_os_error().raw_os_error();
         if connected || status != Some(ERROR_PIPE_LISTENING as i32) {
-            // Keep a listening instance alive while previous replies are pending.
             let Ok(next) =
                 create_frontend_pipe(name, false, MAX_PEERS as u32 + 2, OPEN_LIMIT as u32)
             else {
-                // Retain endpoint ownership if a replacement cannot be allocated.
                 unsafe {
                     DisconnectNamedPipe(listener.as_raw_handle());
                 }

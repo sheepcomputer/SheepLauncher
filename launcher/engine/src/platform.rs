@@ -1,4 +1,37 @@
-//! Host OS identifiers used in Mojang manifests. JVM architecture is selected separately.
+#[cfg(windows)]
+pub fn lock_preferences_directory(
+    path: &std::path::Path,
+) -> std::io::Result<impl AsRef<std::path::Path>> {
+    struct Guard<P> {
+        folder: P,
+        _lock: std::os::windows::io::OwnedHandle,
+    }
+    impl<P: AsRef<std::path::Path>> AsRef<std::path::Path> for Guard<P> {
+        fn as_ref(&self) -> &std::path::Path {
+            self.folder.as_ref()
+        }
+    }
+    let folder = crate::platform_fs::pin_directory(path)?;
+    let directory = crate::platform_fs::open_directory(path)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        match crate::platform_fs::directory_lock(&directory) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            guard => {
+                return Ok(Guard {
+                    folder,
+                    _lock: guard?,
+                });
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatingSystem {
     MacOs,

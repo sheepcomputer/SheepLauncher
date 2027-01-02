@@ -1,16 +1,31 @@
-#[path = "windows/games.rs"]
-mod games;
-pub(crate) use games::{GameWindows, PaneOcclusion};
+#[path = "windows/hotkeys.rs"]
+mod hotkeys;
+#[path = "windows/shaders.rs"]
+mod shaders;
+#[path = "windows/taskbar.rs"]
+mod taskbar;
+pub(crate) use taskbar::Taskbar;
+#[path = "windows/background.rs"]
+mod background;
+pub use background::PaperPreview;
+#[path = "windows/clipboard.rs"]
+mod clipboard;
+#[path = "windows/dialogs.rs"]
+mod dialogs;
 #[path = "macos/dock_icon.rs"]
 pub(crate) mod dock_icon;
+#[path = "windows/games.rs"]
+mod games;
+#[path = "windows/language.rs"]
+mod language;
 
-use async_channel::Receiver;
+pub use clipboard::copy_screenshots;
+pub(crate) use dialogs::{pick_directory_in, pick_download_file, pick_files_in};
+pub(crate) use games::{GameWindows, PaneOcclusion};
+pub use language::language_name;
+
 use gpui::{App, Bounds, Pixels, Window, WindowBounds, WindowOptions, px, size};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    ptr,
-};
+use std::{io, path::Path, ptr};
 use windows_sys::Win32::{
     Graphics::Dwm::DwmGetColorizationColor,
     System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
@@ -66,7 +81,11 @@ pub(crate) fn configure_settings_window(window: &Window, _: SettingsWindow) {
 
 pub fn open_folder(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let path: Vec<_> = dunce::simplified(path)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             ptr::null_mut(),
@@ -121,69 +140,12 @@ pub fn system_accent() -> Option<u32> {
     (unsafe { DwmGetColorizationColor(&mut color, &mut opaque) } >= 0).then_some(color & 0xffffff)
 }
 
-pub fn language_name(code: &str) -> String {
-    code.to_owned()
-}
-
 pub fn frontmost_pid() -> u32 {
     let mut pid = 0;
     unsafe {
         GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
     }
     pid
-}
-
-fn pick_paths(cx: &App, directories: bool, multiple: bool) -> Receiver<Vec<PathBuf>> {
-    let (send, receive) = async_channel::bounded(1);
-    let result = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: !directories,
-        directories,
-        multiple,
-        prompt: None,
-    });
-    cx.spawn(async move |_| {
-        if let Ok(Ok(Some(paths))) = result.await {
-            let _ = send.try_send(paths);
-        }
-    })
-    .detach();
-    receive
-}
-
-pub(crate) fn pick_files_in(
-    cx: &App,
-    _: &Window,
-    directory: &Path,
-    multiple: bool,
-) -> io::Result<Receiver<Vec<PathBuf>>> {
-    std::fs::create_dir_all(directory)?;
-    Ok(pick_paths(cx, false, multiple))
-}
-
-pub(crate) fn pick_directory_in(
-    cx: &App,
-    _: &Window,
-    _: &Path,
-) -> io::Result<Receiver<Vec<PathBuf>>> {
-    Ok(pick_paths(cx, true, false))
-}
-
-pub(crate) fn pick_download_file(cx: &App, _: &Window) -> io::Result<Receiver<Vec<PathBuf>>> {
-    Ok(pick_paths(cx, false, false))
-}
-
-pub fn copy_screenshots(paths: &[PathBuf], image: bool, cx: &mut App) -> bool {
-    if !image || paths.len() != 1 {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(&paths[0]) else {
-        return false;
-    };
-    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-        gpui::ImageFormat::Png,
-        bytes,
-    )));
-    true
 }
 
 pub fn pane_resize_cursor(cursor: Option<gpui::CursorStyle>) {
@@ -198,24 +160,5 @@ pub fn pane_resize_cursor(cursor: Option<gpui::CursorStyle>) {
     };
     unsafe {
         SetCursor(LoadCursorW(ptr::null_mut(), id));
-    }
-}
-
-pub enum PaperPreview {}
-impl PaperPreview {
-    pub fn new(_: &str, _: async_channel::Sender<String>) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Animated backgrounds require WebKit.",
-        ))
-    }
-    pub fn draw(&self, _: &serde_json::Value) {
-        match *self {}
-    }
-    pub fn position(&self, _: &Window, _: Bounds<Pixels>, _: bool, _: Pixels) {
-        match *self {}
-    }
-    pub fn hide(&self) {
-        match *self {}
     }
 }

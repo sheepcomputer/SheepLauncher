@@ -87,9 +87,12 @@ pub(super) static APPEARANCE_SETTINGS: PageSpec = PageSpec {
                 Field::Custom("Customize background"),
             ],
         },
-        #[cfg(not(windows))]
         Group {
-            label: "Dock Icon",
+            label: if cfg!(windows) {
+                "Window Icon"
+            } else {
+                "Dock Icon"
+            },
             fields: &[Field::DockIcon],
         },
         Group {

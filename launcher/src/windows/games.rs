@@ -5,7 +5,8 @@ use std::{
     collections::HashMap,
     os::windows::io::AsRawHandle,
     ptr::null_mut,
-    sync::Arc,
+    sync::{Arc, Mutex},
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -13,7 +14,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::Threading::{AttachThreadInput, GetCurrentThreadId, GetProcessId, WaitForSingleObject},
     UI::{
-        Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus},
+        Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -37,13 +38,47 @@ pub(crate) struct GameWindows {
 }
 
 struct Game {
-    process: GameProcess,
-    started: Instant,
-    candidate: Option<(HWND, Instant)>,
-    window: Option<Embedded>,
+    state: Arc<Mutex<Client>>,
+    worker: Thread,
+    preview: Option<Arc<RenderImage>>,
+    status: Option<bool>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Client {
+    stopped: bool,
+    desired: Option<Placement>,
+    focus: Option<u64>,
+    focus_version: u64,
+    generation: u64,
+    hwnd: usize,
+    visible: bool,
     standalone: bool,
     preview: Option<Arc<RenderImage>>,
-    next_preview: Instant,
+    refresh: bool,
+}
+
+impl Client {
+    fn clear_window(&mut self) {
+        self.hwnd = 0;
+        self.visible = false;
+        self.preview = None;
+        self.generation += 1;
+    }
+
+    fn complete_focus(&mut self, request: u64) {
+        if self.focus == Some(request) {
+            self.focus = None;
+        }
+    }
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.state.lock().unwrap().stopped = true;
+        self.worker.unpark();
+    }
 }
 
 #[derive(Default)]
@@ -53,6 +88,10 @@ struct Retry {
 }
 
 impl Retry {
+    fn pending(&self) -> bool {
+        self.next.is_some()
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.next.is_some_and(|next| now >= next)
     }
@@ -67,8 +106,6 @@ impl Retry {
 }
 
 struct Embedded {
-    retry: Retry,
-    focus_retry: Retry,
     hwnd: HWND,
     host: HWND,
     pid: u32,
@@ -79,7 +116,7 @@ struct Embedded {
     placement: Option<Placement>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Placement {
     frame: [i32; 4],
     cutouts: Vec<[i32; 4]>,
@@ -131,7 +168,6 @@ fn discover(pid: u32) -> Option<HWND> {
         found: Option<HWND>,
     }
     unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> i32 {
-        // EnumWindows is synchronous and owns this exclusive borrow during the callback.
         let search = unsafe { &mut *(context as *mut Search) };
         if candidate(hwnd, search.pid) {
             if search.found.is_some() {
@@ -189,23 +225,51 @@ impl Embedded {
             extended,
             original,
             placement: None,
-            retry: Retry::default(),
-            focus_retry: Retry::default(),
         };
-        // Start hidden even if an overlay is open at the instant of attachment.
-        if unsafe {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE,
-            )
-        } == 0
-        {
-            return None;
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            let worker = GetCurrentThreadId();
+            if worker != window.thread
+                && GetGUIThreadInfo(window.thread, &mut info) != 0
+                && info.hwndActive == hwnd
+            {
+                let temporary = CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    windows_sys::w!("STATIC"),
+                    null_mut(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                );
+                if !temporary.is_null() {
+                    if AttachThreadInput(worker, window.thread, 1) != 0 {
+                        SetActiveWindow(temporary);
+                        AttachThreadInput(worker, window.thread, 0);
+                    }
+                    DestroyWindow(temporary);
+                }
+            }
+            if !window.current()
+                || IsWindowVisible(hwnd) != 0
+                || GetGUIThreadInfo(window.thread, &mut info) == 0
+                || info.hwndActive == hwnd
+                || (!info.hwndActive.is_null()
+                    && game_class(info.hwndActive)
+                    && owner(info.hwndActive).0 != owner(host).0)
+            {
+                eprintln!("Game window remained active during embedding.");
+                return None;
+            }
         }
         if !set_style(hwnd, GWL_STYLE, child & !WS_VISIBLE)
             || !set_style(hwnd, GWL_EXSTYLE, extended & !WS_EX_APPWINDOW)
@@ -232,24 +296,40 @@ impl Embedded {
         self.current() && unsafe { GetParent(self.hwnd) == self.host }
     }
 
-    fn focus_request_complete(&self) -> bool {
+    fn still_requested(&self, state: &Mutex<Client>, desired: Option<&Placement>) -> bool {
+        if !self.attached() || owner(self.host).0 != std::process::id() {
+            return false;
+        }
+        let client = state.lock().unwrap();
+        !client.stopped && client.hwnd == self.hwnd as usize && client.desired.as_ref() == desired
+    }
+
+    fn focus_request_complete(&self, state: &Mutex<Client>, request: u64) -> bool {
         if !self.attached() || self.placement.is_none() {
             return false;
         }
         unsafe {
             let foreground = GetForegroundWindow();
             if foreground != self.host && foreground != self.hwnd {
-                // Cancel the request when the user has moved to another app.
                 return true;
             }
             if IsWindowVisible(self.hwnd) == 0 {
                 return false;
             }
             let current = GetCurrentThreadId();
-            if current == self.thread {
+            let mut message = MSG::default();
+            PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
+            let attach = current != self.thread;
+            if attach && AttachThreadInput(current, self.thread, 1) == 0 {
+                return false;
+            }
+            if self.still_requested(state, self.placement.as_ref())
+                && GetForegroundWindow() == self.host
+                && state.lock().unwrap().focus == Some(request)
+            {
                 SetFocus(self.hwnd);
-            } else if AttachThreadInput(current, self.thread, 1) != 0 {
-                SetFocus(self.hwnd);
+            }
+            if attach {
                 AttachThreadInput(current, self.thread, 0);
             }
             let mut info = GUITHREADINFO {
@@ -260,11 +340,33 @@ impl Embedded {
         }
     }
 
-    fn place(&mut self, placement: Option<Placement>) -> bool {
+    fn matches_layout(&self) -> bool {
+        let visible = unsafe { GetWindowLongW(self.hwnd, GWL_STYLE) } as u32 & WS_VISIBLE != 0;
+        let Some(placement) = &self.placement else {
+            return !visible;
+        };
+        let mut rect = RECT::default();
+        let mut origin = POINT::default();
+        if !visible
+            || unsafe { GetWindowRect(self.hwnd, &mut rect) } == 0
+            || unsafe { ClientToScreen(self.host, &mut origin) } == 0
+        {
+            return false;
+        }
+        placement.frame
+            == [
+                rect.left - origin.x,
+                rect.top - origin.y,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ]
+    }
+
+    fn place(&mut self, placement: Option<Placement>, state: Option<&Mutex<Client>>) -> bool {
         if !self.attached() {
             return false;
         }
-        if self.placement == placement {
+        if self.placement == placement && self.matches_layout() {
             return true;
         }
         let Some(next) = placement else {
@@ -293,6 +395,10 @@ impl Embedded {
         let [x, y, width, height] = next.frame;
         if !clip(self.hwnd, &next) {
             return false;
+        }
+        if !self.attached() || state.is_some_and(|state| !self.still_requested(state, Some(&next)))
+        {
+            return true;
         }
         let flags = SWP_NOACTIVATE
             | SWP_NOZORDER
@@ -383,7 +489,6 @@ fn clip(hwnd: HWND, placement: &Placement) -> bool {
                 return false;
             }
         }
-        // SetWindowRgn takes ownership only on success.
         if SetWindowRgn(hwnd, region, 1) == 0 {
             DeleteObject(region);
             return false;
@@ -444,7 +549,6 @@ fn capture(hwnd: HWND) -> Option<Arc<RenderImage>> {
                     && GdiFlush() != 0
                     && !pixels.is_null()
                 {
-                    // A top-down 32-bit DIB is tightly packed BGRA, the format GPUI expects.
                     let bytes = std::slice::from_raw_parts(
                         pixels.cast::<u8>(),
                         (width * height * 4) as usize,
@@ -469,9 +573,6 @@ fn capture(hwnd: HWND) -> Option<Arc<RenderImage>> {
 
 const CLICKED_GAME: *const u16 = windows_sys::w!("Sheep.ClickedGame");
 
-// GLFW handles clicks without necessarily taking keyboard focus as a child.
-// Defer focus to the normal poll so we never call back into the Java thread
-// from a synchronous parent notification.
 unsafe extern "system" fn game_click(
     host: HWND,
     message: u32,
@@ -498,7 +599,11 @@ unsafe extern "system" fn game_click(
                     SetPropW(host, CLICKED_GAME, child);
                 }
             }
+            WM_HOTKEY if super::hotkeys::receive(host, wp as i32) => return 0,
+            WM_ACTIVATE if wp as u16 == 0 => super::hotkeys::clear(host),
+            WM_INPUTLANGCHANGE => super::hotkeys::clear(host),
             WM_NCDESTROY => {
+                super::hotkeys::clear(host);
                 RemovePropW(host, CLICKED_GAME);
                 RemoveWindowSubclass(host, Some(game_click), id);
             }
@@ -508,7 +613,6 @@ unsafe extern "system" fn game_click(
     }
 }
 
-// Keep the launcher swap chain from painting over the native GLFW client.
 fn prepare_host(host: HWND) -> HWND {
     if host.is_null() || owner(host).0 != std::process::id() {
         return null_mut();
@@ -541,8 +645,6 @@ impl GameWindows {
         }
     }
 
-    // Only the first game can request a different outer window size. Keep a
-    // multi-pane workspace stable and constrain the frame to the monitor.
     pub(crate) fn fit_first_game(
         &self,
         preferred: Option<[f32; 2]>,
@@ -611,27 +713,34 @@ impl GameWindows {
             && unsafe { GetProcessId(process.as_raw_handle()) } == pid
             && !self.host.is_null()
         {
-            let now = Instant::now();
-            self.games.insert(
-                pid,
-                Game {
-                    process,
-                    started: now,
-                    candidate: None,
-                    window: None,
-                    standalone: false,
-                    preview: None,
-                    next_preview: now,
-                },
-            );
+            let state = Arc::new(Mutex::new(Client::default()));
+            let host = self.host as usize;
+            let shared = state.clone();
+            match thread::Builder::new()
+                .spawn(move || run_client(process, pid, host as HWND, shared))
+            {
+                Ok(worker) => {
+                    self.games.insert(
+                        pid,
+                        Game {
+                            state,
+                            worker: worker.thread().clone(),
+                            preview: None,
+                            status: None,
+                            generation: 0,
+                        },
+                    );
+                }
+                Err(error) => eprintln!("Game window tracking unavailable: {error}"),
+            }
         } else {
             eprintln!("Game window tracking unavailable");
         }
     }
 
     pub(crate) fn forget(&mut self, pid: u32, cx: &mut App) {
-        if let Some(game) = self.games.remove(&pid)
-            && let Some(frame) = game.preview
+        if let Some(mut game) = self.games.remove(&pid)
+            && let Some(frame) = game.preview.take()
         {
             cx.drop_image(frame, None);
         }
@@ -645,22 +754,20 @@ impl GameWindows {
     }
 
     pub(crate) fn status(&self, pid: u32) -> Option<bool> {
-        match self.games.get(&pid) {
-            None => Some(false),
-            Some(game) if game.standalone => Some(false),
-            Some(game) => game.window.as_ref().map(|_| true),
-        }
+        self.games.get(&pid).map_or(Some(false), |game| game.status)
     }
 
     pub(crate) fn visible(&self, pid: u32) -> bool {
         self.games
             .get(&pid)
-            .and_then(|game| game.window.as_ref())
-            .is_some_and(|window| window.placement.is_some())
+            .is_some_and(|game| game.state.lock().unwrap().visible)
     }
 
     pub(crate) fn activate(&mut self, pid: Option<u32>) {
         self.activate = pid;
+        for game in self.games.values() {
+            game.state.lock().unwrap().focus = None;
+        }
         if pid.is_none() && unsafe { GetForegroundWindow() == self.host } {
             unsafe {
                 SetFocus(self.host);
@@ -675,84 +782,54 @@ impl GameWindows {
         } else {
             unsafe { RemovePropW(self.host, CLICKED_GAME) }
         };
-        let now = Instant::now();
+        let mut activation = None;
         for (&pid, game) in &mut self.games {
-            if game.standalone {
-                continue;
-            }
-            if unsafe { WaitForSingleObject(game.process.as_raw_handle(), 0) } != WAIT_TIMEOUT {
-                game.window = None;
-                game.standalone = true;
-                changed = true;
-                continue;
-            }
-            if let Some(window) = &game.window {
-                if window.attached() {
-                    if clicked == window.hwnd
-                        && window.placement.is_some()
-                        && unsafe { GetForegroundWindow() == self.host }
-                    {
-                        self.activate = Some(pid);
-                        changed = true;
-                    }
-                    changed |= window.retry.due(now) || window.focus_retry.due(now);
-                    continue;
-                }
-                game.window = None;
-                game.started = now;
-                game.candidate = None;
-                if let Some(frame) = game.preview.take() {
-                    cx.drop_image(frame, None);
-                }
-                changed = true;
-            }
-            if now.duration_since(game.started) >= DISCOVERY {
-                eprintln!("Game window discovery timed out");
-                game.standalone = true;
-                changed = true;
-                continue;
-            }
-            let Some(hwnd) = discover(pid) else {
-                game.candidate = None;
-                continue;
-            };
-            if let Some((previous, since)) = game.candidate
-                && previous == hwnd
-            {
-                if now.duration_since(since) < STABLE {
-                    continue;
-                }
-                // GLFW can show its window before the render thread starts
-                // pumping messages. Retry only before mutating the window.
-                if !responsive(hwnd) {
-                    game.candidate = Some((hwnd, now));
-                    continue;
-                }
-                game.window = Embedded::attach(hwnd, self.host, pid);
-                if game.window.is_none() {
-                    eprintln!("Game window attachment failed");
-                }
-                game.standalone = game.window.is_none();
-                game.candidate = None;
-                changed = true;
+            let mut client = game.state.lock().unwrap();
+            let status = if client.standalone {
+                Some(false)
+            } else if client.hwnd != 0 {
+                Some(true)
             } else {
-                game.candidate = Some((hwnd, now));
+                None
+            };
+            if status != game.status {
+                game.status = status;
+                changed = true;
             }
+            if !clicked.is_null()
+                && clicked as usize == client.hwnd
+                && client.visible
+                && unsafe { GetForegroundWindow() == self.host }
+            {
+                activation = Some(pid);
+                changed = true;
+            }
+            let frame = client.preview.take();
+            let generation = client.generation;
+            drop(client);
+            if generation != game.generation {
+                game.generation = generation;
+                if let Some(previous) = game.preview.take() {
+                    cx.drop_image(previous, None);
+                }
+                changed = true;
+            }
+            if let Some(frame) = frame {
+                if let Some(previous) = game.preview.replace(frame) {
+                    cx.drop_image(previous, None);
+                }
+                changed = true;
+            }
+        }
+        if activation.is_some() {
+            self.activate(activation);
         }
         changed
     }
 
-    pub(crate) fn hide(&mut self, cx: &mut App) {
-        for game in self.games.values_mut() {
-            game.refresh_preview(cx, true);
-            if let Some(window) = &mut game.window {
-                window.retry = Retry::default();
-                window.focus_retry = Retry::default();
-                if !window.place(None) {
-                    game.window = None;
-                    game.standalone = true;
-                }
-            }
+    pub(crate) fn hide(&mut self, _cx: &mut App) {
+        for game in self.games.values() {
+            game.request(None, false);
         }
     }
 
@@ -766,16 +843,13 @@ impl GameWindows {
         radius: f32,
         round_top: bool,
         overlay: bool,
-        cx: &mut App,
+        _cx: &mut App,
     ) {
         self.scale = window.scale_factor();
         let [width, height] = area;
         let [left, top, _, _] = insets;
         let pixels = |value: f32| (value * self.scale).round() as i32;
         for (&pid, game) in &mut self.games {
-            let Some(native) = &mut game.window else {
-                continue;
-            };
             let placement = panes
                 .iter()
                 .find(|(id, _)| *id == pid && !overlay)
@@ -808,54 +882,24 @@ impl GameWindows {
                         round_top,
                     })
                 });
-            if placement.is_none() && native.placement.is_some() && native.attached() {
-                game.refresh_preview(cx, true);
-            }
-            let Some(native) = &mut game.window else {
-                continue;
-            };
-            // Recompute the desired layout on each retry. Never replay a stale
-            // resize or focus request after a tab switch. Hide asynchronously
-            // even when the renderer is busy so overlays remain accessible.
-            let focus = self.activate == Some(pid);
-            if !focus || placement.is_none() {
-                native.focus_retry = Retry::default();
-            }
-            let try_focus = focus
-                && (native.focus_retry.next.is_none() || native.focus_retry.due(Instant::now()));
-            let moving = native.placement != placement;
-            if placement.is_some() && moving {
-                let now = Instant::now();
-                if native.retry.next.is_some() && !native.retry.due(now) {
-                    continue;
-                }
-                if !responsive(native.hwnd) {
-                    if native.retry.defer(now) {
-                        continue;
-                    }
-                    eprintln!("Game window placement timed out");
-                    game.window = None;
-                    game.standalone = true;
-                    continue;
-                }
-            }
-            native.retry = Retry::default();
-            if !native.place(placement) {
-                eprintln!("Game window placement failed");
-                game.window = None;
-                game.standalone = true;
-            } else if try_focus && native.placement.is_some() {
-                // Focus alone must never detach a healthy, already placed game.
-                let ready = moving || responsive(native.hwnd);
-                if !(ready && native.focus_request_complete())
-                    && native.focus_retry.defer(Instant::now())
-                {
-                    continue;
-                }
-                native.focus_retry = Retry::default();
+            let focus = self.activate == Some(pid) && placement.is_some();
+            game.request(placement, focus);
+            if focus {
                 self.activate = None;
             }
         }
+    }
+
+    pub(crate) fn keyboard_command(
+        &self,
+        enabled: bool,
+        bindings: &crate::keybindings::TabKeybindings,
+    ) -> Option<(u32, crate::keybindings::TabCommand)> {
+        super::hotkeys::poll(
+            self.host,
+            if enabled { self.focus_pid() } else { None },
+            bindings,
+        )
     }
 
     pub(crate) fn focus_pid(&self) -> Option<u32> {
@@ -870,8 +914,8 @@ impl GameWindows {
             return None;
         }
         self.games.iter().find_map(|(&pid, game)| {
-            let window = game.window.as_ref()?;
-            (window.hwnd == info.hwndFocus && window.attached()).then_some(pid)
+            let client = game.state.lock().unwrap();
+            (client.visible && client.hwnd == info.hwndFocus as usize).then_some(pid)
         })
     }
 
@@ -892,37 +936,180 @@ impl GameWindows {
     }
 
     pub(crate) fn cached_preview(&self, pid: u32) -> Option<ImageSource> {
-        self.games
-            .get(&pid)?
-            .preview
-            .clone()
-            .map(ImageSource::Render)
+        let game = self.games.get(&pid)?;
+        if game.state.lock().unwrap().generation != game.generation {
+            return None;
+        }
+        game.preview.clone().map(ImageSource::Render)
     }
 
-    pub(crate) fn preview(&mut self, pid: u32, cx: &mut App) -> Option<ImageSource> {
-        let game = self.games.get_mut(&pid)?;
-        game.refresh_preview(cx, false);
-        game.preview.clone().map(ImageSource::Render)
+    pub(crate) fn preview(&mut self, pid: u32, _cx: &mut App) -> Option<ImageSource> {
+        let game = self.games.get(&pid)?;
+        game.state.lock().unwrap().refresh = true;
+        self.cached_preview(pid)
     }
 }
 
 impl Game {
-    fn refresh_preview(&mut self, cx: &mut App, force: bool) {
-        let now = Instant::now();
-        if !force && now < self.next_preview {
-            return;
-        }
-        let Some(window) = &self.window else { return };
-        if window.placement.is_none() || !window.attached() {
-            return;
-        }
-        self.next_preview = now + PREVIEW_INTERVAL;
-        if let Some(frame) = capture(window.hwnd)
-            && let Some(previous) = self.preview.replace(frame)
-        {
-            cx.drop_image(previous, None);
+    fn request(&self, desired: Option<Placement>, focus: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.desired != desired || focus {
+            state.desired = desired;
+            if state.desired.is_none() {
+                state.focus = None;
+            } else if focus {
+                state.focus_version += 1;
+                state.focus = Some(state.focus_version);
+            }
+            self.worker.unpark();
         }
     }
+}
+
+fn run_client(process: GameProcess, pid: u32, host: HWND, state: Arc<Mutex<Client>>) {
+    let mut started = Instant::now();
+    let mut candidate = None;
+    let mut embedded: Option<Embedded> = None;
+    let mut retry = Retry::default();
+    let mut focus_retry = Retry::default();
+    let mut last_focus = None;
+    let mut next_preview = started;
+    loop {
+        if state.lock().unwrap().stopped
+            || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != WAIT_TIMEOUT
+            || owner(host).0 != std::process::id()
+        {
+            break;
+        }
+        let now = Instant::now();
+        if embedded.as_ref().is_some_and(|window| !window.attached()) {
+            state.lock().unwrap().clear_window();
+            embedded = None;
+            started = now;
+            next_preview = now;
+            retry = Retry::default();
+            focus_retry = Retry::default();
+        }
+        if embedded.is_none() {
+            if now.duration_since(started) >= DISCOVERY {
+                break;
+            }
+            let Some(hwnd) = discover(pid) else {
+                candidate = None;
+                thread::park_timeout(STABLE);
+                continue;
+            };
+            let (previous, since) = candidate.get_or_insert((hwnd, now));
+            if *previous != hwnd {
+                candidate = Some((hwnd, now));
+            } else if now.duration_since(*since) >= STABLE && responsive(hwnd) {
+                if state.lock().unwrap().stopped
+                    || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != WAIT_TIMEOUT
+                {
+                    break;
+                }
+                embedded = Embedded::attach(hwnd, host, pid);
+                if embedded.is_none() {
+                    break;
+                }
+                state.lock().unwrap().hwnd = hwnd as usize;
+                candidate = None;
+                continue;
+            }
+            thread::park_timeout(STABLE);
+            continue;
+        }
+        let window = embedded.as_mut().unwrap();
+        let (desired, focus, refresh) = {
+            let mut client = state.lock().unwrap();
+            let refresh = client.refresh && now >= next_preview;
+            if refresh {
+                client.refresh = false;
+            }
+            (client.desired.clone(), client.focus, refresh)
+        };
+        if focus != last_focus {
+            last_focus = focus;
+            focus_retry = Retry::default();
+        }
+        let moving = window.placement != desired || !window.matches_layout();
+        if !moving {
+            state.lock().unwrap().visible = desired.is_some();
+            retry = Retry::default();
+        }
+        let hiding = desired.is_none() && window.placement.is_some();
+        if !moving && (desired.is_none() || (focus.is_none() && !refresh)) {
+            thread::park_timeout(STABLE);
+            continue;
+        }
+        if moving && !hiding && retry.pending() && !retry.due(now) {
+            thread::park_timeout(STABLE);
+            continue;
+        }
+        let ready = responsive(window.hwnd);
+        if !window.still_requested(&state, desired.as_ref()) {
+            continue;
+        }
+        if !ready && !hiding {
+            if let Some(request) = focus
+                && !moving
+                && !focus_retry.defer(now)
+            {
+                state.lock().unwrap().complete_focus(request);
+                focus_retry = Retry::default();
+            }
+            if moving && !retry.defer(now) {
+                break;
+            }
+            thread::park_timeout(STABLE);
+            continue;
+        }
+        if window.placement != desired {
+            retry = Retry::default();
+        }
+        if ready
+            && (hiding || refresh || (moving && now >= next_preview))
+            && window.placement.is_some()
+            && window.attached()
+        {
+            next_preview = now + PREVIEW_INTERVAL;
+            let frame = capture(window.hwnd);
+            if !window.still_requested(&state, desired.as_ref()) {
+                continue;
+            }
+            if let Some(frame) = frame {
+                state.lock().unwrap().preview = Some(frame);
+            }
+        }
+        if moving && !window.place(desired.clone(), Some(&state)) {
+            break;
+        }
+        if !window.still_requested(&state, desired.as_ref()) {
+            continue;
+        }
+        let matched = window.matches_layout();
+        if moving && !matched && !retry.defer(now) {
+            break;
+        }
+        let visible = window.placement.is_some() && matched;
+        state.lock().unwrap().visible = visible;
+        if let Some(request) = focus
+            && visible
+            && (!focus_retry.pending() || focus_retry.due(now))
+            && (window.focus_request_complete(&state, request) || !focus_retry.defer(now))
+        {
+            state.lock().unwrap().complete_focus(request);
+            focus_retry = Retry::default();
+        }
+        thread::park_timeout(if moving {
+            Duration::from_millis(50)
+        } else {
+            STABLE
+        });
+    }
+    let mut client = state.lock().unwrap();
+    client.clear_window();
+    client.standalone = true;
 }
 
 #[cfg(test)]
@@ -941,6 +1128,120 @@ mod tests {
         assert!(retry.defer(start + STABLE));
         assert!(!retry.due(start + STABLE));
         assert!(!retry.defer(start + DISCOVERY));
+    }
+
+    #[test]
+    fn windows_game_latest_layout_and_focus_are_per_client() {
+        let game = || Game {
+            state: Arc::new(Mutex::new(Client::default())),
+            worker: thread::current(),
+            preview: None,
+            status: None,
+            generation: 0,
+        };
+        let first = game();
+        let second = game();
+        let placement = |x| Placement {
+            frame: [x, 10, 200, 100],
+            cutouts: vec![[0, 0, 10, 5]],
+            radius: 4,
+            round_top: false,
+        };
+        first.request(Some(placement(0)), true);
+        let stale = first.state.lock().unwrap().focus.unwrap();
+        first.request(Some(placement(0)), true);
+        {
+            let mut client = first.state.lock().unwrap();
+            client.complete_focus(stale);
+            assert_ne!(client.focus, Some(stale));
+            assert!(client.focus.is_some());
+        }
+        second.request(Some(placement(200)), false);
+        first.request(Some(placement(80)), false);
+        first.request(None, false);
+        first.request(Some(placement(10)), false);
+        let first = first.state.lock().unwrap();
+        let second = second.state.lock().unwrap();
+        assert!(first.desired == Some(placement(10)));
+        assert!(second.desired == Some(placement(200)));
+        assert!(first.focus.is_none() && second.focus.is_none());
+    }
+
+    #[test]
+    fn windows_game_recreated_window_invalidates_old_preview() {
+        let mut client = Client::default();
+        let generation = client.generation;
+        client.hwnd = 1;
+        client.visible = true;
+        client.preview = Some(Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )])));
+        client.clear_window();
+        client.hwnd = 1;
+        assert_ne!(client.generation, generation);
+        assert!(client.preview.is_none());
+        assert!(!client.visible);
+    }
+
+    #[test]
+    fn windows_game_delayed_renderer_recovers_independently() {
+        use std::sync::mpsc;
+        let (created, window) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let (pumping, ready) = mpsc::channel();
+        let worker = thread::spawn(move || unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("Delayed renderer"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            created.send(hwnd as usize).unwrap();
+            if wait.recv_timeout(Duration::from_secs(5)).is_ok() {
+                pumping.send(()).unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&msg);
+                }
+            }
+            DestroyWindow(hwnd);
+        });
+        let delayed = window.recv_timeout(Duration::from_secs(5)).unwrap() as HWND;
+        unsafe {
+            let sibling = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("Responsive renderer"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            );
+            assert!(!sibling.is_null());
+            assert!(!responsive(delayed));
+            assert!(responsive(sibling));
+            resume.send(()).unwrap();
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(responsive(delayed));
+            assert!(responsive(sibling));
+            DestroyWindow(sibling);
+            assert_ne!(PostThreadMessageW(owner(delayed).1, WM_QUIT, 0, 0), 0);
+        }
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1006,21 +1307,60 @@ mod tests {
             assert!(!candidate(host, pid));
             assert!(!candidate(game, pid.wrapping_add(1)));
             assert_eq!(discover(pid), Some(game));
+            let sibling = CreateWindowExW(
+                0,
+                class.lpszClassName,
+                w!("Second synthetic game"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                80,
+                80,
+                400,
+                320,
+                null_mut(),
+                null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            assert!(!sibling.is_null());
+            assert_eq!(discover(pid), None);
+            let mut other = Embedded::attach(sibling, host, pid).unwrap();
+            assert_eq!(discover(pid), Some(game));
             let original_style = GetWindowLongW(game, GWL_STYLE);
             let original_ex = GetWindowLongW(game, GWL_EXSTYLE);
             let mut original = RECT::default();
             assert_ne!(GetWindowRect(game, &mut original), 0);
             let mut child = Embedded::attach(game, host, pid).unwrap();
             assert_eq!(GetParent(game), host);
-            assert!(child.place(None));
+            assert!(child.place(None, None));
             assert_eq!(IsWindowVisible(game), 0);
-            assert!(child.place(Some(Placement {
-                frame: [18, 46, 280, 160],
-                cutouts: Vec::new(),
-                radius: 0,
-                round_top: false,
-            })));
+            assert!(child.place(
+                Some(Placement {
+                    frame: [18, 46, 280, 160],
+                    cutouts: Vec::new(),
+                    radius: 0,
+                    round_top: false,
+                }),
+                None
+            ));
             assert_ne!(IsWindowVisible(game), 0);
+            assert!(other.place(
+                Some(Placement {
+                    frame: [304, 46, 150, 160],
+                    cutouts: Vec::new(),
+                    radius: 0,
+                    round_top: false,
+                }),
+                None
+            ));
+            assert!(other.matches_layout());
+            assert!(child.matches_layout());
+            SendMessageW(
+                host,
+                WM_PARENTNOTIFY,
+                WM_LBUTTONDOWN as usize,
+                (80 << 16) | 320,
+            );
+            assert_eq!(RemovePropW(host, CLICKED_GAME), sibling);
             let mut client = RECT::default();
             assert_ne!(GetClientRect(game, &mut client), 0);
             assert_eq!((client.right, client.bottom), (280, 160));
@@ -1044,20 +1384,29 @@ mod tests {
                     .chunks_exact(4)
                     .any(|pixel| pixel == [0x33, 0x22, 0x11, 0xff])
             );
-            assert!(child.place(Some(Placement {
-                frame: [20, 40, 290, 190],
-                cutouts: vec![[0, 0, 50, 20]],
-                radius: 0,
-                round_top: false,
-            })));
+            assert!(child.place(
+                Some(Placement {
+                    frame: [20, 40, 290, 190],
+                    cutouts: vec![[0, 0, 50, 20]],
+                    radius: 0,
+                    round_top: false,
+                }),
+                None
+            ));
             let region = CreateRectRgn(0, 0, 0, 0);
             assert_ne!(GetWindowRgn(game, region), ERROR);
             assert_eq!(PtInRegion(region, 10, 10), 0);
             assert_ne!(PtInRegion(region, 70, 70), 0);
             DeleteObject(region);
-            assert!(child.place(None));
+            assert!(child.place(None, None));
             assert_eq!(IsWindowVisible(game), 0);
+            assert!(other.matches_layout());
+            assert_ne!(IsWindowVisible(sibling), 0);
             drop(child);
+            assert!(other.matches_layout());
+            drop(other);
+            assert!(GetParent(sibling).is_null());
+            DestroyWindow(sibling);
             assert!(GetParent(game).is_null());
             assert_eq!(GetWindowLongW(game, GWL_STYLE), original_style);
             assert_eq!(GetWindowLongW(game, GWL_EXSTYLE), original_ex);

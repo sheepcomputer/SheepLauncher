@@ -1072,8 +1072,6 @@ Launch anyway?"
                 JobObjects::IsProcessInJob,
                 Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
             };
-            // Retain the actual process object across delivery to the UI. An
-            // exited Java PID could otherwise be recycled before the first poll.
             let handle = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,

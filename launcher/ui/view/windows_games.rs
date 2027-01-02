@@ -15,6 +15,10 @@ impl Workspace {
         let mut cutouts = self.game_occlusions(&panes);
         let [width, height] = self.pane_size;
         let [left, top, _, _] = self.pane_insets;
+        if width <= 0. || height <= 0. {
+            self.games.hide(cx);
+            return None;
+        }
         let mut exclude = |x: f32, y: f32, w: f32, h: f32| {
             for &(pid, [gx, gy, gw, gh]) in &panes {
                 let x0 = ((x - left - 1.) / width).max(gx);
@@ -88,9 +92,9 @@ impl Workspace {
             .collect();
         let frames: Vec<_> = pids
             .into_iter()
-            .filter_map(|pid| self.games.preview(pid, cx))
+            .map(|pid| self.games.preview(pid, cx))
             .collect();
-        if frames.is_empty() {
+        if frames.iter().all(Option::is_none) {
             return None;
         }
         let viewport = window.viewport_size();
@@ -115,28 +119,34 @@ impl Workspace {
         }
         let x = x.clamp(0., f32::from(viewport.width) - w);
         let y = y.clamp(0., f32::from(viewport.height) - h);
+        let columns = (frames.len() as f32).sqrt().ceil() as u16;
+        let rows = frames.len().div_ceil(columns as usize) as u16;
         let preview = div()
             .id(("game-hover-preview", tab))
             .accessibility_id(format!("game-hover-preview/{tab}"))
             .role(Role::Image)
-            .aria_label("Game preview")
+            .aria_label(format!(
+                "Game preview, {} of {} available",
+                frames.iter().flatten().count(),
+                frames.len()
+            ))
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(w))
             .h(px(h))
             .p_1()
-            .flex()
+            .grid()
+            .grid_cols(columns)
+            .grid_rows(rows)
             .gap_1()
             .bg(color("window.background"))
             .rounded_md()
             .overflow_hidden()
             .children(frames.into_iter().map(|frame| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(img(frame).size_full().object_fit(ObjectFit::Contain))
+                div().min_w_0().min_h_0().overflow_hidden().children(
+                    frame.map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
+                )
             }));
         Some(([x, y, w, h], preview))
     }

@@ -1,6 +1,9 @@
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+#[cfg(windows)]
+mod registry;
+
 pub(super) const JAVA_BIN: &str = if cfg!(windows) {
     "bin/java.exe"
 } else {
@@ -69,8 +72,6 @@ pub(crate) fn executable(path: &Path) -> bool {
     crate::platform_fs::executable(&real)
 }
 
-// Keep canonical paths for identity checks. Java tools can reject Win32
-// verbatim prefixes, so simplify only safe paths at the process boundary.
 pub(crate) fn argument_path(path: &Path) -> &Path {
     #[cfg(windows)]
     return dunce::simplified(path);
@@ -102,7 +103,6 @@ pub(crate) fn clean_environment() -> BTreeMap<OsString, OsString> {
 fn strip_launcher_environment(
     mut vars: BTreeMap<OsString, OsString>,
 ) -> BTreeMap<OsString, OsString> {
-    // Win32 treats environment variable names as case-insensitive.
     #[cfg(windows)]
     {
         vars = vars
@@ -342,7 +342,7 @@ impl Java {
     pub(crate) fn is_64bit(&self) -> bool {
         matches!(
             self.arch.as_str(),
-            "x86_64" | "amd64" | "aarch64" | "arm64" | "riscv64" | "ppc64le" | "ppc64"
+            "x86_64" | "amd64" | "x64" | "aarch64" | "arm64" | "riscv64" | "ppc64le" | "ppc64"
         )
     }
     fn verify(
@@ -522,12 +522,26 @@ impl Engine {
             let settings = self.global()?;
             paths.extend(self.resolve_java(setting(&settings, "JavaPath")));
             paths.extend(self.resolve_java(JAVA_EXE));
-            if let Some(home) = std::env::var_os("JAVA_HOME") {
-                paths.push(self.data.join(home).join(JAVA_BIN));
+            #[cfg(windows)]
+            let homes = ["JAVA_HOME", "JDK_HOME", "JRE_HOME"];
+            #[cfg(unix)]
+            let homes = ["JAVA_HOME"];
+            for variable in homes {
+                if let Some(home) = std::env::var_os(variable).filter(|home| !home.is_empty()) {
+                    paths.push(self.data.join(home).join(JAVA_BIN));
+                }
             }
             #[cfg(windows)]
             {
-                for root in ["ProgramFiles", "ProgramFiles(x86)"]
+                registry::discover(&mut paths, &|| self.stopping() || cancelled())?;
+                if let Some(path) = std::env::var_os("PATH") {
+                    paths.extend(
+                        std::env::split_paths(&path)
+                            .filter(|dir| dir.is_absolute())
+                            .map(|dir| dir.join(JAVA_EXE)),
+                    );
+                }
+                for root in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
                     .into_iter()
                     .filter_map(std::env::var_os)
                     .map(PathBuf::from)
@@ -537,7 +551,11 @@ impl Engine {
                         "Java",
                         "Microsoft",
                         "Eclipse Adoptium",
+                        "AdoptOpenJDK",
+                        "Semeru",
+                        "IBM",
                         "Zulu",
+                        "BellSoft",
                         "Amazon Corretto",
                     ] {
                         find_in(
@@ -741,9 +759,11 @@ impl Engine {
                     continue;
                 }
             };
-            if let Some(runtime) = super::install::platform_runtimes(&list)
-                .find(|runtime| runtime["name"] == profile.java_name)
-            {
+            if let Some(runtime) = super::install::automatic_build(
+                &list,
+                &profile.java_name,
+                super::install::platform(),
+            ) {
                 match install(runtime, present)? {
                     AutomaticRuntime::Ready(path) => return Ok(Some(path)),
                     AutomaticRuntime::DownloadFailed(reason) => {

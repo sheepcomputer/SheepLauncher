@@ -1,0 +1,114 @@
+# Windows desktop QA
+
+Run from the repository root in an unlocked, interactive Windows VM with
+Windows PowerShell 5.1, an English Sheep UI and the trusted debug package.
+Keep the executable and its adjacent JARs together. Quit Sheep first. Use a
+dedicated guest with a user-enrolled Microsoft default, one library pane,
+a visible sidebar, workspace restoration enabled and two synthetic instances.
+Use `SheepWinQA` (display name `Sheep Windows QA`) and `SheepWinQA2`
+(display name `SheepWinQA2`). Select either and quit Sheep before the run.
+Each instance needs its own
+`instance.cfg` and `mmc-pack.json`. Keep personal saves out of the guest.
+
+Set `$qaData` to the existing signed-in Sheep data directory used with
+`--dir`. Keep the desktop idle while the driver owns the pointer.
+
+```powershell
+powershell.exe -ExecutionPolicy RemoteSigned -NoProfile -NonInteractive -MTA -File .\qa\windows\run.ps1 -Data $qaData
+```
+
+Pass `-Launcher` to select a different trusted build. The default is
+`build\windows\debug\SheepLauncher.exe`. The script compiles the UI
+Automation client in memory. A failed step exits with code 1 and a fixed
+phase label. Check that Sheep closed before retrying. Only the user can
+restore a missing or expired session.
+
+## Startup and idle benchmark
+
+Use the same guest and fixtures. Run the benchmark separately from the
+library selection check.
+
+```powershell
+powershell.exe -ExecutionPolicy RemoteSigned -NoProfile -NonInteractive -MTA -File .\qa\windows\run.ps1 -Data $qaData -Benchmark -Runs 5 -IdleSeconds 30
+```
+
+The saved-session preflight warms the launcher before the timed runs.
+Each run measures startup from the launch request through discovery of
+the account button and selected sidebar, including the saved selection
+check. After a fresh signed-in check and two seconds of settling, the
+driver checks responsiveness and samples working set and private bytes
+once per second. It reports the highest sampled values and the launcher's
+CPU time as a percentage of one logical core over the measured idle
+interval. A fully occupied core is 100%. The measurements cover only
+the launcher process.
+
+Shutdown timing runs from the window close request to process exit.
+The driver then checks the default account. It requires exit code zero
+within 15 seconds and checks the saved workspace after each exit. It
+prints one numeric JSON record per successful run and stops on the first
+failure. The defaults are five runs and 30 idle seconds. Use 2–100 runs
+and 5–600 idle seconds. Compare results on the same guest and build
+configuration. The benchmark has no performance thresholds.
+
+At the pinned revision, Prism restores the window and selection on
+startup. Closing the main window saves its geometry and state. Prism
+exits when no windows or games remain. The benchmark checks Sheep's
+restored selection and normal last-window exit with no game running.
+It does not exercise setup cancellation, failed startup, window geometry
+or shutdown while a game is running.
+
+## Scope
+
+At the [pinned Prism revision](../FEATURES.md), `AccountList::loadV3` reads
+the active account and `fillQueue` prioritizes its refresh. Failed loads or
+refreshes can leave the session unavailable. Sheep requires the saved
+Microsoft default and the account manager's Signed In status. The driver
+compares the default in memory across launches and closes the window
+without changing account settings. It never exports profile details,
+account files, window text or pixels.
+
+Prism's `MainWindow::instanceChanged` updates the toolbar and persists
+`SelectedInstance`. `selectionBad` clears the controls and tries the saved
+ID. Sheep stores an explicit selection in the shared workspace settings
+and restores the library pane from the data directory. This check selects
+the synthetic tile, verifies the sidebar and both saved IDs, then reopens
+the same library. It selects the other fixture and restores the original
+selection before checking the session file again. This smoke check covers
+neither missing instances nor split panes, rename, or cancellation.
+
+The driver scopes UI Automation queries to windows owned by the started
+process. It invokes Manage Accounts through UI Automation and checks the
+default row's FullDescription. AccessKit exposes ExpandCollapse for the
+account toolbar button while Sheep handles Click. The selected instance
+button also lacks Invoke. The driver reports both native pointer actions,
+checks the foreground HWND and verifies the pointer target. It samples
+only the synthetic tile for nonuniform pixels. This detects a flat render
+but cannot establish visual fidelity. Windows results stay separate from
+the macOS checklist. No game or Prism process is started.
+
+
+## Registered Java
+
+To test discovery on a machine with a registered JDK, set `JAVA_HOME` to
+the installation directory recorded by its installer. Run the following
+from the repository root. The test only reads registry entries and checks
+the path to the executable.
+
+```powershell
+cargo test --locked --manifest-path launcher/Cargo.toml -p sheep-engine --lib windows_registry_finds_installed_jdk -- --ignored
+```
+
+## Package verification
+
+Run `./qa/windows/package.ps1 -Archive $zip` to compare the adjacent digest,
+verify the exact file list, extract into a temporary path containing spaces
+and parse the installer. Use only trusted local packages. In a disposable
+Windows account without an existing installation, add `-Install` to test
+both shortcuts, Open With, a locked update, rollback to distinct previous
+bytes, retry and uninstall. The test leaves user data alone.
+
+Repeat the signed-in run with `-Launcher` pointing first to a relocated
+executable and then to the installed copy. Check that a running installation
+refuses changes. Run benchmarks when compilation is idle. Startup includes
+UI Automation readiness and saved selection verification. Shutdown ends at
+process exit. CPU and sampled memory cover the launcher process only.

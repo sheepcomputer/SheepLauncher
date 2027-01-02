@@ -30,6 +30,10 @@ fn main() {
     if matches!(target.as_deref(), Ok("macos" | "windows")) || linux_lint {
         build_dock_previews(&out);
     }
+    #[cfg(windows)]
+    if target.as_deref() == Ok("windows") {
+        build_windows_icon(&out);
+    }
     if target.as_deref() != Ok("macos") {
         return;
     }
@@ -190,4 +194,36 @@ fn build_login_qr(out: &Path) -> PathBuf {
         "could not build the sign-in QR renderer"
     );
     build.join("lib")
+}
+
+#[cfg(windows)]
+fn build_windows_icon(out: &Path) {
+    use image::ImageEncoder;
+    let art = image::open("../branding/macos/dock/Default.png").expect("Sheep artwork");
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+    let mut images = Vec::new();
+    let table = 6 + 16 * sizes.len();
+    for side in sizes {
+        let rgba = art
+            .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
+            .into_rgba8();
+        let start = images.len();
+        image::codecs::png::PngEncoder::new(&mut images)
+            .write_image(&rgba, side, side, image::ExtendedColorType::Rgba8)
+            .expect("encode icon");
+        ico.extend_from_slice(&[side as u8, side as u8, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&((images.len() - start) as u32).to_le_bytes());
+        ico.extend_from_slice(&((table + start) as u32).to_le_bytes());
+    }
+    ico.extend(images);
+    let path = out.join("sheep.ico");
+    fs::write(&path, ico).expect("write Windows icon");
+    winresource::WindowsResource::new()
+        .set_icon(path.to_str().expect("icon path"))
+        .set("ProductName", "Sheep Launcher")
+        .set("FileDescription", "Sheep Launcher")
+        .set("OriginalFilename", "SheepLauncher.exe")
+        .compile()
+        .expect("compile Windows resources");
 }

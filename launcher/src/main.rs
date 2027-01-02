@@ -166,7 +166,6 @@ fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<()
 
 #[cfg(windows)]
 fn configure_focus_shortcut(_: &keybindings::TabKeybindings) -> Result<(), String> {
-    // GPUI handles the shortcut inside the launcher window.
     Ok(())
 }
 
@@ -192,10 +191,7 @@ fn listen_for_shutdown(cx: &gpui::App) {
 
 #[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn main() {
-    // GPUI's DirectComposition target can obscure native OpenGL children.
-    // Select the HWND swap chain before GPUI initializes its graphics session.
     #[cfg(windows)]
-    // SAFETY: Windows supports process environment changes at startup.
     unsafe {
         std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
     }

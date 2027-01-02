@@ -70,13 +70,12 @@ initial result. Register the associated scenario using the identical ID in
 ### Windows development checks
 
 The Windows build and synthetic JVM check are documented in the
-[development guide](../README.md#windows-development-preview). Run the
-following checks from an interactive Windows desktop in the launcher directory.
-
-```powershell
-cargo test --locked -p sheep-engine --lib -- launch::process::windows:: shortcuts:: runtime::java:: launch::prepare::tests::native_selection
-cargo test --locked -p minecraft-workspace --bin minecraft-workspace -- backend::shortcut:: windows_game_ keybindings::windows_default_bindings_are_valid
-```
+[development guide](../README.md#windows-development-preview). From the repository root on a Windows desktop, run
+`./tools/test-windows.ps1 -InteractiveDesktop`. This builds the package,
+checks the engine, Java helpers and desktop, then exercises WebView2 and a
+native multi-file picker with Unicode names and cancellation. CI omits the
+interactive checks. Follow the [Windows desktop driver instructions](windows/README.md)
+for saved-session preflight, selection, restart and restoration in a dedicated VM.
 
 For a second-process check, start the packaged executable with a separate
 `--dir`, then start it again with the same directory and `--show` plus a
@@ -88,3 +87,17 @@ working OpenGL driver. Verify title-screen input, a moving preview in a
 visible pane, last-frame previews in hidden tabs, resizing, modal occlusion,
 and graceful game exit. Keep Windows results separate from the signed-in
 macOS checklist. A successful JVM start alone does not verify rendering.
+
+For multi-client verification, launch a second synthetic instance from a
+second invocation while the first game is at the title screen. Confirm
+one launcher and two live Java processes with distinct embedded windows.
+Switch tabs repeatedly. Check that only the selected game receives
+keyboard input and that its preview changes while the hidden preview
+holds its last frame. Quit one game and relaunch it while the other stays
+open. Repeat with the launch order reversed. Verify both logs close
+cleanly and neither client produces a JVM crash report.
+
+With a synthetic screenshot, check image paste in Paint and file paste
+in a scratch folder. Check failure with a busy clipboard. Open and cancel
+a file picker with a missing initial directory. Verify the selected
+managed Java folder accepts a nested runtime ZIP on a Windows drive.

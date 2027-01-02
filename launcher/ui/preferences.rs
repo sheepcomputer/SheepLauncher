@@ -837,6 +837,8 @@ impl Preferences {
                 cx.refresh_windows();
             }
             if let Some(icon) = changes.get("DockIcon") {
+                #[cfg(windows)]
+                cx.refresh_windows();
                 platform::dock_icon::select(
                     icon,
                     &self.initial["ColorScheme"],

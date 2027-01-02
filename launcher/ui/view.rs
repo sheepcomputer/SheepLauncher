@@ -146,6 +146,14 @@ fn instance_panel_content() -> Div {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        self.taskbar.update(
+            window,
+            self.sessions
+                .iter()
+                .filter(|s| s.game.is_none() && s.exit.is_none())
+                .map(|s| s.progress.as_ref()?.status.range()),
+        );
         if self.onboarding.is_some() {
             #[cfg(windows)]
             self.games.hide(cx);
@@ -175,6 +183,8 @@ impl Render for Workspace {
         }
         theme::sync_appearance(window.appearance());
         platform::dock_icon::sync(theme::light_mode());
+        #[cfg(windows)]
+        self.taskbar.sync_icon(window, theme::light_mode());
         if let Some(prompt) = self.packwiz_warning(cx) {
             #[cfg(windows)]
             self.games.hide(cx);

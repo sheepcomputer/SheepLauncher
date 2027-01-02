@@ -239,11 +239,29 @@ fn java_folder(config: &Config) -> &str {
 pub(crate) use crate::settings::flag;
 
 fn directory_identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    let _pinned = crate::platform_fs::pin_directory(path).ok()?;
     let metadata = path.linked_snapshot().ok()?;
-    if !metadata.is_dir() || path.canonicalize().ok()?.as_path() != path {
+    let canonical = path.canonicalize().ok()?;
+    #[cfg(windows)]
+    let matches = dunce::simplified(&canonical) == dunce::simplified(path);
+    #[cfg(unix)]
+    let matches = canonical == path;
+    if !metadata.is_dir() || !matches {
         return None;
     }
     Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_managed_directory_accepts_absolute_drive_paths_and_rejects_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let ordinary = dunce::simplified(&canonical);
+    let id = directory_identity(&canonical).unwrap();
+    assert_eq!(directory_identity(ordinary), Some(id));
+    assert!(directory_identity(&ordinary.join("..")).is_none());
 }
 
 impl Engine {

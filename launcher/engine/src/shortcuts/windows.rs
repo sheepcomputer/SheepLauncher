@@ -15,7 +15,6 @@ use ::windows::{
 use std::io::Write;
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
-    // The shell allocates a null-terminated path using the COM task allocator.
     unsafe {
         let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let path = raw.to_string();
@@ -33,8 +32,6 @@ pub(super) fn programs() -> Option<PathBuf> {
 }
 
 impl OwnedShortcut {
-    // Bind the exact link to its file identity, instance and library. Cleanup
-    // never asks the shell to resolve a link from an untrusted configuration.
     pub(super) fn fingerprint(&self, uuid: &str, data: &Path) -> Reply<String> {
         let revision = self.revision_at(&self.path)?;
         let mut hash = Sha256::new();
@@ -55,7 +52,6 @@ fn shell_path(path: &Path) -> Reply<HSTRING> {
     Ok(HSTRING::from(path))
 }
 
-// Quote each argument using the Windows backslash and double-quote rules.
 fn quote(value: &str) -> String {
     let mut result = String::from("\"");
     let mut slashes = 0;
@@ -80,7 +76,6 @@ struct Apartment;
 
 impl Drop for Apartment {
     fn drop(&mut self) {
-        // Balance the successful initialization on this thread.
         unsafe { CoUninitialize() };
     }
 }
@@ -92,8 +87,6 @@ fn save(path: &Path, executable: &Path, arguments: &str, icon: &Path) -> Reply<(
     let path = shell_path(path)?;
     let arguments = HSTRING::from(arguments);
     let error = "Could not create the Windows shortcut.";
-    // COM objects are local to this worker and drop before the apartment.
-    // Only the new staged file is loaded, without resolving its target.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()

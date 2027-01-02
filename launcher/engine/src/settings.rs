@@ -172,7 +172,6 @@ pub(crate) fn system_memory() -> u64 {
             dwLength: size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
-        // The structure includes its size for the system call.
         if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
             status.ullTotalPhys
         } else {

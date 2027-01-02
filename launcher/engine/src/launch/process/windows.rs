@@ -32,9 +32,7 @@ pub(crate) struct ProcessGroup(OwnedHandle, Option<OwnedHandle>);
 
 impl ProcessGroup {
     pub(crate) fn new(command: &mut Command) -> Result<Self, String> {
-        // Do not let a wrapper create descendants outside the job.
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        // The unnamed job handle belongs exclusively to this launch.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
             return Err(io::Error::last_os_error().to_string());
@@ -47,8 +45,6 @@ impl ProcessGroup {
     }
 
     pub(crate) fn assign(&self, child: &mut Child) -> Result<(), String> {
-        // The child owns both handles until this call returns. On failure the
-        // thread is still suspended, so terminate the process directly before Drop.
         if unsafe { AssignProcessToJobObject(self.handle(), child.as_raw_handle()) } == 0
             || unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } == u32::MAX
         {
@@ -76,8 +72,6 @@ impl ProcessGroup {
             ambiguous: bool,
         }
         unsafe extern "system" fn inspect(window: HWND, state: LPARAM) -> i32 {
-            // Enumeration is synchronous. Only inspect children of our own
-            // launcher windows, where the embedded client can be reparented.
             unsafe {
                 let mut pid = 0;
                 GetWindowThreadProcessId(window, &mut pid);
@@ -113,8 +107,6 @@ impl ProcessGroup {
         }
         let Some(process) = &self.1 else { return false };
         let handle = process.as_raw_handle();
-        // This retained process object was checked against our job at startup.
-        // Revalidate the live PID and window after enumeration before posting.
         unsafe {
             let mut search = Search {
                 pid: GetProcessId(handle),
@@ -150,7 +142,6 @@ pub(super) fn drain(
     let Some(reader) = pipe.as_mut() else {
         return Ok(0);
     };
-    // This loop is the only reader. Limit reads to bytes already buffered.
     let mut available = 0;
     if unsafe {
         PeekNamedPipe(
@@ -184,8 +175,6 @@ impl Running {
         cancelled: &dyn Fn() -> bool,
         mut log: impl FnMut(&str, &str),
     ) -> io::Result<()> {
-        // Windows child stdin is synchronous. Keep draining both outputs while
-        // the writer waits for Java to consume the script.
         let mut input = self
             .0
             .stdin
@@ -252,7 +241,6 @@ pub(super) fn matching_java(job: RawHandle, direct: u32, identities: &[(u64, u64
     if is_java(job, direct, identities) {
         return Some(direct);
     }
-    // JOBOBJECT_BASIC_PROCESS_ID_LIST has a variable-length array.
     #[repr(C)]
     struct ProcessList {
         assigned: u32,
@@ -337,7 +325,6 @@ mod tests {
             let start = Instant::now();
             loop {
                 let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-                // The job handle stays open after the direct child is reaped.
                 let ok = unsafe {
                     QueryInformationJobObject(
                         process.3.handle(),
@@ -411,7 +398,19 @@ mod tests {
         std::fs::write(&source, r#"
             public class Client {
                 public static void main(String[] args) throws Exception {
-                    if (!java.util.Arrays.asList(args).contains("Sheep fixture")) throw new AssertionError();
+                    String[] expected = {
+                        "--name", "Sheep fixture", "--type", "msa",
+                        "--uuid", "1111111111114111811111111111111a",
+                        "--token", "fixture-game-token",
+                        "--session", "token:fixture-game-token:1111111111114111811111111111111a",
+                        "--xuid", "fixture-xid", "--clientId", "fixture-client"
+                    };
+                    if (!java.util.Arrays.equals(expected, java.util.Arrays.copyOf(args, expected.length))) {
+                        throw new AssertionError();
+                    }
+                    if (System.getenv("INST_JAVA_ARGS").contains("fixture-game-token")) {
+                        throw new AssertionError();
+                    }
                     java.nio.file.Files.write(java.nio.file.Paths.get("client.started"), new byte[]{42});
                 }
             }
@@ -423,56 +422,66 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let component = json!({"uid":"net.minecraft","version":"1.20.1",
-            "mainClass":"Client","minecraftArguments":"--name ${auth_player_name}",
+        let mut component = json!({"uid":"net.minecraft","version":"1.20.1",
+            "mainClass":"Client","minecraftArguments":"--name ${auth_player_name} --type ${user_type} --uuid ${auth_uuid} --token ${auth_access_token} --session ${auth_session} --xuid ${auth_xuid} --clientId ${clientid}",
             "mainJar":{"name":"qa:client:1","MMC-hint":"local","MMC-filename":"client.jar"}});
-        let profile = Profile {
-            minecraft: component.clone(),
-            components: vec![component],
-            majors: vec![17],
-            java_name: String::new(),
-        };
-        let mut artifacts = super::super::super::prepare::Artifacts::new(
-            &job.engine,
-            &job.path,
-            &profile,
-            &java,
-            false,
-        )
-        .unwrap();
-        artifacts.main_jar = classes;
-        let script = job.launch_script(&profile, &artifacts).unwrap();
-        let marker = job.game.join("client.started");
-        for signal in ["abort", "launch"] {
-            let command = job
-                .game_command_with_jars(&java, &artifacts, &[], |name| Ok(jars.join(name)))
-                .unwrap();
-            let mut child = Running::spawn(command, true, true).unwrap();
-            child
-                .write(
-                    format!("{script}{signal}\n").as_bytes(),
-                    &|| false,
-                    |_, _| {},
-                )
-                .unwrap();
-            drop(child.0.stdin.take());
-            let start = Instant::now();
-            let status = loop {
-                child.drain(|_, _| {}).unwrap();
-                if let Some(status) = child.0.try_wait().unwrap() {
-                    break status;
-                }
-                if start.elapsed() > Duration::from_secs(30) {
-                    child.terminate();
-                    panic!("JVM did not exit");
-                }
-                std::thread::sleep(Duration::from_millis(20));
+        for traits in [json!([]), json!(["legacyLaunch", "noapplet"])] {
+            component["+traits"] = traits;
+            let profile = Profile {
+                minecraft: component.clone(),
+                components: vec![component.clone()],
+                majors: vec![17],
+                java_name: String::new(),
             };
-            if signal == "abort" {
-                assert!(!marker.exists());
-            } else {
-                assert!(status.success(), "{status}");
-                assert_eq!(std::fs::read(&marker).unwrap(), [42]);
+            let mut artifacts = super::super::super::prepare::Artifacts::new(
+                &job.engine,
+                &job.path,
+                &profile,
+                &java,
+                false,
+            )
+            .unwrap();
+            artifacts.main_jar = classes.clone();
+            let script = job.launch_script(&profile, &artifacts).unwrap();
+            let args = job.java_args(&profile, &java, &artifacts);
+            let marker = job.game.join("client.started");
+            for signal in ["abort", "launch"] {
+                let command = job
+                    .game_command_with_jars(&java, &artifacts, &args, |name| Ok(jars.join(name)))
+                    .unwrap();
+                assert!(
+                    !command
+                        .get_args()
+                        .any(|arg| arg.to_string_lossy().contains("fixture-game-token"))
+                );
+                let mut child = Running::spawn(command, true, true).unwrap();
+                child
+                    .write(
+                        format!("{script}{signal}\n").as_bytes(),
+                        &|| false,
+                        |_, _| {},
+                    )
+                    .unwrap();
+                drop(child.0.stdin.take());
+                let start = Instant::now();
+                let status = loop {
+                    child.drain(|_, _| {}).unwrap();
+                    if let Some(status) = child.0.try_wait().unwrap() {
+                        break status;
+                    }
+                    if start.elapsed() > Duration::from_secs(30) {
+                        child.terminate();
+                        panic!("JVM did not exit");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                if signal == "abort" {
+                    assert!(!marker.exists());
+                } else {
+                    assert!(status.success(), "{status}");
+                    assert_eq!(std::fs::read(&marker).unwrap(), [42]);
+                    std::fs::remove_file(&marker).unwrap();
+                }
             }
         }
     }
@@ -485,7 +494,6 @@ mod tests {
         };
         const FLAG: &str = "SHEEP_TEST_GAME_WINDOW";
         if let Some(mode) = std::env::var_os(FLAG) {
-            // The child simulates either a responsive game or one ignoring WM_CLOSE.
             unsafe {
                 let class = WNDCLASSW {
                     hInstance: GetModuleHandleW(null()),

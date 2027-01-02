@@ -1,4 +1,3 @@
-//! Filesystem operations used for identity checks and guarded publication.
 use std::{
     fs::{self, File},
     io,
@@ -205,7 +204,6 @@ mod windows {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         let mut basic = FILE_BASIC_INFO::default();
         let handle = file.as_raw_handle();
-        // Both calls write into correctly sized structures for this live handle.
         if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
             || unsafe {
                 GetFileInformationByHandleEx(
@@ -299,8 +297,6 @@ mod windows {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // Reopen from the volume root, denying deletion of each ancestor
-        // until the operation finishes. A reparse point aborts the traversal.
         let mut pins = Vec::new();
         for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
             let file = File::options()
@@ -329,7 +325,6 @@ mod windows {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut buffer = vec![0; 32768];
-        // The buffer length is in UTF-16 code units, including space for the terminator.
         let len = unsafe {
             GetFinalPathNameByHandleW(
                 parent.as_raw_handle(),
@@ -366,7 +361,6 @@ mod windows {
         if source[..source.len() - 1].contains(&0) || target[..target.len() - 1].contains(&0) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // No flags means no replacement and no cross-volume copy.
         if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -384,8 +378,6 @@ mod windows {
     ) -> io::Result<()> {
         let _source_parent = pin(source.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let _target_parent = pin(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        // Windows has no atomic rename exchange. Keep the displaced entry under
-        // a unique name and never overwrite a concurrently created destination.
         let hold =
             target.with_file_name(format!(".sheep-exchange-{}", uuid::Uuid::new_v4().simple()));
         let original = crate::library::identity(&target.linked_snapshot()?);
@@ -435,7 +427,6 @@ mod windows {
             drop(crate::platform_fs::create_user_file(&path).unwrap());
             let is_private = || crate::platform_fs::private_owner(&File::open(&path).unwrap());
             assert!(is_private());
-            // Use a SID so the test works with localized Windows group names.
             let status = std::process::Command::new("icacls.exe")
                 .arg(&path)
                 .args(["/grant", "*S-1-1-0:R"])
@@ -630,7 +621,6 @@ pub(crate) fn mkdir_at(directory: &File, name: impl AsRef<Path>) -> io::Result<(
 pub(crate) struct EntryMetadata(rustix::fs::Stat);
 
 #[cfg(unix)]
-// The widths and signedness of stat fields vary across Unix targets.
 #[allow(clippy::unnecessary_cast)]
 impl EntryMetadata {
     pub(crate) fn is_dir(&self) -> bool {
@@ -821,14 +811,12 @@ pub(crate) mod security {
 
     fn with_user_sid<T>(use_sid: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
         let mut raw = null_mut();
-        // OpenProcessToken returns an owned handle on success.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let token = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut storage = [0usize; 64];
         let mut length = 0;
-        // The aligned buffer holds TOKEN_USER and its SID throughout the callback.
         unsafe {
             if GetTokenInformation(
                 token.as_raw_handle(),
@@ -844,8 +832,6 @@ pub(crate) mod security {
         }
     }
 
-    /// Derive a local endpoint from the account and physical frontend lock.
-    /// A Windows exclusive file lock also prevents reading a rendezvous file.
     pub fn frontend_pipe_name(lock: &File) -> io::Result<String> {
         use sha2::{Digest, Sha256};
 
@@ -854,7 +840,6 @@ pub(crate) mod security {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         with_user_sid(|sid| {
-            // The SID belongs to the live token buffer for this callback.
             let bytes =
                 unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize) };
             let mut digest = Sha256::new();
@@ -881,51 +866,46 @@ pub(crate) mod security {
         };
 
         let name: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
-        with_user_sid(|sid| {
-            // The ACL and descriptor stay on the stack until CreateNamedPipeW
-            // copies them. Only this account gets access to the local pipe.
-            unsafe {
-                let mut storage = [0u32; 64];
-                let acl = storage.as_mut_ptr().cast::<ACL>();
-                let mut descriptor = SECURITY_DESCRIPTOR::default();
-                let ptr = std::ptr::from_mut(&mut descriptor).cast();
-                if InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION) == 0
-                    || AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, sid)
-                        == 0
-                    || InitializeSecurityDescriptor(ptr, 1) == 0
-                    || SetSecurityDescriptorOwner(ptr, sid, 0) == 0
-                    || SetSecurityDescriptorDacl(ptr, 1, acl, 0) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                let attributes = SECURITY_ATTRIBUTES {
-                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                    lpSecurityDescriptor: ptr,
-                    bInheritHandle: 0,
-                };
-                let flags = if first {
-                    FILE_FLAG_FIRST_PIPE_INSTANCE
-                } else {
-                    0
-                };
-                let handle = CreateNamedPipeW(
-                    name.as_ptr(),
-                    PIPE_ACCESS_DUPLEX | flags,
-                    PIPE_TYPE_MESSAGE
-                        | PIPE_READMODE_MESSAGE
-                        | PIPE_NOWAIT
-                        | PIPE_REJECT_REMOTE_CLIENTS,
-                    instances,
-                    2,
-                    limit,
-                    100,
-                    &attributes,
-                );
-                if handle == INVALID_HANDLE_VALUE {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(File::from_raw_handle(handle))
+        with_user_sid(|sid| unsafe {
+            let mut storage = [0u32; 64];
+            let acl = storage.as_mut_ptr().cast::<ACL>();
+            let mut descriptor = SECURITY_DESCRIPTOR::default();
+            let ptr = std::ptr::from_mut(&mut descriptor).cast();
+            if InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, sid) == 0
+                || InitializeSecurityDescriptor(ptr, 1) == 0
+                || SetSecurityDescriptorOwner(ptr, sid, 0) == 0
+                || SetSecurityDescriptorDacl(ptr, 1, acl, 0) == 0
+            {
+                return Err(io::Error::last_os_error());
             }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: ptr,
+                bInheritHandle: 0,
+            };
+            let flags = if first {
+                FILE_FLAG_FIRST_PIPE_INSTANCE
+            } else {
+                0
+            };
+            let handle = CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | flags,
+                PIPE_TYPE_MESSAGE
+                    | PIPE_READMODE_MESSAGE
+                    | PIPE_NOWAIT
+                    | PIPE_REJECT_REMOTE_CLIENTS,
+                instances,
+                2,
+                limit,
+                100,
+                &attributes,
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from_raw_handle(handle))
         })
     }
 
@@ -942,14 +922,11 @@ pub(crate) mod security {
             .share_mode(0)
             .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
             .open(name)?;
-        // Named pipes are kernel objects. SE_FILE_OBJECT fails with
-        // ERROR_INVALID_PARAMETER on Windows even for a private endpoint.
         if !Descriptor::read_object(&pipe, true, SE_KERNEL_OBJECT)
             .is_some_and(|info| info.private())
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        // Keep the client read bounded even if the GUI stops processing work.
         let mode = PIPE_NOWAIT | PIPE_READMODE_MESSAGE;
         if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, null_mut(), null_mut()) }
             == 0
@@ -959,8 +936,6 @@ pub(crate) mod security {
         Ok(pipe)
     }
 
-    // Elevated tokens can default to Administrators as owner. Set the account
-    // owner at creation and let the caller check the inherited ACL before writing.
     pub(crate) fn create_user_file(path: &Path) -> io::Result<File> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::{
@@ -974,35 +949,32 @@ pub(crate) mod security {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         name.push(0);
-        with_user_sid(|sid| {
-            // The descriptor references the live token buffer only during CreateFileW.
-            unsafe {
-                let mut descriptor = SECURITY_DESCRIPTOR::default();
-                let ptr = std::ptr::from_mut(&mut descriptor).cast();
-                if InitializeSecurityDescriptor(ptr, 1) == 0
-                    || SetSecurityDescriptorOwner(ptr, sid, 0) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                let attributes = SECURITY_ATTRIBUTES {
-                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                    lpSecurityDescriptor: ptr,
-                    bInheritHandle: 0,
-                };
-                let handle = CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_DELETE,
-                    &attributes,
-                    CREATE_NEW,
-                    FILE_ATTRIBUTE_NORMAL,
-                    null_mut(),
-                );
-                if handle == INVALID_HANDLE_VALUE {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(File::from_raw_handle(handle))
+        with_user_sid(|sid| unsafe {
+            let mut descriptor = SECURITY_DESCRIPTOR::default();
+            let ptr = std::ptr::from_mut(&mut descriptor).cast();
+            if InitializeSecurityDescriptor(ptr, 1) == 0
+                || SetSecurityDescriptorOwner(ptr, sid, 0) == 0
+            {
+                return Err(io::Error::last_os_error());
             }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: ptr,
+                bInheritHandle: 0,
+            };
+            let handle = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from_raw_handle(handle))
         })
     }
 
@@ -1014,7 +986,6 @@ pub(crate) mod security {
 
     impl Drop for Descriptor {
         fn drop(&mut self) {
-            // GetSecurityInfo allocates the descriptor and owns both pointers within it.
             unsafe {
                 LocalFree(self.descriptor);
             }
@@ -1036,7 +1007,6 @@ pub(crate) mod security {
                 } else {
                     0
                 };
-            // The returned owner and ACL live as long as the descriptor allocation.
             if unsafe {
                 GetSecurityInfo(
                     file.as_raw_handle(),
@@ -1068,8 +1038,6 @@ pub(crate) mod security {
             if self.acl.is_null() || !self.owned_by_user() {
                 return false;
             }
-            // Only ordinary allow entries for the current user, SYSTEM and local
-            // administrators can provide access to credentials.
             unsafe {
                 for index in 0..u32::from((*self.acl).AceCount) {
                     let mut entry = null_mut();
@@ -1110,8 +1078,6 @@ pub(crate) mod security {
 
     pub(crate) fn owner(file: &File) -> Option<Vec<u8>> {
         let info = Descriptor::read(file, false)?;
-        // The owner SID is valid for the descriptor lifetime. Copy it before
-        // freeing the descriptor so later changes cannot rewrite this snapshot.
         unsafe {
             let length = GetLengthSid(info.owner);
             if length == 0 {
@@ -1134,8 +1100,6 @@ pub(crate) fn directory_lock(file: &File) -> io::Result<std::os::windows::io::Ow
         .encode_utf16()
         .chain([0])
         .collect::<Vec<_>>();
-    // Exclusivity comes from the named object's lifetime, so the lock can
-    // move across threads without requiring thread-affine mutex ownership.
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     let status = unsafe { GetLastError() };
     if handle.is_null() {

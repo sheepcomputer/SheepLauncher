@@ -232,6 +232,11 @@ impl Job {
                 args.push("-XstartOnFirstThread".into());
             }
         }
+        #[cfg(windows)]
+        args.push(
+            "-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump"
+                .into(),
+        );
         let (min, max) = java_memory(&self.settings);
         args.push(format!("-Xms{min}m"));
         args.push(format!("-Xmx{max}m"));
