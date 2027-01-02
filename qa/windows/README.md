@@ -154,8 +154,8 @@ process exit. CPU and sampled memory cover the launcher process only.
 
 With the default buttons enabled and a client width of at least 672 logical
 pixels, resize the Windows Right toolbar from 140 to 360. Check both sides
-of each threshold. At 208 the rail toggle appears, at 230 Instance Sidebar
-appears, at 252 Command Palette appears, and at 282 Previous and Next
+of each threshold. At 208 Instance Sidebar appears, at 230 Command Palette
+appears, at 252 Hide Right Sidebar appears, and at 282 Previous and Next
 appear together and More disappears. Remaining actions stay in More in
 that order. A collapsed rail shows only More beside the caption. Reopen
 the rail through its first menu item. Verify arrow keys, Enter, Escape and

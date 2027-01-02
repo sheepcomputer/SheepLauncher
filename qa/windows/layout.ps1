@@ -23,7 +23,7 @@ function Click-Layout([string] $Id) {
 function Check-RightRail([int] $Inline, [int] $Width) {
     $more = 'right-toolbar-overflow'
     $rail = 'toggle-right-sidebar'
-    $keys = @($rail, 'toggle-instance-sidebar', 'open-command-palette', 'previous-tab', 'next-tab')
+    $keys = @('toggle-instance-sidebar', 'open-command-palette', $rail, 'previous-tab', 'next-tab')
     $overflow = $Inline -lt $keys.Count
     $script:phase = "$case / inline actions"
     Assert-Layout 'More visibility' ([bool]$desktop.Find($more)) $overflow

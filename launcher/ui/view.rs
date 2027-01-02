@@ -1560,23 +1560,21 @@ impl Workspace {
             )
         };
         let responsive = cfg!(windows) && right;
-        let actions: Vec<_> = responsive
-            .then_some(ToolbarAction::RightRail(expanded))
-            .into_iter()
-            .chain(actions.iter().copied())
-            .filter(|action| match action {
-                ToolbarAction::Shortcut(_, _, _, GameShortcut::Palette) => {
-                    self.toolbar_buttons.visible(ToolbarButton::Palette)
-                }
-                ToolbarAction::Shortcut(
-                    _,
-                    _,
-                    _,
-                    GameShortcut::PreviousTab | GameShortcut::NextTab,
-                ) => self.toolbar_buttons.visible(ToolbarButton::Navigation),
-                _ => true,
-            })
-            .collect();
+        let mut actions = actions.to_vec();
+        if responsive {
+            // Keep Show first when collapsed. Hide follows the palette before visibility filtering.
+            let index = if expanded { 2 } else { 0 };
+            actions.insert(index, ToolbarAction::RightRail(expanded));
+        }
+        actions.retain(|action| match action {
+            ToolbarAction::Shortcut(_, _, _, GameShortcut::Palette) => {
+                self.toolbar_buttons.visible(ToolbarButton::Palette)
+            }
+            ToolbarAction::Shortcut(_, _, _, GameShortcut::PreviousTab | GameShortcut::NextTab) => {
+                self.toolbar_buttons.visible(ToolbarButton::Navigation)
+            }
+            _ => true,
+        });
         // Reserve only More beside the caption when the rail is narrow.
         let rail_width = width;
         let beside_caption = responsive && expanded;
