@@ -15,6 +15,11 @@ const CURSEFORGE_KEY_LABEL: &str = "CurseForge API key";
 
 pub(super) fn input_placeholder(key: &str) -> &'static str {
     match key {
+        "JvmArgs" => super::JVM_ARGS_PLACEHOLDER,
+        "JsonEditor" => "Path to text editor executable",
+        "JProfilerPath" => "Path to JProfiler installation folder",
+        "JProfilerPort" => "42042",
+        "JVisualVMPath" => "Path to VisualVM executable",
         PASTE_BASE_KEY => PASTE_DEFAULT_URL,
         "MSAClientIDOverride" | MODRINTH_TOKEN_KEY | "TechnicClientID" => "Optional",
         _ => "",

@@ -9,6 +9,7 @@ import uuid
 from ax import AXError
 from .instance_detect import guest_check
 from ..launcher_settings import open_page
+from ..settings_paths import browse_path, placeholder
 from ..modpacks.archives import checked
 from ..workspace import pointer_scale
 
@@ -154,6 +155,12 @@ def limits_and_arguments(ui, app):
         persisted(ui, base, "LowMemWarning", "false")
         persisted(ui, base, "JvmArgs", '"-Dsheep.qa.heap=valid"')
 
+    with isolated_installation(ui, app, JvmArgs=""):
+        ax = preferences(ui, app)
+        ax.get_by_id("launcher-settings-search").fill("Java Arguments")
+        ax.get_by_id("preferences-navigation/Java", name="Java").click()
+        placeholder(ui, ax.get_by_id("JvmArgs", name="JVM arguments"), "Enter JVM arguments")
+
 
 def native_picker(ui, ax, browse, path=None):
     browse.click()
@@ -207,7 +214,7 @@ def browse(ui, app):
     path, runtime, *_ = trusted_runtime(ui)
     with isolated_installation(ui, app) as (base, plain):
         ax = preferences(ui, app)
-        button = ax.get_by_id("java-executable/browse", name="Browse")
+        button = browse_path(ax, "java-executable/browse", "Browse", "java-executable-path", "Automatic")
         automatic = ax.get_by_id("java-executable-path", name="Automatic")
         automatic.wait_until_visible()
         native_picker(ui, ax, button)
@@ -222,7 +229,7 @@ def browse(ui, app):
         persisted(ui, base, "JavaPath", runtime)
         ui.stop(app, menu=False)
         ax = preferences(ui, app)
-        ax.get_by_id("java-executable-path", name="java").wait_until_visible()
+        browse_path(ax, "java-executable/browse", "Browse", "java-executable-path", "java")
         ax.get_by_id("java-executable/reset").wait_until_actionable()
         persisted(ui, base, "JavaPath", runtime)
         print("Global Java browse cancellation, rejection and persisted selection checked.", flush=True)

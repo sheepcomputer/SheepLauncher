@@ -828,7 +828,39 @@ pub(in crate::workspace) fn card_row(divided: bool) -> Div {
     })
 }
 
+pub(super) const DROPDOWN_WIDTH: f32 = 225.;
 pub(super) const FOLDER_ROW_HEIGHT: f32 = 30.;
+
+pub(super) fn browse_path<T: 'static>(
+    path: Stateful<Div>,
+    id: impl Into<SharedString>,
+    label: SharedString,
+    enabled: bool,
+    cx: &Context<T>,
+    activate: impl Fn(&mut T, &mut Window, &mut Context<T>) + Clone + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    dropdown_action(
+        div()
+            .id(id.clone())
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .w(px(DROPDOWN_WIDTH))
+            .min_w_0()
+            .rounded(px(6.))
+            .bg(color("controls.insetInput"))
+            .when(enabled, |button| {
+                button.hover(|style| style.bg(color("controls.controlHover")))
+            })
+            .child(path.bg(gpui::transparent_black())),
+        id,
+        enabled,
+        false,
+        cx,
+        activate,
+    )
+}
 
 pub(in crate::workspace) fn folder_path(
     id: impl Into<SharedString>,

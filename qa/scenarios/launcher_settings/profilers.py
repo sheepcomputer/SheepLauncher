@@ -8,6 +8,7 @@ import uuid
 
 from . import open_page
 from ..engine import held_engine
+from ..settings_paths import placeholder
 
 
 def guest(ui, command):
@@ -127,6 +128,8 @@ def exercise(ui, app, *, tool, mode):
     with fixture(ui, app, tool) as (token, base):
         ax, field = controls(ui, app, tool)
         field.run("value", value="")
+        if mode == "path":
+            placeholder(ui, field, "Path to JProfiler" if profiler else "Path to VisualVM")
         relative = token + ("/good" if profiler else "/jvisualvm17")
         absolute = "/private/tmp/" + relative
         expected = relative

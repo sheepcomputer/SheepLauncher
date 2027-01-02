@@ -9,6 +9,7 @@ from .global_installation import isolated_installation, native_picker
 from .instance_memory_notice import guest_check, open_java
 from ..instance_management.copy import fixture
 from ..modpacks.archives import action, checked, single_pane
+from ..settings_paths import placeholder
 
 INSTALL = ("instance-java-override", "Override launcher Java installation")
 MEMORY = ("instance-memory-override", "Override launcher settings")
@@ -296,6 +297,7 @@ def instance_jvm_arguments(ui, app):
         ax = open_java(ui, app)
         _toggle(ax, ARGUMENTS, True)
         field = _field(ax, JVM, "")
+        placeholder(ui, field, "Enter JVM arguments")
         args = '-Dsheep.qa.first=one -Dsheep.qa.second="two words"'
         field.run("fill", value=args.replace(" -D", "\n-D"))
         field.run("value", value=args)
