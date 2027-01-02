@@ -233,7 +233,11 @@ impl Embedded {
                 ..Default::default()
             };
             let worker = GetCurrentThreadId();
-            if worker != window.thread
+            if worker == window.thread && owner(host).1 == worker {
+                if GetGUIThreadInfo(worker, &mut info) != 0 && info.hwndActive == hwnd {
+                    SetActiveWindow(host);
+                }
+            } else if worker != window.thread
                 && GetGUIThreadInfo(window.thread, &mut info) != 0
                 && info.hwndActive == hwnd
             {

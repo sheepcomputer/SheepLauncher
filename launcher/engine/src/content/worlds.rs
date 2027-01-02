@@ -249,12 +249,12 @@ pub(super) fn import_zip(file: fs::File, work: &mut Work, destination: &Path) ->
 fn zip_tree(
     writer: &mut ZipWriter<fs::File>,
     root: &Path,
-    relative: &Path,
+    relative: &str,
     count: &mut usize,
     remaining: &mut u64,
 ) -> Result<(), String> {
     let error = "Could not create the world ZIP. Linked and special files are not supported.";
-    if relative.components().count() >= 62 || *count >= MAX_FILES {
+    if relative.split('/').count() >= 62 || *count >= MAX_FILES {
         return Err(error.into());
     }
     let before = root.linked_snapshot().map_err(|_| error)?;
@@ -263,18 +263,16 @@ fn zip_tree(
     }
     *count += 1;
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    writer
-        .add_directory(relative.to_str().ok_or(error)?, options)
-        .map_err(|_| error)?;
+    writer.add_directory(relative, options).map_err(|_| error)?;
     for name in super::files::tree_entries(root)? {
-        if relative.components().count() == 1 && name == "session.lock" {
+        if relative.split('/').count() == 1 && name == "session.lock" {
             continue;
         }
         if !crate::safe_name(&name) {
             return Err(error.into());
         }
         let path = root.join(&name);
-        let dest = relative.join(&name);
+        let dest = format!("{relative}/{name}");
         let meta = path.linked_snapshot().map_err(|_| error)?;
         if meta.is_dir() {
             zip_tree(writer, &path, &dest, count, remaining)?;
@@ -284,10 +282,7 @@ fn zip_tree(
             }
             *count += 1;
             writer
-                .start_file(
-                    dest.to_str().ok_or(error)?,
-                    options.large_file(meta.len() >= u32::MAX as u64),
-                )
+                .start_file(dest, options.large_file(meta.len() >= u32::MAX as u64))
                 .map_err(|_| error)?;
             let mut input = read_file(&path, *remaining)?;
             let written = std::io::copy(&mut Read::by_ref(&mut input).take(*remaining + 1), writer)
@@ -328,13 +323,7 @@ fn export(instance: &Path, world: &Path, name: &str) -> Reply<PathBuf> {
     let mut writer = ZipWriter::new(temp.reopen().map_err(|e| e.to_string())?);
     let mut count = 0;
     let mut remaining = LIMIT;
-    zip_tree(
-        &mut writer,
-        world,
-        Path::new(name),
-        &mut count,
-        &mut remaining,
-    )?;
+    zip_tree(&mut writer, world, name, &mut count, &mut remaining)?;
     writer.finish().map_err(|e| e.to_string())?;
     temp.persist_noclobber(&destination)
         .map_err(|e| e.error.to_string())?;

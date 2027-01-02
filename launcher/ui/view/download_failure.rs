@@ -147,7 +147,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         let mods = event.modifiers();
-                        this.select_download(index, mods.shift, mods.platform, cx);
+                        this.select_download(index, mods.shift, mods.secondary(cx), cx);
                     }))
                     .on_a11y_action(
                         AccessibleAction::Click,

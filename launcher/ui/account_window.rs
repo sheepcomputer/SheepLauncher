@@ -246,7 +246,7 @@ impl Render for AccountsWindow {
                     cx.stop_propagation();
                     return;
                 }
-                if event.keystroke.modifiers.platform {
+                if crate::workspace::input::shortcut(event.keystroke.modifiers) {
                     match event.keystroke.key.as_str() {
                         "[" => this.navigate_history(false, window, cx),
                         "]" => this.navigate_history(true, window, cx),

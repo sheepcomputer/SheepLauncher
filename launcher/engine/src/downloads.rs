@@ -282,9 +282,16 @@ fn instance_identity(root: &Path) -> Result<(u64, u64, String), String> {
     Ok((directory.dev(), directory.ino(), uuid))
 }
 
+fn content_path(root: &Path, relative: &Path) -> Reply<PathBuf> {
+    let relative = relative.to_str().ok_or("Invalid content directory.")?;
+    #[cfg(windows)]
+    let relative = &relative.replace('\\', "/");
+    files::child(root, relative)
+}
+
 fn folder_identity(root: &Path, folder: &Path) -> Reply<Vec<(u64, u64)>> {
     let relative = folder.strip_prefix(root).map_err(|_| INSTANCE_CHANGED)?;
-    files::child(root, relative.to_str().ok_or("Invalid content directory.")?)?;
+    content_path(root, relative)?;
     let mut path = root.to_owned();
     let mut identities = Vec::new();
     for part in relative.components() {
@@ -780,10 +787,7 @@ impl Catalog<'_> {
             .folder
             .strip_prefix(&self.root)
             .map_err(|e| e.to_string())?;
-        let path = files::child(
-            &self.root,
-            relative.to_str().ok_or("Invalid content directory.")?,
-        )?;
+        let path = content_path(&self.root, relative)?;
         if !self.world_identity.is_empty() {
             let world = path.parent().ok_or("Invalid world.")?;
             let stat = world.linked_snapshot().map_err(|e| e.to_string())?;

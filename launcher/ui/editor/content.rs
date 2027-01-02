@@ -875,7 +875,13 @@ impl Editor {
                                 {
                                     old != stamp
                                 } else if let ResourceStamp::Screenshot(revision) = stamp {
-                                    visible.get(name.as_str()).copied() != Some(revision)
+                                    !visible.get(name.as_str()).is_some_and(|listed| {
+                                        *listed == revision
+                                            || (cfg!(windows)
+                                                && listed
+                                                    .rsplit_once(':')
+                                                    .is_some_and(|(stamp, _)| stamp == revision))
+                                    })
                                 } else {
                                     !visible.contains_key(name.as_str())
                                 };
@@ -3885,6 +3891,7 @@ impl Editor {
                     return;
                 }
                 if (e.content.section.uses_file_table() || e.content.section.uses_local_table())
+                    && !cfg!(windows)
                     && mods.control
                     && !event.is_keyboard()
                 {
@@ -3900,7 +3907,7 @@ impl Editor {
                 {
                     e.view_screenshot(index, cx);
                 } else {
-                    e.select_file(index, mods.shift, mods.platform, cx);
+                    e.select_file(index, mods.shift, mods.secondary(cx), cx);
                 }
             }))
             .when(matches!(c.section, Servers | Screenshots), |row| {
@@ -3910,11 +3917,7 @@ impl Editor {
                         if editor.content.section == Screenshots && editor.content.draft.is_none() {
                             let modifiers = key.modifiers;
                             let action = match key.key.as_str() {
-                                "c" if modifiers.platform
-                                    && !modifiers.shift
-                                    && !modifiers.alt
-                                    && !modifiers.control =>
-                                {
+                                "c" if modifiers == gpui::Modifiers::secondary_key(cx) => {
                                     Some("copy")
                                 }
                                 "backspace" | "delete" if !modifiers.modified() => Some("trash"),
@@ -4580,10 +4583,15 @@ impl Editor {
             ));
         }
         if ids.is_empty() {
+            let hint = if cfg!(windows) {
+                "Use Ctrl or Shift to select multiple items"
+            } else {
+                "Use ⌘ or ⇧ to select multiple items"
+            };
             if resource {
                 return row.when(
                     !section.uses_file_table() && visible_count > 1 && !c.loading && !c.saving,
-                    |row| row.child(muted("Use ⌘ or ⇧ to select multiple items")),
+                    |row| row.child(muted(hint)),
                 );
             }
             return row.child(muted(if c.listing.items.is_empty() {
@@ -4591,10 +4599,7 @@ impl Editor {
             } else if c.listing.items.len() == 1 {
                 "1 item".into()
             } else {
-                format!(
-                    "{} items  ·  Use ⌘ or ⇧ to select multiple items",
-                    c.listing.items.len()
-                )
+                format!("{} items  ·  {hint}", c.listing.items.len())
             }));
         }
         if ids.len() == 1

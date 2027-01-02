@@ -443,7 +443,7 @@ impl Render for CreationWindow {
                         if key == "escape" {
                             workspace.finish_creation_icon(false, window, cx);
                         }
-                    } else if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
+                    } else if crate::workspace::input::shortcut(event.keystroke.modifiers) && matches!(key, "[" | "]") {
                         workspace.navigate_creation(key == "]", cx);
                     } else if !(key == "escape" && workspace.dismiss_creation_menu(cx)
                         || workspace.creation_key(event, window, cx))

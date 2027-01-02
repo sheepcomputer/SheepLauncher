@@ -100,7 +100,7 @@ impl CommandVariables {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.selection();
         match (
-            event.keystroke.modifiers.platform,
+            crate::workspace::input::shortcut(event.keystroke.modifiers),
             event.keystroke.key.as_str(),
         ) {
             (true, "a") => {

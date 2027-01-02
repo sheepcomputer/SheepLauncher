@@ -679,7 +679,7 @@ impl Render for Workspace {
                     return;
                 }
                 if let Some(Dialog::DownloadFailure(failure)) = &mut this.dialog
-                    && event.keystroke.modifiers.platform
+                    && crate::workspace::input::shortcut(event.keystroke.modifiers)
                     && matches!(event.keystroke.key.as_str(), "c" | "a")
                 {
                     if event.keystroke.key == "c" {

@@ -91,6 +91,17 @@ pub fn revision(meta: &Metadata) -> String {
     )
 }
 
+pub(crate) const SCREENSHOT_UPLOAD_LIMIT: usize = 8 * 1024 * 1024;
+
+pub(crate) fn screenshot_revision(path: &Path, meta: &Metadata) -> Reply<String> {
+    let stamp = revision(meta);
+    if cfg!(windows) && meta.len() <= SCREENSHOT_UPLOAD_LIMIT as u64 {
+        let bytes = read_bounded(path, SCREENSHOT_UPLOAD_LIMIT)?;
+        return Ok(format!("{stamp}:{}", digest(&bytes)));
+    }
+    Ok(stamp)
+}
+
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }

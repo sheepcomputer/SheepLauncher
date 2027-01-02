@@ -39,7 +39,11 @@ client-relative UI Automation bounds and samples pixels in memory for the pane
 edges and both nested split gaps. Each split must show five pixels of background
 and expose a ten-pixel resize target. The tests cover all four toolbar positions,
 hidden navigation, the hidden Left header and both sides of every Right toolbar
-threshold. A mismatch exits nonzero. The layout expectations are independent
+threshold. At the 171-pixel Left toolbar minimum the driver opens Settings,
+checks that Ctrl+F moves keyboard focus into search, then opens the command
+palette. Ctrl+Enter must open the shortcut editor. Escape must return to the
+palette and then close it without splitting the workspace. The driver never
+records a replacement binding. A mismatch exits nonzero. The layout expectations are independent
 of the launcher's Rust constants.
 
 The runner saves adjacent `.layout-backup` copies of `launcher.cfg`,
@@ -123,6 +127,21 @@ geometry. It also closes Accounts using the top-right button. Verify
 dragging on empty toolbar space, edge resizing, minimize and close in the
 guest. Check that corners are rounded when restored and fill the screen
 when maximized. The native Windows title bar should stay hidden.
+
+## Recycle Bin
+
+Windows uses the shell Recycle Bin for supported local items. Restore them
+in Explorer. Sheep does not offer in-app Undo for those items. The following
+opt-in test creates a uniquely named disposable file and folder. It checks
+that a locked file stays intact before recycling both fixtures. Run it only
+in an interactive guest with the Recycle Bin enabled.
+
+```powershell
+cargo test --locked --manifest-path launcher/Cargo.toml -p sheep-engine --lib windows_recycle_disposable_items -- --ignored
+```
+
+Confirm that both new Sheep QA items appear in the Recycle Bin. Leave all
+unrelated entries untouched.
 
 ## Registered Java
 

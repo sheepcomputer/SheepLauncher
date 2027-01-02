@@ -211,7 +211,7 @@ impl TextInput {
                 .map_or(self.value.len(), |(index, _)| self.cursor + index)
         };
 
-        let shortcut = modifiers.secondary(cx);
+        let shortcut = shortcut(modifiers);
         let word_motion = if cfg!(windows) {
             modifiers.control
         } else {
@@ -256,7 +256,7 @@ impl TextInput {
                 };
                 self.select(offset, modifiers.shift, window, cx);
             }
-            ("enter", _) if self.multiline && !shortcut => {
+            ("enter", _) if self.multiline && !modifiers.secondary(cx) => {
                 self.replace_text_in_range(None, "\n", window, cx);
             }
             ("up" | "down", _) if self.multiline => {
@@ -779,5 +779,41 @@ impl Element for InputText {
             window.paint_quad(fill(caret, color("window.accentText").opacity(opacity)));
         }
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+    }
+}
+
+pub(super) fn shortcut(modifiers: gpui::Modifiers) -> bool {
+    if cfg!(windows) {
+        modifiers == gpui::Modifiers::control()
+    } else {
+        modifiers.platform
+    }
+}
+
+pub(super) fn shortcut_with_shift(mut modifiers: gpui::Modifiers) -> bool {
+    modifiers.shift = false;
+    shortcut(modifiers)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_edit_shortcuts_exclude_altgr_and_other_chords() {
+    use gpui::Modifiers;
+    assert!(shortcut(Modifiers::control()));
+    assert!(!shortcut(Modifiers::control_shift()));
+    assert!(shortcut_with_shift(Modifiers::control_shift()));
+    for other in [
+        Modifiers::command(),
+        Modifiers {
+            alt: true,
+            ..Modifiers::control()
+        },
+        Modifiers {
+            platform: true,
+            ..Modifiers::control()
+        },
+    ] {
+        assert!(!shortcut(other));
+        assert!(!shortcut_with_shift(other));
     }
 }

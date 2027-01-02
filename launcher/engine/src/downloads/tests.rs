@@ -438,6 +438,9 @@ fn world_download_refuses_replaced_world_and_linked_destination() {
     crate::platform_fs::symlink(target.root.join("minecraft/mods"), &target.folder).unwrap();
     assert!(target.directory(true).is_err());
     assert!(target.folder.is_symlink());
+    #[cfg(windows)]
+    fs::remove_dir(&target.folder).unwrap();
+    #[cfg(not(windows))]
     fs::remove_file(&target.folder).unwrap();
     assert_eq!(target.directory(true).unwrap(), target.folder);
 }

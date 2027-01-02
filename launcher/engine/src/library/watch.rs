@@ -1,6 +1,10 @@
 use super::*;
 use crate::{Event, LogLevel};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(windows)]
+use notify::PollWatcher as LibraryWatcher;
+#[cfg(not(windows))]
+use notify::RecommendedWatcher as LibraryWatcher;
+use notify::{RecursiveMode, Watcher};
 use std::collections::BTreeMap;
 use std::sync::{
     Arc,
@@ -8,7 +12,7 @@ use std::sync::{
 };
 
 pub(crate) struct LibraryWatch {
-    watcher: RecommendedWatcher,
+    watcher: LibraryWatcher,
     folders: BTreeMap<PathBuf, (u64, u64)>,
     queued: Arc<AtomicBool>,
     roots: Arc<Mutex<Vec<PathBuf>>>,
@@ -21,8 +25,14 @@ impl LibraryWatch {
         let pending = queued.clone();
         let roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
         let watched = roots.clone();
-        let watcher =
-            notify::recommended_watcher(move |notification: notify::Result<notify::Event>| {
+        #[cfg(windows)]
+        let config = notify::Config::default()
+            .with_poll_interval(std::time::Duration::from_millis(500))
+            .with_follow_symlinks(false);
+        #[cfg(not(windows))]
+        let config = notify::Config::default();
+        let watcher = LibraryWatcher::new(
+            move |notification: notify::Result<notify::Event>| {
                 if let Ok(event) = &notification {
                     if event.kind.is_access() {
                         return;
@@ -41,7 +51,9 @@ impl LibraryWatch {
                 if !pending.swap(true, Ordering::AcqRel) {
                     let _ = events.try_send(Event::LibraryChanged);
                 }
-            })?;
+            },
+            config,
+        )?;
         Ok(Self {
             watcher,
             folders: BTreeMap::new(),

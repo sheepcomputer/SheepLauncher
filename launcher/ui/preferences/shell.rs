@@ -447,7 +447,7 @@ pub(in crate::workspace) fn shortcuts<V: 'static>(
     navigate: fn(&mut V, bool, &mut Window, &mut Context<V>),
 ) -> Div {
     root.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-        if event.keystroke.modifiers.platform {
+        if crate::workspace::input::shortcut(event.keystroke.modifiers) {
             match event.keystroke.key.as_str() {
                 "f" => window.focus(&search.read(cx).focus_handle(), cx),
                 "[" => navigate(view, false, window, cx),

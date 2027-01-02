@@ -120,6 +120,12 @@ public sealed class Desktop
             if (action == null) throw new NotSupportedException();
             action.Invoke();
         }
+        public bool HasKeyboardFocus {
+            get {
+                if (GetForegroundWindow() != window) throw new InvalidOperationException();
+                return (bool)element.GetCurrentPropertyValue(30008);
+            }
+        }
         public bool IsEnabled { get { return (bool)element.GetCurrentPropertyValue(Enabled); } }
 
         // Physical distances to the four client edges, followed by width and height.

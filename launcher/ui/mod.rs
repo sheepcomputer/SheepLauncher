@@ -818,7 +818,9 @@ impl Workspace {
                 return;
             }
             if let Some(root) = root.upgrade()
-                && root.read(app).handles_palette_shortcut(&event.keystroke)
+                && root
+                    .read(app)
+                    .handles_palette_shortcut(&event.keystroke, app)
             {
                 root.update(app, |workspace, cx| {
                     workspace.intercept_palette_shortcut(&event.keystroke, window, cx)

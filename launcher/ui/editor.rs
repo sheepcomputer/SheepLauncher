@@ -852,7 +852,7 @@ impl Render for Editor {
                     return;
                 }
                 if matches!(editor.page, Page::Logs | Page::ArchivedLog(_))
-                    && key.modifiers.platform
+                    && crate::workspace::input::shortcut_with_shift(key.modifiers)
                     && key.key == "g"
                 {
                     editor.find_log(key.modifiers.shift, cx);

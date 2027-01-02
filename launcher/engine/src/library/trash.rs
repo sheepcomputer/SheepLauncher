@@ -32,7 +32,12 @@ pub(crate) fn move_to_trash(path: &Path) -> Result<PathBuf, String> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod recycle;
+#[cfg(windows)]
+pub(crate) use recycle::move_to_trash;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn move_to_trash(_: &Path) -> Result<PathBuf, String> {
     Err("Could not move the item to the system Trash.".into())
 }
@@ -228,7 +233,9 @@ impl Engine {
                     }
                 }
             }
-            history.removed.push(removed);
+            if !removed.instance.destination.as_os_str().is_empty() {
+                history.removed.push(removed);
+            }
         }
         if !group.is_empty() {
             update.groups.assign(id, "");

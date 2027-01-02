@@ -162,7 +162,9 @@ impl Workspace {
             .settings
             .keybindings
             .binding(TabCommand::New)
-            .is_some_and(|binding| binding.gpui_binding() == "cmd-t")
+            .is_some_and(|binding| {
+                binding.gpui_binding() == if cfg!(windows) { "ctrl-t" } else { "cmd-t" }
+            })
         {
             menu.rows[new].shortcut = true;
         }
@@ -866,7 +868,9 @@ impl Workspace {
                         .child(div().flex_1().truncate().child(row.label.clone()))
                         .when(accounts && row.checked, |r| r.child(icon("check")))
                         .when(row.command.is_none(), |r| r.child(icon("chevron-right")))
-                        .when(row.shortcut, |r| r.child("⌘T"))
+                        .when(row.shortcut, |r| {
+                            r.child(if cfg!(windows) { "Ctrl+T" } else { "⌘T" })
+                        })
                         .when(!row.enabled, disabled_control)
                 };
                 if !row.enabled {

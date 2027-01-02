@@ -414,7 +414,12 @@ impl TabBinding {
         let key = stroke.key.as_str();
         let function_key = function_key_number(key).is_some();
         if !(modifiers.platform || modifiers.control || modifiers.alt || function_key) {
-            return Err("Include Command, Control, or Option, or press a function key.".into());
+            return Err(if cfg!(windows) {
+                "Include Ctrl, Alt, or Win, or press a function key."
+            } else {
+                "Include Command, Control, or Option, or press a function key."
+            }
+            .into());
         }
 
         let supported = matches!(
@@ -453,6 +458,8 @@ impl TabBinding {
             key: key.into(),
         };
         let reserved_for = match binding.gpui_binding().as_str() {
+            "win-tab" if cfg!(windows) => "Task View",
+            "win-space" if cfg!(windows) => "switching input languages",
             "ctrl-a" if cfg!(windows) => "Select All",
             "ctrl-c" if cfg!(windows) => "Copy",
             "ctrl-v" if cfg!(windows) => "Paste",
@@ -752,9 +759,12 @@ impl TabKeybindings {
             match function_key_number(&binding.key) {
                 Some(21..) => return Err("Focus Tab Bar supports function keys F1–F20.".into()),
                 None if !(binding.modifiers.platform || binding.modifiers.control) => {
-                    return Err(
-                        "Include Command or Control for the global Focus Tab Bar shortcut.".into(),
-                    );
+                    return Err(if cfg!(windows) {
+                        "Include Ctrl or Win for the Focus Tab Bar shortcut."
+                    } else {
+                        "Include Command or Control for the global Focus Tab Bar shortcut."
+                    }
+                    .into());
                 }
                 _ => {}
             }
@@ -795,4 +805,20 @@ fn windows_default_bindings_are_valid() {
         bindings.binding(TabCommand::New).unwrap().gpui_binding(),
         "ctrl-t"
     );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_shortcut_reservations() {
+    for key in ["win-tab", "win-space", "alt-tab", "ctrl-c"] {
+        let stroke = Keystroke::parse_with_os(key, KEYBOARD_OS).unwrap();
+        assert!(TabBinding::from_keystroke(&stroke).is_err(), "{key}");
+    }
+    for key in ["ctrl-tab", "ctrl-space", "ctrl-enter"] {
+        let stroke = Keystroke::parse_with_os(key, KEYBOARD_OS).unwrap();
+        assert_eq!(
+            TabBinding::from_keystroke(&stroke).unwrap().gpui_binding(),
+            key
+        );
+    }
 }

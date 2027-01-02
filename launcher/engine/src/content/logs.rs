@@ -62,13 +62,25 @@ pub struct LogEntry {
 pub struct LogFolders(Vec<(PathBuf, Option<String>)>);
 
 impl LogFolders {
+    fn stamp(path: &Path) -> Option<String> {
+        let meta = path.linked_snapshot().ok()?;
+        let stamp = revision(&meta);
+        #[cfg(windows)]
+        if meta.is_dir() {
+            let mut files = names(path).ok()?;
+            files.sort_unstable();
+            return Some(format!("{stamp}:{}", digest(files.join("\0").as_bytes())));
+        }
+        Some(stamp)
+    }
+
     fn capture(root: &Path, prefixes: &[&str]) -> Self {
         Self(
             prefixes
                 .iter()
                 .map(|prefix| {
                     let path = root.join(prefix);
-                    let stamp = path.linked_snapshot().ok().as_ref().map(revision);
+                    let stamp = Self::stamp(&path);
                     (path, stamp)
                 })
                 .collect(),
@@ -78,7 +90,7 @@ impl LogFolders {
     pub fn changed(&self) -> bool {
         self.0
             .iter()
-            .any(|(path, stamp)| path.linked_snapshot().ok().as_ref().map(revision) != *stamp)
+            .any(|(path, stamp)| Self::stamp(path) != *stamp)
     }
 }
 

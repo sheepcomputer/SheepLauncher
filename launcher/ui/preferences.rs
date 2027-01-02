@@ -1889,7 +1889,7 @@ impl Render for Preferences {
         self.settings_root(reader.unwrap_or_else(|| self.search.clone()), cx)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.modifiers.platform
+                if crate::workspace::input::shortcut_with_shift(key.modifiers)
                     && key.key == "g"
                     && let Some(logs) = &this.launcher_logs
                     && logs.read(cx).reader_search().is_some()

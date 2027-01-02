@@ -1,7 +1,7 @@
 use super::{ContentListing, FileEdit, FileSelection};
 use super::{
     INVALID, allowed, check_world, entry, names, picker_path, read_file, regular, rename_exclusive,
-    revision, selected, valid_name, worlds,
+    revision, screenshot_revision, selected, valid_name, worlds,
 };
 use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply, library::move_to_trash};
@@ -200,6 +200,12 @@ pub(super) fn list(location: &Path, section: &str) -> Reply<ContentListing> {
             continue;
         }
         let mut item = entry(location, &name, &meta, false);
+        if section == "screenshots" {
+            let Ok(stamp) = screenshot_revision(&path, &meta) else {
+                continue;
+            };
+            item.revision = stamp;
+        }
         if section == "worlds" && worlds::describe(&path, &mut item).is_err() {
             continue;
         }
@@ -233,6 +239,7 @@ pub(super) fn edit(
         FileEdit::TrashWorlds(selected_worlds) if section == "worlds" => {
             let ids = selected(selected_worlds.iter().map(|world| &world.id))?;
             trash(
+                move_to_trash,
                 location,
                 section,
                 ids.into_iter()
@@ -245,6 +252,7 @@ pub(super) fn edit(
             allow_permanent_delete,
         } if section == "screenshots" => {
             trash(
+                move_to_trash,
                 location,
                 section,
                 selected(files.iter().map(|file| &file.id))?
@@ -267,6 +275,7 @@ pub(super) fn edit(
 const CHANGED: &str = "The selected screenshot changed. Refresh Screenshots and try again.";
 
 fn trash<'a>(
+    recycle: impl Fn(&Path) -> Reply<PathBuf>,
     location: &Path,
     section: &str,
     ids: impl Iterator<Item = (&'a str, &'a str)>,
@@ -278,7 +287,7 @@ fn trash<'a>(
         let info = path.linked_snapshot().map_err(|_| INVALID)?;
         if section == "worlds" {
             check_world(&info, &identity)?;
-        } else if revision(&info) != identity {
+        } else if screenshot_revision(&path, &info)? != identity {
             return Err(CHANGED.into());
         }
         if !allowed(section, id, &info)
@@ -286,21 +295,23 @@ fn trash<'a>(
         {
             return Err(INVALID.into());
         }
-        files.push((path, info));
+        files.push((path, info, identity));
     }
-    for (path, meta) in files {
-        if !path
-            .linked_snapshot()
-            .is_ok_and(|m| revision(&m) == revision(&meta))
-        {
+    for (path, meta, identity) in files {
+        let unchanged = || {
+            path.linked_snapshot().is_ok_and(|current| {
+                revision(&current) == revision(&meta)
+                    && (section == "worlds"
+                        || (regular(&current)
+                            && screenshot_revision(&path, &current)
+                                .is_ok_and(|stamp| stamp == identity)))
+            })
+        };
+        if !unchanged() {
             return Err(INVALID.into());
         }
-        if move_to_trash(&path).is_err() {
-            if !permanent
-                || !path
-                    .linked_snapshot()
-                    .is_ok_and(|m| regular(&m) && revision(&m) == revision(&meta))
-            {
+        if recycle(&path).is_err() {
+            if !permanent || section != "screenshots" || !unchanged() {
                 return Err("Could not move the selected content to the Trash.".into());
             }
             fs::remove_file(path).map_err(|_| "Could not remove the selected content.")?;
@@ -322,7 +333,7 @@ fn rename_screenshot(location: &Path, file: &FileSelection, name: &str) -> Reply
     if !regular(&source) {
         return Err(error.into());
     }
-    if revision(&source) != file.revision {
+    if screenshot_revision(&old, &source)? != file.revision {
         return Err(CHANGED.into());
     }
     if let Ok(current) = target.linked_snapshot() {
@@ -340,26 +351,46 @@ fn rename_screenshot(location: &Path, file: &FileSelection, name: &str) -> Reply
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_screenshot_edit_during_recycle_prevents_permanent_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Shot.png");
+        fs::write(&path, b"first").unwrap();
+        let selected = screenshot_revision(&path, &path.linked_snapshot().unwrap()).unwrap();
+        let result = trash(
+            |file| {
+                fs::write(file, b"later").unwrap();
+                Err("Trash unavailable".into())
+            },
+            temp.path(),
+            "screenshots",
+            [("Shot.png", selected.as_str())].into_iter(),
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"later");
+    }
+
     #[test]
     fn screenshot_fallback_needs_confirmation_and_unchanged_selection() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().canonicalize().unwrap().join("screenshots");
         fs::create_dir(&folder).unwrap();
-        let unavailable_to_system_trash = folder.join("..").join("screenshots");
-        assert_eq!(unavailable_to_system_trash.canonicalize().unwrap(), folder);
-        assert_ne!(unavailable_to_system_trash, folder);
         let first = folder.join("First.png");
         let second = folder.join("Second.jpeg");
         let other = folder.join("Other.png");
         fs::write(&first, b"first").unwrap();
         fs::write(&second, b"second").unwrap();
         fs::write(&other, b"other").unwrap();
-        let selected = |path: &Path| revision(&path.linked_snapshot().unwrap());
+        let selected =
+            |path: &Path| screenshot_revision(path, &path.linked_snapshot().unwrap()).unwrap();
         let a = selected(&first);
         let b = selected(&second);
         let remove = |second_revision: &str, confirmed| {
             trash(
-                &unavailable_to_system_trash,
+                |_| Err("Trash unavailable".into()),
+                &folder,
                 "screenshots",
                 [("First.png", a.as_str()), ("Second.jpeg", second_revision)].into_iter(),
                 confirmed,

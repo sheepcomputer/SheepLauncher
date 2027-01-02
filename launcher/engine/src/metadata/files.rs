@@ -23,6 +23,7 @@ pub(crate) fn verified(bytes: &[u8], hash: &str) -> bool {
 
 fn valid_relative_path(relative: &str) -> bool {
     !relative.is_empty()
+        && !(cfg!(windows) && relative.contains(':'))
         && !relative.contains(['\\', '\0'])
         && relative
             .split('/')

@@ -20,6 +20,39 @@ function Click-Layout([string] $Id) {
     Start-Sleep -Milliseconds 600
 }
 
+function Check-KeyboardShortcuts {
+    Click-Layout 'open-launcher-settings'
+    $script:phase = "$case / settings search"
+    try {
+        $search = Wait-Control 'launcher-settings-search' 50004
+        if ($search.HasKeyboardFocus) {
+            [Windows.Forms.SendKeys]::SendWait('{TAB}')
+            Start-Sleep -Milliseconds 300
+        }
+        Assert-Layout 'search initially unfocused' $search.HasKeyboardFocus $false
+        [Windows.Forms.SendKeys]::SendWait('^f')
+        Start-Sleep -Milliseconds 400
+        Assert-Layout 'Ctrl+F focuses search' $desktop.Find('launcher-settings-search').HasKeyboardFocus $true
+    } finally {
+        if ($desktop.Find('auxiliary-window-close')) { Click-Layout 'auxiliary-window-close' }
+    }
+    Click-Layout 'open-command-palette'
+    $script:phase = "$case / palette shortcut editor"
+    $null = Get-Box 'command-palette'
+    [Windows.Forms.SendKeys]::SendWait('^{ENTER}')
+    Start-Sleep -Milliseconds 400
+    $null = Get-Box 'palette-keybinding-editor'
+    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 400
+    Assert-Layout 'shortcut editor dismissed' ([bool]$desktop.Find('palette-keybinding-editor')) $false
+    $null = Get-Box 'command-palette'
+    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 400
+    Assert-Layout 'palette dismissed' ([bool]$desktop.Find('command-palette')) $false
+    Assert-Layout 'Ctrl+Enter did not split' ([bool]$desktop.Find('pane-divider/0')) $false
+    Write-Output 'PASS keyboard shortcuts and cancellation'
+}
+
 function Check-RightRail([int] $Inline, [int] $Width) {
     $more = 'right-toolbar-overflow'
     $rail = 'toggle-right-sidebar'
@@ -153,6 +186,7 @@ function Check-LayoutCase([string] $Position, [int] $Width = 164, [int] $Inline 
             Assert-Layout 'visible gap' ($divider.DividerGap($index -eq 1)) 5
         }
     }
+    if ($Position -eq 'left' -and $Width -eq 171) { Check-KeyboardShortcuts }
     Stop-Sheep
     Write-Output "PASS $case"
 }

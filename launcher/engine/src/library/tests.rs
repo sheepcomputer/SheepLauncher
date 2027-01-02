@@ -1894,7 +1894,7 @@ fn active_library_rediscovers_a_restored_secondary_folder() {
     assert_eq!(list(&engine).instances.len(), 1);
     while events.try_recv().is_ok() {}
     fs::rename(&held, &root).unwrap();
-    let wait_for_count = |size| {
+    let wait_for_count = |size, step: &str| {
         let deadline = Instant::now() + Duration::from_secs(6);
         loop {
             if let Ok(crate::Event::LibraryChanged) = events.try_recv()
@@ -1904,18 +1904,18 @@ fn active_library_rediscovers_a_restored_secondary_folder() {
             }
             assert!(
                 Instant::now() < deadline,
-                "Library did not update to {size} rows"
+                "Library did not update to {size} rows after {step}"
             );
             std::thread::sleep(Duration::from_millis(25));
         }
     };
-    wait_for_count(2);
+    wait_for_count(2, "initial restoration");
     fs::rename(&root, &held).unwrap();
-    wait_for_count(1);
+    wait_for_count(1, "moving the root away");
     fs::rename(&held, &root).unwrap();
-    wait_for_count(2);
+    wait_for_count(2, "restoring the root again");
     fs::rename(root.join("Oak"), engine.home.join("Oak")).unwrap();
-    wait_for_count(1);
+    wait_for_count(1, "moving the instance away");
 }
 
 #[test]
