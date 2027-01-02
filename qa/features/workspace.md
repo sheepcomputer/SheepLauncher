@@ -120,7 +120,7 @@
 | workspace.fullscreen | Use Minimize in windowed and full-screen mode and confirm settings windows disable it | `ui/MainWindow.cpp` · Sheep exits full screen before minimizing. | `gpui/main.rs`, `ui/view.rs`, `gpui/macos.rs`, `gpui/macos.m`, `ui/preferences/shell.rs` | Different | Passed 2026-12-29 |
 | workspace.fullscreen_tab_bar | Reveal the workspace tabs and controls while in full screen | — | `ui/view.rs`, `gpui/macos.m` | Different | Passed 2026-12-29 |
 | workspace.macos_only | Run the launcher on Windows or Linux | `Application.cpp` | `gpui/main.rs` · Sheep workspace requires macOS | Unavailable | Not run |
-| workspace.open_workspace_folder | Open the Sheep workspace folder from Settings | — | `ui/preferences/launcher.rs`, `gpui/client.rs`, `ui/preferences/general.rs` | Different | Passed 2026-12-29 |
+| workspace.open_workspace_folder | Open the Sheep workspace folder from Settings | — | `ui/preferences/launcher.rs`, `gpui/client.rs`, `ui/preferences/general.rs` | Different | Not run |
 | workspace.select_pane_tab_strip | Pick a particular pane from the icons on a split tab | — | `ui/view.rs` | Different | Not run |
 | workspace.migrate_polymc | Migrate data from a previous PolyMC installation | `Application.cpp`, `DataMigrationTask.cpp` | `engine/lib.rs` Sheep skips startup migration. | Unavailable | Not run |
 | workspace.migrate_multimc | Offer startup migration from MultiMC | `Application.cpp`, `DataMigrationTask.cpp` | `engine/lib.rs` Sheep skips startup migration. | Unavailable | Not run |

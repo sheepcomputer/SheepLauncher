@@ -144,8 +144,20 @@ impl WorldTools {
         let id = self.next_id;
         self.next_id += 1;
         let complete = !name.trim().is_empty() && !command.trim().is_empty();
-        let name = world_tool_input(name, "Name", format!("world-tool-name/{id}"), cx);
-        let command = world_tool_input(command, "Command", format!("world-tool-command/{id}"), cx);
+        let name = world_tool_input(
+            name,
+            "Name",
+            "Tool name",
+            format!("world-tool-name/{id}"),
+            cx,
+        );
+        let command = world_tool_input(
+            command,
+            "Command",
+            "Command with ${WORLD_PATH}",
+            format!("world-tool-command/{id}"),
+            cx,
+        );
         for field in [&name, &command] {
             cx.observe(field, |preferences, field, cx| {
                 if !field.read(cx).is_composing() {
@@ -188,11 +200,12 @@ impl WorldTools {
 fn world_tool_input(
     value: &str,
     label: &'static str,
+    placeholder: &'static str,
     id: String,
     cx: &mut Context<Preferences>,
 ) -> Entity<TextInput> {
     cx.new(|cx| {
-        TextInput::new(value, label, cx)
+        TextInput::new(value, placeholder, cx)
             .inset()
             .accessible_label(label)
             .accessible_id(id)
