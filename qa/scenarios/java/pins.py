@@ -6,6 +6,7 @@ import uuid
 
 from .instance_detect import guest_check
 from ..launcher_settings import open_page
+from ..settings_paths import browse_path
 
 
 @contextmanager
@@ -82,10 +83,14 @@ def preferences(ui, app, first=False):
 
 
 def edit(ax, before, *, major=17):
-    button(ax, f"edit/{major}").click()
+    pencil = button(ax, f"edit/{major}")
+    frame = pencil.frame()
+    pencil.click()
     field = ax.get_by_id("java-pin-path", name="Pinned Java executable").wait_until_visible()
     if field.inspect()[:2] != ["AXTextField", "id"]:
         raise AssertionError("Expected the pin editor to expose its text field")
+    if pencil.frame() != frame:
+        raise AssertionError("The pencil moved while editing a Java pin")
     field.run("value", value=before)
     return field
 
@@ -124,6 +129,10 @@ def exercise(ui, app, mode):
             expected = "./" + token
             edit(ax, expected).fill("canceled")
             ax.get_by_id("java-pin/21/detect").expect_disabled()
+            ax.get_by_id("java-pin/21/browse").expect_disabled()
+            ax.get_by_id("java-pin-edit/21").expect_disabled()
+            button(ax, "edit/17").click()
+            ax.get_by_id("java-pin-path").run("value", value="canceled")
             ui.key("esc")
             ax.get_by_id("java-pin-path").expect_absent()
             button(ax, "browse")
@@ -184,7 +193,12 @@ def browse(ui, app):
         ax = preferences(ui, app, first=True)
         automatic = ax.get_by_id("java-pin-automatic/17", name="Automatic")
         automatic.wait_until_visible()
-        native_picker(ui, ax, button(ax, "browse"))
+        browse = browse_path(ax, "java-pin/17/browse", "Browse", "java-pin-value/17", "Automatic")
+        x, y, width, height = browse.frame()
+        left, top, size, _ = button(ax, "edit/17").frame()
+        if left < x + width or top >= y + height or size > height + 2:
+            raise AssertionError("Expected a separate compact pin editor beside Browse")
+        native_picker(ui, ax, browse)
         automatic.wait_until_visible()
         native_picker(ui, ax, button(ax, "browse"), plain)
         dismiss_error(ax, "Choose an executable Java binary.")
@@ -194,6 +208,7 @@ def browse(ui, app):
         ax.get_by_id("preferences-status-dialog").expect_absent()
         ui.stop(app, menu=False)
         ax = preferences(ui, app)
+        browse_path(ax, "java-pin/17/browse", "Browse", "java-pin-value/17", "java")
         edit(ax, runtime)
         ui.key("esc")
         ax.get_by_id("java-pin-path").expect_absent()

@@ -138,6 +138,8 @@ static ENVIRONMENTS_PAGE: PageSpec = PageSpec {
     sections: &[],
 };
 
+pub(super) const JVM_ARGS_PLACEHOLDER: &str = "Enter JVM arguments separated by spaces";
+
 const PAGE_GROUPS: &[&[&PageSpec]] = &[
     &[
         &launcher::LAUNCHER_PAGE,
@@ -451,7 +453,7 @@ impl Workspace {
                                 Some((
                                     key,
                                     cx.new(|cx| {
-                                        TextInput::new(values[key].as_str(), "", cx)
+                                        TextInput::new(values[key].as_str(), services::input_placeholder(key), cx)
                                             .inset()
                                             .accessible_label(label)
                                             .accessible_id(if key == "JProfilerPath" {
@@ -1488,7 +1490,7 @@ impl Preferences {
                     title,
                     open,
                 )
-                .w(px(225.));
+                .w(px(shell::DROPDOWN_WIDTH));
                 let toggle = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                     if this.open_choice == Some(key) {
                         this.open_choice = None;
@@ -1577,11 +1579,17 @@ impl Preferences {
                             )),
                     )
                 });
-                super::view::add::dropdown_menu(trigger, menu, 225., cx, |this, cx| {
-                    this.open_choice = None;
-                    this.highlighted_choice = None;
-                    cx.notify();
-                })
+                super::view::add::dropdown_menu(
+                    trigger,
+                    menu,
+                    shell::DROPDOWN_WIDTH,
+                    cx,
+                    |this, cx| {
+                        this.open_choice = None;
+                        this.highlighted_choice = None;
+                        cx.notify();
+                    },
+                )
                 .into_any_element()
             }
         };

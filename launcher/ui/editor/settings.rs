@@ -376,8 +376,15 @@ impl Settings {
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| value.to_string());
-                    self.inputs
-                        .insert(key, input(label, &text, "", setting_input_id(key), cx));
+                    let placeholder = if key == "JvmArgs" {
+                        crate::workspace::preferences::JVM_ARGS_PLACEHOLDER
+                    } else {
+                        ""
+                    };
+                    self.inputs.insert(
+                        key,
+                        input(label, &text, placeholder, setting_input_id(key), cx),
+                    );
                 }
             }
         }

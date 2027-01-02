@@ -19,6 +19,7 @@ from ..instance_settings.command_variables import VARIABLES
 from ..instance_settings.window_size import wait_for_saved_settings
 from ..java.global_installation import dismiss_error
 from ..modpacks.archives import action, checked, single_pane
+from ..settings_paths import browse_path, placeholder
 
 
 ROOT = "instances/WoolSource/roots"
@@ -184,7 +185,10 @@ def _pick(ui, ax, control, path=None):
 
 def _folder(ax, name, *, extra=False):
     key = "preferences-instance-folder" + ("/0" if extra else "")
-    identified(ax.get_by_id(key, name=name), "AXGroup")
+    if extra:
+        identified(ax.get_by_id(key, name=name), "AXGroup")
+    else:
+        browse_path(ax, "preferences-folder/InstanceDir/browse", "Browse for Instances", key, name)
 
 
 def _add_folder(ax):
@@ -489,8 +493,7 @@ def auxiliary_folder(ui, app, *, key, label):
         """, "Could not reserve both synthetic preference directories")
         ax = general_settings(ui, app, "Folders")
         path = "preferences-folder/" + key
-        browse = action(ax, path + "/browse", "Browse for " + label)
-        identified(ax.get_by_id(path, name="qa-original"), "AXGroup")
+        browse = browse_path(ax, path + "/browse", "Browse for " + label, path, "qa-original")
         _pick(ui, ax, browse)
         browse.wait_until_actionable()
         identified(ax.get_by_id(path, name="qa-original"), "AXGroup")
@@ -500,8 +503,7 @@ def auxiliary_folder(ui, app, *, key, label):
         _saved(ui, base, **{key: target})
         ui.stop(app, menu=False)
         ax = general_settings(ui, app, "Folders")
-        identified(ax.get_by_id(path, name="qa-chosen"), "AXGroup")
-        action(ax, path + "/browse", "Browse for " + label).wait_until_actionable()
+        browse_path(ax, path + "/browse", "Browse for " + label, path, "qa-chosen")
         _saved(ui, base, **{key: target})
         guest_check(ui, base + f'! grep -q "^{bookmark}=" "$cfg"',
                     "A changed preference kept the bookmark for the previous directory")
@@ -1036,7 +1038,7 @@ def workspace_folder(ui, app):
         ui.key("alt-,")
         ax.get_by_id("launcher-settings-search").fill("Open Workspace Folder")
         ax.get_by_id("preferences-navigation/General", name="General").click()
-        action(ax, "open-workspace", "Open Workspace Folder").click()
+        browse_path(ax, "open-workspace", "Open Workspace Folder", "preferences-workspace-folder", None).click()
         deadline = time.monotonic() + 15
         while ui.shell("""osascript -l JavaScript -e '
             ObjC.import("AppKit");
@@ -1072,6 +1074,7 @@ def text_editor(ui, app):
         _launch(ui, app, HOME_TILE)
         ax = _open(ui, app, page, section)
         field = _field(ax, "JsonEditor", "Text Editor", "")
+        placeholder(ui, field, "Path to text editor")
         browse = action(ax, "json-editor-browse", "Browse for Text Editor")
         field.run("fill", value="true")
         field.run("value", value="/usr/bin/true")
@@ -1109,8 +1112,10 @@ def world_tools(ui, app):
         action(ax, "world-tool-edit-empty", "Edit").wait_until_actionable()
         action(ax, "add-world-tool", "Add Tool").click()
         ax.get_by_id("world-tool-edit-empty").expect_absent()
-        _field(ax, "world-tool-name/0", "Name", "")
+        name = _field(ax, "world-tool-name/0", "Name", "")
         field = _field(ax, "world-tool-command/0", "Command", "")
+        placeholder(ui, name, "Tool name")
+        placeholder(ui, field, "Command with")
         browse = action(ax, "world-tool-browse/0", "Browse")
         _pick(ui, ax, browse)
         field.run("value", value="")
