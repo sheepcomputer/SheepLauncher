@@ -11,8 +11,6 @@ pub(crate) fn copy_regular(
     output: &mut impl Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    // A Windows writer can change bytes without advancing either timestamp.
-    // Keep other readers working but exclude writes until the handle closes.
     #[cfg(windows)]
     input
         .try_lock_shared()

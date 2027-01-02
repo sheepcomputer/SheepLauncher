@@ -1528,7 +1528,6 @@ fn copying_checks_for_cancellation_and_source_changes_between_blocks() {
     let mut output = Vec::new();
     #[cfg(windows)]
     {
-        // Avoid truncating the file before attempting a competing in-place write.
         let mut writer = fs::OpenOptions::new().write(true).open(&source).unwrap();
         let result =
             super::fs::copy_regular(fs::File::open(&source).unwrap(), &mut output, &|| {

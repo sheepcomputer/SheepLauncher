@@ -166,8 +166,6 @@ fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
     allowed
 }
 
-// Older LWJGL releases only ship x86 and x64 DLLs. Compare the actual
-// classifiers instead of guessing support from the Minecraft version.
 pub(crate) fn requires_windows_x64(profile: &Profile) -> bool {
     let mut x64 = BTreeSet::new();
     let mut arm64 = BTreeSet::new();

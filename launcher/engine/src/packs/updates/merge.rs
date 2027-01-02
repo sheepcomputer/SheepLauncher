@@ -15,7 +15,6 @@ pub(super) struct Entry {
     len: u64,
     modified: (i64, i64),
     changed: (i64, i64),
-    // Windows can coalesce change timestamps even after restoring the original mtime.
     #[cfg(windows)]
     contents: Option<[u8; 32]>,
 }
@@ -79,7 +78,6 @@ fn key(path: &str) -> String {
     path.nfc().flat_map(char::to_lowercase).collect()
 }
 
-// Override and sidecar decisions are keyed by archive paths on every platform.
 fn relative_key(relative: &Path) -> String {
     let path = relative.to_string_lossy();
     #[cfg(windows)]

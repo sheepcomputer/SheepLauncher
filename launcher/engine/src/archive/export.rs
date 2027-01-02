@@ -705,8 +705,6 @@ mod publication_tests {
                 fs::rename(&parent, &previous).unwrap();
                 fs::create_dir(&parent).unwrap();
             };
-            // Windows blocks moving a directory with an open child. Reopen the
-            // original directory after the move to exercise the same identity check.
             let folder = if cfg!(windows) && moved {
                 replace_parent();
                 Folder::open(&previous).unwrap()

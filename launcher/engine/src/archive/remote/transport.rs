@@ -91,8 +91,6 @@ impl ShutdownHandle for Connection {
 }
 
 impl Connection {
-    // Winsock shutdown can leave a blocking receive pending during TLS.
-    // Poll the nonblocking socket while respecting ureq's original deadline.
     fn io(
         &self,
         timeout: NextTimeout,
@@ -159,7 +157,6 @@ impl Transport for Socket {
     }
 
     fn is_open(&mut self) -> bool {
-        // Archive transfers use an agent for a single request.
         false
     }
 }

@@ -347,7 +347,6 @@ fn sort_detected(versions: &mut [Java]) {
 fn runtime_target(profile: &Profile) -> (std::borrow::Cow<'_, str>, &'static str) {
     let platform = super::install::platform();
     if platform == "windows-arm64" && crate::launch::requires_windows_x64(profile) {
-        // Keep the emulated runtime separate from a same-named ARM64 installation.
         return (
             format!("{}-windows-x64", profile.java_name).into(),
             "windows-x64",
