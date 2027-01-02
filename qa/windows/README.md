@@ -158,10 +158,17 @@ cargo test --locked --manifest-path launcher/Cargo.toml -p sheep-engine --lib wi
 
 Run `./qa/windows/package.ps1 -Archive $zip` to compare the adjacent digest,
 verify the exact file list, extract into a temporary path containing spaces
-and parse the installer. Use only trusted local packages. In a disposable
-Windows account without an existing installation, add `-Install` to test
-both shortcuts, Open With, a locked update, rollback to distinct previous
-bytes, retry and uninstall. The test leaves user data alone.
+and parse the installer. Use only trusted local packages. The disposable
+`windows-2025` CI runner adds `-Install` on every build. This checks shortcut
+conflicts, per-user installation, both shortcuts, Open With, a locked update,
+rollback to distinct previous bytes, retry, uninstall and preservation of an
+unrelated file. The lifecycle uses current-user folders, shortcut COM and
+the per-user registry. It needs no interactive clicks or Sheep sign-in.
+
+For local lifecycle checks use `-Install` only in a disposable profile with
+no existing Sheep installation, shortcuts or file association. Leave the
+fresh-profile guards enabled. If any guard fails, keep the existing setup
+intact and run only the archive checks in that profile.
 
 Repeat the signed-in run with `-Launcher` pointing first to a relocated
 executable and then to the installed copy. Check that a running installation

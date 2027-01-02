@@ -1,4 +1,4 @@
-# Run -Install only in a disposable, interactive Windows test account.
+# Run -Install only in a disposable Windows test account without an existing installation.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Archive,

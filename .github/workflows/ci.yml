@@ -90,10 +90,10 @@ jobs:
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
           $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
           ./tools/test-windows.ps1
-      - name: Verify Windows preview archive
+      - name: Verify Windows preview archive and installer lifecycle
         shell: pwsh
         run: |
           ./tools/package-windows.ps1 -Configuration debug -Architecture x64
           $zip = @(Get-ChildItem build/windows/packages/*-windows-x64-debug-preview.zip)
           if ($zip.Count -ne 1) { throw 'Expected one Windows preview package.' }
-          ./qa/windows/package.ps1 -Archive $zip[0].FullName
+          ./qa/windows/package.ps1 -Archive $zip[0].FullName -Install
