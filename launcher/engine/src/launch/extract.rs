@@ -1,5 +1,9 @@
 use super::{Job, prepare::Artifacts};
-use crate::{metadata::files, runtime::Java};
+use crate::{
+    metadata::files,
+    platform_fs::{Snapshot, open_directory},
+    runtime::Java,
+};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -35,8 +39,8 @@ impl Cleanup {
             .map_err(|e| e.to_string())?;
         let bin = scratch.path().join("bin");
         fs::create_dir(&bin).map_err(|e| e.to_string())?;
-        let parent = File::open(scratch.path()).map_err(|e| e.to_string())?;
-        let child = File::open(&bin).map_err(|e| e.to_string())?;
+        let parent = open_directory(scratch.path()).map_err(|e| e.to_string())?;
+        let child = open_directory(&bin).map_err(|e| e.to_string())?;
         self.private_dirs.push((parent, scratch.keep()));
         self.private_dirs.push((child, bin.clone()));
         Ok(bin.join("minecraft.jar"))
@@ -238,10 +242,10 @@ impl Artifacts {
             let target = cleanup.jar_target(job)?;
             let bin = target.parent().unwrap();
             fs::create_dir_all(bin).map_err(|e| e.to_string())?;
-            let directory = File::open(bin).map_err(|e| e.to_string())?;
-            let stamp = || match target.symlink_metadata() {
+            let directory = open_directory(bin).map_err(|e| e.to_string())?;
+            let stamp = || match target.linked_snapshot() {
                 Ok(info) if info.is_file() => {
-                    use std::os::unix::fs::MetadataExt;
+                    use crate::platform_fs::MetadataExt;
                     Ok(Some((
                         crate::library::identity(&info),
                         info.len(),
@@ -287,9 +291,10 @@ impl Artifacts {
                 fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
             }
             fs::create_dir(&dest).map_err(|e| e.to_string())?;
-            cleanup
-                .generated
-                .push((File::open(&dest).map_err(|e| e.to_string())?, dest.clone()));
+            cleanup.generated.push((
+                open_directory(&dest).map_err(|e| e.to_string())?,
+                dest.clone(),
+            ));
             let rename_jni = java.major() >= 8;
             for source in &self.natives {
                 let mut zip = zip(source)?;
@@ -321,8 +326,10 @@ impl Artifacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use serde_json::json;
 
+    #[cfg(unix)]
     fn archive(path: &Path, files: &[(&str, &[u8])]) {
         let mut writer = ZipWriter::new(File::create(path).unwrap());
         for (name, bytes) in files {
@@ -343,7 +350,7 @@ mod tests {
         let cleanup = Cleanup {
             generated: vec![
                 (File::create_new(&jar).unwrap(), jar.clone()),
-                (File::open(&natives).unwrap(), natives.clone()),
+                (open_directory(&natives).unwrap(), natives.clone()),
             ],
             private_dirs: Vec::new(),
         };
@@ -358,6 +365,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn class_and_directory_mods_share_archive_priority_and_reject_links() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -420,6 +428,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn recursive_jar_mods_read_only_recorded_links_and_leave_the_source_intact() {
         let (_temp, job, _) = super::super::tests::fixture();
         let source = job.engine.data.join("instances/Original");
@@ -480,6 +489,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn linked_game_bin_uses_a_private_classpath_and_preserves_existing_links() {
         let (_temp, job, _) = super::super::tests::fixture();
         let source = job.engine.data.join("instances/Original");
@@ -582,15 +592,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn merged_jar_and_native_extraction_respect_order_and_cleanup_on_cancel() {
         check_extraction(".minecraft");
     }
 
     #[test]
+    #[cfg(unix)]
     fn jar_mod_and_native_files_stay_in_separate_roots_for_visible_game_directories() {
         check_extraction("minecraft");
     }
 
+    #[cfg(unix)]
     fn check_extraction(folder: &str) {
         let (_temp, mut job, _) = super::super::tests::fixture();
         if folder == "minecraft" {

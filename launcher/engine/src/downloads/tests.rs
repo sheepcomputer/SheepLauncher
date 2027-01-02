@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot};
 
 pub(super) fn catalog<'a>(engine: &'a Engine, kind: &'static str) -> Catalog<'a> {
     let root = engine.data.join("instances/Seed");
@@ -117,7 +118,7 @@ fn global_packs_under_saves_install_and_identify_without_a_world() {
                 &FileSelection {
                     id: "fixture.zip".into(),
                     revision: crate::content::revision(
-                        &expected.join("fixture.zip").metadata().unwrap()
+                        &expected.join("fixture.zip").snapshot().unwrap()
                     ),
                 },
                 Some(&"0".repeat(128))
@@ -144,7 +145,7 @@ fn approval_and_publication_reject_swapped_mods_and_world_pack_folders() {
             let world = engine.data.join("instances/Seed/minecraft/saves/Canopy");
             fs::create_dir_all(world.join("datapacks")).unwrap();
             fs::write(world.join("level.dat"), b"fixture").unwrap();
-            let stat = world.metadata().unwrap();
+            let stat = world.snapshot().unwrap();
             target.world = Some(World {
                 name: "Canopy".into(),
                 identity: format!("{}:{}", stat.dev(), stat.ino()),
@@ -235,7 +236,7 @@ fn typed_operations_keep_loader_world_and_update_guards() {
         revision: local
             .folder
             .join("fixture.jar")
-            .metadata()
+            .snapshot()
             .map(|meta| crate::content::revision(&meta))
             .unwrap_or_default(),
     };
@@ -385,7 +386,7 @@ fn game_folder_changes_invalidate_world_and_mod_download_destinations() {
         let world = active.join("saves/Canopy");
         fs::create_dir_all(&world).unwrap();
         fs::write(world.join("level.dat"), b"fixture").unwrap();
-        let stat = world.metadata().unwrap();
+        let stat = world.snapshot().unwrap();
         target.world_identity = format!("{}:{}", stat.dev(), stat.ino());
         target.folder = world.join("datapacks");
         target.folder_identity = Some(folder_identity(&target.root, &target.folder).unwrap());
@@ -420,7 +421,7 @@ fn world_download_refuses_replaced_world_and_linked_destination() {
     let world = target.root.join("minecraft/saves/Canopy");
     fs::create_dir_all(&world).unwrap();
     fs::write(world.join("level.dat"), b"fixture").unwrap();
-    let stat = world.metadata().unwrap();
+    let stat = world.snapshot().unwrap();
     target.world_identity = format!("{}:{}", stat.dev(), stat.ino());
     target.folder = world.join("datapacks");
     target.folder_identity = Some(folder_identity(&target.root, &target.folder).unwrap());
@@ -434,9 +435,12 @@ fn world_download_refuses_replaced_world_and_linked_destination() {
     assert!(!target.folder.exists());
     fs::remove_dir_all(&world).unwrap();
     fs::rename(&held, &world).unwrap();
-    std::os::unix::fs::symlink(target.root.join("minecraft/mods"), &target.folder).unwrap();
+    crate::platform_fs::symlink(target.root.join("minecraft/mods"), &target.folder).unwrap();
     assert!(target.directory(true).is_err());
     assert!(target.folder.is_symlink());
+    #[cfg(windows)]
+    fs::remove_dir(&target.folder).unwrap();
+    #[cfg(not(windows))]
     fs::remove_file(&target.folder).unwrap();
     assert_eq!(target.directory(true).unwrap(), target.folder);
 }
@@ -484,11 +488,11 @@ fn metadata_round_trips_without_replacing_a_different_index() {
     let held = target.root.join("original-index");
     fs::rename(&index, &held).unwrap();
     fs::copy(&held, &index).unwrap();
-    let inode = index.metadata().unwrap().ino();
+    let inode = index.snapshot().unwrap().ino();
     assert!(target.save_index(&target.folder, &file, name).is_err());
     target.resource = None;
     assert!(target.save_index(&target.folder, &file, name).is_err());
-    assert_eq!(index.metadata().unwrap().ino(), inode);
+    assert_eq!(index.snapshot().unwrap().ino(), inode);
     assert_eq!(fs::read_to_string(&index).unwrap(), locked);
     target.resource = Some(target.update_info(name).unwrap());
     let mut different = file.clone();
@@ -496,7 +500,7 @@ fn metadata_round_trips_without_replacing_a_different_index() {
     assert!(target.save_index(&target.folder, &different, name).is_err());
     assert_eq!(fs::read_to_string(&index).unwrap(), locked);
     let link = target.folder.join("linked.jar");
-    std::os::unix::fs::symlink(path, &link).unwrap();
+    crate::platform_fs::symlink(path, &link).unwrap();
     assert!(install::fingerprint(&link, true).is_none());
     assert!(!valid_file("../escape.jar", "mod"));
     assert!(!valid_file("sample.jar", "resourcepack"));
@@ -546,7 +550,7 @@ fn manual_data_pack_replacement_updates_only_an_existing_index() {
             fs::create_dir_all(&local).unwrap();
             if world {
                 let folder = local.parent().unwrap();
-                let stat = folder.metadata().unwrap();
+                let stat = folder.snapshot().unwrap();
                 request.world = Some(World {
                     name: "Canopy".into(),
                     identity: format!("{}:{}", stat.dev(), stat.ino()),

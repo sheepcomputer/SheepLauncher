@@ -1,8 +1,8 @@
 use super::{digest, identity, rename_exclusive};
+use crate::platform_fs::Snapshot;
 use crate::{Engine, Reply, shortcuts::ShortcutRevision};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -32,7 +32,12 @@ pub(crate) fn move_to_trash(path: &Path) -> Result<PathBuf, String> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod recycle;
+#[cfg(windows)]
+pub(crate) use recycle::move_to_trash;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn move_to_trash(_: &Path) -> Result<PathBuf, String> {
     Err("Could not move the item to the system Trash.".into())
 }
@@ -68,7 +73,7 @@ struct Moved {
 
 impl Moved {
     fn trash(path: &Path) -> Result<Self, String> {
-        let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+        let metadata = path.linked_snapshot().map_err(|e| e.to_string())?;
         let destination = move_to_trash(path)?;
         Ok(Self {
             original: path.to_owned(),
@@ -80,7 +85,7 @@ impl Moved {
     fn restore(&self, destination: &Path) -> Result<(), String> {
         if self
             .destination
-            .symlink_metadata()
+            .linked_snapshot()
             .ok()
             .as_ref()
             .map(identity)
@@ -142,7 +147,7 @@ impl Engine {
         }
         let path = &instance.path;
         let parent = path.parent().ok_or(STALE)?;
-        let directory = identity(&instance.lock.metadata().map_err(|_| STALE)?);
+        let directory = identity(&instance.lock.snapshot().map_err(|_| STALE)?);
         let config = path.join("instance.cfg");
         let bytes = super::config_snapshot(&config)
             .map_err(|_| "The instance configuration could not be verified.")?;
@@ -152,8 +157,8 @@ impl Engine {
         }
         let hash = digest(&bytes);
         let writable = parent
-            .metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o222 != 0);
+            .snapshot()
+            .is_ok_and(|m| crate::platform_fs::writable(&m));
         let revisions = || {
             shortcuts
                 .iter()
@@ -228,7 +233,9 @@ impl Engine {
                     }
                 }
             }
-            history.removed.push(removed);
+            if !removed.instance.destination.as_os_str().is_empty() {
+                history.removed.push(removed);
+            }
         }
         if !group.is_empty() {
             update.groups.assign(id, "");
@@ -268,7 +275,7 @@ impl Engine {
             .to_owned();
         while roots
             .iter()
-            .any(|root| root.join(&id).symlink_metadata().is_ok())
+            .any(|root| root.join(&id).linked_snapshot().is_ok())
         {
             if id.len() >= 255 {
                 return Ok(false);
@@ -302,6 +309,7 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
     fn undo_restores_only_unchanged_shortcuts_and_preserves_later_membership() {
         let temp = tempfile::tempdir().unwrap();
@@ -335,7 +343,7 @@ mod tests {
         crate::write_config(&path.join("instance.cfg"), &config).unwrap();
         let relocate = |original: &Path, name: &str| {
             let destination = root.join(name);
-            let directory = identity(&original.metadata().unwrap());
+            let directory = identity(&original.snapshot().unwrap());
             fs::rename(original, &destination).unwrap();
             Moved {
                 original: original.into(),
@@ -393,7 +401,7 @@ mod tests {
         let instance = Moved {
             original: path.clone(),
             destination: trashed.clone(),
-            directory: identity(&trashed.metadata().unwrap()),
+            directory: identity(&trashed.snapshot().unwrap()),
         };
         engine.library.trash.lock().unwrap().removed.push(Removed {
             instance,

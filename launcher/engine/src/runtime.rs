@@ -1,10 +1,10 @@
 use crate::metadata::{array, document, text};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Config, Engine, Reply, write_config};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -15,7 +15,7 @@ use std::{
 pub(crate) mod hashes;
 mod install;
 pub(crate) mod java;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 use crate::command::split_args;
 pub(crate) use java::Java;
@@ -239,11 +239,29 @@ fn java_folder(config: &Config) -> &str {
 pub(crate) use crate::settings::flag;
 
 fn directory_identity(path: &Path) -> Option<(u64, u64)> {
-    let metadata = path.symlink_metadata().ok()?;
-    if !metadata.is_dir() || path.canonicalize().ok()?.as_path() != path {
+    #[cfg(windows)]
+    let _pinned = crate::platform_fs::pin_directory(path).ok()?;
+    let metadata = path.linked_snapshot().ok()?;
+    let canonical = path.canonicalize().ok()?;
+    #[cfg(windows)]
+    let matches = dunce::simplified(&canonical) == dunce::simplified(path);
+    #[cfg(unix)]
+    let matches = canonical == path;
+    if !metadata.is_dir() || !matches {
         return None;
     }
     Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_managed_directory_accepts_absolute_drive_paths_and_rejects_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let ordinary = dunce::simplified(&canonical);
+    let id = directory_identity(&canonical).unwrap();
+    assert_eq!(directory_identity(ordinary), Some(id));
+    assert!(directory_identity(&ordinary.join("..")).is_none());
 }
 
 impl Engine {
@@ -290,7 +308,7 @@ impl Engine {
         {
             return None;
         }
-        let file = executable.metadata().ok()?;
+        let file = executable.snapshot().ok()?;
         Some(ManagedJava {
             id,
             executable: executable.to_owned(),
@@ -339,7 +357,7 @@ impl Engine {
             if !Path::new(path).is_absolute() || !java::executable(Path::new(path)) {
                 return Err("Select an executable Java binary using its absolute path.".into());
             }
-            let before = fs::metadata(path).map_err(|e| e.to_string())?;
+            let before = Path::new(path).snapshot().map_err(|e| e.to_string())?;
             identity = Some((before.dev(), before.ino()));
             let checked = java::check(self, Path::new(path), &[], &|| false);
             if self.runtime.generation.load(Ordering::Acquire) != generation {
@@ -357,7 +375,9 @@ impl Engine {
         }
         if let Some(identity) = identity
             && (!java::executable(Path::new(path))
-                || !fs::metadata(path).is_ok_and(|m| (m.dev(), m.ino()) == identity))
+                || !Path::new(path)
+                    .snapshot()
+                    .is_ok_and(|m| (m.dev(), m.ino()) == identity))
         {
             return Err("The selected Java binary changed while it was being verified.".into());
         }
@@ -619,7 +639,6 @@ impl Engine {
         snapshot: &install::RuntimeTree,
     ) -> Result<Option<String>, String> {
         use crate::storage::documents::Directory;
-        use rustix::fs::{RenameFlags, renameat_with};
 
         const ERROR: &str = "The selected Java installation could not be removed.";
         let directory = Directory::open(root, ERROR, ERROR)?;
@@ -632,12 +651,12 @@ impl Engine {
         let pending = format!(".sheep-java-remove-{}", uuid::Uuid::new_v4().simple());
         let path = root.join(&pending);
         let relocate = |from: &str, to: &str| {
-            renameat_with(
+            crate::platform_fs::rename_at(
                 &directory.directory,
                 from,
                 &directory.directory,
                 to,
-                RenameFlags::NOREPLACE,
+                false,
             )
         };
         relocate(name, &pending).map_err(|_| ERROR)?;

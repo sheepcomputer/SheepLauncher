@@ -2,7 +2,6 @@ use crate::backend::Backend;
 use sheep_engine::{Profiler, ProfilerPath};
 use std::{
     collections::BTreeMap,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -79,8 +78,7 @@ impl ToolPath {
 }
 
 fn executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    crate::platform::executable(path).unwrap_or(false)
 }
 
 pub(super) fn resolve_editor(value: &str) -> Option<String> {

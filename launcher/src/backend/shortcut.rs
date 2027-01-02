@@ -4,16 +4,25 @@ use std::{
     env,
     fs::{File, TryLockError},
     io::{self, Read, Write},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+#[cfg(unix)]
+use std::{
     net::Shutdown,
     os::fd::AsRawFd,
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
 };
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use UnixStream as Pipe;
+#[cfg(windows)]
+use std::fs::File as Pipe;
 use url::Url;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -335,7 +344,7 @@ pub enum OpenPolicy {
 
 struct PendingOpen {
     request: OpenRequest,
-    reply: Option<(UnixStream, Instant)>,
+    reply: Option<(Pipe, Instant)>,
 }
 
 #[derive(Clone)]
@@ -398,7 +407,10 @@ impl OpenQueue {
 
 pub struct Owner {
     _lock: File,
+    #[cfg(unix)]
     directory: tempfile::TempDir,
+    #[cfg(windows)]
+    server: Option<thread::JoinHandle<()>>,
     pub requests: OpenQueue,
 }
 
@@ -411,19 +423,26 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         self.stop_accepting();
+        #[cfg(unix)]
         let _ = UnixStream::connect(self.directory.path().join("open"));
+        #[cfg(windows)]
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
     }
 }
 
 const MAX_PEERS: usize = 16;
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[cfg(unix)]
 struct Peer {
     stream: UnixStream,
     input: Vec<u8>,
     deadline: Instant,
 }
 
+#[cfg(unix)]
 impl Peer {
     fn receive(&mut self, sender: &async_channel::Sender<PendingOpen>) -> bool {
         let mut buffer = [0; 8192];
@@ -457,6 +476,7 @@ impl Peer {
     }
 }
 
+#[cfg(unix)]
 fn serve(listener: UnixListener, sender: async_channel::Sender<PendingOpen>) {
     let mut peers = Vec::<Peer>::new();
     while !sender.is_closed() {
@@ -536,6 +556,7 @@ impl Configuration {
             .map_err(|e| format!("Couldn’t start single-instance forwarding: {e}"))
     }
 
+    #[cfg(unix)]
     fn listen(mut lock: File, requests: OpenQueue) -> std::io::Result<Owner> {
         let directory = tempfile::Builder::new()
             .prefix("sheep-open-")
@@ -563,7 +584,7 @@ impl Configuration {
             return Err(INVALID.into());
         }
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut stream = loop {
+        let stream = loop {
             if let Some(stream) = self.open_peer() {
                 break stream;
             }
@@ -572,22 +593,29 @@ impl Configuration {
             }
             thread::sleep(Duration::from_millis(25));
         };
-        let timeout = Some(REPLY_TIMEOUT);
-        let mut reply = [0; 2];
-        stream
-            .set_read_timeout(timeout)
-            .and_then(|_| stream.set_write_timeout(timeout))
-            .and_then(|_| stream.write_all(&payload))
-            .and_then(|_| stream.shutdown(Shutdown::Write))
-            .and_then(|_| stream.read_exact(&mut reply))
-            .map_err(|_| FORWARD_FAILED)?;
-        if reply == *b"OK" {
-            Ok(())
-        } else {
-            Err(FORWARD_FAILED.into())
+        #[cfg(windows)]
+        return windows::exchange(stream, &payload).map_err(|_| FORWARD_FAILED.into());
+        #[cfg(unix)]
+        {
+            let mut stream = stream;
+            let timeout = Some(REPLY_TIMEOUT);
+            let mut reply = [0; 2];
+            stream
+                .set_read_timeout(timeout)
+                .and_then(|_| stream.set_write_timeout(timeout))
+                .and_then(|_| stream.write_all(&payload))
+                .and_then(|_| stream.shutdown(Shutdown::Write))
+                .and_then(|_| stream.read_exact(&mut reply))
+                .map_err(|_| FORWARD_FAILED)?;
+            if reply == *b"OK" {
+                Ok(())
+            } else {
+                Err(FORWARD_FAILED.into())
+            }
         }
     }
 
+    #[cfg(unix)]
     pub(super) fn open_peer(&self) -> Option<UnixStream> {
         let mut location = String::new();
         let file = File::options()
@@ -628,6 +656,9 @@ fn claim(data: &Path) -> std::io::Result<Option<File>> {
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    #[cfg(windows)]
+    let lock = windows::open_lock(data, true)?;
+    #[cfg(unix)]
     let lock = File::options()
         .read(true)
         .write(true)
@@ -636,7 +667,9 @@ fn claim(data: &Path) -> std::io::Result<Option<File>> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(data.join(LOCK))?;
+    #[cfg(unix)]
     let meta = lock.metadata()?;
+    #[cfg(unix)]
     if !meta.is_file() || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
@@ -650,6 +683,15 @@ fn claim(data: &Path) -> std::io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_writer_lock_is_released_after_close() {
+        let data = tempfile::tempdir().unwrap();
+        let first = claim(data.path()).unwrap().unwrap();
+        assert!(claim(data.path()).unwrap().is_none());
+        drop(first);
+        assert!(claim(data.path()).unwrap().is_some());
+    }
 
     #[test]
     fn information_flags_require_valid_option_syntax_and_prefer_version() {
@@ -763,6 +805,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn expired_and_disconnected_clients_cannot_open_stale_requests() {
         let queue = OpenQueue::new();
         for expired in [true, false] {
@@ -791,6 +834,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn startup_preserves_finder_events_and_can_activate_the_opening_window() {
         let queue = OpenQueue::new();
         queue.push(OpenRequest::Import {
@@ -876,6 +920,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn incomplete_sender_does_not_block_valid_requests_and_expires() {
         let temp = tempfile::tempdir().unwrap();
         let config = Configuration {

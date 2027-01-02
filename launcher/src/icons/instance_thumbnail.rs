@@ -1,9 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs::File,
     hash::{Hash, Hasher},
     io::{BufReader, Cursor},
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -126,11 +124,7 @@ async fn load_thumbnail(key: ThumbnailKey) -> Option<Arc<RenderImage>> {
                 .ok()?
         }
         ThumbnailOrigin::File { path, bytes, .. } => {
-            let file = File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(path.as_ref())
-                .ok()?;
+            let file = crate::platform::open_file(path.as_ref()).ok()?;
             let info = file.metadata().ok()?;
             if !info.is_file() || info.len() != *bytes || info.len() > MAX_ICON_BYTES {
                 return None;

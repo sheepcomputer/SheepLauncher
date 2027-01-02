@@ -1,9 +1,9 @@
 use super::{digest, folder, names, read_file, regular, revision, valid_name};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply, library::move_to_trash};
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -62,13 +62,25 @@ pub struct LogEntry {
 pub struct LogFolders(Vec<(PathBuf, Option<String>)>);
 
 impl LogFolders {
+    fn stamp(path: &Path) -> Option<String> {
+        let meta = path.linked_snapshot().ok()?;
+        let stamp = revision(&meta);
+        #[cfg(windows)]
+        if meta.is_dir() {
+            let mut files = names(path).ok()?;
+            files.sort_unstable();
+            return Some(format!("{stamp}:{}", digest(files.join("\0").as_bytes())));
+        }
+        Some(stamp)
+    }
+
     fn capture(root: &Path, prefixes: &[&str]) -> Self {
         Self(
             prefixes
                 .iter()
                 .map(|prefix| {
                     let path = root.join(prefix);
-                    let stamp = path.symlink_metadata().ok().as_ref().map(revision);
+                    let stamp = Self::stamp(&path);
                     (path, stamp)
                 })
                 .collect(),
@@ -78,7 +90,7 @@ impl LogFolders {
     pub fn changed(&self) -> bool {
         self.0
             .iter()
-            .any(|(path, stamp)| path.symlink_metadata().ok().as_ref().map(revision) != *stamp)
+            .any(|(path, stamp)| Self::stamp(path) != *stamp)
     }
 }
 
@@ -110,7 +122,7 @@ fn read_log(root: &Path, id: &str, launcher: bool) -> Result<LogSnapshot, String
     let path = location(root, id, launcher)?;
     let error = "Could not read the selected log file.";
     let file = read_file(&path, u64::MAX).map_err(|_| error)?;
-    if !regular(&file.metadata().map_err(|_| error)?) {
+    if !regular(&file.snapshot().map_err(|_| error)?) {
         return Err(error.into());
     }
     let mut bytes = Vec::new();
@@ -184,7 +196,7 @@ impl Engine {
             .log
             .lock()
             .unwrap()
-            .metadata()
+            .snapshot()
             .map_err(|_| "Could not identify the current launcher log.")?;
         Ok(Some((metadata.dev(), metadata.ino())))
     }
@@ -218,7 +230,7 @@ impl Engine {
                 let Ok(path) = location(&root, &id, launcher) else {
                     continue;
                 };
-                let Ok(info) = path.symlink_metadata() else {
+                let Ok(info) = path.linked_snapshot() else {
                     continue;
                 };
                 if !regular(&info) {
@@ -274,7 +286,7 @@ impl Engine {
             {
                 return Err(BAD_LOG.into());
             }
-            let info = item.path.symlink_metadata().map_err(|_| BAD_LOG)?;
+            let info = item.path.linked_snapshot().map_err(|_| BAD_LOG)?;
             if !regular(&info) {
                 return Err(BAD_LOG.into());
             }

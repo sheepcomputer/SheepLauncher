@@ -87,6 +87,7 @@ pub fn is_key(key: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(in crate::workspace) struct Glass {
     pub full_workspace: bool,
     pub transparency: f32,

@@ -68,9 +68,7 @@ gpui::actions!(launcher, [FocusTabBar]);
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    io,
     path::{Path, PathBuf},
-    process::Command,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -84,23 +82,33 @@ use crate::{
     client::{Instance, LauncherSettings, QuickPlay, WorkspaceStore},
     keybindings::{PaneAction, TabBinding, TabCommand, TabKeybindings},
     launch::{self, GameExit, RunningGame},
-    macos::{self, TabSelection, TabTarget},
+    platform::{self, TabTarget},
 };
 
 use input::TextInput;
 use tabs::{Tab, Tabs};
 
-const TAB_BAR_HEIGHT: f32 = 44.0;
-const TAB_RAIL_WIDTH: f32 = 164.;
+const TAB_BAR_HEIGHT: f32 = if cfg!(windows) {
+    view::BELOW_TAB_BAR_HEIGHT
+} else {
+    44.
+};
+const TAB_RAIL_WIDTH: f32 = if cfg!(windows) {
+    toolbar::MIN_SIDE_WIDTH
+} else {
+    164.
+};
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;
 const LAUNCHER_TITLE: &str = "Sheep Launcher";
 
+#[cfg(any(not(windows), test))]
 struct GameShortcutOrigin {
     pid: u32,
     launch_id: String,
 }
 
+#[cfg(any(not(windows), test))]
 impl GameShortcutOrigin {
     fn is_current(
         &self,
@@ -503,7 +511,12 @@ pub struct Workspace {
     native_titlebar_hidden: bool,
     native_controls_position: Option<gpui::Point<Pixels>>,
     focus_dialog: bool,
-    selection: io::Result<TabSelection>,
+    #[cfg(not(windows))]
+    selection: std::io::Result<platform::TabSelection>,
+    #[cfg(windows)]
+    games: platform::GameWindows,
+    #[cfg(windows)]
+    taskbar: platform::Taskbar,
     sessions: Vec<Session>,
     environment_runs: Vec<environment_runtime::Run>,
     tabs: Tabs,
@@ -575,7 +588,8 @@ impl Drop for Workspace {
         if let Some(backend) = self.sheep_backend() {
             backend.shutdown();
         }
-        macos::register_tabs_hotkey(None);
+        #[cfg(not(windows))]
+        platform::register_tabs_hotkey(None);
     }
 }
 
@@ -591,7 +605,10 @@ impl Workspace {
             workspace.save_workspace();
             workspace.overview_dismissed = true;
         });
-        macos::dismiss_overview();
+        #[cfg(not(windows))]
+        platform::dismiss_overview();
+        #[cfg(windows)]
+        window.minimize_window();
         false
     }
 
@@ -601,11 +618,25 @@ impl Workspace {
         invocation: crate::backend::Invocation,
         cx: &mut Context<Self>,
     ) -> Self {
-        macos::bind_overview_window(window);
+        #[cfg(not(windows))]
+        platform::bind_overview_window(window);
         window.on_window_should_close(cx, Self::should_close_overview);
-        cx.observe_window_activation(window, |workspace, window, _| {
-            if window.is_window_active() && !macos::overview_is_dismissing() {
+        cx.observe_window_activation(window, |workspace, window, _cx| {
+            #[cfg(windows)]
+            let dismissing = false;
+            #[cfg(not(windows))]
+            let dismissing = platform::overview_is_dismissing();
+            if window.is_window_active() && !dismissing {
                 workspace.overview_dismissed = false;
+                #[cfg(windows)]
+                if !workspace.game_overlay_open()
+                    && workspace
+                        .selected_session()
+                        .is_some_and(|s| s.game.is_some())
+                {
+                    workspace.publish_game_layout(true);
+                    _cx.notify();
+                }
             }
         })
         .detach();
@@ -625,9 +656,10 @@ impl Workspace {
             }
         })
         .detach();
-        macos::set_overview_pane_insets([0., TAB_BAR_HEIGHT, 0., 0.]);
+        #[cfg(not(windows))]
+        platform::set_overview_pane_insets([0., TAB_BAR_HEIGHT, 0., 0.]);
         #[cfg(target_os = "macos")]
-        macos::accept_library_url_drops(window, cx);
+        platform::accept_library_url_drops(window, cx);
         cx.observe_self(Self::advance_pack_drop).detach();
         cx.on_app_quit(|workspace, _| {
             workspace.frontend_lock.stop_accepting();
@@ -638,12 +670,15 @@ impl Workspace {
         .detach();
         let refresh = cx.spawn(async move |workspace, cx| {
             let mut last_session_check = Instant::now();
+            #[cfg(not(windows))]
             let mut last_pane_tint_refresh = Instant::now();
             let mut interval = Duration::from_millis(400);
             loop {
                 cx.background_executor().timer(interval).await;
                 let Ok(next_interval) = workspace.update(cx, |workspace, cx| {
-                    let chrome = macos::fullscreen_chrome(TAB_BAR_HEIGHT);
+                    #[cfg(not(windows))]
+                    let chrome = platform::fullscreen_chrome(TAB_BAR_HEIGHT);
+                    #[cfg(not(windows))]
                     if chrome != workspace.fullscreen_chrome {
                         workspace.fullscreen_chrome = chrome;
                         cx.notify();
@@ -652,77 +687,86 @@ impl Workspace {
                         last_session_check = Instant::now();
                         workspace.refresh(cx);
                     }
-                    let watch_game_hover_header = workspace.pane_appearance.header_behavior
-                        == pane_appearance::HeaderBehavior::Hover;
-                    let watch_games = (watch_game_hover_header
-                        || (workspace.tabs.has_split() && !workspace.tabs.is_zoomed()))
-                        && workspace.game_only.is_none()
-                        && !workspace.game_overlay_open()
-                        && workspace.live_drag_pid.is_none()
-                        && workspace
-                            .selection
-                            .as_ref()
-                            .is_ok_and(|s| s.has_visible_games());
-                    if last_pane_tint_refresh.elapsed() >= Duration::from_secs(2)
-                        && workspace.game_only.is_none()
-                        && workspace.pane_appearance.game_padding() != [0, 0]
-                        && workspace
-                            .selection
-                            .as_ref()
-                            .is_ok_and(|selection| selection.has_visible_games())
+                    #[cfg(windows)]
+                    return workspace.refresh_windows_games(cx);
+                    #[cfg(not(windows))]
                     {
-                        last_pane_tint_refresh = Instant::now();
-                        cx.notify();
-                    }
-                    let (hovered, pointer) = watch_games
-                        .then(macos::game_pane_pointer)
-                        .unwrap_or_default();
-                    if hovered != workspace.hovered_game {
-                        workspace.hovered_game = hovered;
-                        cx.notify();
-                    }
-                    let mut header_pids = Vec::new();
-                    if watch_game_hover_header {
-                        let next = pointer
-                            .filter(|_| !cx.has_active_drag() && workspace.pane_resize.is_none())
-                            .and_then(|position| workspace.pane_header_at(position));
-                        let zones = workspace.pane_header_hover_zones.borrow();
-                        if watch_games {
-                            let game_panes = workspace.game_pane_bounds.borrow();
-                            header_pids = game_panes
-                                .iter()
-                                .filter_map(|(pid, game_bounds)| {
-                                    zones
-                                        .iter()
-                                        .any(|((pane, _), bounds, focused)| {
-                                            let active = *focused
-                                                || next
-                                                    .as_ref()
-                                                    .is_some_and(|(hovered, _)| hovered == pane);
-                                            active
-                                                && (bounds.intersects(game_bounds)
-                                                    || workspace
-                                                        .pane_session(pane)
-                                                        .and_then(|session| session.game.as_ref())
-                                                        .is_some_and(|game| game.id() == *pid))
-                                        })
-                                        .then_some(*pid)
-                                })
-                                .collect();
-                        }
-                        if watch_games && workspace.hovered_pane_header != next {
-                            workspace.hovered_pane_header = next;
+                        let watch_game_hover_header = workspace.pane_appearance.header_behavior
+                            == pane_appearance::HeaderBehavior::Hover;
+                        let watch_games = (watch_game_hover_header
+                            || (workspace.tabs.has_split() && !workspace.tabs.is_zoomed()))
+                            && workspace.game_only.is_none()
+                            && !workspace.game_overlay_open()
+                            && workspace.live_drag_pid.is_none()
+                            && workspace
+                                .selection
+                                .as_ref()
+                                .is_ok_and(|s| s.has_visible_games());
+                        if last_pane_tint_refresh.elapsed() >= Duration::from_secs(2)
+                            && workspace.game_only.is_none()
+                            && workspace.pane_appearance.game_padding() != [0, 0]
+                            && workspace
+                                .selection
+                                .as_ref()
+                                .is_ok_and(|selection| selection.has_visible_games())
+                        {
+                            last_pane_tint_refresh = Instant::now();
                             cx.notify();
                         }
+                        let (hovered, pointer) = watch_games
+                            .then(platform::game_pane_pointer)
+                            .unwrap_or_default();
+                        if hovered != workspace.hovered_game {
+                            workspace.hovered_game = hovered;
+                            cx.notify();
+                        }
+                        let mut header_pids = Vec::new();
+                        if watch_game_hover_header {
+                            let next = pointer
+                                .filter(|_| {
+                                    !cx.has_active_drag() && workspace.pane_resize.is_none()
+                                })
+                                .and_then(|position| workspace.pane_header_at(position));
+                            let zones = workspace.pane_header_hover_zones.borrow();
+                            if watch_games {
+                                let game_panes = workspace.game_pane_bounds.borrow();
+                                header_pids = game_panes
+                                    .iter()
+                                    .filter_map(|(pid, game_bounds)| {
+                                        zones
+                                            .iter()
+                                            .any(|((pane, _), bounds, focused)| {
+                                                let active = *focused
+                                                    || next.as_ref().is_some_and(|(hovered, _)| {
+                                                        hovered == pane
+                                                    });
+                                                active
+                                                    && (bounds.intersects(game_bounds)
+                                                        || workspace
+                                                            .pane_session(pane)
+                                                            .and_then(|session| {
+                                                                session.game.as_ref()
+                                                            })
+                                                            .is_some_and(|game| game.id() == *pid))
+                                            })
+                                            .then_some(*pid)
+                                    })
+                                    .collect();
+                            }
+                            if watch_games && workspace.hovered_pane_header != next {
+                                workspace.hovered_pane_header = next;
+                                cx.notify();
+                            }
+                        }
+                        if workspace.publish_game_header_chrome(&header_pids) {
+                            cx.notify();
+                        }
+                        Duration::from_millis(if chrome.is_some() || watch_games {
+                            30
+                        } else {
+                            400
+                        })
                     }
-                    if workspace.publish_game_header_chrome(&header_pids) {
-                        cx.notify();
-                    }
-                    Duration::from_millis(if chrome.is_some() || watch_games {
-                        30
-                    } else {
-                        400
-                    })
                 }) else {
                     break;
                 };
@@ -730,12 +774,15 @@ impl Workspace {
             }
         });
 
-        let pane_focus = macos::PaneFocus::listen().ok().map(|events| {
+        #[cfg(windows)]
+        let pane_focus = None;
+        #[cfg(not(windows))]
+        let pane_focus = platform::PaneFocus::listen().ok().map(|events| {
             cx.spawn(async move |workspace, cx| {
                 while let Some(pid) = events.receive().await {
                     if workspace
                         .update(cx, |workspace, cx| {
-                            if macos::frontmost_pid() == pid {
+                            if platform::frontmost_pid() == pid {
                                 workspace.reflect_game_focus(pid, cx);
                                 if workspace
                                     .selection
@@ -754,6 +801,9 @@ impl Workspace {
             })
         });
         let home = overview.downcast::<Self>().expect("library window");
+        #[cfg(windows)]
+        let (game_shortcuts, shortcut_error) = (None, None);
+        #[cfg(not(windows))]
         let (game_shortcuts, shortcut_error) = match Self::listen_for_shortcuts(home, None, cx) {
             Ok(task) => (Some(task), None),
             Err(error) => (
@@ -768,7 +818,9 @@ impl Workspace {
                 return;
             }
             if let Some(root) = root.upgrade()
-                && root.read(app).handles_palette_shortcut(&event.keystroke)
+                && root
+                    .read(app)
+                    .handles_palette_shortcut(&event.keystroke, app)
             {
                 root.update(app, |workspace, cx| {
                     workspace.intercept_palette_shortcut(&event.keystroke, window, cx)
@@ -828,7 +880,12 @@ impl Workspace {
             native_titlebar_hidden: false,
             native_controls_position: None,
             focus_dialog: false,
-            selection: TabSelection::new(),
+            #[cfg(not(windows))]
+            selection: platform::TabSelection::new(),
+            #[cfg(windows)]
+            games: platform::GameWindows::new(window),
+            #[cfg(windows)]
+            taskbar: platform::Taskbar::default(),
             sessions: Vec::new(),
             environment_runs: Vec::new(),
             tabs: Tabs::new(),
@@ -898,12 +955,13 @@ impl Workspace {
         workspace
     }
 
+    #[cfg(not(windows))]
     fn listen_for_shortcuts(
         home: WindowHandle<Self>,
         origin: Option<GameShortcutOrigin>,
         cx: &mut Context<Self>,
-    ) -> io::Result<Task<()>> {
-        let shortcuts = macos::GameShortcuts::listen(origin.as_ref().map(|origin| origin.pid))?;
+    ) -> std::io::Result<Task<()>> {
+        let shortcuts = platform::GameShortcuts::listen(origin.as_ref().map(|origin| origin.pid))?;
         Ok(cx.spawn(async move |_, cx| {
             while let Some(shortcut) = shortcuts.receive().await {
                 if home
@@ -918,9 +976,10 @@ impl Workspace {
         }))
     }
 
+    #[cfg(not(windows))]
     fn game_shortcut(
         &mut self,
-        shortcut: macos::GameShortcut,
+        shortcut: platform::GameShortcut,
         origin: Option<&GameShortcutOrigin>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -928,7 +987,7 @@ impl Workspace {
         if self.close_pending {
             return;
         }
-        if matches!(shortcut, macos::GameShortcut::FocusTabBar) {
+        if matches!(shortcut, platform::GameShortcut::FocusTabBar) {
             if self.editing_palette_shortcut()
                 && let Some(binding) = self.settings.keybindings.binding(TabCommand::FocusTabBar)
             {
@@ -941,7 +1000,7 @@ impl Workspace {
         let Some(origin) = origin else {
             return;
         };
-        if !origin.is_current(&self.sessions, macos::frontmost_pid(), |pid| {
+        if !origin.is_current(&self.sessions, platform::frontmost_pid(), |pid| {
             !self.game_overlay_open()
                 && self
                     .visible_games()
@@ -954,7 +1013,7 @@ impl Workspace {
         if self
             .selected_session()
             .is_none_or(|session| session.backend_id != origin.launch_id)
-            || macos::frontmost_pid() != origin.pid
+            || platform::frontmost_pid() != origin.pid
         {
             return;
         }
@@ -1012,6 +1071,11 @@ impl Workspace {
             let message = exit.message(&session.name);
             let failed = !exit.succeeded();
             launch::console::report(&session.key, &message);
+            #[cfg(windows)]
+            if let Some(game) = &session.game {
+                self.games.forget(game.id(), cx);
+            }
+            #[cfg(not(windows))]
             if let (Some(game), Ok(selection)) = (&session.game, &self.selection) {
                 selection.forget_game(game.id());
             }
@@ -1171,6 +1235,54 @@ impl Workspace {
         }
     }
 
+    #[cfg(windows)]
+    fn refresh_windows_games(&mut self, cx: &mut Context<Self>) -> Duration {
+        if self.games.poll(cx) || (self.hovered_tab.is_some() && self.games.has_games()) {
+            cx.notify();
+        }
+        if let Some(pid) = self.games.focus_pid() {
+            self.reflect_game_focus(pid, cx);
+        }
+        if let Some((pid, command)) = self.games.keyboard_command(
+            !self.close_pending && !self.game_overlay_open(),
+            &self.settings.keybindings,
+        ) {
+            let bindings = self.settings.keybindings.clone();
+            let home = self.home;
+            cx.defer(move |cx| {
+                let _ = home.update(cx, |workspace, window, cx| {
+                    if bindings == workspace.settings.keybindings
+                        && !workspace.close_pending
+                        && !workspace.game_overlay_open()
+                        && workspace.games.focus_pid() == Some(pid)
+                        && workspace
+                            .selected_session()
+                            .and_then(|s| s.game.as_ref())
+                            .map(RunningGame::id)
+                            == Some(pid)
+                    {
+                        workspace.run_command(command, window, cx);
+                    }
+                });
+            });
+        }
+        if self.games.has_games() && !self.game_overlay_open() && self.game_only.is_none() {
+            let hovered = self
+                .games
+                .pointer()
+                .and_then(|point| self.pane_header_at(point));
+            if self.hovered_pane_header != hovered {
+                self.hovered_pane_header = hovered;
+                cx.notify();
+            }
+        }
+        if self.sessions.iter().any(|session| session.game.is_some()) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(400)
+        }
+    }
+
     fn refresh_game_only(&mut self, cx: &mut Context<Self>) {
         if self.game_overlay_open() || self.game_only.is_some() {
             return;
@@ -1184,18 +1296,22 @@ impl Workspace {
         let Some(pid) = session.game.as_ref().map(RunningGame::id) else {
             return;
         };
-        if session.hide_launcher_pending
-            && !session.launch_stop_pending()
-            && self
-                .selection
-                .as_ref()
-                .is_ok_and(|selection| selection.has_presented_pane(pid))
-        {
+        #[cfg(windows)]
+        let presented = self.games.visible(pid);
+        #[cfg(not(windows))]
+        let presented = self
+            .selection
+            .as_ref()
+            .is_ok_and(|selection| selection.has_presented_pane(pid));
+        if session.hide_launcher_pending && !session.launch_stop_pending() && presented {
             session.hide_launcher_pending = false;
             self.game_only = Some(pid);
             self.hovered_game = None;
             self.tooltip = None;
-            self.publish_game_layout(macos::frontmost_pid() == pid);
+            #[cfg(windows)]
+            self.publish_game_layout(self.games.focus_pid() == Some(pid));
+            #[cfg(not(windows))]
+            self.publish_game_layout(platform::frontmost_pid() == pid);
             cx.notify();
         }
     }
@@ -1204,6 +1320,12 @@ impl Workspace {
         self.pane_session(self.tabs.selected())
     }
 
+    #[cfg(windows)]
+    fn game_backdrops(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    #[cfg(not(windows))]
     fn game_backdrops(&self) -> Vec<u32> {
         let Ok(selection) = &self.selection else {
             return Vec::new();
@@ -1303,6 +1425,7 @@ impl Workspace {
             && self.pane_appearance.header_behavior != pane_appearance::HeaderBehavior::Always
     }
 
+    #[cfg(not(windows))]
     fn publish_game_header_chrome(&mut self, hovered_pids: &[u32]) -> bool {
         let round_top = self.round_game_pane_top();
         let radius = self.game_corner_radius();
@@ -1327,6 +1450,7 @@ impl Workspace {
             .map(RunningGame::id);
         self.placement_pending = false;
         let overlay = self.requires_game_underlay();
+        #[cfg(not(windows))]
         if !overlay && self.floating_game_gesture().is_some() {
             self.hovered_pane_header = None;
             self.publish_game_header_chrome(&[]);
@@ -1337,51 +1461,61 @@ impl Workspace {
         if activate_game && pid.is_some() {
             self.tooltip = None;
         }
-        let panes = self.visible_games();
-        let cutouts = self.game_occlusions(&panes);
-        let result = self
-            .selection
-            .as_mut()
-            .map_err(|error| error.to_string())
-            .and_then(|selection| {
-                selection.set_pane_occlusions(&cutouts);
-                selection
-                    .select_layout(pid, &panes, overlay, activate_game)
-                    .map_err(|error| error.to_string())
-            });
-        self.sync_live_drag();
-        if let Err(error) = result {
-            if !overlay && activate_game && pid.is_some() {
-                self.pending_errors
-                    .push_back(format!("Couldn’t switch the game tab: {error}"));
-            }
-        } else if let Some(pid) = pid
-            && !overlay
-            && activate_game
+        #[cfg(windows)]
+        self.games
+            .activate(if activate_game && !overlay { pid } else { None });
+        #[cfg(not(windows))]
         {
-            macos::yield_to_game(pid);
+            let panes = self.visible_games();
+            let cutouts = self.game_occlusions(&panes);
+            let result = self
+                .selection
+                .as_mut()
+                .map_err(|error| error.to_string())
+                .and_then(|selection| {
+                    selection.set_pane_occlusions(&cutouts);
+                    selection
+                        .select_layout(pid, &panes, overlay, activate_game)
+                        .map_err(|error| error.to_string())
+                });
+            self.sync_live_drag();
+            if let Err(error) = result {
+                if !overlay && activate_game && pid.is_some() {
+                    self.pending_errors
+                        .push_back(format!("Couldn’t switch the game tab: {error}"));
+                }
+            } else if let Some(pid) = pid
+                && !overlay
+                && activate_game
+            {
+                platform::yield_to_game(pid);
+            }
         }
     }
 
+    #[cfg(not(windows))]
     fn sync_live_drag(&mut self) {
         let pid = self
             .floating_game_gesture()
             .filter(|_| !self.requires_game_underlay());
         if self.live_drag_pid != pid {
             self.live_drag_pid = pid;
-            macos::set_live_pane_drag(pid);
+            platform::set_live_pane_drag(pid);
         }
     }
 
     fn update_game_placement(&mut self) {
         self.placement_pending = false;
-        let panes = self.visible_games();
-        let cutouts = self.game_occlusions(&panes);
-        if let Ok(selection) = &mut self.selection
-            && (selection.has_visible_games() || !panes.is_empty())
+        #[cfg(not(windows))]
         {
-            selection.set_pane_occlusions(&cutouts);
-            let _ = selection.update_placement(&panes);
+            let panes = self.visible_games();
+            let cutouts = self.game_occlusions(&panes);
+            if let Ok(selection) = &mut self.selection
+                && (selection.has_visible_games() || !panes.is_empty())
+            {
+                selection.set_pane_occlusions(&cutouts);
+                let _ = selection.update_placement(&panes);
+            }
         }
     }
 
@@ -1435,7 +1569,8 @@ impl Workspace {
             session.hide_launcher_pending = false;
         }
         self.publish_launcher_focus();
-        macos::focus_tabs();
+        #[cfg(not(windows))]
+        platform::focus_tabs();
         self.toolbar_keyboard_reveal = true;
         window.focus(&self.tab_bar_focus, cx);
         self.scroll_to_selected_tab();
@@ -1557,10 +1692,13 @@ impl Workspace {
         } else {
             "Running Minecraft sessions will continue in the background."
         };
+        #[cfg(windows)]
+        let resume_game = self.games.focus_pid().is_some();
+        #[cfg(not(windows))]
         let resume_game = self
             .selected_session()
             .and_then(|session| session.game.as_ref())
-            .is_some_and(|game| game.id() == macos::frontmost_pid());
+            .is_some_and(|game| game.id() == platform::frontmost_pid());
         self.close_pending = true;
         self.publish_launcher_focus();
         cx.activate(true);
@@ -1768,14 +1906,17 @@ impl Workspace {
             }
             return;
         }
-        let window_id = macos::overview_window_id();
+        #[cfg(not(windows))]
+        let window_id = platform::overview_window_id();
+        #[cfg(not(windows))]
         let Ok(selection) = &self.selection else {
             self.pending_errors
                 .push_back("Couldn’t initialize the game tab controls.".into());
             cx.notify();
             return;
         };
-        if window_id == 0 || !macos::track_overview_geometry(selection.path()) {
+        #[cfg(not(windows))]
+        if window_id == 0 || !platform::track_overview_geometry(selection.path()) {
             self.pending_errors
                 .push_back("Couldn’t track the launcher’s native window.".into());
             cx.notify();
@@ -1786,8 +1927,22 @@ impl Workspace {
             && self.sessions.is_empty()
             && self.tabs.iter().count() == 1
             && self.tabs.tab_members(self.tabs.selected()).len() == 1;
+        #[cfg(windows)]
+        let viewport = if single_game {
+            self.games
+                .fit_first_game(
+                    instance
+                        .window_size
+                        .map(|size| self.preferred_viewport_size(size)),
+                    instance.launch_maximized,
+                )
+                .unwrap_or(viewport)
+        } else {
+            viewport
+        };
+        #[cfg(not(windows))]
         let viewport = if single_game && let Some(preferred) = instance.window_size {
-            macos::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
+            platform::fit_overview_content(Some(self.preferred_viewport_size(preferred)))
                 .unwrap_or(viewport)
         } else {
             viewport
@@ -1809,11 +1964,15 @@ impl Workspace {
         let [game_width, game_height] =
             panes::game_size(rect, [width, height], self.pane_appearance);
         let tab = TabTarget {
+            #[cfg(not(windows))]
             fullscreen: single_game && instance.launch_maximized,
+            #[cfg(not(windows))]
             window_id,
+            #[cfg(not(windows))]
             top_inset: f64::from(TAB_BAR_HEIGHT),
             width: game_width.max(64.) as u32,
             height: game_height.max(64.) as u32,
+            #[cfg(not(windows))]
             selection_path: selection.path().to_owned(),
         };
         let id = id.to_owned();
@@ -1937,11 +2096,14 @@ impl Workspace {
                 }
             }
         }
+        #[cfg(windows)]
+        let pending = false;
+        #[cfg(not(windows))]
         let pending = self
             .selection
             .as_ref()
             .is_ok_and(|selection| selection.pending_game_focus())
-            && macos::frontmost_pid() == std::process::id();
+            && platform::frontmost_pid() == std::process::id();
         self.publish_selection_with_activation(selected || pending);
         cx.notify();
     }
@@ -1951,6 +2113,7 @@ impl Workspace {
         if let Err(error) = crate::configure_shortcuts(bindings, cx) {
             self.pending_errors.push_back(error);
         }
+        #[cfg(not(windows))]
         if let Ok(selection) = &self.selection
             && let Err(error) = selection.publish_keybindings(&bindings.native_config())
         {
@@ -2009,6 +2172,9 @@ impl Workspace {
             if finished_palette {
                 self.publish_selection();
             } else if was_overlay {
+                #[cfg(windows)]
+                self.publish_game_layout(true);
+                #[cfg(not(windows))]
                 self.publish_launcher_focus();
             }
             self.focus_dialog = true;
@@ -2471,13 +2637,15 @@ impl Workspace {
                 && let Err(restore_error) =
                     crate::configure_focus_shortcut(&self.settings.keybindings)
             {
-                macos::register_tabs_hotkey(None);
+                #[cfg(not(windows))]
+                platform::register_tabs_hotkey(None);
                 return Err(format!("Couldn’t save shortcuts: {error}. {restore_error}"));
             }
             return Err(format!("Couldn’t save shortcuts: {error}"));
         }
         crate::configure_launcher_shortcuts(&bindings, cx);
         self.settings.keybindings = bindings;
+        #[cfg(not(windows))]
         if let Ok(selection) = &self.selection {
             selection
                 .publish_keybindings(&self.settings.keybindings.native_config())
@@ -2527,16 +2695,8 @@ impl Workspace {
 }
 
 fn open_folder_in_finder(path: &Path) -> Result<(), String> {
-    let output = Command::new("/usr/bin/open").arg(path).output();
-    match output {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(format!(
-            "Couldn’t open {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-        Err(error) => Err(format!("Couldn’t open {}: {error}", path.display())),
-    }
+    platform::open_folder(path)
+        .map_err(|error| format!("Couldn’t open {}: {error}", path.display()))
 }
 
 impl crate::backend::Account {

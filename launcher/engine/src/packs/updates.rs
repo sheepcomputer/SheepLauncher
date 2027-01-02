@@ -488,7 +488,7 @@ impl Engine {
         if !instance.current() {
             return Err(LOST.into());
         }
-        let old = merge::snapshot(path)?;
+        let old = merge::snapshot(path, &cancel)?;
         let reused =
             self.import_modrinth_pack(&update.install, &incoming, &unpacked, Some(path), &cancel)?;
         let incoming_files = crate::archive::client_files(&manifest.data)?;
@@ -515,7 +515,7 @@ impl Engine {
         let _mutation = self.library_mutation()?;
         if !instance.current()
             || self.instance(update.instance_id)? != *path
-            || old != merge::snapshot(path)?
+            || old != merge::snapshot(path, &cancel)?
             || instance.config != read_config(&path.join("instance.cfg"))?
             || Manifest::installed(path)?.hash != previous.hash
         {

@@ -7,7 +7,7 @@ use super::{
     Preferences,
     custom_theme::{self, Definition},
 };
-use crate::{client::setting, macos, workspace::theme};
+use crate::{client::setting, platform, workspace::theme};
 
 use theme::BuiltinPalette;
 
@@ -38,7 +38,7 @@ pub(super) fn light_theme(id: &str, root: &Path) -> bool {
     match id {
         "bright" => true,
         "dark" => false,
-        "system" => macos::system_light(),
+        "system" => platform::system_light(),
         _ => preset(id)
             .map(|p| p.light)
             .unwrap_or_else(|| custom_theme::load(root, id).is_ok_and(|d| is_light(&d))),
@@ -128,7 +128,7 @@ impl Preferences {
     pub(super) fn light_mode(&self, cx: &Context<Self>) -> bool {
         match self.color_scheme(cx).as_str() {
             "light" => true,
-            "auto" => macos::system_light(),
+            "auto" => platform::system_light(),
             _ => false,
         }
     }

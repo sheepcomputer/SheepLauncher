@@ -390,10 +390,10 @@ impl Preferences {
         let command = recording.command;
         let modifiers = recording.modifiers;
         let held: String = [
-            (modifiers.control, '⌃'),
-            (modifiers.alt, '⌥'),
-            (modifiers.shift, '⇧'),
-            (modifiers.platform, '⌘'),
+            (modifiers.control, if cfg!(windows) { "Ctrl " } else { "⌃" }),
+            (modifiers.alt, if cfg!(windows) { "Alt " } else { "⌥" }),
+            (modifiers.shift, if cfg!(windows) { "Shift " } else { "⇧" }),
+            (modifiers.platform, if cfg!(windows) { "Win " } else { "⌘" }),
         ]
         .into_iter()
         .filter_map(|(pressed, key)| pressed.then_some(key))

@@ -1,5 +1,6 @@
 use super::install::fingerprint;
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot};
 use std::{collections::VecDeque, io::Read};
 use unicode_normalization::UnicodeNormalization;
 
@@ -196,7 +197,7 @@ impl Catalog<'_> {
             if !valid_file(enabled_name(&name), "mod") {
                 continue;
             }
-            let metadata = entry.path().symlink_metadata().map_err(|e| e.to_string())?;
+            let metadata = entry.path().linked_snapshot().map_err(|e| e.to_string())?;
             if !metadata.is_file() {
                 continue;
             }

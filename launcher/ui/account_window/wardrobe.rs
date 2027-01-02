@@ -1071,8 +1071,8 @@ impl AccountsWindow {
             return;
         };
         let picker = match start {
-            SkinPickerFolder::Downloads => crate::macos::pick_download_file(window),
-            SkinPickerFolder::Skins => crate::macos::pick_files_in(window, folder, false),
+            SkinPickerFolder::Downloads => crate::platform::pick_download_file(cx, window),
+            SkinPickerFolder::Skins => crate::platform::pick_files_in(cx, window, folder, false),
         };
         let prompt = match picker {
             Ok(prompt) => prompt,

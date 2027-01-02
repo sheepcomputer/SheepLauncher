@@ -10,7 +10,8 @@ use gpui::{
 };
 
 use super::{IconLocation, Workspace, color, tab_motion::PILL_HEIGHT, theme};
-use crate::macos;
+#[cfg(not(windows))]
+use crate::platform;
 
 const FADE: Duration = Duration::from_millis(110);
 
@@ -62,10 +63,11 @@ fn show(owner: &WeakEntity<Workspace>, content: Content, cx: &mut App) -> AnyVie
     lifetime.into()
 }
 
+#[cfg(not(windows))]
 impl Drop for Tooltip {
     fn drop(&mut self) {
         if matches!(self.content, Content::Pane(..)) {
-            macos::hide_pane_hint();
+            platform::hide_pane_hint();
         }
     }
 }
@@ -80,6 +82,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Deferred> {
+        #[cfg(not(windows))]
         let over_game = matches!(self.tooltip.as_ref()?.content, Content::Pane(..))
             && !self.visible_games().is_empty();
         let tooltip = self.tooltip.as_mut()?;
@@ -110,9 +113,10 @@ impl Workspace {
         }
         let t = remaining.as_secs_f32() / FADE.as_secs_f32();
         let opacity = t * t * (3. - 2. * t);
+        #[cfg(not(windows))]
         if let Content::Pane(label, bounds) = &tooltip.content {
             if over_game
-                && macos::show_pane_hint(
+                && platform::show_pane_hint(
                     label,
                     point(
                         bounds.center().x,
@@ -128,7 +132,7 @@ impl Workspace {
             {
                 return None;
             }
-            macos::hide_pane_hint();
+            platform::hide_pane_hint();
         }
         let label = match &tooltip.content {
             Content::TabBar(label, _) | Content::Pane(label, _) => label,

@@ -816,7 +816,11 @@ fn resource_directory_snapshot(
         };
         if (section != Screenshots && metadata.is_dir()) || (metadata.is_file() && supported_file) {
             let stamp = if section == Screenshots {
-                ResourceStamp::Screenshot(sheep_engine::content::revision(&metadata))
+                #[cfg(windows)]
+                let revision = sheep_engine::content::entry_revision(&entry)?;
+                #[cfg(not(windows))]
+                let revision = sheep_engine::content::revision(&metadata);
+                ResourceStamp::Screenshot(revision)
             } else {
                 ResourceStamp::Resource(metadata.len(), metadata.modified().ok())
             };
@@ -871,7 +875,13 @@ impl Editor {
                                 {
                                     old != stamp
                                 } else if let ResourceStamp::Screenshot(revision) = stamp {
-                                    visible.get(name.as_str()).copied() != Some(revision)
+                                    !visible.get(name.as_str()).is_some_and(|listed| {
+                                        *listed == revision
+                                            || (cfg!(windows)
+                                                && listed
+                                                    .rsplit_once(':')
+                                                    .is_some_and(|(stamp, _)| stamp == revision))
+                                    })
                                 } else {
                                     !visible.contains_key(name.as_str())
                                 };
@@ -1851,7 +1861,7 @@ impl Editor {
             && let Ok(owner) = self.home.read(cx)
             && let Some(folder) = &owner.sheep.mods_directory
         {
-            let pick = match crate::macos::pick_files_in(window, folder, true) {
+            let pick = match crate::platform::pick_files_in(cx, window, folder, true) {
                 Ok(pick) => pick,
                 Err(error) => {
                     self.content.notice = Some(error.to_string());
@@ -3881,6 +3891,7 @@ impl Editor {
                     return;
                 }
                 if (e.content.section.uses_file_table() || e.content.section.uses_local_table())
+                    && !cfg!(windows)
                     && mods.control
                     && !event.is_keyboard()
                 {
@@ -3896,7 +3907,7 @@ impl Editor {
                 {
                     e.view_screenshot(index, cx);
                 } else {
-                    e.select_file(index, mods.shift, mods.platform, cx);
+                    e.select_file(index, mods.shift, mods.secondary(cx), cx);
                 }
             }))
             .when(matches!(c.section, Servers | Screenshots), |row| {
@@ -3906,11 +3917,7 @@ impl Editor {
                         if editor.content.section == Screenshots && editor.content.draft.is_none() {
                             let modifiers = key.modifiers;
                             let action = match key.key.as_str() {
-                                "c" if modifiers.platform
-                                    && !modifiers.shift
-                                    && !modifiers.alt
-                                    && !modifiers.control =>
-                                {
+                                "c" if modifiers == gpui::Modifiers::secondary_key(cx) => {
                                     Some("copy")
                                 }
                                 "backspace" | "delete" if !modifiers.modified() => Some("trash"),
@@ -4542,7 +4549,7 @@ impl Editor {
             .selection()
             .filter_map(|item| item.path.clone())
             .collect::<Vec<_>>();
-        self.content.notice = (!macos::copy_screenshots(&paths, image))
+        self.content.notice = (!platform::copy_screenshots(&paths, image, cx))
             .then(|| "Couldn’t copy the selected screenshots.".to_string());
         cx.notify();
     }
@@ -4576,10 +4583,15 @@ impl Editor {
             ));
         }
         if ids.is_empty() {
+            let hint = if cfg!(windows) {
+                "Use Ctrl or Shift to select multiple items"
+            } else {
+                "Use ⌘ or ⇧ to select multiple items"
+            };
             if resource {
                 return row.when(
                     !section.uses_file_table() && visible_count > 1 && !c.loading && !c.saving,
-                    |row| row.child(muted("Use ⌘ or ⇧ to select multiple items")),
+                    |row| row.child(muted(hint)),
                 );
             }
             return row.child(muted(if c.listing.items.is_empty() {
@@ -4587,10 +4599,7 @@ impl Editor {
             } else if c.listing.items.len() == 1 {
                 "1 item".into()
             } else {
-                format!(
-                    "{} items  ·  Use ⌘ or ⇧ to select multiple items",
-                    c.listing.items.len()
-                )
+                format!("{} items  ·  {hint}", c.listing.items.len())
             }));
         }
         if ids.len() == 1

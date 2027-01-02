@@ -2,10 +2,16 @@ use super::{AccountsWindow, session::SignInMethod, view::control};
 use crate::{
     CloseAuxiliaryWindow,
     icons::inherited_glyph,
-    workspace::{CloseTab, editor::button, preferences::translate, theme},
+    workspace::{
+        CloseTab,
+        editor::button,
+        preferences::{shell, translate},
+        theme,
+    },
 };
+use gpui::RenderImage;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Render, RenderImage, Role,
+    App, Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Render, Role,
     TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions, div, img, prelude::*, px, size,
 };
@@ -27,6 +33,61 @@ fn verification_link(url: &str, code: &str) -> Option<String> {
     Some(url.to_owned())
 }
 
+#[cfg(windows)]
+fn qr_image(link: &str) -> Option<Arc<RenderImage>> {
+    let image = verification_matrix(link)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
+}
+
+#[cfg(windows)]
+fn verification_matrix(link: &str) -> Option<image::RgbaImage> {
+    let qr =
+        qrcode::QrCode::with_error_correction_level(link.as_bytes(), qrcode::EcLevel::M).ok()?;
+    let modules = qr.width() as u32;
+    let scale = 260 / (modules + 8);
+    let border = (260 - modules * scale) / 2;
+    Some(image::RgbaImage::from_fn(260, 260, |x, y| {
+        let value = if x >= border
+            && y >= border
+            && x < border + modules * scale
+            && y < border + modules * scale
+            && qr[(
+                ((x - border) / scale) as usize,
+                ((y - border) / scale) as usize,
+            )] == qrcode::Color::Dark
+        {
+            0
+        } else {
+            255
+        };
+        image::Rgba([value, value, value, 255])
+    }))
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_sign_in_qr_uses_only_the_verification_url() {
+    for url in [
+        "https://www.microsoft.com/link",
+        "https://microsoft.com/link",
+        "https://www.microsoft.com/devicelogin",
+        "https://microsoft.com/devicelogin",
+    ] {
+        let link = verification_link(url, "SYNTHETIC").unwrap();
+        assert_eq!(link, url);
+        assert!(verification_link("https://example.invalid/link", "SYNTHETIC").is_none());
+        let matrix = verification_matrix(&link).unwrap();
+        assert_eq!(matrix.dimensions(), (260, 260));
+        assert!(matrix.pixels().any(|p| p[0] == 0));
+        for (x, y, p) in matrix.enumerate_pixels() {
+            if x < 20 || y < 20 || x >= 240 || y >= 240 {
+                assert_eq!(p[0], 255);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn qr_image(link: &str) -> Option<Arc<RenderImage>> {
     unsafe extern "C" {
         fn mw_login_qr(link: *const u8, length: usize, pixels: *mut u8, capacity: usize) -> i32;
@@ -151,12 +212,13 @@ impl Render for SignInWindow {
                     .items_start()
                     .justify_center()
                     .min_h(px(48.))
+                    .when(cfg!(windows), |header| header.items_stretch())
                     .gap_1()
                     .px_4()
                     .py_3()
                     .border_b_1()
                     .border_color(color("controls.divider"))
-                    .child(
+                    .child(shell::dialog_titlebar(
                         div()
                             .id("sign-in-heading")
                             .accessibility_id("sign-in-heading")
@@ -165,7 +227,8 @@ impl Render for SignInWindow {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(heading),
-                    )
+                        true,
+                    ))
                     .when(show_qr_instruction, |header| {
                         let instruction = translate("Scan this QR and enter the code.");
                         header.child(
@@ -199,8 +262,10 @@ impl AccountsWindow {
         let bounds = Bounds::centered(None, size(px(420.), px(519.)), cx);
         let pending = cx.open_window(
             WindowOptions {
+                app_owns_titlebar_drag: cfg!(windows),
                 titlebar: Some(TitlebarOptions {
                     title: Some(translate("Sign in with Microsoft")),
+                    appears_transparent: cfg!(windows),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -209,7 +274,11 @@ impl AccountsWindow {
                 is_resizable: false,
                 ..Default::default()
             },
-            move |window, app| app.new(|cx| SignInWindow::new(owner, window, cx)),
+            move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
+                app.new(|cx| SignInWindow::new(owner, window, cx))
+            },
         );
         cx.spawn(async move |owner, cx| {
             let result = pending.await;
@@ -365,7 +434,11 @@ impl AccountsWindow {
             if let Some(link) =
                 verification_link(url, code).filter(|_| login.expires_in.unwrap_or_default() > 0)
             {
-                if sign_in.qr.is_none() {
+                if sign_in
+                    .qr
+                    .as_ref()
+                    .is_none_or(|(cached, _)| cached != &link)
+                {
                     sign_in.qr = qr_image(&link).map(|image| (link.clone(), image));
                 }
                 let qr = sign_in

@@ -1,6 +1,7 @@
+use crate::platform_fs::Snapshot;
 use crate::{
     Engine, Reply,
-    content::{FileSelection, regular, revision, screenshot},
+    content::{FileSelection, SCREENSHOT_UPLOAD_LIMIT, regular, revision, screenshot},
     library::{read_file, safe_game},
 };
 use serde_json::Value;
@@ -360,8 +361,9 @@ fn read_screenshot(path: &Path, selection: &FileSelection, limit: usize) -> Repl
 
     const ERROR: &str = "A selected screenshot could not be read or exceeds the upload size limit.";
     let file = read_file(path, u64::MAX).map_err(|_| CHANGED)?;
-    let check = |meta: &std::fs::Metadata| regular(meta) && revision(meta) == selection.revision;
-    let before = file.metadata().map_err(|_| CHANGED)?;
+    let before = file.snapshot().map_err(|_| CHANGED)?;
+    let stamp = revision(&before);
+    let check = |meta: &crate::platform_fs::Metadata| regular(meta) && revision(meta) == stamp;
     if !check(&before) {
         return Err(CHANGED.into());
     }
@@ -373,9 +375,15 @@ fn read_screenshot(path: &Path, selection: &FileSelection, limit: usize) -> Repl
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ERROR)?;
-    if bytes.len() as u64 != before.len()
-        || !check(&file.metadata().map_err(|_| CHANGED)?)
-        || !check(&path.symlink_metadata().map_err(|_| CHANGED)?)
+    let expected = if cfg!(windows) {
+        format!("{stamp}:{}", hex::encode(Sha256::digest(&bytes)))
+    } else {
+        stamp.clone()
+    };
+    if selection.revision != expected
+        || bytes.len() as u64 != before.len()
+        || !check(&file.snapshot().map_err(|_| CHANGED)?)
+        || !check(&path.linked_snapshot().map_err(|_| CHANGED)?)
     {
         return Err(CHANGED.into());
     }
@@ -404,7 +412,11 @@ fn screenshots(
         if !screenshot(name) {
             return Err("Choose a PNG or JPEG screenshot.".into());
         }
-        let bytes = read_screenshot(&folder.join(name), file, remaining.min(8 * 1024 * 1024))?;
+        let bytes = read_screenshot(
+            &folder.join(name),
+            file,
+            remaining.min(SCREENSHOT_UPLOAD_LIMIT),
+        )?;
         let format = if name.to_ascii_lowercase().ends_with(".png") {
             image::ImageFormat::Png
         } else {
@@ -517,7 +529,7 @@ mod tests {
 
     #[test]
     fn screenshot_preparation_rejects_replacements_and_in_place_edits() {
-        use crate::content::{FileSelection, revision};
+        use crate::content::{FileSelection, screenshot_revision};
         use std::fs;
 
         let temp = tempfile::tempdir().unwrap();
@@ -532,7 +544,7 @@ mod tests {
         save(&path, [20, 110, 30]);
         let select = || FileSelection {
             id: "Shot.png".into(),
-            revision: revision(&fs::metadata(&path).unwrap()),
+            revision: screenshot_revision(&path, &path.snapshot().unwrap()).unwrap(),
         };
         let first = select();
         let load = |file| screenshots(temp.path(), &[file]);
@@ -542,6 +554,15 @@ mod tests {
         assert_eq!(load(first).unwrap_err(), CHANGED);
         let second = select();
         save(&path, [150, 210, 80]);
+        #[cfg(windows)]
+        let second = FileSelection {
+            revision: format!(
+                "{}:{}",
+                revision(&path.snapshot().unwrap()),
+                second.revision.rsplit_once(':').unwrap().1
+            ),
+            ..second
+        };
         assert_eq!(load(second).unwrap_err(), CHANGED);
         assert!(load(select()).is_ok());
         assert!(screenshots(temp.path(), &[select(), select()]).is_err());

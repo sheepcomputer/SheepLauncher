@@ -410,7 +410,7 @@ impl Workspace {
                 .read(cx)
                 .focus_handle()
                 .is_focused(window)
-            && !event.keystroke.modifiers.platform
+            && !crate::workspace::input::shortcut(event.keystroke.modifiers)
         {
             return false;
         }
@@ -461,7 +461,7 @@ impl Workspace {
             cx.notify();
             return true;
         }
-        if key == "enter" && modifiers == gpui::Modifiers::command() {
+        if key == "enter" && modifiers == gpui::Modifiers::secondary_key(cx) {
             self.submit_dialog(cx);
             return true;
         }

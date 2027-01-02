@@ -1,5 +1,6 @@
 pub(crate) mod console;
 
+#[cfg(not(windows))]
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -48,6 +49,7 @@ impl GameExit {
     }
 }
 
+#[cfg(not(windows))]
 pub(crate) fn prepare_window_agent(directory: &Path) -> Result<PathBuf, String> {
     let agent = directory.join("libminecraft_workspace_window.dylib");
     #[cfg(target_os = "macos")]

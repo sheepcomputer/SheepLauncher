@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform_fs::Snapshot;
 
 pub(crate) fn supports_demo(version: &str) -> bool {
     !crate::metadata::Profile::compare_versions(version, "1.3.1").is_lt()
@@ -74,7 +75,7 @@ pub(super) fn check_world(
     }
     if let Some(expected) = identity {
         let world = level.parent().ok_or(invalid)?;
-        crate::content::check_world(&world.symlink_metadata().map_err(|_| invalid)?, expected)?;
+        crate::content::check_world(&world.linked_snapshot().map_err(|_| invalid)?, expected)?;
     }
     Ok(())
 }

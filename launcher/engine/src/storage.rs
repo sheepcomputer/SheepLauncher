@@ -1,8 +1,7 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::File,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -112,6 +111,32 @@ fn is_directory_bookmark(key: &str) -> bool {
 }
 
 pub fn safe_name(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if name.ends_with(['.', ' '])
+            || name.contains([':', '<', '>', '*', '?', '"', '|'])
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || ["COM", "LPT"].iter().any(|prefix| {
+                stem.strip_prefix(prefix).is_some_and(|suffix| {
+                    matches!(
+                        suffix,
+                        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+            })
+        {
+            return false;
+        }
+    }
     !name.trim().is_empty()
         && !matches!(name, "." | "..")
         && !name.contains(['/', '\\'])
@@ -224,8 +249,12 @@ fn instance_roots(
             let Component::Normal(name) = component else {
                 return Err(RootIssue::Invalid);
             };
+            #[cfg(windows)]
+            if !name.to_str().is_some_and(safe_name) {
+                return Err(RootIssue::Invalid);
+            }
             full.push(name);
-            let info = match full.symlink_metadata() {
+            let info = match full.linked_snapshot() {
                 Ok(info) if info.is_dir() => info,
                 Ok(_) => return Err(RootIssue::Invalid),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -271,7 +300,19 @@ fn protect_workspace(data: &Path, home: &Path, roots: &[PathBuf]) -> Result<(), 
             .and_then(|path| path.iter().next())
             .is_some_and(|name| name.eq_ignore_ascii_case("workspace"))
     }) {
+        #[cfg(not(windows))]
         let default_data = home.join("Library/Application Support/SheepLauncher");
+        #[cfg(windows)]
+        let default_data = {
+            let _ = home;
+            let Some(root) = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|root| root.is_absolute())
+            else {
+                return Ok(());
+            };
+            root.join("SheepLauncher")
+        };
         if data == default_data || default_data.canonicalize().is_ok_and(|path| path == data) {
             return Err("An instance folder overlaps Sheep’s workspace. Choose a separate library folder in sheeplauncher.cfg.".into());
         }
@@ -306,8 +347,7 @@ pub(crate) fn ensure_instance_roots(
     };
     protect_workspace(data, home, &roots)?;
     for root in roots {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
+        crate::platform_fs::private_directory()
             .recursive(true)
             .create(root)
             .map_err(|e| e.to_string())?;
@@ -327,16 +367,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn read_config(path: &Path) -> Result<Config, String> {
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match crate::platform_fs::open_read(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::new()),
         Err(e) => return Err(e.to_string()),
     };
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let meta = file.snapshot().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > CONFIG_LIMIT as u64 {
         return Err("Invalid launcher configuration file.".into());
     }
@@ -1015,7 +1051,7 @@ State=@ByteArray(third)
     fn isolated_roots_reject_symlinks_overlaps_and_parent_components() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        std::os::unix::fs::symlink(root, root.join("link")).unwrap();
+        crate::platform_fs::symlink(root, root.join("link")).unwrap();
         for invalid in [
             "link",
             "link/y",

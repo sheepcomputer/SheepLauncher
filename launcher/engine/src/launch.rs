@@ -1,3 +1,4 @@
+use crate::platform_fs::Snapshot;
 use crate::{
     AccountRecovery, Config, DownloadFailure, Engine, LaunchChoice, LaunchResponse, LaunchState,
     LogLevel, QuickPlay, Reply,
@@ -25,9 +26,12 @@ mod linked;
 mod logs;
 mod options;
 pub(crate) use options::supports_demo;
+pub(crate) use prepare::{arch as java_arch, requires_windows_x64};
 mod player;
 mod prepare;
 mod process;
+#[cfg(windows)]
+pub(crate) use process::ProcessGroup;
 mod script;
 
 fn java_memory(settings: &Config) -> (u64, u64) {
@@ -54,6 +58,7 @@ pub struct LaunchRequest {
     pub allow_invalid_username: bool,
     pub quick_play: Option<QuickPlay>,
     pub java_path: Option<PathBuf>,
+    pub preferred_java_path: Option<PathBuf>,
     pub window_agent: Option<WindowAgent>,
     pub window_size: Option<[u32; 2]>,
     pub tab_selection: Option<PathBuf>,
@@ -283,7 +288,7 @@ impl GameDirectory {
     }
 
     fn identity(path: &Path) -> Result<Option<(u64, u64)>, String> {
-        match path.symlink_metadata() {
+        match path.linked_snapshot() {
             Ok(info) if info.is_dir() => Ok(Some(crate::library::identity(&info))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             _ => Err("Unknown instance or unsafe game directory.".into()),
@@ -324,7 +329,7 @@ struct Request {
     game: GameDirectory,
     params: LaunchRequest,
     settings: Config,
-    lock: File,
+    lock: crate::InstanceLock,
 }
 
 #[derive(Default)]
@@ -346,7 +351,7 @@ struct Job {
     failures: Vec<DownloadFailure>,
     failure_level: LogLevel,
     exit_code: i32,
-    lock: File,
+    lock: crate::InstanceLock,
 }
 
 impl Session {
@@ -639,7 +644,7 @@ impl Engine {
         id: &str,
         source: &std::path::Path,
         uuid: &str,
-    ) -> Result<File, String> {
+    ) -> Result<crate::InstanceLock, String> {
         let lock = self.lock_instance(id)?;
         if self.instance(id)? != source
             || setting(&crate::read_config(&source.join("instance.cfg"))?, "uuid") != uuid

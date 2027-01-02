@@ -95,12 +95,22 @@ impl Job {
                 setting(&self.settings, "name").to_owned(),
             ),
             ("INST_ID".into(), self.session.instance.clone()),
-            ("INST_DIR".into(), self.path.to_string_lossy().into_owned()),
+            (
+                "INST_DIR".into(),
+                java::argument_path(&self.path)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             (
                 "INST_MC_DIR".into(),
-                self.game.to_string_lossy().into_owned(),
+                java::argument_path(&self.game)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
-            ("INST_JAVA".into(), java.to_string_lossy().into_owned()),
+            (
+                "INST_JAVA".into(),
+                java::argument_path(java).to_string_lossy().into_owned(),
+            ),
         ])
     }
 
@@ -148,15 +158,28 @@ impl Job {
             .command(wrapper, java, args)
             .ok_or("The wrapper command is empty after expanding its arguments.")?;
         let program = command.get_program().to_string_lossy();
+        #[cfg(unix)]
         let executable = |path: &Path| {
             path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
         };
-        let found = if program.contains('/') {
+        #[cfg(windows)]
+        let executable = |path: &Path| {
+            crate::platform_fs::executable(path)
+                || (path.extension().is_none()
+                    && crate::platform_fs::executable(&path.with_extension("exe")))
+        };
+        let found = if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
             executable(&self.game.join(program.as_ref()))
         } else {
             command
                 .get_envs()
-                .find_map(|(key, value)| if key == "PATH" { value } else { None })
+                .find_map(|(key, value)| {
+                    if key == "PATH" || (cfg!(windows) && key.eq_ignore_ascii_case("PATH")) {
+                        value
+                    } else {
+                        None
+                    }
+                })
                 .is_some_and(|paths| {
                     std::env::split_paths(paths)
                         .any(|dir| executable(&self.game.join(dir).join(program.as_ref())))
@@ -194,7 +217,10 @@ impl Job {
 
     fn append_platform_args(&self, args: &mut Vec<String>, first_thread: bool) {
         for (_, library, path) in self.platform_libraries() {
-            args.push(format!("-Dorg.lwjgl.{library}.libname={}", path.display()));
+            args.push(format!(
+                "-Dorg.lwjgl.{library}.libname={}",
+                java::argument_path(&path).display()
+            ));
         }
         if cfg!(target_os = "macos") {
             args.push("-Xdock:icon=icon.png".into());
@@ -206,6 +232,11 @@ impl Job {
                 args.push("-XstartOnFirstThread".into());
             }
         }
+        #[cfg(windows)]
+        args.push(
+            "-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump"
+                .into(),
+        );
         let (min, max) = java_memory(&self.settings);
         args.push(format!("-Xms{min}m"));
         args.push(format!("-Xmx{max}m"));
@@ -267,17 +298,19 @@ impl Job {
             ),
             (
                 "game_directory".into(),
-                self.game.to_string_lossy().into_owned(),
+                java::argument_path(&self.game)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
             (
                 "game_assets".into(),
-                artifacts.assets.to_string_lossy().into_owned(),
+                java::argument_path(&artifacts.assets)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
             (
                 "assets_root".into(),
-                self.engine
-                    .data
-                    .join("assets")
+                java::argument_path(&self.engine.data.join("assets"))
                     .to_string_lossy()
                     .into_owned(),
             ),
@@ -287,13 +320,14 @@ impl Job {
             ),
             (
                 "library_directory".into(),
-                self.engine
-                    .data
-                    .join("libraries")
+                java::argument_path(&self.engine.data.join("libraries"))
                     .to_string_lossy()
                     .into_owned(),
             ),
-            ("classpath_separator".into(), ":".into()),
+            (
+                "classpath_separator".into(),
+                if cfg!(windows) { ";" } else { ":" }.into(),
+            ),
         ])
     }
 
@@ -449,17 +483,20 @@ impl Job {
             cmd
         } else {
             let mut cmd = self.wrapper_command(wrapper, &java.path, args)?;
-            cmd.arg(&java.path);
+            cmd.arg(java::argument_path(&java.path));
             cmd
         };
         cmd.args(args);
         self.configure_window(&mut cmd, self.game_fullscreen(artifacts));
         cmd.arg(format!(
             "-Djava.library.path={}",
-            self.path.join("natives").display()
+            java::argument_path(&self.path.join("natives")).display()
         ));
         cmd.arg("-cp")
-            .arg(std::env::join_paths(classpath).map_err(|e| e.to_string())?)
+            .arg(
+                std::env::join_paths(classpath.iter().map(|path| java::argument_path(path)))
+                    .map_err(|e| e.to_string())?,
+            )
             .arg("org.prismlauncher.EntryPoint");
         Ok(cmd)
     }

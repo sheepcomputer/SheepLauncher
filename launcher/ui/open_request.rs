@@ -1,7 +1,5 @@
 use std::{
-    fs::File,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -24,7 +22,8 @@ impl Workspace {
         if !matches!(request, OpenRequest::Activate | OpenRequest::Import { .. })
             || !self.activate_creation_window(cx)
         {
-            crate::macos::cancel_overview_hide();
+            #[cfg(not(windows))]
+            crate::platform::cancel_overview_hide();
             self.overview_dismissed = false;
             let home = self.home;
             cx.defer(move |cx| {
@@ -207,13 +206,17 @@ pub(super) fn zip_kind(path: &Path) -> Option<ZipKind> {
         };
         (path, libc::O_NOFOLLOW_ANY)
     };
+    #[cfg(target_os = "macos")]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .custom_flags(flags | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
     #[cfg(not(target_os = "macos"))]
-    let flags = libc::O_NOFOLLOW;
-    let file = File::options()
-        .read(true)
-        .custom_flags(flags | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+    let file = crate::platform::open_file(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

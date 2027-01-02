@@ -4,7 +4,7 @@ use super::environments::Layout;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-const GUTTER_WIDTH: f32 = 8.0;
+const GUTTER_WIDTH: f32 = super::view::TOOLBAR_EDGE;
 pub(super) const MIN_PANE_EXTENT: f32 = 96.0;
 const KEYBOARD_RESIZE_STEP: f32 = 0.05;
 const SNAP_ENTER_DISTANCE: f32 = 8.0;

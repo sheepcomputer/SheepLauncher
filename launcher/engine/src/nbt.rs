@@ -1,9 +1,9 @@
 use crate::library::{identity, matches_path, read_file};
+use crate::platform_fs::{Metadata, MetadataExt, Snapshot};
 use std::{
     collections::BTreeMap,
-    fs::{File, Metadata},
+    fs::File,
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -365,20 +365,16 @@ pub(crate) struct Save {
 impl Save {
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let parent = path.parent().ok_or(INVALID)?;
-        let directory = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(parent)
-            .map_err(|_| INVALID)?;
+        let directory = crate::platform_fs::open_directory(parent).map_err(|_| INVALID)?;
         if !matches_path(&directory, parent) {
             return Err(INVALID.into());
         }
-        let source = match path.symlink_metadata() {
+        let source = match path.linked_snapshot() {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(_) => return Err(INVALID.into()),
             Ok(_) => {
                 let file = read_file(path, LIMIT as u64)?;
-                let meta = file.metadata().map_err(|_| INVALID)?;
+                let meta = file.snapshot().map_err(|_| INVALID)?;
                 if meta.nlink() != 1 {
                     return Err(INVALID.into());
                 }
@@ -414,7 +410,7 @@ impl Save {
         {
             return false;
         }
-        match (&self.source, path.symlink_metadata()) {
+        match (&self.source, path.linked_snapshot()) {
             (None, Err(error)) => error.kind() == ErrorKind::NotFound,
             (Some((old, _)), Ok(current)) => {
                 identity(old) == identity(&current)
@@ -452,18 +448,18 @@ impl Save {
         stale: &str,
         failure: &str,
     ) -> Result<(), String> {
-        use rustix::fs::{RenameFlags, renameat_with};
+        use crate::platform_fs::rename_at;
         let parent = path.parent().ok_or(failure)?;
         let name = path.file_name().ok_or(failure)?;
         let staged = temporary.path().file_name().ok_or(failure)?;
-        let rename = |flags| renameat_with(&self.directory, staged, &self.directory, name, flags);
+        let rename = |flags| rename_at(&self.directory, staged, &self.directory, name, flags);
         let Some((original, contents)) = &self.source else {
-            return rename(RenameFlags::NOREPLACE).map_err(|_| failure.into());
+            return rename(false).map_err(|_| failure.into());
         };
-        rename(RenameFlags::EXCHANGE).map_err(|_| failure)?;
+        rename(true).map_err(|_| failure)?;
         let matches = read_file(temporary.path(), LIMIT as u64).is_ok_and(|existing| {
             let mut current = Vec::new();
-            existing.metadata().is_ok_and(|meta| {
+            existing.snapshot().is_ok_and(|meta| {
                 identity(original) == identity(&meta)
                     && meta.nlink() == 1
                     && meta.len() == original.len()
@@ -477,7 +473,7 @@ impl Save {
             || !matches_path(temporary.as_file(), path)
             || !matches_path(&self.directory, parent)
         {
-            if !matches_path(temporary.as_file(), path) || rename(RenameFlags::EXCHANGE).is_err() {
+            if !matches_path(temporary.as_file(), path) || rename(true).is_err() {
                 let backup = temporary.keep().map_err(|_| failure)?.1;
                 return Err(format!(
                     "The save changed during publication. Original data preserved in {}.",

@@ -1,6 +1,7 @@
 use super::{Environment, valid_id};
+use crate::platform_fs::Snapshot;
+use crate::platform_fs::{mkdir_at, names, snapshot_at};
 use crate::storage::documents::{Directory, Revision, Staged};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, mkdirat, statat};
 use std::{io, path::Path};
 
 const CHANGED: &str = "The environment changed on disk. Reopen it and try again.";
@@ -15,7 +16,15 @@ fn directory(root: &Path) -> Result<Directory, String> {
 
 fn writing(root: &Path) -> Result<Directory, String> {
     let folder = directory(root)?;
+    #[cfg(unix)]
     folder.directory.try_lock().map_err(|_| BUSY)?;
+    #[cfg(windows)]
+    let folder = {
+        let mut folder = folder;
+        folder.guard =
+            Some(crate::platform_fs::directory_lock(&folder.directory).map_err(|_| BUSY)?);
+        folder
+    };
     if !folder.current_directory() {
         return Err(UNAVAILABLE.into());
     }
@@ -33,20 +42,19 @@ enum Listing {
 
 fn list(folder: &Directory, listing: Listing) -> Result<Vec<Environment>, String> {
     let mut result = Vec::new();
-    for entry in Dir::read_from(&folder.directory).map_err(|_| UNAVAILABLE)? {
-        let entry = entry.map_err(|_| UNAVAILABLE)?;
-        let Ok(name) = entry.file_name().to_str() else {
+    for entry in names(&folder.directory, usize::MAX).map_err(|_| UNAVAILABLE)? {
+        let Some(name) = entry.to_str() else {
             continue;
         };
         let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else {
             continue;
         };
-        let meta = match statat(&folder.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        let meta = match snapshot_at(&folder.directory, name) {
             Ok(meta) => meta,
             Err(_) if matches!(listing, Listing::Cards) => continue,
             Err(_) => return Err(CHANGED.into()),
         };
-        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile {
+        if !meta.is_file() {
             continue;
         }
         let definition = match folder.read(name) {
@@ -72,12 +80,15 @@ pub fn load(root: &Path) -> Result<Vec<Environment>, String> {
         return Ok(Vec::new());
     }
     let folder = directory(root)?;
+    #[cfg(unix)]
     folder.directory.try_lock_shared().map_err(|_| BUSY)?;
+    #[cfg(windows)]
+    let _guard = crate::platform_fs::directory_lock(&folder.directory).map_err(|_| BUSY)?;
     list(&folder, Listing::Cards)
 }
 
 fn missing(root: &Path) -> bool {
-    root.symlink_metadata()
+    root.linked_snapshot()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
@@ -85,12 +96,8 @@ pub fn create_definition(root: &Path, env: &Environment) -> Result<(), String> {
     let data = env.json()?;
     if missing(root) {
         let parent = directory(root.parent().ok_or(UNAVAILABLE)?)?;
-        match mkdirat(
-            &parent.directory,
-            root.file_name().ok_or(UNAVAILABLE)?,
-            Mode::RWXU,
-        ) {
-            Err(e) if e != rustix::io::Errno::EXIST => return Err(e.to_string()),
+        match mkdir_at(&parent.directory, root.file_name().ok_or(UNAVAILABLE)?) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.to_string()),
             _ => {}
         }
     }
@@ -117,9 +124,9 @@ pub fn export_definition(root: &Path, env: &Environment, path: &Path) -> Result<
         INVALID,
     )?;
     let live = directory(root)?;
-    let active = live.directory.metadata().map_err(|_| UNAVAILABLE)?;
+    let active = live.directory.snapshot().map_err(|_| UNAVAILABLE)?;
     if parent.ancestors().any(|p| {
-        p.metadata()
+        p.snapshot()
             .is_ok_and(|meta| crate::library::identity(&meta) == crate::library::identity(&active))
     }) {
         return Err(RESERVED.into());
@@ -336,16 +343,16 @@ mod tests {
         let second = root.join("second");
         fs::remove_file(&second).unwrap();
         fs::write(&second, "before").unwrap();
-        let replacement = identity(&second.metadata().unwrap());
+        let replacement = identity(&second.snapshot().unwrap());
         assert_eq!(publish(edits).unwrap_err(), CHANGED);
-        assert_eq!(identity(&second.metadata().unwrap()), replacement);
+        assert_eq!(identity(&second.snapshot().unwrap()), replacement);
         let first = root.join("first");
         assert_eq!(fs::read(&first).unwrap(), b"before");
         let edit = prepare("first");
         let published = edit.next.publish(&edit.name, Some(&edit.original)).unwrap();
         fs::remove_file(&first).unwrap();
         fs::write(&first, "after").unwrap();
-        let replacement = identity(&first.metadata().unwrap());
+        let replacement = identity(&first.snapshot().unwrap());
         assert_eq!(
             edit.backup
                 .publish(&edit.name, Some(&published))
@@ -353,7 +360,7 @@ mod tests {
                 .unwrap(),
             CHANGED
         );
-        assert_eq!(identity(&first.metadata().unwrap()), replacement);
+        assert_eq!(identity(&first.snapshot().unwrap()), replacement);
         assert_eq!(fs::read(&first).unwrap(), b"after");
         assert_eq!(fs::read_dir(root).unwrap().count(), 2);
     }

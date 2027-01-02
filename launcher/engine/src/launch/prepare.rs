@@ -60,44 +60,94 @@ struct Artifact {
     check: files::FileCheck,
 }
 
-fn arch(java: &Java) -> &str {
+pub(crate) fn arch(java: &Java) -> &str {
     match java.arch.as_str() {
-        "amd64" => "x86_64",
+        "amd64" | "x64" => "x86_64",
         "aarch64" => "arm64",
-        "i386" | "i686" => "x86",
+        "i386" | "i486" | "i586" | "i686" => "x86",
         "arm" | "armhf" => "arm32",
         other => other,
     }
 }
 
 fn system_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "osx"
-    } else {
-        "linux"
-    }
+    crate::platform::OperatingSystem::current().minecraft_name()
 }
 
 fn native_classifier<'a>(lib: &'a Value, java: &Java) -> Option<&'a str> {
     let natives = lib["natives"].as_object()?;
-    let system = system_name();
-    let arch = arch(java);
-    natives
+    native_for(natives, system_name(), arch(java))
+}
+
+fn windows_native_arch(classifier: &str) -> Option<&'static str> {
+    match classifier.strip_prefix("natives-windows-")? {
+        "x64" | "amd64" | "x86_64" | "64" => Some("x86_64"),
+        "x86" | "i386" | "i486" | "i586" | "i686" | "32" => Some("x86"),
+        "arm64" | "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+fn native_for<'a>(
+    natives: &'a serde_json::Map<String, Value>,
+    system: &str,
+    arch: &str,
+) -> Option<&'a str> {
+    let aliases: &[&str] = match (system, arch) {
+        ("windows", "x86_64") => &["windows-x64", "windows-amd64", "windows-64"],
+        ("windows", "x86") => &[
+            "windows-32",
+            "windows-i386",
+            "windows-i486",
+            "windows-i586",
+            "windows-i686",
+        ],
+        ("windows", "arm64") => &["windows-aarch64"],
+        _ => &[],
+    };
+    let classifier = natives
         .get(&format!("{system}-{arch}"))
+        .or_else(|| aliases.iter().find_map(|key| natives.get(*key)))
         .or_else(|| {
             matches!(arch, "x86_64" | "x86")
                 .then(|| natives.get(system))
                 .flatten()
         })
-        .and_then(Value::as_str)
+        .and_then(Value::as_str)?;
+    if system == "windows"
+        && windows_native_arch(classifier).is_some_and(|required| required != arch)
+    {
+        return None;
+    }
+    Some(classifier)
 }
 
 fn active(lib: &Value, java: &Java) -> bool {
-    if native(lib) && native_classifier(lib, java).is_none() {
+    active_for(lib, system_name(), arch(java))
+}
+
+fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
+    if let Some(natives) = lib["natives"].as_object().filter(|map| !map.is_empty())
+        && native_for(natives, system, arch).is_none()
+    {
         return false;
     }
-    let system = system_name();
-    let arch = arch(java);
+    if system == "windows" {
+        let classifier = text(&lib["name"])
+            .split('@')
+            .next()
+            .unwrap_or_default()
+            .split(':')
+            .nth(3);
+        let compatible = match classifier {
+            Some("natives-windows") => arch == "x86_64",
+            Some(value) => windows_native_arch(value).is_none_or(|required| required == arch),
+            None => true,
+        };
+        if !compatible {
+            return false;
+        }
+    }
     let rules = array(&lib["rules"]);
     if rules.is_empty() {
         return true;
@@ -106,8 +156,23 @@ fn active(lib: &Value, java: &Java) -> bool {
     for rule in rules {
         let os = &rule["os"];
         let os_name = text(&os["name"]);
+        let os_arch = text(&os["arch"]);
+        if system == "windows" && !os_arch.is_empty() {
+            let required = match os_arch {
+                "amd64" | "x64" => "x86_64",
+                "i386" | "i486" | "i586" | "i686" => "x86",
+                "aarch64" => "arm64",
+                other => other,
+            };
+            if required != arch {
+                continue;
+            }
+        }
+        let generic_windows = os_name == "windows" && system == "windows";
         if !os_name.is_empty()
             && os_name != format!("{system}-{arch}")
+            && !(os_name == "windows-x64" && system == "windows" && arch == "x86_64")
+            && !generic_windows
             && !(os_name == system && matches!(arch, "x86" | "x86_64"))
         {
             continue;
@@ -119,6 +184,36 @@ fn active(lib: &Value, java: &Java) -> bool {
         }
     }
     allowed
+}
+
+pub(crate) fn requires_windows_x64(profile: &Profile, arch: &str) -> bool {
+    if arch == "x86_64" {
+        return false;
+    }
+    let mut x64 = BTreeSet::new();
+    let mut available = BTreeSet::new();
+    for component in &profile.components {
+        for lib in array(&component["libraries"])
+            .iter()
+            .chain(array(&component["+libraries"]))
+        {
+            let Ok(name) = coordinates(lib) else {
+                continue;
+            };
+            if !matches!(name.group, "org.lwjgl" | "org.lwjgl.lwjgl")
+                || !(native(lib) || name.classifier.starts_with("natives-windows"))
+            {
+                continue;
+            }
+            if active_for(lib, "windows", "x86_64") {
+                x64.insert(name.artifact);
+            }
+            if active_for(lib, "windows", arch) {
+                available.insert(name.artifact);
+            }
+        }
+    }
+    !x64.is_subset(&available)
 }
 
 struct Coordinates<'a> {
@@ -310,8 +405,10 @@ impl Artifacts {
                             } else {
                                 format!("={arg}")
                             };
-                            out.agents
-                                .push(format!("-javaagent:{}{suffix}", artifact.path.display()));
+                            out.agents.push(format!(
+                                "-javaagent:{}{suffix}",
+                                crate::runtime::java::argument_path(&artifact.path).display()
+                            ));
                         } else if key == "jarMods" {
                             out.add_jar_mod(artifact);
                             continue;
@@ -1285,6 +1382,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn offline_launch_accepts_missing_or_malformed_assets_but_requires_libraries_and_safe_paths() {
         let (_temp, mut job, events) = super::super::tests::fixture();
         job.account.network_offline = true;
@@ -1469,6 +1567,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn bounded_asset_indexes_allow_regular_links_and_reject_special_files() {
         use crate::metadata::MAX_METADATA;
         use std::io::Write;
@@ -1506,6 +1605,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn pre_launch_arguments_select_cached_assets_and_follow_replaced_indexes() {
         let (_temp, job, _) = super::super::tests::fixture();
         let mc = json!({
@@ -1601,6 +1701,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn linked_launch_files_must_match_the_same_location_in_the_source_instance() {
         let (_temp, job, _) = super::super::tests::fixture();
         let base = job.engine.data.join("instances/Source");
@@ -1717,6 +1818,177 @@ mod tests {
     }
 
     #[test]
+    fn windows_arm64_requires_native_coverage_for_every_lwjgl_module() {
+        let mut profile = Profile {
+            components: vec![json!({"libraries":[
+                {"name":"org.lwjgl:lwjgl:3.2.2"},
+                {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows"},
+                {"name":"org.lwjgl:lwjgl-glfw:3.2.2","natives":{"windows":"natives-windows"}}
+            ]})],
+            minecraft: json!({}),
+            majors: vec![17],
+            java_name: "fixture".into(),
+        };
+        assert!(requires_windows_x64(&profile, "arm64"));
+        profile.components[0]["+libraries"] = json!([
+            {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows-arm64"}
+        ]);
+        assert!(requires_windows_x64(&profile, "arm64"));
+        profile.components[0]["libraries"][2]["natives"]["windows-arm64"] =
+            json!("natives-windows-arm64");
+        assert!(!requires_windows_x64(&profile, "arm64"));
+        profile.components[0]["+libraries"][0]["rules"] =
+            json!([{"action":"allow","os":{"name":"linux"}}]);
+        assert!(requires_windows_x64(&profile, "arm64"));
+        profile.components.clear();
+        assert!(!requires_windows_x64(&profile, "arm64"));
+    }
+
+    #[test]
+    fn windows_x86_requires_coverage_for_each_native_module() {
+        let mut profile = Profile {
+            components: vec![json!({"libraries":[
+                {"name":"org.lwjgl:lwjgl:3.3.3:natives-windows"},
+                {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows"},
+                {"name":"org.lwjgl:lwjgl:3.3.3:natives-windows-x86"}
+            ]})],
+            minecraft: json!({}),
+            majors: vec![17],
+            java_name: "fixture".into(),
+        };
+        assert!(requires_windows_x64(&profile, "x86"));
+        profile.components[0]["+libraries"] = json!([
+            {"name":"org.lwjgl:lwjgl-glfw:3.3.3:natives-windows-32"}
+        ]);
+        assert!(!requires_windows_x64(&profile, "x86"));
+        profile.components[0]["+libraries"][0]["rules"] =
+            json!([{"action":"allow","os":{"name":"windows","arch":"amd64"}}]);
+        assert!(requires_windows_x64(&profile, "x86"));
+        profile.components[0] = json!({"libraries":[
+            {"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4","natives":{"windows":"natives-windows-${arch}"}}
+        ]});
+        assert!(!requires_windows_x64(&profile, "x86"));
+        assert!(requires_windows_x64(&profile, "arm64"));
+    }
+
+    #[test]
+    fn windows_native_maps_validate_architecture_before_selection() {
+        for (suffix, arch) in [
+            ("x64", "x86_64"),
+            ("amd64", "x86_64"),
+            ("x86_64", "x86_64"),
+            ("64", "x86_64"),
+            ("x86", "x86"),
+            ("32", "x86"),
+            ("i686", "x86"),
+        ] {
+            let lib = json!({"natives":{"windows":format!("natives-windows-{suffix}")}});
+            for candidate in ["x86", "x86_64"] {
+                assert_eq!(active_for(&lib, "windows", candidate), candidate == arch);
+            }
+        }
+        let mixed = json!({"natives":{"windows":"natives-windows-x64",
+            "windows-i386":"natives-windows-32","windows-aarch64":"natives-windows-arm64"}});
+        for arch in ["x86", "x86_64", "arm64"] {
+            assert!(active_for(&mixed, "windows", arch));
+        }
+        for alias in ["i486", "i586"] {
+            let restricted =
+                json!({"rules":[{"action":"allow","os":{"name":"windows","arch":alias}}]});
+            assert!(active_for(&restricted, "windows", "x86"));
+            assert!(!active_for(&restricted, "windows", "x86_64"));
+        }
+        let wrong = json!({"natives":{"windows-x64":"natives-windows-x86"}});
+        assert!(!active_for(&wrong, "windows", "x86_64"));
+        for value in ["natives-windows", "natives-windows-${arch}"] {
+            let legacy =
+                json!({"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4","natives":{"windows":value}});
+            assert!(active_for(&legacy, "windows", "x86"));
+            assert!(active_for(&legacy, "windows", "x86_64"));
+        }
+    }
+
+    #[test]
+    fn windows_native_selection_handles_legacy_and_loader_classifiers() {
+        let legacy =
+            json!({"natives":{"windows":"natives-windows-${arch}","windows-arm64":"native-arm"}});
+        let natives = legacy["natives"].as_object().unwrap();
+        assert_eq!(native_for(natives, "windows", "arm64"), Some("native-arm"));
+        assert_eq!(
+            native_for(natives, "windows", "x86_64"),
+            Some("natives-windows-${arch}")
+        );
+        let mut java = java();
+        for (jvm, expected) in [
+            ("amd64", "64"),
+            ("x64", "64"),
+            ("i386", "32"),
+            ("i586", "32"),
+        ] {
+            java.arch = jvm.into();
+            let classifier = native_for(natives, "windows", arch(&java)).unwrap();
+            assert_eq!(
+                classifier.replace("${arch}", if java.is_64bit() { "64" } else { "32" }),
+                format!("natives-windows-{expected}")
+            );
+        }
+        for (classifier, expected) in [
+            ("natives-windows", "x86_64"),
+            ("natives-windows-arm64", "arm64"),
+            ("natives-windows-x86", "x86"),
+        ] {
+            let lib = json!({"name":format!("org.lwjgl:lwjgl:3.3.3:{classifier}"),"rules":[{"action":"allow","os":{"name":"windows"}}]});
+            for arch in ["arm64", "x86_64", "x86"] {
+                assert_eq!(active_for(&lib, "windows", arch), arch == expected);
+            }
+        }
+        let mut mapped = legacy.clone();
+        mapped["rules"] = json!([{"action":"allow","os":{"name":"windows"}}]);
+        assert!(active_for(&mapped, "windows", "arm64"));
+        mapped["rules"][0]["action"] = json!("disallow");
+        mapped["rules"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"action":"allow"}));
+        assert!(!active_for(&mapped, "windows", "arm64"));
+        let rule = json!({"rules":[{"action":"allow","os":{"name":"windows","arch":"aarch64"}}]});
+        assert!(active_for(&rule, "windows", "arm64"));
+        assert!(!active_for(&rule, "windows", "x86_64"));
+    }
+
+    #[test]
+    fn native_selection_uses_the_host_os_and_selected_jvm_architecture() {
+        let mut java = java();
+        let lib = json!({"natives":{
+            "windows-arm64":"win-arm", "osx-arm64":"mac-arm", "linux-arm64":"linux-arm",
+            "windows":"win-x86", "osx":"mac-x86", "linux":"linux-x86"
+        }});
+        let os = if cfg!(windows) {
+            "win"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "linux"
+        };
+        assert_eq!(
+            native_classifier(&lib, &java),
+            Some(format!("{os}-arm").as_str())
+        );
+        java.arch = "amd64".into();
+        assert_eq!(
+            native_classifier(&lib, &java),
+            Some(format!("{os}-x86").as_str())
+        );
+        assert_eq!(
+            active(
+                &json!({"rules":[{"action":"allow","os":{"name":"windows"}}]}),
+                &java
+            ),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn library_resolution_prefers_releases_and_separates_classifiers_and_natives() {
         let (_temp, job, _) = super::super::tests::fixture();
         let mc = json!({"uid":"net.minecraft","version":"1.21.1",
@@ -1727,10 +1999,10 @@ mod tests {
                 json!({"name":"qa:lib:2.0"}),
                 json!({"name":"qa:lib:2.0:extra@zip"}),
                 json!({"name":"qa:lib:2.0-rc12:extra"}),
-                json!({"name":"qa:lib:1.0","natives":{"osx-arm64":"native","linux-arm64":"native","windows":"other"}}),
-                json!({"name":"qa:lib:1.1","natives":{"osx-arm64":"native","linux-arm64":"native"}}),
-                json!({"name":"qa:lib:1.9","natives":{"osx":"legacy","linux":"legacy"}}),
-                json!({"name":"qa:lib:2.0","natives":{"windows":"other"}}),
+                json!({"name":"qa:lib:1.0","natives":{"osx-arm64":"native","linux-arm64":"native","windows-arm64":"native","windows":"other"}}),
+                json!({"name":"qa:lib:1.1","natives":{"osx-arm64":"native","linux-arm64":"native","windows-arm64":"native"}}),
+                json!({"name":"qa:lib:1.9","natives":{"osx":"legacy","linux":"legacy","windows":"legacy"}}),
+                json!({"name":"qa:lib:2.0","natives":{"other":"other"}}),
             ];
             if reverse {
                 libraries.reverse();
@@ -1740,7 +2012,7 @@ mod tests {
                 json!({"name":"qa:equal:1.0+999"}),
             ]);
             let unused = json!({"name":"qa:unused:2","natives":{
-                "linux-arm64":"a","osx-arm64":"a","linux":"b","osx":"b"}});
+                "linux-arm64":"a","osx-arm64":"a","windows-arm64":"a","linux":"b","osx":"b","windows":"b"}});
             let patch = json!({
                 "libraries":libraries,
                 "mavenFiles":[unused],
@@ -1757,6 +2029,7 @@ mod tests {
             assert!(result.agents.is_empty());
             assert_eq!(result.natives.len(), 1);
             assert!(result.natives[0].ends_with("lib-1.1-native.jar"));
+
             assert_eq!(result.libraries.len(), 3);
             for file in ["lib-2.0.jar", "lib-2.0-extra.zip", "equal-1.0+1.jar"] {
                 assert!(result.libraries.iter().any(|path| path.ends_with(file)));

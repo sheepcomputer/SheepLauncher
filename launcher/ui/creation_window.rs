@@ -5,7 +5,7 @@ use super::{
     preferences::{shell, translate},
     theme,
 };
-use crate::{CloseAuxiliaryWindow, macos};
+use crate::{CloseAuxiliaryWindow, platform};
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Render, WeakEntity, Window, WindowBackgroundAppearance,
     WindowHandle, div, prelude::*, px, size,
@@ -271,7 +271,12 @@ impl Workspace {
                 size(px(850.), px(565.)),
             ),
             move |window, app| {
-                macos::configure_settings_window(window, macos::SettingsWindow::CreateInstance);
+                #[cfg(windows)]
+                crate::platform::round_window(window);
+                platform::configure_settings_window(
+                    window,
+                    platform::SettingsWindow::CreateInstance,
+                );
                 app.new(|cx| CreationWindow::new(owner, input, window, cx))
             },
         );
@@ -438,7 +443,7 @@ impl Render for CreationWindow {
                         if key == "escape" {
                             workspace.finish_creation_icon(false, window, cx);
                         }
-                    } else if event.keystroke.modifiers.platform && matches!(key, "[" | "]") {
+                    } else if crate::workspace::input::shortcut(event.keystroke.modifiers) && matches!(key, "[" | "]") {
                         workspace.navigate_creation(key == "]", cx);
                     } else if !(key == "escape" && workspace.dismiss_creation_menu(cx)
                         || workspace.creation_key(event, window, cx))

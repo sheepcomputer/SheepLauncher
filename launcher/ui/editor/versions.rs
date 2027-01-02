@@ -1596,7 +1596,7 @@ impl Editor {
                             window.focus_next(cx);
                         }
                     }
-                    "f" | "[" | "]" if modifiers.platform => {}
+                    "f" | "[" | "]" if crate::workspace::input::shortcut(modifiers) => {}
                     "escape" if !modifiers.modified() => {
                         editor.cancel_empty_component(cx);
                         if !editor.versions.empty_form {
@@ -2019,7 +2019,7 @@ impl Editor {
                             window.focus(&editor.versions.conflict_focus, cx);
                         }
                     }
-                    "f" | "[" | "]" if modifiers.platform => {}
+                    "f" | "[" | "]" if crate::workspace::input::shortcut(modifiers) => {}
                     "escape" if !modifiers.modified() => editor.cancel_loader_conflict(window, cx),
                     _ => return,
                 }

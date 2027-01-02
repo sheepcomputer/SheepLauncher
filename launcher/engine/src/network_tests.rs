@@ -208,7 +208,7 @@ fn unhashed_library_replaces_a_short_cache_entry_only_after_a_complete_download(
     assert!(check.matches(&path));
     assert_eq!(fs::read(&path).unwrap(), b"fixture");
     let link = tmp.path().join("link.jar");
-    std::os::unix::fs::symlink(&path, &link).unwrap();
+    crate::platform_fs::symlink(&path, &link).unwrap();
     assert!(!check.matches(&link));
 }
 
@@ -261,6 +261,7 @@ fn asset_index_download_repairs_corrupt_cache_after_validating_the_replacement()
         r#"{"virtual":true,"objects":{"../escape":{"hash":"1111111111111111111111111111111111111111"}}}"#,
         valid,
         valid,
+        #[cfg(unix)]
         valid,
     ]);
     let fetch = |check| download_progress(&agent, &url, &path, check, false, &|| false, &|_, _| {});
@@ -308,35 +309,40 @@ fn asset_index_download_repairs_corrupt_cache_after_validating_the_replacement()
             .unwrap()
             .is_some()
     );
-    let make_pipe = || {
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    let replaced = std::sync::atomic::AtomicBool::new(false);
-    let error = download_progress(&agent, &url, &path, &verified, false, &|| false, &|n, _| {
-        if n > 0 && !replaced.swap(true, Ordering::SeqCst) {
-            fs::remove_file(&path).unwrap();
-            make_pipe();
-        }
-    })
-    .unwrap_err();
+    #[cfg(windows)]
     server.join().unwrap();
-    assert_eq!(error, "Invalid asset index path.");
-    assert_eq!(fetch(&check).unwrap_err(), "Invalid asset index path.");
-    use std::os::unix::fs::FileTypeExt;
-    assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+    #[cfg(unix)]
+    {
+        let make_pipe = || {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        let replaced = std::sync::atomic::AtomicBool::new(false);
+        let error = download_progress(&agent, &url, &path, &verified, false, &|| false, &|n, _| {
+            if n > 0 && !replaced.swap(true, Ordering::SeqCst) {
+                fs::remove_file(&path).unwrap();
+                make_pipe();
+            }
+        })
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error, "Invalid asset index path.");
+        assert_eq!(fetch(&check).unwrap_err(), "Invalid asset index path.");
+        use std::os::unix::fs::FileTypeExt;
+        assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+    }
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 }
 
 #[test]
 fn asset_index_publication_preserves_competing_changes_and_unowned_staging_files() {
     use crate::metadata::files::{FileCheck, download_progress};
-    use std::os::unix::fs::symlink;
+    use crate::platform_fs::symlink;
 
     let tmp = tempfile::tempdir().unwrap();
     let (engine, _) = Engine::open(tmp.path().join("data"), tmp.path().to_owned()).unwrap();

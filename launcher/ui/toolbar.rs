@@ -5,6 +5,9 @@ pub(super) const BEHAVIOR_KEY: &str = "ToolbarBehavior";
 
 pub(super) const LEFT_WIDTH_KEY: &str = "LeftToolbarWidth";
 pub(super) const RIGHT_WIDTH_KEY: &str = "RightToolbarWidth";
+#[cfg(windows)]
+pub(super) const MIN_SIDE_WIDTH: f32 = super::view::MIN_RAIL_WIDTH;
+#[cfg(not(windows))]
 pub(super) const MIN_SIDE_WIDTH: f32 = 140.;
 const MAX_SIDE_WIDTH: f32 = 360.;
 const MIN_WORKSPACE_WIDTH: f32 = 240.;

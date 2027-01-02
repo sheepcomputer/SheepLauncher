@@ -132,34 +132,31 @@ def platform(ui, app, *, mode):
         base += "pack_name=" + shlex.quote(pack_name) + "\n"
         check(ui, base + '[[ ! -e "$out" && ! -L "$out" ]]', "Destination occupied")
         dialog = ax.within("export-instance-dialog")
-        export = action(ax, "sidebar-export-instance", "Export Instance…")
+        export = action(ax, "sidebar-export-instance", "Export Instance")
         if mode in ("instance", "overrides"):
             with held_engine(ui):
                 export.click()
                 dialog.get_by_id("export-instance-status", name="Reading selected folders…").wait_until_visible()
-                for name in ("export-instance-confirm", "export-format"):
+                for name in ("export-instance-confirm", "format-instance", "format-modrinth", "format-curseforge"):
                     dialog.get_by_id(name).expect_disabled()
         else:
             export.click()
         ax.get_by_id("export-instance-dialog", name="Export Instance: " + key).wait_until_visible()
         dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()
-        format_trigger = action(dialog, "export-format", "Export format")
-
         def pick_format(target, current):
-            format_trigger.click()
+            group = dialog.get_by_id("export-format", name="Export format").wait_until_visible()
+            if "AXRadioGroup" not in group.inspect():
+                raise AssertionError("Missing export format radio group")
             for value, title in (
-                ("instance", "Instance ZIP"), ("modrinth", "Modrinth"), ("curseforge", "CurseForge"),
+                ("instance", "Instance ZIP"), ("modrinth", "Modrinth (.mrpack)"),
+                ("curseforge", "CurseForge (.zip)"),
             ):
-                radio = action(ax, "format-" + value, title, "AXRadioButton")
+                radio = action(dialog, "format-" + value, title, "AXRadioButton")
                 checked(radio, value == current)
-            ax.get_by_id("format-" + target).click()
-            ax.get_by_id("format-" + target).expect_absent()
+            dialog.get_by_id("format-" + target).click()
+            for value in ("instance", "modrinth", "curseforge"):
+                checked(dialog.get_by_id("format-" + value), value == target)
 
-        format_trigger.click()
-        ax.get_by_id("format-instance").wait_until_visible()
-        ui.key("esc")
-        ax.get_by_id("format-instance").expect_absent()
-        format_trigger.wait_until_visible()
         pick_format(fmt, "instance")
         if fmt != "instance":
             name = field(dialog, "export-pack-name", "Pack name")
@@ -196,10 +193,6 @@ def platform(ui, app, *, mode):
         if save.frame()[2:] != cancel.frame()[2:]:
             raise AssertionError("Export footer buttons differ in size")
         if mode in ("instance", "overrides"):
-            search = field(dialog, "export-file-search", "Search files")
-            search.fill("alternate")
-            dialog.get_by_id("export-file-1", name="config/alternate").wait_until_visible()
-            search.fill("")
             dialog.get_by_id("export-file-1").expect_absent()
             select_files(ui, ax, dialog)
             action(dialog,"export-preview","Reset file selection").click()
@@ -217,33 +210,29 @@ def platform(ui, app, *, mode):
                 if [[ -d "$key/.minecraft" ]]; then game="$key/.minecraft"; fi
             """
             check(ui, move + 'mv "$game/config/$key" "$dir/held"','Could not pause selected file')
-            refresh = action(dialog, "export-refresh", "Refresh file list")
             try:
                 save.click()
                 ax.get_by_role("AXButton",name="Save").click()
                 dialog.get_by_id("export-instance-error",name="Some selected files are no longer available. Refresh the file list and try again.").wait_until_visible()
                 check(ui,base+'test ! -e "$out"', "Stale selection created an archive")
-                refresh.click()
+                action(dialog, "export-retry", "Retry file list").click()
                 dialog.get_by_id("export-file-selection-count", name="0 of 1 files selected").wait_until_visible()
                 checked(dialog.get_by_id("export-file-1", name="alternate"), False)
                 dialog.get_by_id("export-instance-error").expect_absent()
             finally:
                 check(ui,move+'mv "$dir/held" "$game/config/$key"', "Could not restore selected synthetic file")
-            refresh.click()
-            dialog.get_by_id("export-file-selection-count", name="0 of 2 files selected").wait_until_visible()
-            checked(dialog.get_by_id("export-file-1", name="alternate"), False)
-            restored = action(dialog, "export-file-2", key, "AXCheckBox")
-            checked(restored, False)
-            restored.click()
-            restored.expect_checked()
-            dialog.get_by_id("export-file-selection-count", name="1 of 2 files selected").wait_until_visible()
+            cancel.click()
+            ax.get_by_id("export-instance-dialog").expect_absent()
+            export.click()
+            select_files(ui, ax, dialog)
         save.click()
         print("QA saving archive",flush=True)
         with held_engine(ui):
             ax.get_by_role("AXButton",name="Save").click()
             dialog.get_by_id("export-instance-status",name="Exporting instance…").wait_until_visible()
             save.expect_disabled()
-            format_trigger.expect_disabled()
+            for value in ("instance", "modrinth", "curseforge"):
+                dialog.get_by_id("format-" + value).expect_disabled()
             if fmt != "instance":
                 dialog.get_by_id("export-version").expect_disabled()
                 dialog.get_by_id("export-pack-name").expect_disabled()

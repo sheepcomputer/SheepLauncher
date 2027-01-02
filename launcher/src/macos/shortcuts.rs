@@ -3,7 +3,7 @@ use std::{ffi::CString, io};
 use async_channel::Receiver;
 use block2::{Block, RcBlock};
 
-use crate::keybindings::{GroupAction, InstanceAction, PaneAction, TabCommand};
+use crate::{keybindings::TabCommand, platform::GameShortcut};
 
 unsafe extern "C" {
     fn mw_listen_for_shortcut(
@@ -12,21 +12,6 @@ unsafe extern "C" {
         handler: &Block<dyn Fn(i32)>,
     ) -> u32;
     fn notify_cancel(token: i32) -> u32;
-}
-
-#[derive(Clone, Copy)]
-pub enum GameShortcut {
-    Settings,
-    Palette,
-    NewTab,
-    RenameTab,
-    CloseTab,
-    NextTab,
-    PreviousTab,
-    FocusTabBar,
-    Pane(PaneAction),
-    Group(GroupAction),
-    Instance(InstanceAction),
 }
 
 pub struct GameShortcuts {

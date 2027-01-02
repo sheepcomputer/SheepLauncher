@@ -1,9 +1,10 @@
 use crate::archive::{Operation, fs::Folder, profile::valid_version};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Config, CreationSettings, Engine, InstalledInstance, Reply, write_config};
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use serde_json::{Value, json};
 use std::io::{Cursor, Write};
-use std::os::unix::fs::MetadataExt;
+
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -258,11 +259,11 @@ impl Pack {
 }
 
 fn contains(ancestor: &Path, path: &Path) -> bool {
-    let Ok(root) = ancestor.metadata() else {
+    let Ok(root) = ancestor.snapshot() else {
         return false;
     };
     path.ancestors().any(|p| {
-        p.metadata()
+        p.snapshot()
             .is_ok_and(|m| m.dev() == root.dev() && m.ino() == root.ino())
     })
 }
@@ -276,7 +277,7 @@ fn copy(source: &Folder, target: &Folder, depth: usize, op: &Operation) -> Resul
         let meta = source
             .metadata(&name)
             .map_err(|_| "An FTB App instance file is no longer available.")?;
-        if rustix::fs::FileType::from_raw_mode(meta.st_mode) == rustix::fs::FileType::Directory {
+        if meta.is_dir() {
             let child = source.child(&name).map_err(|_| UNSAFE)?;
             let destination = target
                 .create(&name)
@@ -284,7 +285,7 @@ fn copy(source: &Folder, target: &Folder, depth: usize, op: &Operation) -> Resul
             copy(&child, &destination, depth + 1, op)?;
         } else {
             let input = source.file(&name).map_err(|_| UNSAFE)?;
-            let info = input.metadata().map_err(|_| UNSAFE)?;
+            let info = input.snapshot().map_err(|_| UNSAFE)?;
             let mut output = target
                 .output(&name, 0o600 | (info.mode() & 0o100))
                 .map_err(|_| "Could not create an imported FTB App instance file.")?;

@@ -1,10 +1,10 @@
 use super::{digest, flag, picker_path, read_file, regular, revision, safe_game, valid_name};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply};
 use serde_json::{Value, json};
 use std::{
     fs::File,
     io::Read,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -201,10 +201,10 @@ impl Engine {
         {
             return Ok(String::new());
         }
-        let root = instance.symlink_metadata().map_err(|e| e.to_string())?;
+        let root = instance.linked_snapshot().map_err(|e| e.to_string())?;
         let config = instance
             .join("instance.cfg")
-            .symlink_metadata()
+            .linked_snapshot()
             .map_err(|e| e.to_string())?;
         if !regular(&config) {
             return Ok(String::new());
@@ -221,7 +221,7 @@ impl Engine {
         ]);
         let parts = identity.as_array_mut().unwrap();
         for path in [game, dest] {
-            if let Ok(meta) = path.symlink_metadata() {
+            if let Ok(meta) = path.linked_snapshot() {
                 if !meta.is_dir() {
                     return Ok(String::new());
                 }
@@ -244,7 +244,7 @@ impl Engine {
             .ok_or("Choose a supported local resource file.")?;
         let error = "The resource must be a readable local file up to 512 MiB.";
         let file = read_file(&path, 512 * 1024 * 1024).map_err(|_| error)?;
-        let before = file.metadata().map_err(|_| error)?;
+        let before = file.snapshot().map_err(|_| error)?;
         if !regular(&before) || before.len() == 0 {
             return Err(error.into());
         }
@@ -257,7 +257,7 @@ impl Engine {
         }
         let (section, _, loader) = identify(file, suffix.eq_ignore_ascii_case("litemod"))?;
         let source = revision(&before);
-        if path.symlink_metadata().ok().as_ref().map(revision).as_ref() != Some(&source) {
+        if path.linked_snapshot().ok().as_ref().map(revision).as_ref() != Some(&source) {
             return Err("The resource changed. Open the file again before importing it.".into());
         }
         let source = Arc::new(ResourceSource {
@@ -314,7 +314,7 @@ impl Engine {
         }
         if picker_path(&source.path)
             .ok()
-            .and_then(|path| path.symlink_metadata().ok())
+            .and_then(|path| path.linked_snapshot().ok())
             .is_none_or(|meta| !regular(&meta) || source.revision != revision(&meta))
         {
             return Err("The resource changed. Open the file again before importing it.".into());

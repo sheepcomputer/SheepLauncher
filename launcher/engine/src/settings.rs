@@ -5,7 +5,6 @@ use crate::{
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -160,18 +159,30 @@ pub(crate) fn system_memory() -> u64 {
         };
         if result == 0 { value } else { 0 }
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let bytes = {
         let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
         let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         pages.max(0) as u64 * size.max(0) as u64
     };
+    #[cfg(windows)]
+    let bytes = {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            status.ullTotalPhys
+        } else {
+            0
+        }
+    };
     bytes / 1_048_576
 }
 
 fn executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    crate::platform_fs::executable(path)
 }
 
 pub(crate) fn jvm_args(text: &str) -> Result<String, String> {
@@ -348,12 +359,21 @@ impl Engine {
         if text.is_empty() || text.contains('\0') {
             return None;
         }
-        if text.contains('/') {
-            let path = self.data.join(text);
+        let candidate = Path::new(text);
+        #[cfg(windows)]
+        let candidate = if candidate.extension().is_none() {
+            candidate.with_extension("exe")
+        } else {
+            candidate.to_owned()
+        };
+        #[cfg(windows)]
+        let candidate = candidate.as_path();
+        if text.contains('/') || cfg!(windows) && text.contains('\\') {
+            let path = self.data.join(candidate);
             return executable(&path).then(|| path.components().collect());
         }
         std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| self.data.join(dir).join(text))
+            .map(|dir| self.data.join(dir).join(candidate))
             .find(|candidate| executable(candidate))
     }
 
@@ -606,9 +626,7 @@ fn check_profiler(profiler: Profiler, path: &Path, port: Option<u64>) -> Result<
             if !path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().contains("visualvm"))
-                || !path
-                    .metadata()
-                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                || !executable(path)
             {
                 return Err("Invalid path to VisualVM".into());
             }

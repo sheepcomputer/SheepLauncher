@@ -3,6 +3,7 @@ use crate::{Engine, launch::AccountSelection, write_config};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
@@ -64,14 +65,20 @@ fn fixture(id: &str, active: bool) -> Value {
 
 fn populate(engine: &Engine, rows: Value) {
     let path = engine.data.join("accounts.json");
+    #[cfg(windows)]
+    if !path.exists() {
+        drop(crate::platform_fs::create_user_file(&path).unwrap());
+    }
     fs::write(
         &path,
         json!({"formatVersion":3,"accounts":rows}).to_string(),
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn saved_rows_and_recovery() {
     let (_root, engine) = enabled();
@@ -147,6 +154,7 @@ fn saved_rows_and_recovery() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn private_store_fails_closed() {
     for rows in [
@@ -172,7 +180,7 @@ fn private_store_fails_closed() {
             "hard" => fs::hard_link(path, copy).unwrap(),
             _ => {
                 fs::rename(&path, &copy).unwrap();
-                std::os::unix::fs::symlink(copy, path).unwrap();
+                crate::platform_fs::symlink(copy, path).unwrap();
             }
         }
         assert!(engine.account_snapshot().is_err());
@@ -816,6 +824,7 @@ fn failed_refresh_publication_never_authenticates_an_uncommitted_account() {
     assert_eq!(Store::load(&engine.data).unwrap().active_id(), GUEST);
 }
 
+#[cfg(unix)]
 #[test]
 fn unusable_store_reports_expiry_save_failure() {
     let (_root, engine) = enabled();
@@ -1242,6 +1251,7 @@ fn concurrent_remember_requests_only_commit_one_default() {
     assert_eq!(Store::load(&engine.data).unwrap().active_id(), expected);
 }
 
+#[cfg(unix)]
 #[test]
 fn account_store_refuses_external_changes_and_updates_revision_after_each_commit() {
     for change in ["new", "replaced", "deleted", "rewritten"] {
@@ -1589,4 +1599,24 @@ fn pinned_launch_remains_bound_across_default_change_and_refresh() {
     assert_eq!(player.access_token, "synthetic-game");
     assert!(refresh.wait(Some("manual")).is_ok());
     assert_eq!(engine.account_snapshot().unwrap().active_id, GUEST);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_first_save_validates_inherited_permissions_before_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::load(root.path()).unwrap();
+    store.save(root.path()).unwrap();
+    assert!(Store::load(root.path()).unwrap().accounts.is_empty());
+
+    let shared = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new("icacls.exe")
+        .arg(shared.path())
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let mut store = Store::load(shared.path()).unwrap();
+    assert!(store.save(shared.path()).is_err());
+    assert_eq!(fs::read_dir(shared.path()).unwrap().count(), 0);
 }

@@ -1,12 +1,12 @@
 use super::{ContentListing, FileEdit, FileSelection};
 use super::{
     INVALID, allowed, check_world, entry, names, picker_path, read_file, regular, rename_exclusive,
-    revision, selected, valid_name, worlds,
+    revision, screenshot_revision, selected, valid_name, worlds,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{Engine, Reply, library::move_to_trash};
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -33,14 +33,14 @@ fn level_entry<'a>(world: &Path, entries: &'a [String]) -> Reply<&'a str> {
     }
     let level = world
         .join("level.dat")
-        .symlink_metadata()
+        .linked_snapshot()
         .map_err(|_| INVALID)?;
     entries
         .iter()
         .find(|name| {
             world
                 .join(name)
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_ok_and(|entry| entry.dev() == level.dev() && entry.ino() == level.ino())
         })
         .map(String::as_str)
@@ -57,7 +57,7 @@ pub(super) fn copy(
     if depth >= 64 || dest.starts_with(source) {
         return Err(INVALID.into());
     }
-    let before = source.symlink_metadata().map_err(|_| INVALID)?;
+    let before = source.linked_snapshot().map_err(|_| INVALID)?;
     if before.is_dir() {
         work.create_dir(dest)?;
         let entries = tree_entries(source)?;
@@ -79,7 +79,7 @@ pub(super) fn copy(
             )?;
         }
         if !source
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|m| revision(&m) == revision(&before))
         {
             return Err(INVALID.into());
@@ -98,8 +98,8 @@ pub(super) fn copy(
                 std::io::copy(&mut input, output).map_err(|e| e.to_string())?
             };
             if bytes != before.len()
-                || revision(&input.metadata().map_err(|e| e.to_string())?) != revision(&before)
-                || revision(&source.symlink_metadata().map_err(|_| INVALID)?) != revision(&before)
+                || revision(&input.snapshot().map_err(|e| e.to_string())?) != revision(&before)
+                || revision(&source.linked_snapshot().map_err(|_| INVALID)?) != revision(&before)
             {
                 return Err(INVALID.into());
             }
@@ -117,14 +117,14 @@ fn alternate(path: &Path, name: &str, section: &str) -> bool {
         None => path.join(format!("{name}.disabled")),
     };
     !other
-        .symlink_metadata()
+        .linked_snapshot()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn variant(path: &Path, name: &str, section: &str) -> bool {
     !path
         .join(name)
-        .symlink_metadata()
+        .linked_snapshot()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         || alternate(path, name, section)
 }
@@ -145,7 +145,7 @@ pub(super) fn add_paths(
         }
         let name = source.file_name().and_then(|n| n.to_str()).ok_or(INVALID)?;
         let info = source
-            .symlink_metadata()
+            .linked_snapshot()
             .map_err(|_| "The selected entry is not supported or is a link.")?;
         if expected.is_some_and(|rev| rev != revision(&info)) {
             return Err("The resource changed. Open the file again before importing it.".into());
@@ -175,7 +175,7 @@ pub(super) fn add_paths(
         if section == "worlds" && worlds::read_world(&batch.path().join(name)).is_err() {
             return Err("Choose a world folder or ZIP that contains a valid level.dat.".into());
         }
-        if revision(&source.symlink_metadata().map_err(|_| INVALID)?) != revision(&info) {
+        if revision(&source.linked_snapshot().map_err(|_| INVALID)?) != revision(&info) {
             return Err("The resource changed. Open the file again before importing it.".into());
         }
     }
@@ -193,13 +193,19 @@ pub(super) fn list(location: &Path, section: &str) -> Reply<ContentListing> {
     let mut items = Vec::new();
     for name in names(location)? {
         let path = location.join(&name);
-        let Ok(meta) = path.symlink_metadata() else {
+        let Ok(meta) = path.linked_snapshot() else {
             continue;
         };
         if !allowed(section, &name, &meta) {
             continue;
         }
         let mut item = entry(location, &name, &meta, false);
+        if section == "screenshots" {
+            let Ok(stamp) = screenshot_revision(&path, &meta) else {
+                continue;
+            };
+            item.revision = stamp;
+        }
         if section == "worlds" && worlds::describe(&path, &mut item).is_err() {
             continue;
         }
@@ -233,6 +239,7 @@ pub(super) fn edit(
         FileEdit::TrashWorlds(selected_worlds) if section == "worlds" => {
             let ids = selected(selected_worlds.iter().map(|world| &world.id))?;
             trash(
+                move_to_trash,
                 location,
                 section,
                 ids.into_iter()
@@ -245,6 +252,7 @@ pub(super) fn edit(
             allow_permanent_delete,
         } if section == "screenshots" => {
             trash(
+                move_to_trash,
                 location,
                 section,
                 selected(files.iter().map(|file| &file.id))?
@@ -267,6 +275,7 @@ pub(super) fn edit(
 const CHANGED: &str = "The selected screenshot changed. Refresh Screenshots and try again.";
 
 fn trash<'a>(
+    recycle: impl Fn(&Path) -> Reply<PathBuf>,
     location: &Path,
     section: &str,
     ids: impl Iterator<Item = (&'a str, &'a str)>,
@@ -275,10 +284,10 @@ fn trash<'a>(
     let mut files = Vec::new();
     for (id, identity) in ids {
         let path = location.join(id);
-        let info = path.symlink_metadata().map_err(|_| INVALID)?;
+        let info = path.linked_snapshot().map_err(|_| INVALID)?;
         if section == "worlds" {
             check_world(&info, &identity)?;
-        } else if revision(&info) != identity {
+        } else if screenshot_revision(&path, &info)? != identity {
             return Err(CHANGED.into());
         }
         if !allowed(section, id, &info)
@@ -286,21 +295,23 @@ fn trash<'a>(
         {
             return Err(INVALID.into());
         }
-        files.push((path, info));
+        files.push((path, info, identity));
     }
-    for (path, meta) in files {
-        if !path
-            .symlink_metadata()
-            .is_ok_and(|m| revision(&m) == revision(&meta))
-        {
+    for (path, meta, identity) in files {
+        let unchanged = || {
+            path.linked_snapshot().is_ok_and(|current| {
+                revision(&current) == revision(&meta)
+                    && (section == "worlds"
+                        || (regular(&current)
+                            && screenshot_revision(&path, &current)
+                                .is_ok_and(|stamp| stamp == identity)))
+            })
+        };
+        if !unchanged() {
             return Err(INVALID.into());
         }
-        if move_to_trash(&path).is_err() {
-            if !permanent
-                || !path
-                    .symlink_metadata()
-                    .is_ok_and(|m| regular(&m) && revision(&m) == revision(&meta))
-            {
+        if recycle(&path).is_err() {
+            if !permanent || section != "screenshots" || !unchanged() {
                 return Err("Could not move the selected content to the Trash.".into());
             }
             fs::remove_file(path).map_err(|_| "Could not remove the selected content.")?;
@@ -318,14 +329,14 @@ fn rename_screenshot(location: &Path, file: &FileSelection, name: &str) -> Reply
     }
     let old = location.join(id);
     let target = location.join(name);
-    let source = old.symlink_metadata().map_err(|_| error)?;
+    let source = old.linked_snapshot().map_err(|_| error)?;
     if !regular(&source) {
         return Err(error.into());
     }
-    if revision(&source) != file.revision {
+    if screenshot_revision(&old, &source)? != file.revision {
         return Err(CHANGED.into());
     }
-    if let Ok(current) = target.symlink_metadata() {
+    if let Ok(current) = target.linked_snapshot() {
         if current.dev() != source.dev() || current.ino() != source.ino() {
             return Err("A screenshot with this name already exists.".into());
         }
@@ -340,26 +351,46 @@ fn rename_screenshot(location: &Path, file: &FileSelection, name: &str) -> Reply
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_screenshot_edit_during_recycle_prevents_permanent_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Shot.png");
+        fs::write(&path, b"first").unwrap();
+        let selected = screenshot_revision(&path, &path.linked_snapshot().unwrap()).unwrap();
+        let result = trash(
+            |file| {
+                fs::write(file, b"later").unwrap();
+                Err("Trash unavailable".into())
+            },
+            temp.path(),
+            "screenshots",
+            [("Shot.png", selected.as_str())].into_iter(),
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"later");
+    }
+
     #[test]
     fn screenshot_fallback_needs_confirmation_and_unchanged_selection() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().canonicalize().unwrap().join("screenshots");
         fs::create_dir(&folder).unwrap();
-        let unavailable_to_system_trash = folder.join("..").join("screenshots");
-        assert_eq!(unavailable_to_system_trash.canonicalize().unwrap(), folder);
-        assert_ne!(unavailable_to_system_trash, folder);
         let first = folder.join("First.png");
         let second = folder.join("Second.jpeg");
         let other = folder.join("Other.png");
         fs::write(&first, b"first").unwrap();
         fs::write(&second, b"second").unwrap();
         fs::write(&other, b"other").unwrap();
-        let selected = |path: &Path| revision(&path.symlink_metadata().unwrap());
+        let selected =
+            |path: &Path| screenshot_revision(path, &path.linked_snapshot().unwrap()).unwrap();
         let a = selected(&first);
         let b = selected(&second);
         let remove = |second_revision: &str, confirmed| {
             trash(
-                &unavailable_to_system_trash,
+                |_| Err("Trash unavailable".into()),
+                &folder,
                 "screenshots",
                 [("First.png", a.as_str()), ("Second.jpeg", second_revision)].into_iter(),
                 confirmed,
@@ -385,6 +416,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn world_copy_fails_instead_of_omitting_unrepresentable_names() {
         use std::os::unix::ffi::OsStrExt;

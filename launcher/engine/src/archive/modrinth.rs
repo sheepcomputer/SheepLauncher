@@ -176,13 +176,14 @@ fn copy_overrides(
                 .strip_prefix(source)
                 .ok()
                 .and_then(|p| p.to_str())
+                .map(|s| s.replace(std::path::MAIN_SEPARATOR, "/"))
                 .filter(|s| valid_path(s))
                 .ok_or(OVERRIDE_ERROR)?;
-            if updating && saves(name) {
+            if updating && saves(&name) {
                 continue;
             }
             let kind = entry.file_type().map_err(|_| OVERRIDE_ERROR)?;
-            let destination = target.join(name);
+            let destination = target.join(&name);
             if kind.is_dir() {
                 fs::create_dir_all(&destination).map_err(|_| OVERRIDE_ERROR)?;
                 pending.push(path);
@@ -192,7 +193,7 @@ fn copy_overrides(
                 let mut output = File::create(destination).map_err(|_| OVERRIDE_ERROR)?;
                 super::fs::copy_regular(input, &mut output, cancel)
                     .map_err(|_| if cancel() { CANCELLED } else { OVERRIDE_ERROR })?;
-                list.push(name.into());
+                list.push(name);
             } else {
                 return Err(OVERRIDE_ERROR.into());
             }

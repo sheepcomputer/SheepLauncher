@@ -1,9 +1,9 @@
+use crate::platform_fs::{Metadata, MetadataExt, Snapshot};
 use crate::{Config, Engine, Reply, game_root, write_config};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs::{self, File, Metadata},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    fs::{self, File},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -115,7 +115,7 @@ fn new_id(roots: &[PathBuf], name: &str) -> Result<String, String> {
         }
         if roots.iter().all(|root| {
             root.join(&candidate)
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         }) {
             return Ok(candidate);
@@ -125,13 +125,12 @@ fn new_id(roots: &[PathBuf], name: &str) -> Result<String, String> {
 }
 
 pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> Result<(), String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(|e| e.to_string())
+    crate::platform_fs::rename_exclusive(source, destination).map_err(|e| e.to_string())
 }
 
 fn move_instance_directory(opened: &File, source: &Path, destination: &Path) -> Reply<()> {
+    use crate::platform_fs::rename_at;
     use crate::storage::documents::Directory;
-    use rustix::fs::{RenameFlags, renameat_with};
 
     const STALE: &str = "The instance folder changed. Check the library before trying again.";
     let from = Directory::open(source.parent().ok_or(STALE)?, STALE, STALE)?;
@@ -139,12 +138,12 @@ fn move_instance_directory(opened: &File, source: &Path, destination: &Path) -> 
     if !matches_path(opened, source) || !from.current_directory() || !to.current_directory() {
         return Err(STALE.into());
     }
-    renameat_with(
+    rename_at(
         &from.directory,
         source.file_name().ok_or(STALE)?,
         &to.directory,
         destination.file_name().ok_or(STALE)?,
-        RenameFlags::NOREPLACE,
+        false,
     )
     .map_err(|error| error.to_string())?;
     if !matches_path(opened, destination) || !to.current_directory() {
@@ -158,7 +157,7 @@ pub(crate) fn identity(metadata: &Metadata) -> (u64, u64) {
 }
 
 pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64), String> {
-    path.symlink_metadata()
+    path.linked_snapshot()
         .ok()
         .filter(Metadata::is_dir)
         .map(|metadata| identity(&metadata))
@@ -170,12 +169,8 @@ fn digest(data: &[u8]) -> String {
 }
 
 pub(crate) fn read_file(path: &Path, limit: u64) -> Result<File, String> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    let info = file.metadata().map_err(|e| e.to_string())?;
+    let file = crate::platform_fs::open_read(path).map_err(|e| e.to_string())?;
+    let info = file.snapshot().map_err(|e| e.to_string())?;
     if !info.is_file() || info.len() > limit {
         return Err("Expected a regular file within the size limit.".into());
     }
@@ -207,13 +202,13 @@ pub(crate) fn safe_game(path: &Path) -> Result<PathBuf, String> {
 pub(crate) struct LockedInstance {
     pub(crate) path: PathBuf,
     pub(crate) config: Config,
-    lock: File,
+    lock: crate::InstanceLock,
 }
 
 pub(crate) fn matches_path(file: &File, path: &Path) -> bool {
-    file.metadata()
+    file.snapshot()
         .ok()
-        .zip(path.symlink_metadata().ok())
+        .zip(path.linked_snapshot().ok())
         .is_some_and(|(opened, actual)| identity(&opened) == identity(&actual))
 }
 
@@ -264,7 +259,7 @@ impl Engine {
         staged: &Path,
     ) -> Result<(), String> {
         let replacement = staged
-            .symlink_metadata()
+            .linked_snapshot()
             .map_err(|error| error.to_string())?;
         if !replacement.is_dir() {
             return Err("The updated instance folder is unavailable.".into());
@@ -274,14 +269,9 @@ impl Engine {
             .as_ref()
             .filter(|editor| editor.path == path)
             .map(|editor| editor.directory_identity.lock().unwrap());
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            staged,
-            rustix::fs::CWD,
-            path,
-            rustix::fs::RenameFlags::EXCHANGE,
-        )
-        .map_err(|_| "Could not replace the original instance with the updated modpack.")?;
+        crate::platform_fs::exchange(staged, path).map_err(|error| {
+            format!("Could not replace the original instance with the updated modpack. {error}")
+        })?;
         if let Some(identity_slot) = binding.as_deref_mut() {
             *identity_slot = identity(&replacement);
         }
@@ -305,7 +295,7 @@ impl Engine {
         if let Some(original) = self.editor.as_ref().filter(|editor| editor.id == id)
             && (path != original.path
                 || config.get("uuid").map(String::as_str).unwrap_or_default() != original.uuid
-                || path.symlink_metadata().map(|m| identity(&m)).ok()
+                || path.linked_snapshot().map(|m| identity(&m)).ok()
                     != Some(*original.directory_identity.lock().unwrap()))
         {
             return Err("The requested instance has changed. Reopen the editor.".into());
@@ -391,7 +381,7 @@ impl Engine {
                     continue;
                 }
                 let file = path.join("instance.cfg");
-                let info = match file.symlink_metadata() {
+                let info = match file.linked_snapshot() {
                     Ok(info) => info,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) if matches!(scan, RootScan::Dependencies) => {
@@ -453,7 +443,7 @@ impl Engine {
         if config.get("uuid").is_none_or(String::is_empty) {
             let mut instance = self.locked_instance(id)?;
             if instance.path != path
-                || identity(&instance.lock.metadata().map_err(|e| e.to_string())?) != directory
+                || identity(&instance.lock.snapshot().map_err(|e| e.to_string())?) != directory
                 || &instance.config != config
             {
                 return Err("The instance changed. Refresh the library.".into());
@@ -462,7 +452,7 @@ impl Engine {
                 let metadata = instance
                     .path
                     .join("instance.cfg")
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .map_err(|e| e.to_string())?;
                 if !metadata.is_file() || metadata.permissions().readonly() {
                     return Ok(());

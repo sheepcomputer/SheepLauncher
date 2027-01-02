@@ -1,11 +1,10 @@
 use super::*;
 use crate::nbt::{self, Compound, Tag};
+use crate::platform_fs::symlink;
+use crate::platform_fs::{MetadataExt, Snapshot};
 use ContentFolder::{DataPacks, Mods, ResourcePacks, Worlds};
 use serde_json::json;
-use std::{
-    io::Write,
-    os::unix::fs::{MetadataExt, symlink},
-};
+use std::io::Write;
 use tempfile::TempDir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -66,7 +65,7 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn world_identity(game: &Path, id: &str) -> String {
-    let meta = fs::symlink_metadata(game.join("saves").join(id)).unwrap();
+    let meta = game.join("saves").join(id).linked_snapshot().unwrap();
     format!("{}:{}", meta.dev(), meta.ino())
 }
 
@@ -618,14 +617,14 @@ fn invalid_or_stale_server_edits_never_rewrite_the_list() {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
     for direction in [ServerMove::Up, ServerMove::Down] {
-        let old = path.metadata().unwrap().ino();
+        let old = path.snapshot().unwrap().ino();
         editor
             .update_servers(ServerEdit::Move {
                 id: first.id.clone(),
                 direction,
             })
             .unwrap();
-        assert_eq!(path.metadata().unwrap().ino(), old);
+        assert_eq!(path.snapshot().unwrap().ino(), old);
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
@@ -839,7 +838,7 @@ fn resource_and_screenshot_actions_require_the_files_selected_before_confirmatio
     };
     fs::write(shots.join("replacement"), b"two").unwrap();
     fs::rename(shots.join("replacement"), shots.join("second.png")).unwrap();
-    let fresh = shots.join("second.png").symlink_metadata().unwrap();
+    let fresh = shots.join("second.png").linked_snapshot().unwrap();
     let rename = FileEdit::RenameScreenshot {
         file: second,
         name: "new.png".into(),
@@ -853,7 +852,7 @@ fn resource_and_screenshot_actions_require_the_files_selected_before_confirmatio
         );
         assert_eq!(fs::read(shots.join("first.png")).unwrap(), b"one");
         assert_eq!(
-            revision(&shots.join("second.png").symlink_metadata().unwrap()),
+            revision(&shots.join("second.png").linked_snapshot().unwrap()),
             revision(&fresh)
         );
         assert!(!shots.join("new.png").exists());
@@ -1256,7 +1255,7 @@ fn mod_metadata_save_bounds_output_and_preserves_invalid_destinations() {
     let large = fs::File::create(&target).unwrap();
     large.set_len(16 * 1024 * 1024 + 1).unwrap();
     assert!(save(&target, "short".into()).is_err());
-    assert_eq!(large.metadata().unwrap().len(), 16 * 1024 * 1024 + 1);
+    assert_eq!(large.snapshot().unwrap().len(), 16 * 1024 * 1024 + 1);
 
     let original = game.join("original.txt");
     fs::write(&original, b"original").unwrap();
@@ -1354,10 +1353,10 @@ fn mod_metadata_save_rechecks_held_destinations_and_shutdown() {
             "shutdown" => engine.shutdown(),
             _ => unreachable!(),
         }
-        let identity = fs::metadata(&target).unwrap().ino();
+        let identity = target.snapshot().unwrap().ino();
         fs::remove_dir(&gate).unwrap();
         assert!(task.join().unwrap().is_err(), "{change}");
-        assert_eq!(fs::metadata(&target).unwrap().ino(), identity);
+        assert_eq!(target.snapshot().unwrap().ino(), identity);
         let expected = match change {
             "arrival" | "edit" | "folder" => b"external",
             _ => b"original",
@@ -2159,6 +2158,7 @@ fn status_stream_uses_saved_proxy_and_sends_minecraft_only_after_connect() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn unsafe_sources_and_protected_settings_leave_files_untouched() {
     use std::os::unix::fs::PermissionsExt;
@@ -2168,7 +2168,7 @@ fn unsafe_sources_and_protected_settings_leave_files_untouched() {
     fs::set_permissions(&config, fs::Permissions::from_mode(0o444)).unwrap();
     let editor = editor(&engine);
     assert_eq!(fs::read(&config).unwrap(), original);
-    assert!(fs::metadata(&config).unwrap().permissions().readonly());
+    assert!(config.snapshot().unwrap().permissions().readonly());
     let sort = || {
         editor.save_resource_sort((
             ResourcePacks,

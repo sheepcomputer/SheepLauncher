@@ -2,6 +2,7 @@ use super::{
     CHANGED, Directory, File, Folder, INSTALL, Metadata, Path, PathBuf, Reply, identity, regular,
     revision, tree,
 };
+use crate::platform_fs::Snapshot;
 use std::{collections::BTreeMap, path::Component};
 
 #[derive(PartialEq)]
@@ -48,11 +49,7 @@ impl Work {
 
     fn root(&self) -> Reply<Folder> {
         Ok(Folder(
-            self.directory
-                .directory
-                .try_clone()
-                .map_err(|_| CHANGED)?
-                .into(),
+            self.directory.directory.try_clone().map_err(|_| CHANGED)?,
         ))
     }
 
@@ -78,8 +75,8 @@ impl Work {
             } else {
                 folder.create(name).map_err(|_| INSTALL)?
             };
-            let file = File::from(folder.0.try_clone().map_err(|_| CHANGED)?);
-            let stamp = Created::stamp(&file.metadata().map_err(|_| CHANGED)?)?;
+            let file = folder.0.try_clone().map_err(|_| CHANGED)?;
+            let stamp = Created::stamp(&file.snapshot().map_err(|_| CHANGED)?)?;
             if let Some(expected) = expected {
                 if expected != &stamp {
                     return Err(CHANGED.into());
@@ -104,7 +101,7 @@ impl Work {
             .ok_or(CHANGED)?;
         let mut file = parent.output(name, 0o600).map_err(|_| INSTALL)?;
         let result = fill(&mut file);
-        let stamp = Created::stamp(&file.metadata().map_err(|_| CHANGED)?)?;
+        let stamp = Created::stamp(&file.snapshot().map_err(|_| CHANGED)?)?;
         self.created.insert(path.to_owned(), stamp);
         result
     }
@@ -113,10 +110,10 @@ impl Work {
         let stamp = self.created.get(path).ok_or(CHANGED)?;
         let parent = Directory::open(path.parent().ok_or(CHANGED)?, CHANGED, INSTALL)?;
         let file = match stamp {
-            Created::Directory(_) => File::from(Folder::open(path).map_err(|_| CHANGED)?.0),
+            Created::Directory(_) => Folder::open(path).map_err(|_| CHANGED)?.0,
             Created::File(_) => crate::library::read_file(path, u64::MAX)?,
         };
-        if &Created::stamp(&file.metadata().map_err(|_| CHANGED)?)? != stamp {
+        if &Created::stamp(&file.snapshot().map_err(|_| CHANGED)?)? != stamp {
             return Err(CHANGED.into());
         }
         Ok((parent, file))

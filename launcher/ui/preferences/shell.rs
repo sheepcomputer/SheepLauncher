@@ -284,7 +284,7 @@ pub(in crate::workspace) fn options(
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(20.), px(19.))),
+            traffic_light_position: (!cfg!(windows)).then(|| point(px(20.), px(19.))),
         }),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(min),
@@ -317,7 +317,7 @@ pub(in crate::workspace) fn standard_settings_options(
 ) -> WindowOptions {
     positioned_settings_options(
         title.into(),
-        crate::macos::settings_window_options(opening_height, minimum_height, cx),
+        crate::platform::settings_window_options(opening_height, minimum_height, cx),
     )
 }
 
@@ -336,19 +336,90 @@ fn positioned_settings_options(title: SharedString, size_options: WindowOptions)
 
 pub(in crate::workspace) const HEADER_HEIGHT: f32 = 42.;
 
-pub(in crate::workspace) fn titlebar(height: f32) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(height))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            if !window.is_fullscreen() {
-                cx.stop_propagation();
-                window.start_window_move();
-            }
+pub(in crate::workspace) fn drag_area(area: Div) -> Div {
+    area.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        if !window.is_fullscreen() {
+            cx.stop_propagation();
+            #[cfg(windows)]
+            crate::platform::start_window_drag(window);
+            #[cfg(not(windows))]
+            window.start_window_move();
+        }
+    })
+}
+
+fn close_button(enabled: bool) -> Stateful<Div> {
+    let button = div()
+        .id("auxiliary-window-close")
+        .accessibility_id("auxiliary-window-close")
+        .role(Role::Button)
+        .aria_label(super::translate("Close Window"))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(44.))
+        .h(px(32.))
+        .rounded_md()
+        .text_color(color("window.mutedText"))
+        .child(crate::icons::inherited_glyph("close-tab").size(px(15.)));
+    if !enabled {
+        return crate::workspace::view::disabled_control(button.opacity(theme::DISABLED_OPACITY));
+    }
+    button
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .hover(|style| style.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white()))
+        .active(|style| style.opacity(0.8))
+        .focus_visible(|style| style.border_1().border_color(color("window.text")))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::CloseAuxiliaryWindow), cx))
+        .on_a11y_action(gpui::AccessibleAction::Click, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::CloseAuxiliaryWindow), cx);
         })
+}
+
+pub(in crate::workspace) fn sidebar_titlebar(height: f32) -> Div {
+    if cfg!(windows) {
+        return drag_area(div().h(px(10.)).flex_none().occlude());
+    }
+    div()
+        .h(px(height))
+        .flex_none()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+}
+
+pub(in crate::workspace) fn window_controls(header: Div, enabled: bool) -> Div {
+    header.when(cfg!(windows), |row| {
+        row.pr(px(6.)).child(close_button(enabled))
+    })
+}
+
+pub(in crate::workspace) fn dialog_titlebar(
+    heading: impl IntoElement,
+    enabled: bool,
+) -> gpui::AnyElement {
+    if !cfg!(windows) {
+        return heading.into_any_element();
+    }
+    drag_area(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .mr(px(-10.))
+            .child(div().flex_1().min_w_0().child(heading))
+            .child(close_button(enabled)),
+    )
+    .into_any_element()
+}
+
+pub(in crate::workspace) fn titlebar(height: f32) -> Div {
+    drag_area(div().absolute().top_0().left_0().right_0().h(px(height)))
 }
 
 pub(in crate::workspace) fn settings_root(focus: &FocusHandle) -> Div {
@@ -376,7 +447,7 @@ pub(in crate::workspace) fn shortcuts<V: 'static>(
     navigate: fn(&mut V, bool, &mut Window, &mut Context<V>),
 ) -> Div {
     root.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-        if event.keystroke.modifiers.platform {
+        if crate::workspace::input::shortcut(event.keystroke.modifiers) {
             match event.keystroke.key.as_str() {
                 "f" => window.focus(&search.read(cx).focus_handle(), cx),
                 "[" => navigate(view, false, window, cx),
@@ -439,14 +510,13 @@ fn sidebar_content(
     navigation: impl IntoElement,
 ) -> Div {
     panel
+        .child(sidebar_titlebar(50.))
         .child(
-            div()
-                .h(px(50.))
-                .flex_none()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
+            search_field(search)
+                .mx(px(10.))
+                .bg(search_fill)
+                .when(cfg!(windows), |field| field.occlude()),
         )
-        .child(search_field(search).mx(px(10.)).bg(search_fill))
         .child(scrollbar::with_scrollbar(
             "preferences-navigation-scrollbar",
             scroll,
@@ -634,7 +704,7 @@ pub(in crate::workspace) fn titled_dialog(
     title: SharedString,
     body: impl IntoElement,
 ) -> Stateful<Div> {
-    titled_dialog_with_status(id, title, None, body)
+    titled_dialog_with_status(id, title, None, body, true)
 }
 
 pub(in crate::workspace) fn titled_dialog_with_status(
@@ -642,13 +712,15 @@ pub(in crate::workspace) fn titled_dialog_with_status(
     title: SharedString,
     status: Option<Stateful<Div>>,
     body: impl IntoElement,
+    close_enabled: bool,
 ) -> Stateful<Div> {
     let heading = div()
         .flex_none()
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
         .child(title.clone());
-    page(heading_with_status(heading, status), body)
+    let header = heading_with_status(heading, status);
+    page(dialog_titlebar(header, close_enabled), body)
         .id(id)
         .accessibility_id(id)
         .role(Role::Dialog)

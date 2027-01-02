@@ -1,6 +1,6 @@
 use super::{PaneRect, Tab, Workspace};
 use crate::{
-    macos,
+    platform,
     workspace::drag_preview::{DragWithGrab, Grab},
 };
 use gpui::{Context, Div, Pixels, Point, Render, Stateful, Window, div, prelude::*};
@@ -169,7 +169,7 @@ impl Workspace {
         {
             target.x = target.x.clamp(0., 1. - target.width);
             target.y = target.y.clamp(0., 1. - target.height);
-            if self.pane_motion.enabled(macos::reduce_motion()) {
+            if self.pane_motion.enabled(platform::reduce_motion()) {
                 self.rebound = Some(Rebound {
                     pane: drag.pane,
                     start: Instant::now(),
@@ -224,7 +224,7 @@ impl Workspace {
         let duration = self
             .pane_motion
             .duration()
-            .filter(|_| !macos::reduce_motion())
+            .filter(|_| !platform::reduce_motion())
             .map_or(0., |d| d.as_secs_f32().min(0.16));
         let t = if duration > 0. {
             drag.hover_start.elapsed().as_secs_f32() / duration
@@ -303,7 +303,7 @@ impl Workspace {
         let t = self
             .pane_motion
             .duration()
-            .filter(|_| !macos::reduce_motion())
+            .filter(|_| !platform::reduce_motion())
             .map_or(1., |duration| {
                 bounce.start.elapsed().as_secs_f32() / duration.as_secs_f32()
             });

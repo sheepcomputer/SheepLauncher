@@ -152,6 +152,10 @@ impl Operation {
 }
 
 fn valid_component(name: &str) -> bool {
+    #[cfg(windows)]
+    if !crate::safe_name(name) {
+        return false;
+    }
     !name.is_empty()
         && !matches!(name, "." | "..")
         && name.len() <= 255

@@ -15,7 +15,7 @@ use picker::{InstanceCommand, LibraryPicker, PickerTarget};
 use crate::{
     icons::{glyph, inherited_glyph},
     keybindings::{GroupAction, InstanceAction, PaneAction, PaneDirection, TabCommand},
-    macos::GameShortcut,
+    platform::GameShortcut,
 };
 
 use super::{Dialog, Workspace, environment_runtime::EnvironmentAction, input::TextInput};
@@ -729,11 +729,12 @@ impl Workspace {
             .is_some_and(|palette| palette.editor.is_some())
     }
 
-    pub(super) fn handles_palette_shortcut(&self, stroke: &Keystroke) -> bool {
+    pub(super) fn handles_palette_shortcut(&self, stroke: &Keystroke, cx: &gpui::App) -> bool {
         self.palette.is_some()
             && !self.has_palette_form()
             && (self.editing_palette_shortcut()
-                || (stroke.key == "enter" && stroke.modifiers == gpui::Modifiers::command()))
+                || (stroke.key == "enter"
+                    && stroke.modifiers == gpui::Modifiers::secondary_key(cx)))
     }
 
     pub(super) fn intercept_palette_shortcut(
@@ -758,6 +759,7 @@ impl Workspace {
         cx.stop_propagation();
     }
 
+    #[cfg(not(windows))]
     pub(super) fn record_global_palette_shortcut(
         &mut self,
         stroke: &Keystroke,
@@ -1253,7 +1255,11 @@ impl Workspace {
                         .child(footer_action(
                             "palette-change-keybinding",
                             "Change Keybinding",
-                            "⌘↩",
+                            if cfg!(windows) {
+                                "Ctrl+Enter"
+                            } else {
+                                "⌘↩"
+                            },
                             selected_item.and_then(PaletteItem::command).is_some(),
                             |this, item, window, cx| {
                                 if let Some(command) = item.command() {
@@ -1325,6 +1331,7 @@ impl Workspace {
         let binding = bindings.display(command);
         div()
             .id("palette-keybinding-editor")
+            .accessibility_id("palette-keybinding-editor")
             .track_focus(&palette.editor_focus)
             .role(Role::Group)
             .aria_label(format!("Press a shortcut for {}", command.label()))

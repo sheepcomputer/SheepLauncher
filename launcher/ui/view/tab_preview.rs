@@ -1,14 +1,17 @@
+#[cfg(not(windows))]
+use crate::platform::{self, GamePreview};
 use crate::workspace::drag_preview::Grab;
+#[cfg(not(windows))]
+use std::collections::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, HashSet},
     panic::Location,
     time::{Duration, Instant},
 };
 
 use gpui::{
     App, Bounds, Context, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    ObjectFit, Pixels, Point, Render, ScrollHandle, Size, Task, WeakEntity, Window, div, img,
-    prelude::*, px, size,
+    ObjectFit, Pixels, Point, Render, ScrollHandle, Size, WeakEntity, Window, div, img, prelude::*,
+    px, size,
 };
 
 use super::{
@@ -18,10 +21,7 @@ use super::{
     tab_motion::{PILL_HEIGHT, tab_pull},
     tab_pill, theme,
 };
-use crate::{
-    macos::{self, GamePreview},
-    workspace::panes::{pane_frame, surface_color},
-};
+use crate::workspace::panes::{pane_frame, surface_color};
 
 const PREVIEW_BORDER: Pixels = px(4.);
 const PREVIEW_TITLE_GAP: Pixels = px(8.);
@@ -57,12 +57,13 @@ pub(in crate::workspace) struct DraggedTabPill {
     reveal: Reveal,
     last_origin: Point<Pixels>,
     returning: Option<ReturnToSlot>,
-    game_refresh: Option<Task<()>>,
+    game_refresh: Option<gpui::Task<()>>,
 }
 
 impl DraggedTabPill {
     fn position_pill(&self, pill: Div, origin: Point<Pixels>, at: Point<Pixels>) -> Div {
-        macos::clear_tab_preview();
+        #[cfg(not(windows))]
+        platform::clear_tab_preview();
         div().relative().w(self.width).h(px(PILL_HEIGHT)).child(
             pill.absolute()
                 .left(at.x - origin.x)
@@ -79,8 +80,14 @@ impl DraggedTabPill {
         preview: TabPreview,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(windows)]
+        let _ = cx;
+
+        #[cfg(not(windows))]
         cx.on_release(|this, app| {
-            macos::clear_tab_preview();
+            #[cfg(not(windows))]
+            platform::clear_tab_preview();
+            #[cfg(not(windows))]
             this.preview.release_game_images(app);
         })
         .detach();
@@ -175,7 +182,11 @@ impl Render for DraggedTabPill {
                 grabbed_origin,
             );
         };
-        if !self.preview.games.is_empty() && self.game_refresh.is_none() {
+        #[cfg(not(windows))]
+        let has_game = !self.preview.games.is_empty();
+        #[cfg(windows)]
+        let has_game = self.preview.has_game;
+        if has_game && self.game_refresh.is_none() {
             let timer = cx.background_executor().timer(GAME_REFRESH);
             self.game_refresh = Some(cx.spawn(async move |view, cx| {
                 timer.await;
@@ -197,7 +208,8 @@ impl Render for DraggedTabPill {
             grabbed_origin
         };
         self.last_origin = at;
-        macos::set_tab_preview_bounds(Bounds::new(at, gpui::size(width, card_height)), radius);
+        #[cfg(not(windows))]
+        platform::set_tab_preview_bounds(Bounds::new(at, gpui::size(width, card_height)), radius);
 
         div().relative().w(width).h(card_height).child(
             div()
@@ -271,7 +283,8 @@ impl DraggedTabPill {
     }
 
     fn finish(&self, cx: &mut Context<Self>) {
-        macos::clear_tab_preview();
+        #[cfg(not(windows))]
+        platform::clear_tab_preview();
         let owner = self.preview.workspace.clone();
         let id = cx.entity_id();
         cx.defer(move |cx| {
@@ -284,7 +297,10 @@ pub(super) struct TabPreview {
     workspace: WeakEntity<Workspace>,
     tab_id: u64,
     vertical: bool,
+    #[cfg(not(windows))]
     games: HashMap<u32, GamePreview>,
+    #[cfg(windows)]
+    has_game: bool,
 }
 
 impl TabPreview {
@@ -293,10 +309,14 @@ impl TabPreview {
             workspace,
             tab_id,
             vertical,
+            #[cfg(not(windows))]
             games: HashMap::new(),
+            #[cfg(windows)]
+            has_game: false,
         }
     }
 
+    #[cfg(not(windows))]
     fn release_game_images(&mut self, cx: &mut App) {
         for (_, preview) in self.games.drain() {
             preview.release(cx);
@@ -344,7 +364,16 @@ impl TabPreview {
                     .text_color(color("window.text"))
                     .text_size(pane_units(14.));
 
+                #[cfg(not(windows))]
                 let mut present_games = HashSet::new();
+                #[cfg(windows)]
+                {
+                    self.has_game = layout
+                        .split
+                        .panes
+                        .iter()
+                        .any(|(pane, _)| matches!(pane, Tab::Game(_)));
+                }
                 for (leaf, rect, geometry) in layout.panes() {
                     let id = match leaf {
                         Tab::Library(id) => ElementId::from(("preview-library-pane", *id)),
@@ -363,6 +392,7 @@ impl TabPreview {
                             div().size_full().p_2().child("Console").into_any_element()
                         }
                         Tab::Game(_) => {
+                            #[cfg(not(windows))]
                             let frame = workspace
                                 .pane_session(leaf)
                                 .and_then(|session| session.game.as_ref())
@@ -375,6 +405,12 @@ impl TabPreview {
                                         .or_insert_with(|| selection.game_preview(pid))
                                         .image(window, cx)
                                 });
+                            #[cfg(windows)]
+                            let frame = workspace
+                                .pane_session(leaf)
+                                .and_then(|session| session.game.as_ref())
+                                .map(|game| game.id())
+                                .and_then(|pid| workspace.games.preview(pid, cx));
                             match frame {
                                 Some(image) => img(image)
                                     .size_full()
@@ -447,6 +483,7 @@ impl TabPreview {
                         !window.is_window_active(),
                     ));
                 }
+                #[cfg(not(windows))]
                 for (_, preview) in self.games.extract_if(|pid, _| !present_games.contains(pid)) {
                     preview.release(cx);
                 }
@@ -480,6 +517,7 @@ impl TabPreview {
             .ok()
             .flatten();
         if rendered.is_none() {
+            #[cfg(not(windows))]
             self.release_game_images(cx);
         }
         rendered

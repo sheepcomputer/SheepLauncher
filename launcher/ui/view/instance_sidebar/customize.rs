@@ -277,7 +277,7 @@ impl Workspace {
     fn sidebar_wiggle_period(&self) -> Option<Duration> {
         self.pane_motion
             .duration()
-            .filter(|_| self.customizing_sidebar && !macos::reduce_motion())
+            .filter(|_| self.customizing_sidebar && !platform::reduce_motion())
             .map(|duration| duration + Duration::from_millis(160))
     }
 

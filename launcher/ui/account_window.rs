@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use super::{Workspace, theme};
-use crate::{CloseAuxiliaryWindow, macos};
+use crate::{CloseAuxiliaryWindow, platform};
 
 impl Workspace {
     pub(super) fn open_accounts(&mut self, cx: &mut Context<Self>) {
@@ -46,20 +46,22 @@ impl Workspace {
         }
         self.opening_accounts = true;
         let owner = cx.weak_entity();
-        let size_options = macos::settings_window_options(px(665.), px(552.), cx);
+        let size_options = platform::settings_window_options(px(665.), px(552.), cx);
         let pending = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Accounts".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(20.), px(19.))),
+                    traffic_light_position: (!cfg!(windows)).then(|| point(px(20.), px(19.))),
                 }),
                 is_minimizable: false,
                 app_owns_titlebar_drag: true,
                 ..size_options
             },
             move |window, app| {
-                macos::configure_settings_window(window, macos::SettingsWindow::Accounts);
+                #[cfg(windows)]
+                crate::platform::round_window(window);
+                platform::configure_settings_window(window, platform::SettingsWindow::Accounts);
                 app.new(|cx| {
                     let mut view = AccountsWindow::new(owner, window, cx);
                     if let Some(request) = recovery {
@@ -244,7 +246,7 @@ impl Render for AccountsWindow {
                     cx.stop_propagation();
                     return;
                 }
-                if event.keystroke.modifiers.platform {
+                if crate::workspace::input::shortcut(event.keystroke.modifiers) {
                     match event.keystroke.key.as_str() {
                         "[" => this.navigate_history(false, window, cx),
                         "]" => this.navigate_history(true, window, cx),

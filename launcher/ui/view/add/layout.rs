@@ -37,7 +37,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .child(self.creation_history(cx))
-                    .child(div().h_full().flex_1()),
+                    .child(div().h_full().flex_1())
+                    .when(cfg!(windows), |row| shell::window_controls(row, true)),
                 div()
                     .px_4()
                     .flex_1()
@@ -263,7 +264,7 @@ impl Workspace {
             with_scrollbar("creation-dialog-scrollbar", &state.body_scroll, content)
         };
         root.child(shell::page(
-            header,
+            shell::window_controls(header, true),
             body.when(self.busy, |d| d.child(div().absolute().inset_0().occlude())),
         ))
     }
@@ -364,13 +365,7 @@ impl Workspace {
 
     fn creation_navigation(&self, state: &Creation, cx: &Context<Self>) -> Div {
         let mut nav = theme::settings_sidebar()
-            .child(
-                div()
-                    .h(px(50.))
-                    .flex_none()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
-            )
+            .child(shell::sidebar_titlebar(50.))
             .child(caption("Create From"));
         for (id, label) in SOURCES {
             if id == "modrinth" {

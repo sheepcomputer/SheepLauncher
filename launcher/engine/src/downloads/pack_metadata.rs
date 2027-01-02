@@ -1,5 +1,6 @@
 use super::*;
 use crate::content::resources::metadata::indexes;
+use crate::platform_fs::{MetadataExt, Snapshot};
 use url::Url;
 
 const ABORTED: &str = "Aborted";
@@ -141,7 +142,7 @@ impl Engine {
                 && hash.len() == 128
                 && hash.bytes().all(|b| b.is_ascii_hexdigit())
                 && files::child(game, path)?
-                    .symlink_metadata()
+                    .linked_snapshot()
                     .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
             {
                 verified

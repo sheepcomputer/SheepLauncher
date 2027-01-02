@@ -10,7 +10,7 @@ use gpui::{
 use sheep_engine::{JavaSelection, JavaTest};
 
 use crate::{
-    backend::JavaInstallation, icons::glyph, macos, workspace::account_window::hint_below,
+    backend::JavaInstallation, icons::glyph, platform, workspace::account_window::hint_below,
 };
 
 use crate::workspace::command_variables::{self, CommandVariables};
@@ -1087,7 +1087,7 @@ impl Preferences {
             .ancestors()
             .find(|path| path.is_dir())
             .unwrap_or(Path::new("/"));
-        let picker = match macos::pick_files_in(window, start, false) {
+        let picker = match platform::pick_files_in(cx, window, start, false) {
             Ok(picker) => picker,
             Err(error) => {
                 self.operation_error = Some(error.to_string());
@@ -1697,7 +1697,7 @@ impl Preferences {
             )
             .when_some(std::env::var_os("SHEEP_JAVA_PATH"), |panel, path| {
                 panel.child(div().text_color(color("controls.secondary")).child(format!(
-                    "SHEEP_JAVA_PATH override · {}",
+                    "SHEEP_JAVA_PATH preference · {}",
                     path.to_string_lossy()
                 )))
             })
@@ -1963,10 +1963,7 @@ fn runtime_status(
 }
 
 fn executable_path(path: &Path) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = path.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !crate::platform::executable(path).map_err(|error| error.to_string())? {
         return Err("Choose an executable Java binary.".into());
     }
     path.to_str()
@@ -2006,4 +2003,36 @@ fn java_installation_label(installation: &JavaInstallation) -> Div {
             installation.version, installation.architecture
         ))
         .child(runtime_notice(installation.path.clone()))
+}
+
+#[cfg(test)]
+mod executable_path_tests {
+    use super::executable_path;
+
+    #[test]
+    fn java_browse_preserves_metadata_errors_and_rejects_nonexecutables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("java");
+        let expected = path.metadata().unwrap_err().to_string();
+        assert_eq!(executable_path(&path).unwrap_err(), expected);
+        std::fs::write(&path, []).unwrap();
+        for invalid in [dir.path(), path.as_path()] {
+            assert_eq!(
+                executable_path(invalid).unwrap_err(),
+                "Choose an executable Java binary."
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let path = {
+            let exe = path.with_extension("ExE");
+            std::fs::rename(path, &exe).unwrap();
+            exe
+        };
+        assert_eq!(executable_path(&path).unwrap(), path.to_str().unwrap());
+    }
 }

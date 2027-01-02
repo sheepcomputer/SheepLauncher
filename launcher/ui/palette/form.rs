@@ -305,7 +305,11 @@ impl Workspace {
         }))
         .when(!fallback, |row| {
             row.child(div().flex_none().opacity(0.8).child(if secondary_selected {
-                "⌘↩"
+                if cfg!(windows) {
+                    "Ctrl+Enter"
+                } else {
+                    "⌘↩"
+                }
             } else {
                 "↩"
             }))

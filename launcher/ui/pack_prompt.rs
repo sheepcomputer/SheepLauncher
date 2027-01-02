@@ -185,14 +185,16 @@ impl Prompts {
             )
         });
         options.kind = WindowKind::Dialog;
-        options.app_owns_titlebar_drag = false;
+        options.app_owns_titlebar_drag = cfg!(windows);
         if let Some(titlebar) = &mut options.titlebar {
-            titlebar.appears_transparent = false;
+            titlebar.appears_transparent = cfg!(windows);
             titlebar.traffic_light_position = None;
         }
         let send = self.send.clone();
         let window = cx
             .open_window(options, move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
                 app.new(|cx| PromptWindow::new(prompt, send, window, cx))
             })
             .await
@@ -229,7 +231,8 @@ impl PromptWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        crate::macos::allow_quit_during_pack_prompt(window);
+        #[cfg(not(windows))]
+        crate::platform::allow_quit_during_pack_prompt(window);
         let focus = cx.focus_handle();
         let code = cx.new(|cx| {
             TextInput::new("", "Share code", cx)
@@ -759,7 +762,13 @@ impl Render for PromptWindow {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(shell::titled_dialog_with_status(id, title, status, body))
+            .child(shell::titled_dialog_with_status(
+                id,
+                title,
+                status,
+                body,
+                !self.responding,
+            ))
     }
 }
 

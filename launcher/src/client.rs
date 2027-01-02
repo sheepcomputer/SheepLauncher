@@ -1,7 +1,6 @@
 use std::io::Write;
 use std::{
     env, fs, io,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -67,13 +66,25 @@ pub struct WorkspaceStore {
     pub(crate) custom_icons: std::collections::HashMap<String, PathBuf>,
 }
 
+pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)
+}
+
 impl WorkspaceStore {
     pub(crate) fn application_support() -> io::Result<PathBuf> {
-        let home = env::home_dir()
-            .filter(|home| home.is_absolute())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "Couldn’t locate the home folder.")
-            })?;
+        #[cfg(windows)]
+        let home = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let home = env::home_dir();
+        let home = home.filter(|home| home.is_absolute()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Couldn’t locate the home folder.")
+        })?;
+        #[cfg(windows)]
+        return Ok(home);
+        #[cfg(not(windows))]
         Ok(home.join("Library/Application Support"))
     }
 
@@ -82,10 +93,7 @@ impl WorkspaceStore {
         existing_directory(&sheep)?;
         let root = sheep.join("workspace");
         if !existing_directory(&root)? {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&root)?;
+            create_private_directory(&root)?;
         }
         let data = root.join("library");
         if !existing_directory(&data)? {
@@ -227,7 +235,11 @@ pub(crate) fn save_global_preferences(
     if changes.is_empty() {
         return Ok(());
     }
+    #[cfg(windows)]
+    let _guard = sheep_engine::platform::lock_preferences_directory(&launcher.data)?;
+    #[cfg(unix)]
     let lock = fs::File::open(&launcher.data)?;
+    #[cfg(unix)]
     lock.lock()?;
     let config = launcher.read_preferences()?;
     let mut temporary = tempfile::NamedTempFile::new_in(&launcher.data)?;
@@ -244,6 +256,44 @@ pub(crate) fn save_global_preferences(
     }
     temporary.persist(launcher.data.join("launcher.cfg"))?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_preferences_atomic_edits_and_busy_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("preferences");
+    fs::create_dir(&data).unwrap();
+    let store = WorkspaceStore {
+        root: temp.path().into(),
+        data,
+        custom_icons: Default::default(),
+    };
+    let path = store.data.join(CONFIG);
+    fs::write(&path, "Theme=Custom\nDockIcon=system\n").unwrap();
+    let changes = std::collections::BTreeMap::from([("DockIcon", "blue".to_string())]);
+    let guard = sheep_engine::platform::lock_preferences_directory(&store.data).unwrap();
+    assert_eq!(
+        save_global_preferences(&store, &changes)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        setting(&store.read_preferences().unwrap(), "DockIcon").unwrap(),
+        "system"
+    );
+    let moved = temp.path().join("renamed");
+    assert!(fs::rename(&store.data, &moved).is_err());
+    drop(guard);
+    fs::rename(&store.data, &moved).unwrap();
+    fs::rename(&moved, &store.data).unwrap();
+
+    save_global_preferences(&store, &changes).unwrap();
+    let text = store.read_preferences().unwrap();
+    assert_eq!(setting(&text, "DockIcon").unwrap(), "blue");
+    assert_eq!(setting(&text, "Theme").unwrap(), "Custom");
+    assert_eq!(text.matches("DockIcon=").count(), 1);
 }
 
 fn encode(value: &str) -> String {

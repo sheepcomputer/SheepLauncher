@@ -1,6 +1,6 @@
 use gpui::{
-    AccessibleAction, Context, Div, ElementId, FontWeight, MouseButton, PromptLevel, Role,
-    SharedString, Stateful, Window, div, img, prelude::*, px,
+    AccessibleAction, Context, Div, ElementId, FontWeight, PromptLevel, Role, SharedString,
+    Stateful, Window, div, img, prelude::*, px,
 };
 
 use super::{
@@ -140,13 +140,7 @@ impl AccountsWindow {
         let add_enabled = self.session.can_sign_in();
         let offline_enabled = self.session.can_navigate() && self.session.accounts.is_some();
         theme::settings_sidebar()
-            .child(
-                div()
-                    .h(px(ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT))
-                    .flex_none()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
-            )
+            .child(shell::sidebar_titlebar(ACCOUNT_SIDEBAR_TITLEBAR_HEIGHT))
             .child(with_scrollbar(
                 "accounts-scroll",
                 &self.session.scroll,
@@ -319,7 +313,9 @@ impl AccountsWindow {
     }
 
     pub(super) fn account_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let header = self.header(window, cx);
+        let header = self.header(window, cx).when(cfg!(windows), |header| {
+            shell::window_controls(header, !self.session.creating_profile()).mr(px(-13.))
+        });
         let body = self.account_body(window, cx);
         shell::page(header, body)
             .ml(px(16.))

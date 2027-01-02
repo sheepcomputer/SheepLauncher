@@ -14,6 +14,7 @@ const MIDNIGHT: &str = "midnight";
 pub(crate) struct DockIcon {
     pub id: &'static str,
     pub label: &'static str,
+    #[cfg(not(windows))]
     png: &'static [u8],
     pub artwork: DockPreview,
 }
@@ -92,6 +93,7 @@ macro_rules! dock_icon {
         DockIcon {
             id: $name,
             label: $label,
+            #[cfg(not(windows))]
             png: include_bytes!(concat!("../../../branding/macos/dock/", $name, ".png")),
             artwork: dock_preview!($name),
         }
@@ -135,9 +137,25 @@ thread_local! {
     static TRIMMED_PREVIEWS: RefCell<BTreeMap<(ImageId, u32), Arc<RenderImage>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn mw_set_dock_icon(bytes: *const u8, length: usize, id: *const u8, id_length: usize);
     fn mw_copy_application_icon(pixels: *mut u8, side: usize) -> bool;
+}
+
+#[cfg(windows)]
+pub(crate) fn window_artwork(light: bool) -> (&'static str, &'static [u8]) {
+    let (id, artwork) = SELECTED.get().map_or_else(
+        || {
+            if light {
+                ("Default", &DYNAMIC[0])
+            } else {
+                ("Dark", &DYNAMIC[1])
+            }
+        },
+        |icon| (icon.id, &icon.artwork),
+    );
+    (id, artwork.closest(128).pixels)
 }
 
 pub(crate) fn active_preview(side: u32) -> Arc<RenderImage> {
@@ -151,7 +169,11 @@ pub(crate) fn active_preview(side: u32) -> Arc<RenderImage> {
         cached
             .entry((light, fallback.side))
             .or_insert_with(|| {
-                read_application_icon(fallback.side).unwrap_or_else(|| fallback.image())
+                #[cfg(not(windows))]
+                if let Some(image) = read_application_icon(fallback.side) {
+                    return image;
+                }
+                fallback.image()
             })
             .clone()
     })
@@ -216,6 +238,7 @@ fn crop_preview(source: &RenderImage, side: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(image)]))
 }
 
+#[cfg(not(windows))]
 fn read_application_icon(side: u32) -> Option<Arc<RenderImage>> {
     let size = side as usize;
     let mut bytes = vec![0; size * size * 4];
@@ -262,13 +285,16 @@ pub(crate) fn sync(light: bool) {
         return;
     }
     invalidate_system_preview();
-    let bytes: &[u8] = if let Some(icon) = icon {
-        icon.png
-    } else if light {
-        include_bytes!("../../../branding/macos/SheepLauncher.icns")
-    } else {
-        include_bytes!("../../../branding/macos/SheepLauncher-dark.icns")
-    };
-    let id = icon.map_or("", |icon| icon.id);
-    unsafe { mw_set_dock_icon(bytes.as_ptr(), bytes.len(), id.as_ptr(), id.len()) };
+    #[cfg(not(windows))]
+    {
+        let bytes: &[u8] = if let Some(icon) = icon {
+            icon.png
+        } else if light {
+            include_bytes!("../../../branding/macos/SheepLauncher.icns")
+        } else {
+            include_bytes!("../../../branding/macos/SheepLauncher-dark.icns")
+        };
+        let id = icon.map_or("", |icon| icon.id);
+        unsafe { mw_set_dock_icon(bytes.as_ptr(), bytes.len(), id.as_ptr(), id.len()) };
+    }
 }

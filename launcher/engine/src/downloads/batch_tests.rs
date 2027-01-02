@@ -1,5 +1,8 @@
 use super::*;
-use crate::downloads::tests::{catalog, data_pack_replacement, download_target};
+use crate::downloads::tests::catalog;
+#[cfg(unix)]
+use crate::downloads::tests::{data_pack_replacement, download_target};
+use crate::platform_fs::{MetadataExt, Snapshot};
 use std::cell::Cell;
 
 fn resource(name: &str) -> Resource {
@@ -94,7 +97,7 @@ version = "old"
                     fs::write(&index, metadata).unwrap();
                 }
                 Change::Disable => {
-                    identity.set(first.metadata().unwrap().ino());
+                    identity.set(first.snapshot().unwrap().ino());
                     fs::rename(&first, &alternate).unwrap();
                 }
                 Change::Duplicate => fs::write(&alternate, b"other writer").unwrap(),
@@ -104,7 +107,7 @@ version = "old"
                 )
                 .unwrap(),
             }
-            if let Ok(metadata) = first.metadata() {
+            if let Ok(metadata) = first.snapshot() {
                 identity.set(metadata.ino());
             }
         }
@@ -158,15 +161,15 @@ version = "old"
     assert!(!directory.exists(), "{change:?}");
     if replacing {
         assert_eq!(fs::read(&second).unwrap(), b"previous");
-        assert_eq!(second.metadata().unwrap().nlink(), 1);
+        assert_eq!(second.snapshot().unwrap().nlink(), 1);
         let backups = target.root.join(".sheep-resource-backups");
         assert!(!backups.exists() || fs::read_dir(backups).unwrap().next().is_none());
     } else {
         assert!(!second.exists());
     }
     if matches!(change, Change::Edit | Change::Replace) {
-        assert_eq!(first.metadata().unwrap().ino(), identity.get());
-        assert_eq!(first.metadata().unwrap().nlink(), 1);
+        assert_eq!(first.snapshot().unwrap().ino(), identity.get());
+        assert_eq!(first.snapshot().unwrap().nlink(), 1);
         let bytes = if matches!(change, Change::Edit) {
             b"external"
         } else {
@@ -177,8 +180,8 @@ version = "old"
         assert!(!first.exists());
     }
     if matches!(change, Change::Disable) {
-        assert_eq!(alternate.metadata().unwrap().ino(), identity.get());
-        assert_eq!(alternate.metadata().unwrap().nlink(), 1);
+        assert_eq!(alternate.snapshot().unwrap().ino(), identity.get());
+        assert_eq!(alternate.snapshot().unwrap().nlink(), 1);
         assert_eq!(fs::read(&alternate).unwrap(), b"verified");
     }
     if matches!(change, Change::Duplicate) {
@@ -286,6 +289,7 @@ fn changed_installed_dependencies_abort_without_deleting_existing_files() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn tracked_data_pack_replacement_restores_the_archive_on_a_late_index_failure() {
     use std::os::unix::fs::PermissionsExt;
@@ -302,7 +306,7 @@ fn tracked_data_pack_replacement_restores_the_archive_on_a_late_index_failure() 
         let index = folder.join(".index/custom.pw.toml");
         fs::create_dir_all(index.parent().unwrap()).unwrap();
         fs::write(&archive, b"original").unwrap();
-        let original = archive.metadata().unwrap().ino();
+        let original = archive.snapshot().unwrap().ino();
         let version = if change == "malformed" {
             "123"
         } else {
@@ -330,7 +334,7 @@ version = {version}
         let mut batch = staged(&stage.0, &items);
         let swapped = Cell::new(false);
         let metadata = index.parent().unwrap();
-        let permissions = metadata.metadata().unwrap().permissions();
+        let permissions = metadata.snapshot().unwrap().permissions();
         if change == "read-only" {
             fs::set_permissions(metadata, fs::Permissions::from_mode(0o500)).unwrap();
         }
@@ -357,8 +361,8 @@ version = {version}
         );
         assert_eq!(fs::read_to_string(&index).unwrap(), data);
         assert_eq!(fs::read(&archive).unwrap(), b"original");
-        assert_eq!(archive.metadata().unwrap().ino(), original);
-        assert_eq!(archive.metadata().unwrap().nlink(), 1);
+        assert_eq!(archive.snapshot().unwrap().ino(), original);
+        assert_eq!(archive.snapshot().unwrap().nlink(), 1);
         assert_eq!(fs::read_dir(index.parent().unwrap()).unwrap().count(), 1);
         assert_eq!(
             fs::read_dir(target.root.join(".sheep-resource-backups"))
@@ -414,14 +418,14 @@ version = "old"
         assert!(!folder.exists());
         let backup = target.root.join(backup);
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
-        assert_eq!(backup.metadata().unwrap().nlink(), 1);
+        assert_eq!(backup.snapshot().unwrap().nlink(), 1);
         assert_eq!(fs::read_to_string(index).unwrap(), metadata);
         assert_eq!(fs::read(existing).unwrap(), b"dependency");
         assert!(!alternate_exists(&target.folder, name));
         for item in items {
             let archive = target.folder.join(item.filename());
             assert_eq!(fs::read(&archive).unwrap(), b"verified");
-            assert_eq!(archive.metadata().unwrap().nlink(), 1);
+            assert_eq!(archive.snapshot().unwrap().nlink(), 1);
         }
     }
 }
@@ -448,6 +452,6 @@ fn intact_batch_drops_staging_links_and_keeps_the_reviewed_files() {
     for item in items {
         let path = target.folder.join(item.filename());
         assert_eq!(fs::read(&path).unwrap(), b"verified");
-        assert_eq!(path.metadata().unwrap().nlink(), 1);
+        assert_eq!(path.snapshot().unwrap().nlink(), 1);
     }
 }

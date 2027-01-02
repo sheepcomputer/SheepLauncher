@@ -1,3 +1,4 @@
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     CustomIcon, Engine, Reply,
     library::{move_to_trash, read_file},
@@ -8,7 +9,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{BufReader, Cursor, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,8 @@ pub(crate) struct IconRevision {
     length: u64,
     modified: (i64, i64),
     changed: (i64, i64),
+    #[cfg(windows)]
+    digest: [u8; 32],
 }
 
 pub struct IconCatalog {
@@ -216,7 +218,7 @@ impl Engine {
         Ok(path)
     }
 
-    fn files(&self) -> Result<Vec<CustomIcon>, String> {
+    fn files(&self, only: Option<&str>) -> Result<Vec<CustomIcon>, String> {
         let mut entries = Vec::new();
         let mut counts = HashMap::new();
         for entry in fs::read_dir(self.icons_dir(false)?).map_err(|_| BAD_FOLDER)? {
@@ -225,7 +227,7 @@ impl Engine {
             let Some(ext) = extension(&path) else {
                 continue;
             };
-            let Ok(meta) = path.symlink_metadata() else {
+            let Ok(meta) = path.linked_snapshot() else {
                 continue;
             };
             if !supported(&ext.to_ascii_lowercase()) || !meta.is_file() {
@@ -233,15 +235,25 @@ impl Engine {
             }
             let folded = key.to_lowercase();
             *counts.entry(folded.clone()).or_insert(0) += 1;
-            if valid_key(key)
+            if only.is_none_or(|filter| filter == key)
+                && valid_key(key)
                 && !matches!(folded.as_str(), "grass" | "default")
                 && meta.nlink() == 1
                 && (1..=MAX_BYTES).contains(&meta.len())
             {
+                #[cfg(windows)]
+                let Ok(bytes) = crate::content::read_bounded(&path, MAX_BYTES as usize) else {
+                    continue;
+                };
                 entries.push(CustomIcon {
                     key: key.to_owned(),
                     replaceable: !ext.eq_ignore_ascii_case("svg"),
                     revision: IconRevision {
+                        #[cfg(windows)]
+                        digest: {
+                            use sha2::{Digest, Sha256};
+                            Sha256::digest(bytes).into()
+                        },
                         device: meta.dev(),
                         inode: meta.ino(),
                         length: meta.len(),
@@ -258,11 +270,11 @@ impl Engine {
     }
 
     pub(crate) fn custom_icons(&self) -> Vec<CustomIcon> {
-        self.files().unwrap_or_default()
+        self.files(None).unwrap_or_default()
     }
 
     fn custom_file(&self, key: &str) -> Option<PathBuf> {
-        self.files()
+        self.files(Some(key))
             .ok()?
             .into_iter()
             .find(|icon| icon.key == key)
@@ -270,7 +282,7 @@ impl Engine {
     }
 
     fn check_icon(&self, selected: &CustomIcon) -> Result<(), String> {
-        self.files()?
+        self.files(Some(&selected.key))?
             .contains(selected)
             .then_some(())
             .ok_or_else(|| STALE.into())
@@ -296,7 +308,7 @@ impl Engine {
     pub fn instances_icons_list(&self, _: ()) -> Reply<IconCatalog> {
         self.icons_dir(true)?;
         Ok(IconCatalog {
-            icons: self.files()?,
+            icons: self.files(None)?,
             first_imported: None,
         })
     }
@@ -336,9 +348,9 @@ impl Engine {
                 for path in installed {
                     let prepared = stage.path().join(path.file_name().unwrap());
                     if path
-                        .symlink_metadata()
+                        .linked_snapshot()
                         .ok()
-                        .zip(prepared.symlink_metadata().ok())
+                        .zip(prepared.linked_snapshot().ok())
                         .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
                     {
                         fs::remove_file(path).map_err(

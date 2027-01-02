@@ -1,7 +1,9 @@
+use super::java::JAVA_BIN;
 use super::{
     DownloadPhase, JavaBuild, JavaBuildRequest, JavaDownload, JavaDownloadRequest,
     JavaDownloadResult, known, safe_id,
 };
+use crate::platform_fs::{MetadataExt, Snapshot};
 use crate::{
     Engine, Reply,
     library::rename_exclusive,
@@ -11,11 +13,12 @@ use crate::{
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -25,6 +28,28 @@ const MAX_RUNTIME_ENTRIES: usize = 200_000;
 pub(super) enum AutomaticRuntime {
     Ready(PathBuf),
     DownloadFailed(String),
+}
+
+#[cfg(any(windows, test))]
+fn publish_windows_runtime(
+    mut publish: impl FnMut() -> std::io::Result<()>,
+    mut wait_and_validate: impl FnMut(std::time::Duration) -> Result<(), String>,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let mut delay = 40;
+    loop {
+        match publish() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                    && start.elapsed() < std::time::Duration::from_secs(8) =>
+            {
+                wait_and_validate(std::time::Duration::from_millis(delay))?;
+                delay = (delay * 2).min(400);
+            }
+            Err(error) => return Err(format!("Could not publish the Java runtime. {error}")),
+        }
+    }
 }
 
 struct RuntimeStage {
@@ -58,7 +83,7 @@ pub(super) fn runtime_tree(
             return Err("Aborted".into());
         }
         let path = root.join(&relative);
-        let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+        let metadata = path.linked_snapshot().map_err(|e| e.to_string())?;
         if metadata.is_dir() {
             for entry in fs::read_dir(&path).map_err(|e| e.to_string())? {
                 if cancelled() {
@@ -95,26 +120,43 @@ pub(super) fn runtime_tree(
     Ok(tree)
 }
 
-fn exchange(source: &Path, target: &Path) -> Result<(), String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, source, CWD, target, RenameFlags::EXCHANGE)
-        .map_err(|_| "Could not exchange managed Java installations.".into())
-}
-
 pub(super) fn platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "mac-os-arm64",
         ("macos", "x86_64") => "mac-os-x64",
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", "x86") => "windows-x86",
         ("linux", "x86_64") => "linux-x64",
         ("linux", "aarch64") => "linux-arm64",
         _ => "",
     }
 }
 
-pub(super) fn platform_runtimes(list: &Value) -> impl Iterator<Item = &Value> {
-    array(&list["runtimes"]).iter().filter(|r| {
-        !platform().is_empty() && r["runtimeOS"] == platform() && safe_id(text(&r["name"]))
+fn platform_runtimes<'a>(list: &'a Value, host: &'a str) -> impl Iterator<Item = &'a Value> {
+    array(&list["runtimes"]).iter().filter(move |r| {
+        runtime_rank(host, text(&r["runtimeOS"])).is_some() && safe_id(text(&r["name"]))
     })
+}
+
+fn runtime_rank(host: &str, runtime: &str) -> Option<u8> {
+    match (host, runtime) {
+        ("", _) => None,
+        ("windows-arm64", "windows-x64") => Some(1),
+        _ if host == runtime => Some(0),
+        _ => None,
+    }
+}
+
+pub(super) fn automatic_build<'a>(list: &'a Value, name: &str, host: &'a str) -> Option<&'a Value> {
+    platform_runtimes(list, host)
+        .filter(|runtime| runtime["name"] == name)
+        .min_by_key(|runtime| {
+            (
+                !supported_download(runtime),
+                runtime_rank(host, text(&runtime["runtimeOS"])),
+            )
+        })
 }
 
 fn supported_download(runtime: &Value) -> bool {
@@ -122,7 +164,7 @@ fn supported_download(runtime: &Value) -> bool {
 }
 
 fn runtimes(list: &Value) -> impl Iterator<Item = &Value> {
-    platform_runtimes(list).filter(|runtime| supported_download(runtime))
+    platform_runtimes(list, platform()).filter(|runtime| supported_download(runtime))
 }
 
 fn valid_checksum(hash: &str) -> bool {
@@ -189,14 +231,29 @@ fn version(runtime: &Value) -> String {
 }
 
 fn id(runtime: &Value) -> String {
-    format!(
+    let id = format!(
         "{}|{}|{}",
         text(&runtime["name"]),
         version(runtime),
         text(&runtime["packageType"])
-    )
+    );
+    if cfg!(windows) {
+        format!("{id}|{}", text(&runtime["runtimeOS"]))
+    } else {
+        id
+    }
 }
 
+#[cfg(windows)]
+fn executable(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err("Missing Java runtime file.".into())
+    }
+}
+
+#[cfg(unix)]
 fn executable(path: &Path) -> Result<(), String> {
     let mode = path
         .metadata()
@@ -207,6 +264,83 @@ fn executable(path: &Path) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
 }
 
+fn runtime_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    if !name.split('/').all(crate::safe_name) {
+        return Err("Invalid Java runtime path.".into());
+    }
+    files::child(root, name)
+}
+
+#[cfg(any(windows, test))]
+fn copy_link(
+    root: &Path,
+    path: &Path,
+    target: &str,
+    remaining: &mut u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let mut source = path.parent().ok_or("Invalid Java link.")?.to_owned();
+    for part in target.split('/') {
+        match part {
+            "." => (),
+            ".." if source != root => {
+                source.pop();
+            }
+            name if crate::safe_name(name) && !name.contains(':') => source.push(name),
+            _ => return Err("Invalid Java link.".into()),
+        }
+    }
+    let source = source.canonicalize().map_err(|e| e.to_string())?;
+    if !source.starts_with(root) || !source.is_file() {
+        return Err("Invalid Java link target.".into());
+    }
+    let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
+    let size = input.metadata().map_err(|e| e.to_string())?.len();
+    *remaining = remaining
+        .checked_sub(size)
+        .ok_or("Java archive too large.")?;
+    let entries = ArchiveEntries {
+        dest: root,
+        root: None,
+        links: Vec::new(),
+        total: 0,
+        count: 0,
+        cancelled,
+    };
+    entries.copy_file(path, &mut input, 0, size)
+}
+
+fn finish_links(
+    root: &Path,
+    links: Vec<(PathBuf, String)>,
+    total: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut remaining = (4u64 * 1024 * 1024 * 1024).saturating_sub(total);
+    #[cfg(unix)]
+    let _ = total;
+    for (path, target) in &links {
+        if cancelled() {
+            return Err("Aborted".into());
+        }
+        #[cfg(windows)]
+        copy_link(root, path, target, &mut remaining, cancelled)?;
+        #[cfg(unix)]
+        link(root, path, target)?;
+    }
+    for (path, _) in links {
+        if !path
+            .canonicalize()
+            .is_ok_and(|resolved| resolved.starts_with(root))
+        {
+            return Err("Java link outside its installation.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn link(root: &Path, path: &Path, target: &str) -> Result<(), String> {
     if target.is_empty() || Path::new(target).is_absolute() || target.contains(['\\', '\0']) {
         return Err("Invalid Java link.".into());
@@ -251,10 +385,10 @@ fn manifest(
         if cancelled() {
             return Err("Aborted".into());
         }
-        let path = files::child(dest, name)?;
+        let path = runtime_path(dest, name)?;
         match text(&entry["type"]) {
             "directory" => fs::create_dir_all(&path).map_err(|e| e.to_string())?,
-            "link" => links.push((path, text(&entry["target"]))),
+            "link" => links.push((path, text(&entry["target"]).to_owned())),
             "file" => {
                 let raw = &entry["downloads"]["raw"];
                 let hash = text(&raw["sha1"]);
@@ -269,21 +403,7 @@ fn manifest(
             _ => return Err("Invalid Java download manifest entry.".into()),
         }
     }
-    for (path, target) in &links {
-        if cancelled() {
-            return Err("Aborted".into());
-        }
-        link(dest, path, target)?;
-    }
-    for (path, _) in links {
-        if !path
-            .canonicalize()
-            .is_ok_and(|resolved| resolved.starts_with(dest))
-        {
-            return Err("Java link outside its installation.".into());
-        }
-    }
-    Ok(())
+    finish_links(dest, links, 0, cancelled)
 }
 
 fn archive(file: &Path, dest: &Path, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -355,21 +475,7 @@ fn archive(file: &Path, dest: &Path, cancelled: &dyn Fn() -> bool) -> Result<(),
             }
         }
     }
-    for (path, target) in &entries.links {
-        if cancelled() {
-            return Err("Aborted".into());
-        }
-        link(dest, path, target)?;
-    }
-    for (path, _) in entries.links {
-        if !path
-            .canonicalize()
-            .is_ok_and(|resolved| resolved.starts_with(dest))
-        {
-            return Err("Java link outside its installation.".into());
-        }
-    }
-    Ok(())
+    finish_links(dest, entries.links, entries.total, cancelled)
 }
 
 struct ArchiveEntries<'a> {
@@ -408,13 +514,16 @@ impl ArchiveEntries<'_> {
         if self.total > 4 * 1024 * 1024 * 1024 {
             return Err("Java archive too large.".into());
         }
-        let path = files::child(
-            self.dest,
-            relative
-                .to_str()
-                .ok_or("Invalid Java archive filename.")?
-                .trim_end_matches('/'),
-        )?;
+        let parts = relative
+            .components()
+            .map(|part| match part {
+                std::path::Component::Normal(name) => {
+                    name.to_str().ok_or("Invalid Java archive filename.")
+                }
+                _ => Err("Invalid Java archive path."),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let path = runtime_path(self.dest, &parts.join("/"))?;
         Ok(Some(path))
     }
 
@@ -454,8 +563,18 @@ impl ArchiveEntries<'_> {
     }
 }
 
+#[cfg(windows)]
 fn bundle(dest: &Path) -> Result<(), String> {
-    if dest.join("bin/java").is_file() {
+    if dest.join(JAVA_BIN).is_file() {
+        Ok(())
+    } else {
+        Err("Missing bin/java.exe in Java archive.".into())
+    }
+}
+
+#[cfg(unix)]
+fn bundle(dest: &Path) -> Result<(), String> {
+    if dest.join(JAVA_BIN).is_file() {
         return Ok(());
     }
     let mut paths = vec![dest.to_owned()];
@@ -465,7 +584,7 @@ fn bundle(dest: &Path) -> Result<(), String> {
     let home = paths
         .into_iter()
         .map(|path| path.join("Contents/Home"))
-        .find(|path| path.join("bin/java").is_file())
+        .find(|path| path.join(JAVA_BIN).is_file())
         .ok_or("Failed to find Java binary path")?;
     for entry in fs::read_dir(home).map_err(|e| e.to_string())?.flatten() {
         let target = entry.path();
@@ -500,14 +619,26 @@ impl Engine {
             self.metadata_version(provider, &version_id, false)?
         };
         let mut releases: Vec<_> = runtimes(&list).collect();
-        releases.sort_by(|a, b| compare_builds(b, a));
+        releases.sort_by(|a, b| {
+            runtime_rank(platform(), text(&a["runtimeOS"]))
+                .cmp(&runtime_rank(platform(), text(&b["runtimeOS"])))
+                .then_with(|| compare_builds(b, a))
+        });
         Ok(releases
             .into_iter()
             .map(|runtime| JavaBuild {
                 id: id(runtime),
                 name: text(&runtime["name"]).to_owned(),
                 version: version(runtime),
-                package_type: text(&runtime["packageType"]).to_owned(),
+                package_type: if cfg!(windows) {
+                    format!(
+                        "{} ({})",
+                        text(&runtime["packageType"]),
+                        text(&runtime["runtimeOS"])
+                    )
+                } else {
+                    text(&runtime["packageType"]).to_owned()
+                },
                 released: text(&runtime["releaseTime"])
                     .split('T')
                     .next()
@@ -623,7 +754,7 @@ impl Engine {
                 || !target.join(".sheep-installed").is_file()
                 || target.join(".sheep-installed").is_symlink())
         {
-            return Ok(AutomaticRuntime::Ready(target.join("bin/java")));
+            return Ok(AutomaticRuntime::Ready(target.join(JAVA_BIN)));
         }
         if !supported_download(runtime) {
             return Ok(AutomaticRuntime::DownloadFailed(
@@ -645,7 +776,7 @@ impl Engine {
                 return Err("The managed Java directory changed during installation.".into());
             }
             self.prepare_runtime(runtime, &stage, cancelled)?;
-            check(&stage.staging.path().join("runtime/bin/java"))?;
+            check(&stage.staging.path().join("runtime").join(JAVA_BIN))?;
             self.publish_runtime(stage, cancelled, None, || {
                 self.save_runtime_hash(name, previous.as_deref(), Some(hash))
             })
@@ -739,6 +870,11 @@ impl Engine {
         let file = stage.staging.path().join("download");
         let dest = stage.staging.path().join("runtime");
         fs::create_dir(&dest).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let dest = {
+            super::directory_identity(&dest).ok_or("The Java staging directory is unsafe.")?;
+            dest.canonicalize().map_err(|e| e.to_string())?
+        };
         let hash = text(&runtime["checksum"]["hash"]);
         if !valid_checksum(hash) {
             return Err("Missing Java download checksum.".into());
@@ -755,7 +891,7 @@ impl Engine {
             _ => return Err("The selected Java download has an unsupported format.".into()),
         }
         bundle(&dest)?;
-        let binary = dest.join("bin/java");
+        let binary = dest.join(JAVA_BIN);
         if !super::java::executable(&binary)
             || !binary
                 .canonicalize()
@@ -774,7 +910,26 @@ impl Engine {
         download: Option<&JavaDownload>,
         persist: impl FnOnce() -> Result<(), String>,
     ) -> Result<PathBuf, String> {
+        self.publish_runtime_with_exchange(
+            stage,
+            cancelled,
+            download,
+            persist,
+            crate::platform_fs::exchange,
+        )
+    }
+
+    fn publish_runtime_with_exchange(
+        &self,
+        stage: RuntimeStage,
+        cancelled: &dyn Fn() -> bool,
+        download: Option<&JavaDownload>,
+        persist: impl FnOnce() -> Result<(), String>,
+        exchange: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<PathBuf, String> {
         let _config_guard = self.library_mutation()?;
+        #[cfg(windows)]
+        let mut config_guard_slot = Some(_config_guard);
         let RuntimeStage {
             root,
             root_id,
@@ -812,8 +967,40 @@ impl Engine {
             download.begin_publication()?;
         }
         if previous.is_some() {
-            exchange(&dest, &target)?;
+            exchange(&dest, &target).map_err(|error| {
+                let message = "Could not exchange managed Java installations.";
+                if cfg!(windows) {
+                    format!("{message} {error}")
+                } else {
+                    message.to_owned()
+                }
+            })?;
         } else {
+            #[cfg(windows)]
+            if download.is_none() {
+                publish_windows_runtime(
+                    || crate::platform_fs::rename_exclusive(&dest, &target),
+                    |delay| {
+                        drop(config_guard_slot.take());
+                        std::thread::sleep(delay);
+                        if cancelled() || self.stopping() {
+                            return Err("Aborted".into());
+                        }
+                        config_guard_slot = Some(self.library_mutation()?);
+                        if self.java_dir()? != root
+                            || super::directory_identity(&root) != Some(root_id)
+                            || target.try_exists().map_err(|e| e.to_string())?
+                            || runtime_tree(&dest, cancelled)? != installed
+                        {
+                            return Err("The Java installation changed during publication.".into());
+                        }
+                        Ok(())
+                    },
+                )?;
+            } else {
+                rename_exclusive(&dest, &target)?;
+            }
+            #[cfg(not(windows))]
             rename_exclusive(&dest, &target)?;
         }
         let result = previous
@@ -834,27 +1021,221 @@ impl Engine {
                 persist()
             });
         if let Err(error) = result {
-            if !runtime_tree(&target, &|| false).is_ok_and(|current| current == installed)
-                || (if previous.is_some() {
-                    exchange(&dest, &target)
+            let restore =
+                if !runtime_tree(&target, &|| false).is_ok_and(|current| current == installed) {
+                    Err("The published Java installation changed.".into())
+                } else if previous.is_some() {
+                    exchange(&dest, &target).map_err(|error| error.to_string())
                 } else {
                     rename_exclusive(&target, &dest)
-                })
-                .is_err()
-            {
+                };
+            if let Err(reason) = restore {
                 let backup = staging.keep();
-                return Err(format!(
+                let message = format!(
                     "Could not restore the previous Java installation. Preserved files in {}.",
                     backup.display()
-                ));
+                );
+                return Err(if cfg!(windows) {
+                    format!("{message} {reason}")
+                } else {
+                    message
+                });
             }
             return Err(error);
         }
-        Ok(target.join("bin/java"))
+        Ok(target.join(JAVA_BIN))
     }
 }
 
 #[cfg(test)]
+fn staged_fixture(replace: bool) -> (tempfile::TempDir, Engine, RuntimeStage) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+    let target = engine.java_dir().unwrap().join("fixture");
+    if replace {
+        fs::create_dir_all(target.join("bin")).unwrap();
+        fs::write(target.join(".sheep-installed"), b"").unwrap();
+        fs::write(target.join("bin/java"), b"original").unwrap();
+    }
+    let stage = engine
+        .runtime_stage(
+            &json!({"name":"fixture"}),
+            replace.then(|| Arc::new(runtime_tree(&target, &|| false).unwrap())),
+            &|| false,
+        )
+        .unwrap();
+    let dest = stage.staging.path().join("runtime");
+    fs::create_dir_all(dest.join("bin")).unwrap();
+    fs::write(dest.join("bin/java"), b"replacement").unwrap();
+    fs::write(dest.join(".sheep-installed"), b"").unwrap();
+    (temp, engine, stage)
+}
+
+#[cfg(test)]
+mod windows_runtime_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_exchange_and_reverse_rollback_report_the_preserved_paths() {
+        for reverse in [false, true] {
+            let (_temp, engine, stage) = staged_fixture(true);
+            let staging = stage.staging.path().to_owned();
+            let target = stage.target.clone();
+            let moves = std::cell::Cell::new(0);
+            let fail_at = if reverse { 5 } else { 2 };
+            let exchange = |source: &Path, target: &Path| {
+                crate::platform_fs::exchange_with(source, target, |from, to| {
+                    moves.set(moves.get() + 1);
+                    if moves.get() >= fail_at {
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    crate::platform_fs::rename_exclusive(from, to)
+                })
+            };
+            let error = engine
+                .publish_runtime_with_exchange(
+                    stage,
+                    &|| false,
+                    None,
+                    || Err("Could not save settings.".into()),
+                    exchange,
+                )
+                .unwrap_err();
+
+            let hold = fs::read_dir(target.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".sheep-exchange-")
+                })
+                .unwrap();
+            assert!(error.contains(&hold.display().to_string()));
+            assert!(!target.exists());
+            if reverse {
+                assert!(error.contains(&staging.display().to_string()));
+                assert_eq!(
+                    fs::read(staging.join("runtime/bin/java")).unwrap(),
+                    b"original"
+                );
+                assert_eq!(fs::read(hold.join("bin/java")).unwrap(), b"replacement");
+            } else {
+                assert!(!staging.exists());
+                assert_eq!(fs::read(hold.join("bin/java")).unwrap(), b"original");
+            }
+        }
+    }
+
+    #[test]
+    fn windows_runtime_rechecks_before_retrying_a_locked_move() {
+        let mut attempts = 0;
+        publish_windows_runtime(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(std::io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        for code in [32, 33] {
+            let mut calls = 0;
+            let error = publish_windows_runtime(
+                || {
+                    calls += 1;
+                    Err(std::io::Error::from_raw_os_error(code))
+                },
+                |_| Err("Aborted".into()),
+            )
+            .unwrap_err();
+            assert_eq!(error, "Aborted");
+            assert_eq!(calls, 1);
+        }
+        assert!(
+            publish_windows_runtime(
+                || Err(std::io::Error::from_raw_os_error(183)),
+                |_| panic!("must not retry an occupied destination"),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn windows_runtime_prefers_native_arm_and_allows_x64_fallback() {
+        assert_eq!(runtime_rank("windows-arm64", "windows-arm64"), Some(0));
+        assert_eq!(runtime_rank("windows-arm64", "windows-x64"), Some(1));
+        assert_eq!(runtime_rank("windows-x64", "windows-arm64"), None);
+        assert_eq!(runtime_rank("windows-x64", "windows-x86"), None);
+        for major in [8, 17, 21, 25] {
+            let mut list = serde_json::json!({"runtimes": [
+                {"runtimeOS":"windows-x64","name":"fixture","version":{"major":major},"downloadType":"manifest"},
+                {"runtimeOS":"windows-arm64","name":"fixture","version":{"major":major},"downloadType":"archive"}
+            ]});
+            let select = |list: &Value, host: &str| {
+                automatic_build(list, "fixture", host).unwrap()["runtimeOS"].clone()
+            };
+            assert_eq!(select(&list, "windows-arm64"), "windows-arm64");
+            assert_eq!(select(&list, "windows-x64"), "windows-x64");
+            list["runtimes"][1]["downloadType"] = serde_json::json!("unsupported");
+            assert_eq!(select(&list, "windows-arm64"), "windows-x64");
+            list["runtimes"].as_array_mut().unwrap().pop();
+            assert_eq!(select(&list, "windows-arm64"), "windows-x64");
+        }
+    }
+
+    #[test]
+    fn windows_runtime_zip_extracts_nested_java_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("jdk.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.add_directory("jdk/bin/", options).unwrap();
+        writer.start_file("jdk/bin/java.exe", options).unwrap();
+        writer.write_all(b"fixture").unwrap();
+        writer.finish().unwrap();
+        let dest = temp.path().join("runtime");
+        fs::create_dir(&dest).unwrap();
+        archive(&path, &dest, &|| false).unwrap();
+        assert_eq!(fs::read(dest.join("bin/java.exe")).unwrap(), b"fixture");
+        #[cfg(windows)]
+        bundle(&dest).unwrap();
+    }
+
+    #[test]
+    fn windows_runtime_links_copy_only_bounded_internal_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let alias = root.join("bin/alias.exe");
+        fs::write(root.join("java.exe"), b"fixture").unwrap();
+        let mut remaining = 7;
+        copy_link(&root, &alias, "../java.exe", &mut remaining, &|| false).unwrap();
+        assert_eq!(fs::read(&alias).unwrap(), b"fixture");
+        assert_eq!(remaining, 0);
+        for target in ["../../outside", "C:/absolute", "/absolute", "../java.exe"] {
+            assert!(
+                copy_link(
+                    &root,
+                    &root.join("bin/unsafe"),
+                    target,
+                    &mut remaining,
+                    &|| false
+                )
+                .is_err()
+            );
+        }
+        assert!(!root.join("bin/unsafe").exists());
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -900,30 +1281,6 @@ mod tests {
         manifest(&download, &manifest_file, &dest, &|| false).unwrap();
         assert!(super::super::java::executable(&binary));
         assert_eq!(fs::read(&binary).unwrap(), b"cached file");
-    }
-
-    fn staged_fixture(replace: bool) -> (tempfile::TempDir, Engine, RuntimeStage) {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
-        let target = engine.data.join("java/fixture");
-        if replace {
-            fs::create_dir_all(target.join("bin")).unwrap();
-            fs::write(target.join(".sheep-installed"), b"").unwrap();
-            fs::write(target.join("bin/java"), b"original").unwrap();
-        }
-        let stage = engine
-            .runtime_stage(
-                &json!({"name":"fixture"}),
-                replace.then(|| Arc::new(runtime_tree(&target, &|| false).unwrap())),
-                &|| false,
-            )
-            .unwrap();
-        let dest = stage.staging.path().join("runtime");
-        fs::create_dir_all(dest.join("bin")).unwrap();
-        fs::write(dest.join("bin/java"), b"replacement").unwrap();
-        fs::write(dest.join(".sheep-installed"), b"").unwrap();
-        (temp, engine, stage)
     }
 
     #[test]

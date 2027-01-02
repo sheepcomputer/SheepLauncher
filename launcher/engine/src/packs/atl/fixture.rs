@@ -100,7 +100,7 @@ fn fixture_requires_an_explicit_port_project_and_regular_guest_marker() {
     let port = || Some("8123".into());
     assert!(for_match(&engine, matches, None).unwrap().is_none());
     assert!(for_match(&engine, matches, port()).is_err());
-    std::os::unix::fs::symlink(&home, &marker).unwrap();
+    crate::platform_fs::symlink(&home, &marker).unwrap();
     assert!(for_match(&engine, matches, port()).is_err());
     fs::remove_file(&marker).unwrap();
     fs::write(&marker, b"").unwrap();

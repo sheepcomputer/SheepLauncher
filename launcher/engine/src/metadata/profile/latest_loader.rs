@@ -24,7 +24,9 @@ fn loader_entry(version: &str, minecraft: &str) -> Value {
 fn cached_file(path: &Path, bytes: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
-    fs::File::open(path)
+    fs::File::options()
+        .write(true)
+        .open(path)
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(7200))
         .unwrap();

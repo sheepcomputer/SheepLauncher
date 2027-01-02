@@ -25,7 +25,8 @@ use gpui::{
 };
 
 use crate::{
-    CloseAuxiliaryWindow, backend::Backend, client::Instance, icons::glyph, launch::console, macos,
+    CloseAuxiliaryWindow, backend::Backend, client::Instance, icons::glyph, launch::console,
+    platform,
 };
 
 use super::{
@@ -530,7 +531,9 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
-                macos::configure_settings_window(window, macos::SettingsWindow::Instance);
+                #[cfg(windows)]
+                crate::platform::round_window(window);
+                platform::configure_settings_window(window, platform::SettingsWindow::Instance);
                 app.new(|cx| {
                     let mut show_mod_issues = owner.read(cx).sheep.show_mod_issues;
                     Editor::observe_resource_columns(cx);
@@ -849,7 +852,7 @@ impl Render for Editor {
                     return;
                 }
                 if matches!(editor.page, Page::Logs | Page::ArchivedLog(_))
-                    && key.modifiers.platform
+                    && crate::workspace::input::shortcut_with_shift(key.modifiers)
                     && key.key == "g"
                 {
                     editor.find_log(key.modifiers.shift, cx);
@@ -876,7 +879,7 @@ impl Render for Editor {
         ))
         .child(shell::page(
             theme::dim_inactive_chrome(
-                self.page_bar(cx),
+                shell::window_controls(self.page_bar(cx), self.can_close()),
                 window,
                 color("window.settingsBackground"),
                 0.,

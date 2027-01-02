@@ -12,7 +12,7 @@ use super::{
     scrollbar, theme,
     view::add::{dropdown_menu, dropdown_trigger, menu_choice},
 };
-use crate::macos::{self, PaperPreview};
+use crate::platform::{self, PaperPreview};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
     Context, Corners, Div, Entity, FocusHandle, FontWeight, ObjectFit, Render, RenderImage, Role,
@@ -45,14 +45,14 @@ const HTML: &str = include_str!("../background/editor.html");
 const VENDOR: &str = include_str!("../background/vendor/paper.js");
 const EDITOR: &str = include_str!("../background/editor.js");
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Library {
     enabled: bool,
     active: Option<Uuid>,
     records: Vec<Record>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Record {
     id: Uuid,
     name: String,
@@ -66,6 +66,69 @@ struct Record {
 }
 
 impl Library {
+    #[cfg(windows)]
+    fn restore_saved(&mut self, saved: &Self) {
+        self.clone_from(saved);
+    }
+
+    #[cfg(windows)]
+    fn prune_sources(&self, path: &Path, candidates: &mut Vec<Uuid>) {
+        for id in candidates.drain(..) {
+            if !self.records.iter().any(|record| record.id == id) {
+                for ext in ["png", "gif"] {
+                    let _ = fs::remove_file(path.join(format!("{id}.{ext}")));
+                }
+            }
+        }
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let data = serde_json::to_vec(self).map_err(io::Error::other)?;
+        write(&path.join("library.json"), &data)
+    }
+
+    #[cfg(any(windows, test))]
+    fn save_frame(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let file = path.join("active.png");
+        let mut backup = tempfile::NamedTempFile::new_in(path)?.into_temp_path();
+        let had_frame = match fs::rename(&file, &backup) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        let mut published = false;
+        let result = (|| {
+            if !bytes.is_empty() {
+                write(&file, bytes)?;
+                published = true;
+            }
+            self.save(path)
+        })();
+        if let Err(error) = result {
+            let restore = if had_frame {
+                fs::rename(&backup, &file)
+            } else if published {
+                fs::remove_file(&file)
+            } else {
+                Ok(())
+            };
+            if let Err(restore_error) = restore {
+                if had_frame {
+                    backup.disable_cleanup(true);
+                    return Err(io::Error::other(format!(
+                        "{error}. Couldn’t restore the previous frame: {restore_error}. Backup: {}",
+                        backup.display()
+                    )));
+                }
+                return Err(io::Error::other(format!(
+                    "{error}. Couldn’t remove the new frame: {restore_error}"
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn active(&self) -> Option<&Record> {
         self.records
             .iter()
@@ -203,7 +266,31 @@ struct Preset {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../background/catalog.json")).expect("Paper shader catalog")
+    let catalog: Catalog = serde_json::from_str(include_str!("../background/catalog.json"))
+        .expect("Paper shader catalog");
+    #[cfg(windows)]
+    let catalog = {
+        let mut catalog = catalog;
+        catalog.effects.insert(
+            "driftingColors".into(),
+            Effect {
+                max_colors: 5,
+                presets: [
+                    ("Twilight", ["#10214f", "#4063bc", "#d385c4"]),
+                    ("Lagoon", ["#052b32", "#238682", "#b9f1cb"]),
+                    ("Embers", ["#45162d", "#da5844", "#ffc580"]),
+                ]
+                .into_iter()
+                .map(|(name, colors)| Preset {
+                    name: name.into(),
+                    params: json!({"speed":1.0,"colors": colors}),
+                })
+                .collect(),
+            },
+        );
+        catalog
+    };
+    catalog
 });
 
 fn label(key: &str) -> String {
@@ -741,6 +828,12 @@ pub(super) struct BackgroundEditor {
     image: Option<Arc<RenderImage>>,
     slider_drag: Option<&'static str>,
     pending: bool,
+    #[cfg(windows)]
+    unpublished: bool,
+    #[cfg(windows)]
+    saved: Library,
+    #[cfg(windows)]
+    changed_sources: Vec<Uuid>,
     closing: bool,
     notice: Option<String>,
     menu: Option<String>,
@@ -854,6 +947,10 @@ impl BackgroundEditor {
         Self {
             owner,
             path,
+            #[cfg(windows)]
+            saved: library.clone(),
+            #[cfg(windows)]
+            changed_sources: Vec::new(),
             library,
             name,
             numbers: Default::default(),
@@ -863,6 +960,8 @@ impl BackgroundEditor {
             image: None,
             slider_drag: None,
             pending: false,
+            #[cfg(windows)]
+            unpublished: false,
             closing: false,
             notice: None,
             menu: None,
@@ -991,12 +1090,58 @@ impl BackgroundEditor {
         self.draw(true, cx);
     }
 
+    #[cfg(windows)]
+    fn discard_failed_draw(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.hide_preview();
+        self.preview = self
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).background.playback.clone());
+        self.library.restore_saved(&self.saved);
+        if let (Some(player), Some(record)) = (&self.preview, self.library.active()) {
+            player.draw(record, &self.path, true, None, cx);
+        }
+        self.library
+            .prune_sources(&self.path, &mut self.changed_sources);
+        self.unpublished = false;
+        self.image = fs::read(self.path.join("active.png"))
+            .ok()
+            .and_then(|bytes| decode(&bytes));
+        self.clear_fields();
+        self.slider_drag = None;
+        let title = self
+            .library
+            .active()
+            .map_or(String::new(), |record| record.name.clone());
+        self.name.update(cx, |name, cx| name.set_value(title, cx));
+        cx.notify();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = serde_json::to_vec(&self.library)
-            .map_err(io::Error::other)
-            .and_then(|data| write(&self.path.join("library.json"), &data))
-        {
+        #[cfg(windows)]
+        if self.unpublished {
+            cx.notify();
+            return;
+        }
+        self.finish_save(self.library.save(&self.path), cx);
+    }
+
+    fn finish_save(&mut self, result: io::Result<()>, cx: &mut Context<Self>) {
+        if let Err(error) = result {
             self.notice = Some(error.to_string());
+            #[cfg(windows)]
+            {
+                self.discard_failed_draw(cx);
+                return;
+            }
+        } else {
+            #[cfg(windows)]
+            {
+                self.saved.clone_from(&self.library);
+                self.library
+                    .prune_sources(&self.path, &mut self.changed_sources);
+            }
         }
         let background = self.background();
         let enabled = self.library.enabled;
@@ -1054,6 +1199,10 @@ impl BackgroundEditor {
         let Some(record) = self.library.active() else {
             return;
         };
+        #[cfg(windows)]
+        {
+            self.unpublished = true;
+        }
         let photo = self.path.join(format!("{}.png", record.id));
         let needs_photo = record.needs_photo();
         if let Some(player) = &self.preview {
@@ -1091,6 +1240,9 @@ impl BackgroundEditor {
                 Ok(player) => self.preview = Some(player),
                 Err(error) => {
                     self.notice = Some(error.to_string());
+                    #[cfg(windows)]
+                    self.discard_failed_draw(cx);
+                    #[cfg(not(windows))]
                     cx.notify();
                     return;
                 }
@@ -1112,6 +1264,22 @@ impl BackgroundEditor {
             return;
         }
         self.pending = false;
+        #[cfg(windows)]
+        if frame
+            .as_ref()
+            .is_none_or(|f| !f.error.is_empty() || f.frame.is_empty())
+        {
+            let reason = frame
+                .map(|f| f.error)
+                .filter(|err| !err.is_empty())
+                .unwrap_or_else(|| "Couldn’t render this background.".into());
+            self.notice = Some(format!("{reason} Changes weren’t saved."));
+            self.discard_failed_draw(cx);
+            if self.closing {
+                self.close(cx);
+            }
+            return;
+        }
         if let Some(frame) = frame {
             self.notice = (!frame.error.is_empty()).then_some(frame.error);
             if frame.frame.is_empty() {
@@ -1123,6 +1291,9 @@ impl BackgroundEditor {
                 self.apply_frame(&bytes, cx);
             } else {
                 self.notice = Some("Couldn’t display this background.".into());
+                #[cfg(windows)]
+                self.discard_failed_draw(cx);
+                #[cfg(not(windows))]
                 cx.notify();
             }
         } else {
@@ -1141,12 +1312,27 @@ impl BackgroundEditor {
         }
     }
 
+    #[cfg(windows)]
+    fn apply_frame(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let image = decode(bytes);
+        if !bytes.is_empty() && image.is_none() {
+            self.notice = Some("Couldn’t display this background. Changes weren’t saved.".into());
+            self.discard_failed_draw(cx);
+            return;
+        }
+        let result = self.library.save_frame(&self.path, bytes);
+        if result.is_ok() {
+            self.image = image;
+            self.unpublished = false;
+        }
+        self.finish_save(result, cx);
+    }
+
+    #[cfg(not(windows))]
     fn apply_frame(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         let file = self.path.join("active.png");
         self.image = if bytes.is_empty() {
-            if file.exists() {
-                let _ = fs::remove_file(file);
-            }
+            let _ = fs::remove_file(file);
             None
         } else {
             let image = decode(bytes);
@@ -1171,7 +1357,7 @@ impl BackgroundEditor {
         let target = if self.minimized { 0. } else { 1. };
         let progress = self.owner.upgrade().and_then(|owner| {
             let motion = &owner.read(cx).pane_motion;
-            if !motion.enabled(macos::reduce_motion()) {
+            if !motion.enabled(platform::reduce_motion()) {
                 return None;
             }
             motion.progress_since(start, Instant::now())
@@ -1187,6 +1373,19 @@ impl BackgroundEditor {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.pending {
+            #[cfg(windows)]
+            if !self.closing {
+                cx.spawn(async move |editor, cx| {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let _ = editor.update(cx, |editor, cx| {
+                        if editor.pending && editor.closing {
+                            editor.discard_failed_draw(cx);
+                            editor.close(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
             self.closing = true;
             cx.notify();
             return;
@@ -1210,7 +1409,7 @@ impl BackgroundEditor {
         let Some(id) = self.library.active else {
             return;
         };
-        let Ok(files) = macos::pick_download_file(window) else {
+        let Ok(files) = platform::pick_download_file(cx, window) else {
             return;
         };
         cx.spawn(async move |editor, cx| {
@@ -1232,6 +1431,10 @@ impl BackgroundEditor {
                 if editor.library.active != Some(id) {
                     return;
                 }
+                #[cfg(windows)]
+                let previous_id = id;
+                #[cfg(windows)]
+                let id = Uuid::new_v4();
                 let gif_path = editor.path.join(format!("{id}.gif"));
                 let png_path = editor.path.join(format!("{id}.png"));
                 match result.and_then(|(data, poster, gif)| {
@@ -1246,8 +1449,17 @@ impl BackgroundEditor {
                 }) {
                     Ok(gif) => {
                         if let Some(record) = editor.active_mut() {
+                            #[cfg(windows)]
+                            {
+                                record.id = id;
+                            }
                             record.photo = true;
                             record.gif = gif.is_some();
+                        }
+                        #[cfg(windows)]
+                        {
+                            editor.library.active = Some(id);
+                            editor.changed_sources.extend([previous_id, id]);
                         }
                         editor.library.enabled = true;
                         editor.draw_source(true, gif, cx);
@@ -1946,7 +2158,11 @@ impl BackgroundEditor {
                             editor.dismiss_popup(window, cx);
                             if let Some(id) = editor.library.active {
                                 editor.library.records.retain(|record| record.id != id);
+                                #[cfg(windows)]
+                                editor.changed_sources.push(id);
+                                #[cfg(not(windows))]
                                 let _ = fs::remove_file(editor.path.join(format!("{id}.png")));
+                                #[cfg(not(windows))]
                                 let _ = fs::remove_file(editor.path.join(format!("{id}.gif")));
                                 if let Some(record) = editor.library.records.first() {
                                     editor.select(Some(record.id), cx);
@@ -2251,5 +2467,80 @@ impl Render for BackgroundEditor {
                     )),
             )
             .children(self.delete_dialog(cx))
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_background_failed_draw_then_switch_and_disable() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.json");
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let record = |id| json!({"id":id,"name":"test","photo":false,"effect":"none","preset":0,"params":{},"fade":100});
+    fs::write(
+        &file,
+        json!({"enabled":true,"active":first,"records":[record(first),record(second)]}).to_string(),
+    )
+    .unwrap();
+    let mut library = Library::load(dir.path());
+    let published = library.clone();
+    let replacement = Uuid::new_v4();
+    let source = dir.path().join(format!("{first}.png"));
+    let staged = dir.path().join(format!("{replacement}.png"));
+    fs::write(&source, b"original").unwrap();
+    fs::write(&staged, b"replacement").unwrap();
+    library.records[0].effect = "invalid".into();
+    library.records[0].id = replacement;
+    library.restore_saved(&published);
+    library.prune_sources(dir.path(), &mut vec![first, replacement]);
+    assert_eq!(fs::read(&source).unwrap(), b"original");
+    assert!(!staged.exists());
+    library.active = Some(second);
+    library.enabled = false;
+    fs::write(file, serde_json::to_vec(&library).unwrap()).unwrap();
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.records[0].effect, "none");
+    assert_eq!(saved.active, Some(second));
+    assert!(!saved.enabled);
+}
+
+#[cfg(test)]
+#[test]
+fn windows_background_library_failure_restores_frame() {
+    for (original, next) in [
+        (Some(&b"old"[..]), &b"new"[..]),
+        (Some(&b"old"[..]), &b""[..]),
+        (None, &b"new"[..]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let frame = path.join("active.png");
+        if let Some(bytes) = original {
+            fs::write(&frame, bytes).unwrap();
+        }
+        fs::create_dir(path.join("library.json")).unwrap();
+        let library = Library {
+            enabled: true,
+            ..Library::default()
+        };
+        assert!(library.save_frame(path, next).is_err());
+        assert_eq!(fs::read(&frame).ok().as_deref(), original);
+        assert_eq!(
+            fs::read_dir(path).unwrap().count(),
+            1 + usize::from(original.is_some())
+        );
+
+        fs::remove_dir(path.join("library.json")).unwrap();
+        library.save_frame(path, next).unwrap();
+        assert!(Library::load(path).enabled);
+        assert_eq!(
+            fs::read(frame).ok().as_deref(),
+            (!next.is_empty()).then_some(next)
+        );
+        assert_eq!(
+            fs::read_dir(path).unwrap().count(),
+            1 + usize::from(!next.is_empty())
+        );
     }
 }

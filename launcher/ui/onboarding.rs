@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     client::{self, WorkspaceStore},
-    icons, macos,
+    icons, platform,
 };
 
 const COMPLETE: &str = "OnboardingComplete";
@@ -62,7 +62,7 @@ impl Onboarding {
 
     fn light(&self) -> bool {
         match self.values["ColorScheme"].as_str() {
-            "auto" => macos::system_light(),
+            "auto" => platform::system_light(),
             "light" => true,
             _ => false,
         }
@@ -235,8 +235,9 @@ impl Workspace {
             window.set_background_appearance(background);
             self.window_background = Some(background);
         }
+        #[cfg(not(windows))]
         if let Some(glass) = theme::glass_effect() {
-            macos::adjust_glass(glass.blur, glass.saturation, glass.brightness);
+            platform::adjust_glass(glass.blur, glass.saturation, glass.brightness);
         }
         let appearance = flow.appearance;
         let layout = flow.layout();
@@ -360,8 +361,7 @@ impl Workspace {
                         .child(message.clone()),
                 )
             });
-        let controls = window
-            .is_fullscreen()
+        let controls = (!cfg!(windows) && window.is_fullscreen())
             .then(|| view::window_controls_position(self.pane_appearance, layout));
         let tab = view::tab_pill(true, 1.)
             .gap(px(view::TITLE_GAP))
@@ -376,6 +376,11 @@ impl Workspace {
         let side_width = self.side_toolbar_width(layout, max_width);
         let side_top = self.pane_chrome_top_inset() + top;
         let compact = self.pane_appearance.style == super::pane_appearance::Style::Compact;
+        let outer = if cfg!(windows) && !compact {
+            view::TOOLBAR_EDGE
+        } else {
+            edge
+        };
         let bottom_overlap = if compact {
             0.
         } else {
@@ -397,6 +402,10 @@ impl Workspace {
                     .pt(px(view::top_bar_padding(self.pane_appearance)))
                     .pl(px(88. + edge))
                     .pr_3()
+                    .when(cfg!(windows), |bar| {
+                        bar.pl(px(view::TOOLBAR_EDGE))
+                            .pr(px(view::WINDOW_BUTTONS_SPACE))
+                    })
                     .when_some(controls, |bar, position| {
                         bar.child(view::fullscreen_window_controls(position))
                     })
@@ -489,8 +498,8 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .mx(px(edge))
-                        .mb(px(edge))
+                        .mx(px(outer))
+                        .mb(px(outer))
                         .mt(px(if layout == Layout::Above {
                             top
                         } else {
@@ -513,6 +522,8 @@ impl Workspace {
                         row.child(self.onboarding_window_chrome(controls))
                     }),
             );
+        #[cfg(windows)]
+        let content = content.child(view::window_buttons::row(window, false));
         div().size_full().child(content)
     }
 }

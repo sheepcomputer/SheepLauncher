@@ -339,7 +339,7 @@ impl LogView {
         };
         let selection = self.selection();
         let offset = match key {
-            "a" if modifiers.platform => {
+            "a" if crate::workspace::input::shortcut(modifiers) => {
                 self.anchor = 0;
                 self.select(self.text.len(), true);
                 return true;
@@ -359,8 +359,10 @@ impl LogView {
                         .next()
                         .map_or(0, char::len_utf8)
             }
-            "home" | "up" if modifiers.platform => 0,
-            "end" | "down" if modifiers.platform => self.text.len(),
+            "home" | "up" if crate::workspace::input::shortcut_with_shift(modifiers) => 0,
+            "end" | "down" if crate::workspace::input::shortcut_with_shift(modifiers) => {
+                self.text.len()
+            }
             "home" => row.range.start,
             "end" => row.range.end,
             "up" | "down" => {
@@ -973,7 +975,11 @@ impl LogView {
                         body.accessibility_id(pane.map_or_else(||"console-output".to_string(), |id|format!("launcher-console-output-{id}")))
                             .role(Role::Region)
                             .aria_label(if pane.is_some() {"Selectable console text"} else {"Console output"})
-                            .aria_description("Use Shift and arrow keys to select, Command+A to select all, and Command+C to copy.")
+                            .aria_description(if cfg!(windows) {
+                                "Use Shift and arrow keys to select, Ctrl+A to select all, and Ctrl+C to copy."
+                            } else {
+                                "Use Shift and arrow keys to select, Command+A to select all, and Command+C to copy."
+                            })
                             .track_focus(&log.focus)
                             .tab_stop(true)
                             .cursor(CursorStyle::IBeam)
@@ -1006,7 +1012,7 @@ impl LogView {
                                 if !log.focus.is_focused(window) {
                                     return;
                                 }
-                                if event.keystroke.modifiers.platform && event.keystroke.key == "c" {
+                                if crate::workspace::input::shortcut(event.keystroke.modifiers) && event.keystroke.key == "c" {
                                     let selection = log.selection();
                                     if !selection.is_empty() {
                                         cx.write_to_clipboard(ClipboardItem::new_string(log.text[selection].to_owned()));

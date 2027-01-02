@@ -1,6 +1,7 @@
 use super::{Resource, enabled_name, pack_format::PackFormat};
 use crate::content::ResourceDetails;
 use crate::content::{names, read_bounded, read_file, regular, revision, valid_name};
+use crate::platform_fs::Snapshot;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -39,7 +40,7 @@ pub(crate) struct Index {
 }
 
 fn read_index(path: PathBuf) -> Option<Index> {
-    let meta = path.symlink_metadata().ok()?;
+    let meta = path.linked_snapshot().ok()?;
     if !regular(&meta) {
         return None;
     }
@@ -48,7 +49,7 @@ fn read_index(path: PathBuf) -> Option<Index> {
         .ok()?
         .parse::<toml::Table>()
         .ok()?;
-    if revision(&path.symlink_metadata().ok()?) != revision(&meta) {
+    if revision(&path.linked_snapshot().ok()?) != revision(&meta) {
         return None;
     }
     let string = |key: &str| {

@@ -11,7 +11,7 @@ use super::{
     DEFAULT_ACCENT_COLOR, DEFAULT_THEME, Preferences, apply_appearance, custom_theme, translate,
 };
 use crate::{
-    macos,
+    platform,
     workspace::{editor, theme, view::context_menu},
 };
 use custom_theme::Kind as ThemeKind;
@@ -790,7 +790,7 @@ impl Preferences {
             ),
             ThemeAction::Edit => self.open_theme_editor(id, cx),
             ThemeAction::Duplicate => {
-                let system_light = macos::system_light();
+                let system_light = platform::system_light();
                 cx.spawn(async move |weak, cx| {
                     let result = cx
                         .background_executor()

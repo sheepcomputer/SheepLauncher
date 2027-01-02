@@ -211,7 +211,13 @@ impl TextInput {
                 .map_or(self.value.len(), |(index, _)| self.cursor + index)
         };
 
-        match (stroke.key.as_str(), modifiers.platform) {
+        let shortcut = shortcut(modifiers);
+        let word_motion = if cfg!(windows) {
+            modifiers.control
+        } else {
+            modifiers.alt
+        };
+        match (stroke.key.as_str(), shortcut) {
             ("a", true) => self.select_all(window, cx),
             ("c" | "x", true) => {
                 if !self.secret && !range.is_empty() {
@@ -227,9 +233,9 @@ impl TextInput {
                 }
             }
             ("left", _) => {
-                let offset = if modifiers.platform {
+                let offset = if !cfg!(windows) && modifiers.platform {
                     0
-                } else if modifiers.alt {
+                } else if word_motion {
                     word_left()
                 } else if modifiers.shift || range.is_empty() {
                     previous
@@ -239,9 +245,9 @@ impl TextInput {
                 self.select(offset, modifiers.shift, window, cx);
             }
             ("right", _) => {
-                let offset = if modifiers.platform {
+                let offset = if !cfg!(windows) && modifiers.platform {
                     self.value.len()
-                } else if modifiers.alt {
+                } else if word_motion {
                     word_right()
                 } else if modifiers.shift || range.is_empty() {
                     next
@@ -250,7 +256,7 @@ impl TextInput {
                 };
                 self.select(offset, modifiers.shift, window, cx);
             }
-            ("enter", _) if self.multiline && !modifiers.platform => {
+            ("enter", _) if self.multiline && !modifiers.secondary(cx) => {
                 self.replace_text_in_range(None, "\n", window, cx);
             }
             ("up" | "down", _) if self.multiline => {
@@ -269,7 +275,11 @@ impl TextInput {
             ("end", _) => self.select(self.value.len(), modifiers.shift, window, cx),
             ("backspace" | "delete", _) => {
                 if range.is_empty() && self.marked.is_none() {
-                    self.anchor = match (stroke.key.as_str(), modifiers.platform, modifiers.alt) {
+                    self.anchor = match (
+                        stroke.key.as_str(),
+                        !cfg!(windows) && modifiers.platform,
+                        word_motion,
+                    ) {
                         ("backspace", true, _) => self.value[..self.cursor]
                             .rfind('\n')
                             .map_or(0, |index| index + 1),
@@ -769,5 +779,41 @@ impl Element for InputText {
             window.paint_quad(fill(caret, color("window.accentText").opacity(opacity)));
         }
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+    }
+}
+
+pub(super) fn shortcut(modifiers: gpui::Modifiers) -> bool {
+    if cfg!(windows) {
+        modifiers == gpui::Modifiers::control()
+    } else {
+        modifiers.platform
+    }
+}
+
+pub(super) fn shortcut_with_shift(mut modifiers: gpui::Modifiers) -> bool {
+    modifiers.shift = false;
+    shortcut(modifiers)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_edit_shortcuts_exclude_altgr_and_other_chords() {
+    use gpui::Modifiers;
+    assert!(shortcut(Modifiers::control()));
+    assert!(!shortcut(Modifiers::control_shift()));
+    assert!(shortcut_with_shift(Modifiers::control_shift()));
+    for other in [
+        Modifiers::command(),
+        Modifiers {
+            alt: true,
+            ..Modifiers::control()
+        },
+        Modifiers {
+            platform: true,
+            ..Modifiers::control()
+        },
+    ] {
+        assert!(!shortcut(other));
+        assert!(!shortcut_with_shift(other));
     }
 }

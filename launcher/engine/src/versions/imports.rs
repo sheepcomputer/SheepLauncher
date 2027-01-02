@@ -1,5 +1,6 @@
 use super::*;
 use crate::library::rename_exclusive;
+use crate::platform_fs::Snapshot;
 use revision::Stamp;
 use std::{
     fs::File,
@@ -23,7 +24,7 @@ struct Addition {
 
 impl Addition {
     fn matches(&self, path: &Path) -> bool {
-        matches!((self.file.metadata(), path.symlink_metadata()), (Ok(added), Ok(current))
+        matches!((self.file.snapshot(), path.linked_snapshot()), (Ok(added), Ok(current))
             if crate::library::identity(&added) == crate::library::identity(&current))
             && Stamp::read(path, MAX_JAR) == self.stamp
     }
@@ -142,7 +143,7 @@ impl Changes {
             if !self.reviewed.matches_backup(path, backup)
                 || (!self.added.iter().any(|added| &added.path == path)
                     && !path
-                        .symlink_metadata()
+                        .linked_snapshot()
                         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
             {
                 return Err(CHANGED.into());
@@ -180,7 +181,7 @@ fn input(path: &Path, extension: &str, limit: u64) -> Option<File> {
         return None;
     }
     let file = read_file(path, limit).ok()?;
-    (file.metadata().ok()?.len() > 0).then_some(file)
+    (file.snapshot().ok()?.len() > 0).then_some(file)
 }
 
 fn relative(path: &str) -> bool {

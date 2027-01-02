@@ -557,7 +557,7 @@ impl Preferences {
             self.choose_launcher_folder(key, cx);
             return;
         };
-        match crate::macos::pick_directory_in(window, start) {
+        match crate::platform::pick_directory_in(cx, window, start) {
             Ok(reply) => {
                 cx.spawn(async move |view, cx| {
                     if let Ok(paths) = reply.recv().await

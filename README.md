@@ -216,6 +216,80 @@ The first macOS Cargo build downloads checksum-pinned Nayuki QR Code Generator a
 
 JDK 17 builds the launcher’s Java helpers. Minecraft may need a different Java version depending on the instance.
 
+## Windows development preview
+
+The Windows preview targets Windows 11 ARM64 and x64. Install Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the compiler for your target architecture, Windows SDK and Clang tools. Put `clang-cl`, CMake, Ninja and a JDK 17 on your PATH. Set `JAVA_HOME` to the JDK directory. From the repository root in PowerShell, run
+
+```powershell
+.\tools\build-sheep.cmd
+.\build\windows\debug\SheepLauncher.exe --dir "$env:TEMP\SheepPreview" --alive
+```
+
+Keep the adjacent `jars` directory with the executable. It contains JavaCheck, NewLaunch and NewLaunchLegacy. Use `--release` for a release build or `--helpers-only` to rebuild just the debug helpers. The example writes `live.check` in a separate preview data folder. Without `--dir`, Sheep uses `%LOCALAPPDATA%\SheepLauncher`. A second invocation targeting the same data folder forwards its request to the running launcher.
+
+To target x64 from ARM64, install the Visual Studio x64 compiler and run `rustup target add x86_64-pc-windows-msvc`. Set `$env:CARGO_BUILD_TARGET = "x86_64-pc-windows-msvc"` before running the build script. The selected target shares the output directory with the native build.
+
+The launcher supports native file pickers, copying screenshots as images or files, taskbar launch progress, and .lnk shortcuts. Choose **Settings → Appearance → Window Icon** to change the running launcher’s icon. Explorer and pinned shortcuts use the executable’s default icon. The photo filters and animated effects use the WebView2 Runtime and WebGL 2 with the bundled editor. Drifting Colors runs locally without WebView2.
+
+Each Java process can contribute one embedded game window. If Sheep cannot safely embed a game, it leaves that game in a standalone window. Hidden tabs show the last captured frame. While a game has keyboard focus, these defaults are available.
+
+| Action | Shortcut |
+| --- | --- |
+| Focus the tab bar | Ctrl+Alt+M |
+| Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab |
+| Show the command palette | Ctrl+Shift+P |
+| Open settings | Ctrl+, |
+| Split right | Ctrl+D |
+| Toggle pane zoom | Ctrl+Shift+Enter |
+
+Change bindings in **Settings → Shortcuts**. Game shortcuts are active only while an embedded game has focus. Windows can reserve key combinations or another application can claim them. The in-game shortcut bridge does not register F12, keys above F20, or characters that require AltGr. Quit, group and instance actions remain available through the launcher.
+
+Windows Java discovery checks installed runtimes in both registry views, common vendor directories and the executable search path. The launcher uses `java.exe` for process input and output.
+
+Run `./tools/test-windows.ps1` for the same package and focused regression checks as Windows CI. On an interactive desktop, add `-InteractiveDesktop` to exercise the native picker and background renderer. The [Windows QA driver](qa/windows/README.md) checks an existing Microsoft session and restores the original synthetic instance selection after restart.
+
+To check only the Java launch protocol without an account or game download, build the helpers and run
+
+```powershell
+$env:SHEEP_TEST_JARS = (Resolve-Path .\build\windows\debug\jars).Path
+cargo test --locked --manifest-path launcher/Cargo.toml -p sheep-engine --lib windows_jvm_launch_protocol -- --ignored
+```
+
+### Windows packages and per-user installation
+
+Use Windows PowerShell from the repository root. Set the architecture to
+`arm64` or `x64` to match the toolchain you selected above.
+
+```powershell
+.\tools\build-sheep.cmd --release
+.\tools\package-windows.ps1 -Architecture arm64
+```
+
+The package builder checks the executable architecture, version and Java
+helpers. It writes a preview ZIP and SHA-256 file under `build\windows\packages`.
+Before using a distributed build, verify the ZIP against a digest obtained
+from a trusted source. The checksum alongside the archive detects corruption.
+For a release check, first sign and timestamp both the executable and
+`tools\install-windows.ps1`, then pass `-RequireSigned -SignerThumbprint`
+with the expected certificate thumbprint to the package builder. This checks
+those two signatures only. The ZIP and bundled JARs are outside their scope.
+
+Extract the ZIP into a new directory. Either run `SheepLauncher.exe` there
+or run this command from that directory to install for the current user.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install-windows.ps1
+```
+
+The installer adds a Start menu shortcut and an Installed Apps entry.
+Add `-DesktopShortcut` for a desktop icon or `-RegisterMrpack` for an
+Open With entry that opens the archive for review. The default app stays
+unchanged. Close Sheep and rerun the installer from a newly extracted
+package to update. It keeps the shortcut choices and attempts to restore
+the previous installation if a file or registration fails. Use Installed
+Apps or pass `-Uninstall` to remove the program. Launcher data remains in
+`%LOCALAPPDATA%\SheepLauncher` or the directory specified with `--dir`.
+
 ## Parallel development and test builds
 
 Keep `main` as the default branch. Feature and GUI agents each work on a

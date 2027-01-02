@@ -467,6 +467,7 @@ fn synthetic_probe(path: &Path) -> Result<Java, String> {
 fn selection(override_path: &str, offline: bool) -> java::Selection<'_> {
     java::Selection {
         override_path,
+        preferred_path: None,
         offline,
         report: &|_, _| {},
     }
@@ -503,6 +504,7 @@ fn java_compatibility_diagnostics_do_not_block_supported_heaps_or_explicit_opt_o
             &profile,
             java::Selection {
                 override_path: binary.to_str().unwrap(),
+                preferred_path: None,
                 offline: false,
                 report: &report,
             },
@@ -521,6 +523,68 @@ fn java_compatibility_diagnostics_do_not_block_supported_heaps_or_explicit_opt_o
         }
         assert_eq!(messages.into_inner(), levels);
     }
+}
+
+#[test]
+fn preferred_java_falls_back_to_compatible_managed_runtime_but_explicit_choices_win() {
+    let (_temp, engine) = fixture();
+    let preferred = fake_runtime(&engine.data.join("preferred")).join("bin/java");
+    let managed = fake_runtime(&engine.java_dir().unwrap()).join("bin/java");
+    let mut profile = selection_profile();
+    let probe = |path: &Path| {
+        Ok(Java {
+            version: if path == preferred { "17" } else { "21" }.into(),
+            ..synthetic_probe(path)?
+        })
+    };
+    let select = |settings: &Config, profile: &crate::metadata::Profile, explicit: &str| {
+        engine.select_java(
+            settings,
+            profile,
+            java::Selection {
+                preferred_path: Some(&preferred),
+                ..selection(explicit, true)
+            },
+            &|| false,
+            probe,
+        )
+    };
+    let mut settings = Config::new();
+    assert!(java::preferred_path(&settings, Some(Path::new("relative/java"))).is_none());
+    #[cfg(target_os = "macos")]
+    assert!(java::preferred_path(&settings, Some(Path::new("/usr/bin/java"))).is_none());
+    assert_eq!(select(&settings, &profile, "").unwrap().path, preferred);
+    profile.majors = vec![21];
+    assert_eq!(select(&settings, &profile, "").unwrap().path, managed);
+    assert!(select(&settings, &profile, preferred.to_str().unwrap()).is_err());
+    settings.insert("OverrideJavaLocation".into(), "true".into());
+    settings.insert("JavaPath".into(), preferred.to_str().unwrap().into());
+    assert!(select(&settings, &profile, "").is_err());
+    settings.insert("JavaPath".into(), managed.to_str().unwrap().into());
+    assert_eq!(select(&settings, &profile, "").unwrap().path, managed);
+    settings.insert("AutomaticJava".into(), "true".into());
+    assert_eq!(select(&settings, &profile, "").unwrap().path, managed);
+    let java = engine
+        .select_java(
+            &settings,
+            &profile,
+            java::Selection {
+                preferred_path: Some(&preferred),
+                ..selection("", true)
+            },
+            &|| false,
+            |path| {
+                if path == preferred {
+                    Err("Could not start java".into())
+                } else {
+                    probe(path)
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(java.path, managed);
+    profile.majors = vec![8];
+    assert!(select(&settings, &profile, "").is_err());
 }
 
 #[test]

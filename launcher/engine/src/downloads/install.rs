@@ -1,19 +1,19 @@
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot};
+use crate::platform_fs::{create_at, link_at, rename_at, unlink_at};
 use crate::{library::matches_path, storage::documents::Directory};
-use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, linkat, openat, renameat_with, unlinkat};
 use sha1::Sha1;
 use sha2::Sha512;
 use std::{
     fs::File,
     io::{Read, Seek, Write},
-    os::unix::fs::OpenOptionsExt,
 };
 
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
 const STAGE_CHANGED: &str = "The verified download changed before installation.";
 const STAGE_FAILED: &str = "Could not create temporary storage for the download.";
 
-fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+fn unchanged(before: &crate::platform_fs::Metadata, after: &crate::platform_fs::Metadata) -> bool {
     before.dev() == after.dev()
         && before.ino() == after.ino()
         && before.len() == after.len()
@@ -31,27 +31,23 @@ pub(super) fn alternate_exists(folder: &Path, filename: &str) -> bool {
     };
     !folder
         .join(alternate)
-        .symlink_metadata()
+        .linked_snapshot()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 pub(super) struct Fingerprint {
     pub sha512: String,
     pub sha1: String,
-    info: fs::Metadata,
+    info: crate::platform_fs::Metadata,
 }
 
 pub(super) fn fingerprint(path: &Path, include_sha1: bool) -> Option<Fingerprint> {
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+    let mut file = crate::platform_fs::open_read(path).ok()?;
     fingerprint_file(&mut file, include_sha1)
 }
 
 fn fingerprint_file(file: &mut File, include_sha1: bool) -> Option<Fingerprint> {
-    let info = file.metadata().ok()?;
+    let info = file.snapshot().ok()?;
     if !info.is_file()
         || (!include_sha1 && info.nlink() != 1)
         || info.len() == 0
@@ -77,7 +73,7 @@ fn fingerprint_file(file: &mut File, include_sha1: bool) -> Option<Fingerprint> 
             sha1.update(&buffer[..count]);
         }
     }
-    let after = file.metadata().ok()?;
+    let after = file.snapshot().ok()?;
     if after.len() != total || !unchanged(&info, &after) {
         return None;
     }
@@ -117,7 +113,7 @@ pub(super) struct Prepared<'a> {
     directory: &'a Directory,
     name: String,
     file: File,
-    revision: fs::Metadata,
+    revision: crate::platform_fs::Metadata,
     published: bool,
 }
 
@@ -126,18 +122,8 @@ impl<'a> Prepared<'a> {
         if !directory.current_directory() {
             return Err(STAGE_CHANGED.into());
         }
-        let flags =
-            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let file = File::from(
-            openat(
-                &directory.directory,
-                &name,
-                flags,
-                Mode::from_bits_truncate(0o600),
-            )
-            .map_err(|_| STAGE_FAILED)?,
-        );
-        let revision = file.metadata().map_err(|_| STAGE_FAILED)?;
+        let file = create_at(&directory.directory, &name, 0o600, true).map_err(|_| STAGE_FAILED)?;
+        let revision = file.snapshot().map_err(|_| STAGE_FAILED)?;
         Ok(Self {
             directory,
             name,
@@ -160,18 +146,18 @@ impl<'a> Prepared<'a> {
             && matches_path(&self.file, &self.directory.root.join(&self.name))
             && self
                 .file
-                .metadata()
+                .snapshot()
                 .is_ok_and(|info| unchanged(&self.revision, &info))
     }
 
     fn refresh_revision(&mut self) -> Reply<()> {
-        self.revision = self.file.metadata().map_err(|_| STAGE_CHANGED)?;
+        self.revision = self.file.snapshot().map_err(|_| STAGE_CHANGED)?;
         Ok(())
     }
 
     fn matches(&self, path: &Path) -> bool {
         matches_path(&self.file, path)
-            && self.file.metadata().is_ok_and(|info| {
+            && self.file.snapshot().is_ok_and(|info| {
                 info.len() == self.revision.len()
                     && info.mtime() == self.revision.mtime()
                     && info.mtime_nsec() == self.revision.mtime_nsec()
@@ -186,13 +172,13 @@ impl Drop for Prepared<'_> {
         let rolled_back = self.revision.nlink() == 2
             && self.directory.current_directory()
             && self.matches(&path)
-            && self.file.metadata().is_ok_and(|m| m.nlink() == 1);
+            && self.file.snapshot().is_ok_and(|m| m.nlink() == 1);
         let linked = self.published
             && self.directory.current_directory()
             && matches_path(&self.file, &path)
-            && self.file.metadata().is_ok_and(|info| info.nlink() >= 2);
+            && self.file.snapshot().is_ok_and(|info| info.nlink() >= 2);
         if self.current() || rolled_back || linked {
-            let _ = unlinkat(&self.directory.directory, &self.name, AtFlags::empty());
+            let _ = unlink_at(&self.directory.directory, &self.name);
         }
     }
 }
@@ -206,11 +192,11 @@ pub(super) enum ReplacementPhase {
 
 impl Fingerprint {
     fn matches(&self, path: &Path) -> bool {
-        path.symlink_metadata()
+        path.linked_snapshot()
             .is_ok_and(|actual| self.same_file(&actual))
     }
 
-    fn same_file(&self, actual: &fs::Metadata) -> bool {
+    fn same_file(&self, actual: &crate::platform_fs::Metadata) -> bool {
         actual.is_file()
             && actual.dev() == self.info.dev()
             && actual.ino() == self.info.ino()
@@ -245,7 +231,7 @@ impl Fingerprint {
         let backups = Directory::open(&directory, changed, changed)?;
         let previous = crate::library::read_file(dest, MAX_SIZE).map_err(|_| changed)?;
         if !previous
-            .metadata()
+            .snapshot()
             .is_ok_and(|info| unchanged(&self.info, &info))
             || !matches_path(&previous, dest)
             || !folder.current_directory()
@@ -256,14 +242,8 @@ impl Fingerprint {
         if !stage.current() {
             return Err(STAGE_CHANGED.into());
         }
-        linkat(
-            &folder.directory,
-            name,
-            &backups.directory,
-            &backup_name,
-            AtFlags::empty(),
-        )
-        .map_err(|_| "Could not preserve the previous file. The replacement was canceled.")?;
+        link_at(&folder.directory, name, &backups.directory, &backup_name)
+            .map_err(|_| "Could not preserve the previous file. The replacement was canceled.")?;
         if !backups.current_directory()
             || !folder.current_directory()
             || !matches_path(&previous, &backup)
@@ -315,12 +295,12 @@ impl Fingerprint {
         )?;
         let saved = backup.file_name().ok_or(STAGE_FAILED)?;
         let exchange = || {
-            renameat_with(
+            rename_at(
                 &stage.directory.directory,
                 &stage.name,
                 &destination.directory,
                 name,
-                RenameFlags::EXCHANGE,
+                true,
             )
         };
         let discard_backup = || {
@@ -328,7 +308,7 @@ impl Fingerprint {
                 && destination.current_directory()
                 && backups.current_directory()
                 && self.matches(backup)
-                && unlinkat(&backups.directory, saved, AtFlags::empty()).is_ok()
+                && unlink_at(&backups.directory, saved).is_ok()
         };
         let ready = validate(ReplacementPhase::BackedUp);
         if ready.is_err()
@@ -364,7 +344,7 @@ impl Fingerprint {
             && self.matches(&original)
             && backups.current_directory()
             && self.matches(backup)
-            && unlinkat(&stage.directory.directory, &stage.name, AtFlags::empty()).is_ok()
+            && unlink_at(&stage.directory.directory, &stage.name).is_ok()
         {
             committed = validate(ReplacementPhase::Commit);
             if committed.is_ok() {
@@ -373,7 +353,7 @@ impl Fingerprint {
         }
         if ours() && self.matches(&original) && exchange().is_ok() {
             if stage.matches(&original) && self.matches(dest) {
-                let _ = unlinkat(&stage.directory.directory, &stage.name, AtFlags::empty());
+                let _ = unlink_at(&stage.directory.directory, &stage.name);
                 if discard_backup() {
                     committed?;
                 }
@@ -382,12 +362,12 @@ impl Fingerprint {
             && backups.current_directory()
             && self.matches(backup)
             && ours()
-            && renameat_with(
+            && rename_at(
                 &backups.directory,
                 saved,
                 &destination.directory,
                 name,
-                RenameFlags::EXCHANGE,
+                true,
             )
             .is_ok()
         {
@@ -396,19 +376,19 @@ impl Fingerprint {
                 && destination.current_directory()
             {
                 if self.matches(dest) {
-                    if unlinkat(&backups.directory, saved, AtFlags::empty()).is_ok() {
+                    if unlink_at(&backups.directory, saved).is_ok() {
                         committed.map_err(|error| {
                             format!("{error} The original archive was restored.")
                         })?;
                     }
                     return Err("The replacement changed during installation. The original was restored from its backup. Check the instance folder before trying again.".into());
                 }
-                let _ = renameat_with(
+                let _ = rename_at(
                     &backups.directory,
                     saved,
                     &destination.directory,
                     name,
-                    RenameFlags::EXCHANGE,
+                    true,
                 );
             }
         } else if stage.directory.current_directory()
@@ -416,7 +396,7 @@ impl Fingerprint {
             && self.matches(&original)
             && self.matches(backup)
         {
-            let _ = unlinkat(&stage.directory.directory, &stage.name, AtFlags::empty());
+            let _ = unlink_at(&stage.directory.directory, &stage.name);
         }
         Err(format!(
             "The replacement changed during installation. Check the selected file and {relative}."
@@ -489,7 +469,7 @@ pub(super) const DEPENDENCY_CHANGED: &str =
 
 struct RequiredFile {
     path: PathBuf,
-    info: fs::Metadata,
+    info: crate::platform_fs::Metadata,
     _file: File,
 }
 
@@ -497,7 +477,7 @@ impl RequiredFile {
     fn capture(folder: &Path, name: &str) -> Reply<Self> {
         let path = files::child(folder, name)?;
         let file = crate::library::read_file(&path, MAX_SIZE).map_err(|_| DEPENDENCY_CHANGED)?;
-        let info = file.metadata().map_err(|_| DEPENDENCY_CHANGED)?;
+        let info = file.snapshot().map_err(|_| DEPENDENCY_CHANGED)?;
         if !info.is_file() || info.nlink() != 1 || !matches_resource(&path, &info) {
             return Err(DEPENDENCY_CHANGED.into());
         }
@@ -509,8 +489,8 @@ impl RequiredFile {
     }
 }
 
-fn matches_resource(path: &Path, expected: &fs::Metadata) -> bool {
-    path.symlink_metadata().is_ok_and(|actual| {
+fn matches_resource(path: &Path, expected: &crate::platform_fs::Metadata) -> bool {
+    path.linked_snapshot().is_ok_and(|actual| {
         actual.is_file() && actual.nlink() == expected.nlink() && unchanged(expected, &actual)
     }) && path
         .parent()
@@ -518,7 +498,7 @@ fn matches_resource(path: &Path, expected: &fs::Metadata) -> bool {
         .is_some_and(|(parent, name)| !alternate_exists(parent, name))
 }
 
-struct Published(Vec<(PathBuf, Option<fs::Metadata>)>);
+struct Published(Vec<(PathBuf, Option<crate::platform_fs::Metadata>)>);
 
 impl Published {
     fn check(&self) -> Reply<()> {
@@ -541,7 +521,7 @@ impl Published {
         for (path, revision) in self.0 {
             let unchanged = current()
                 && revision.is_some_and(|before| {
-                    path.symlink_metadata()
+                    path.linked_snapshot()
                         .is_ok_and(|after| unchanged(&before, &after))
                 });
             if !unchanged || fs::remove_file(&path).is_err() {
@@ -572,7 +552,7 @@ pub(super) fn write_index(
     item: &Resource,
     filename: &str,
     locked: bool,
-    existing_revision: Option<fs::Metadata>,
+    existing_revision: Option<crate::platform_fs::Metadata>,
 ) -> Result<(), String> {
     let mut versions = array(&item.version["game_versions"])
         .iter()
@@ -655,7 +635,7 @@ version = "{}"
     let previous = if let Some(original) = existing_revision {
         let document = folder.read_limited(name, 1024 * 1024)?.ok_or(changed)?;
         if !path
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|m| unchanged(&original, &m))
         {
             return Err(changed.into());
@@ -668,7 +648,7 @@ version = "{}"
     if previous.is_some()
         && folder
             .directory
-            .metadata()
+            .snapshot()
             .map_err(|_| cannot_save)?
             .permissions()
             .readonly()
@@ -737,7 +717,7 @@ impl Catalog<'_> {
         let path = files::child(&dir, &index)?;
         let mut locked = false;
         let existing_revision = if let Some(existing) = existing {
-            let info = path.symlink_metadata().map_err(|e| e.to_string())?;
+            let info = path.linked_snapshot().map_err(|e| e.to_string())?;
             if crate::content::revision(&info) != existing.revision {
                 return Err("The Packwiz index changed during installation.".into());
             }
@@ -871,7 +851,7 @@ impl Catalog<'_> {
                         .replace(&self.root, &dest, verified, check_replacement)
                         .map(Some);
                 }
-                if dest.symlink_metadata().is_ok() || alternate_exists(&self.folder, name) {
+                if dest.linked_snapshot().is_ok() || alternate_exists(&self.folder, name) {
                     return Err(format!(
                         "Could not install {name}. A file with this name is already present in the instance."
                     ));
@@ -881,12 +861,11 @@ impl Catalog<'_> {
                 if !verified.current() || !folder.current_directory() {
                     return Err(STAGE_CHANGED.into());
                 }
-                rustix::fs::linkat(
+                link_at(
                     &verified.directory.directory,
                     &verified.name,
                     &folder.directory,
                     *name,
-                    AtFlags::empty(),
                 )
                 .map_err(|_| {
                     format!(
@@ -894,7 +873,7 @@ impl Catalog<'_> {
                     )
                 })?;
                 verified.published = true;
-                let revision = verified.file.metadata().ok().filter(|info| {
+                let revision = verified.file.snapshot().ok().filter(|info| {
                     info.nlink() == 2 && verified.matches(&dest) && folder.current_directory()
                 });
                 if revision.is_none() {
@@ -1051,7 +1030,7 @@ mod tests {
         let original = fingerprint(&dest, false).unwrap();
         fs::rename(&path, root.join("saved")).unwrap();
         fs::write(&path, b"verified").unwrap();
-        let inode = path.metadata().unwrap().ino();
+        let inode = path.snapshot().unwrap().ino();
         assert_eq!(
             original
                 .replace(root, &dest, &prepared, |_| Ok(()))
@@ -1062,7 +1041,7 @@ mod tests {
         drop(stage);
         assert_eq!(fs::read(&dest).unwrap(), b"original");
         assert_eq!(fs::read(&path).unwrap(), b"verified");
-        assert_eq!(path.metadata().unwrap().ino(), inode);
+        assert_eq!(path.snapshot().unwrap().ino(), inode);
         assert_eq!(fs::read(root.join("saved")).unwrap(), b"verified");
         assert!(
             fs::read_dir(root.join(".sheep-resource-backups"))
@@ -1093,7 +1072,7 @@ mod tests {
         assert_eq!(fs::read(&backup).unwrap(), b"original");
         assert_eq!(fs::read(&dest).unwrap(), b"original");
         assert!(prepared.current());
-        let published = Published(vec![(dest.clone(), dest.symlink_metadata().ok())]);
+        let published = Published(vec![(dest.clone(), dest.linked_snapshot().ok())]);
         fs::rename(&dest, root.join("held")).unwrap();
         fs::write(&dest, b"original").unwrap();
         let error = published.rollback("Install failed.".into(), || true);
@@ -1141,7 +1120,7 @@ mod tests {
                 assert_eq!(fs::read(&displaced).unwrap(), b"external");
                 assert!(original.matches(&dest));
                 assert_eq!(fs::read(&dest).unwrap(), b"original");
-                assert_eq!(dest.metadata().unwrap().nlink(), 1);
+                assert_eq!(dest.snapshot().unwrap().nlink(), 1);
                 assert!(!backup.exists());
             } else {
                 if target == "backup" {
@@ -1190,10 +1169,10 @@ mod tests {
         let target = super::super::tests::catalog(&engine, "mod");
         let file = target.folder.join("first.jar");
         fs::write(&file, b"pack").unwrap();
-        let published = Published(vec![(file.clone(), file.symlink_metadata().ok())]);
+        let published = Published(vec![(file.clone(), file.linked_snapshot().ok())]);
         let moved = temp.path().join("moved");
         fs::rename(&target.folder, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &target.folder).unwrap();
+        crate::platform_fs::symlink(&moved, &target.folder).unwrap();
         let error = published.rollback("Install failed.".into(), || {
             target.approved_folder().is_ok()
         });
@@ -1245,7 +1224,7 @@ mod tests {
             drop(stage);
             assert!(!directory.exists());
             if let Some(edit) = edit {
-                assert_eq!(first.metadata().unwrap().nlink(), 1);
+                assert_eq!(first.snapshot().unwrap().nlink(), 1);
                 assert_eq!(fs::read_to_string(&first).unwrap(), edit);
                 assert!(error.contains("Check these files in the instance: first.jar"));
             } else {

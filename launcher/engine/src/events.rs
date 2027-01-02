@@ -64,6 +64,28 @@ pub struct LaunchIdentity {
     pub username: String,
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct GameProcess(pub(crate) std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl std::os::windows::io::AsRawHandle for GameProcess {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.0.as_raw_handle()
+    }
+}
+
+#[cfg(windows)]
+impl PartialEq for GameProcess {
+    fn eq(&self, other: &Self) -> bool {
+        std::os::windows::io::AsRawHandle::as_raw_handle(self)
+            == std::os::windows::io::AsRawHandle::as_raw_handle(other)
+    }
+}
+
+#[cfg(windows)]
+impl Eq for GameProcess {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchState {
     Progress(LaunchProgress),
@@ -73,6 +95,8 @@ pub enum LaunchState {
     },
     Started {
         pid: u32,
+        #[cfg(windows)]
+        process: Option<GameProcess>,
         identity: Option<LaunchIdentity>,
         hide_launcher: bool,
     },

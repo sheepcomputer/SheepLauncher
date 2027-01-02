@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -299,10 +298,7 @@ pub(super) fn installed_colors(root: &Path) -> BTreeMap<String, Definition> {
 }
 
 fn definition_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    let file = crate::platform::open_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > PALETTE_BYTES {
         return Err(invalid(
@@ -627,6 +623,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+#[cfg(unix)]
 pub(super) fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let source = CString::new(source.as_os_str().as_bytes())?;
@@ -649,4 +646,18 @@ pub(super) fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+#[cfg(windows)]
+pub(super) fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
+    let destination: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileW(source.as_ptr(), destination.as_ptr())
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

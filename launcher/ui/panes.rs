@@ -14,7 +14,7 @@ use gpui::{
 
 use super::{
     CloseMember, CloseTarget, Session, Tab, Workspace,
-    pane_appearance::{self, GameFill, HighlightAnimation},
+    pane_appearance::{self, HighlightAnimation},
     pane_highlight,
     tabs::{Axis, Direction, Divider, PaneLayout, PaneRect, Tabs},
     theme::{color, preset_color},
@@ -23,7 +23,7 @@ use super::{
 use crate::{
     keybindings::{PaneAction, PaneDirection},
     launch::RunningGame,
-    macos,
+    platform,
 };
 
 const BORDER: f32 = 1.;
@@ -168,14 +168,18 @@ pub(super) fn layout_size(
 impl Divider {
     fn resize_zone(self, width: f32, height: f32) -> PaneRect {
         let mut zone = self.rect;
+        #[cfg(windows)]
+        let reach = |gap: f32| (5. - gap / 2.).max(BORDER);
+        #[cfg(not(windows))]
+        let reach = |gap: f32| if gap == 0. { 5. } else { BORDER };
         match self.axis {
             Axis::Horizontal => {
-                let reach = if zone.width == 0. { 5. } else { BORDER };
+                let reach = reach(zone.width * width);
                 zone.x -= reach / width;
                 zone.width += 2. * reach / width;
             }
             Axis::Vertical => {
-                let reach = if zone.height == 0. { 5. } else { BORDER };
+                let reach = reach(zone.height * height);
                 zone.y -= reach / height;
                 zone.height += 2. * reach / height;
             }
@@ -247,7 +251,8 @@ impl Workspace {
         let insets_changed = self.pane_insets != insets;
         if insets_changed {
             self.pane_insets = insets;
-            macos::set_overview_pane_insets(insets);
+            #[cfg(not(windows))]
+            platform::set_overview_pane_insets(insets);
         }
         let size = Self::pane_area(window.viewport_size(), insets, fullscreen_inset);
         if insets_changed || self.pane_size != size {
@@ -334,7 +339,10 @@ impl Workspace {
             .collect()
     }
 
-    pub(super) fn game_occlusions(&self, games: &[(u32, [f32; 4])]) -> Vec<macos::PaneOcclusion> {
+    pub(super) fn game_occlusions(
+        &self,
+        games: &[(u32, [f32; 4])],
+    ) -> Vec<platform::PaneOcclusion> {
         let mut cutouts = Vec::new();
         if games.is_empty() || self.game_only.is_some() {
             return cutouts;
@@ -346,7 +354,7 @@ impl Workspace {
                 let x1 = (x + width).min(right);
                 let y1 = (y + height).min(bottom);
                 if x1 > x0 && y1 > y0 {
-                    cutouts.push(macos::PaneOcclusion {
+                    cutouts.push(platform::PaneOcclusion {
                         pid,
                         bounds: [x0, y0, x1 - x0, y1 - y0],
                         pointer_only: false,
@@ -390,7 +398,7 @@ impl Workspace {
                         let bottom =
                             ((top_edge + (zone.y + zone.height) * h) / ph).min(top + height);
                         if right > x && bottom > y {
-                            cutouts.push(macos::PaneOcclusion {
+                            cutouts.push(platform::PaneOcclusion {
                                 pid,
                                 bounds: [x, y, right - x, bottom - y],
                                 pointer_only: true,
@@ -404,7 +412,7 @@ impl Workspace {
                     let x1 = (left + width).min(x + w);
                     let y1 = (top + height).min(y + h);
                     if x1 > x0 && y1 > y0 {
-                        cutouts.push(macos::PaneOcclusion {
+                        cutouts.push(platform::PaneOcclusion {
                             pid,
                             bounds: [x0, y0, x1 - x0, y1 - y0],
                             pointer_only: false,
@@ -458,7 +466,10 @@ impl Workspace {
             && &target != self.tabs.selected()
         {
             self.tabs.select(target);
+            #[cfg(not(windows))]
             self.publish_launcher_focus();
+            #[cfg(windows)]
+            self.scroll_to_selected_tab();
             cx.notify();
         }
     }
@@ -579,8 +590,14 @@ impl Workspace {
         (super::theme::number("sidebar.borderRadius") - inset).max(0.)
     }
 
+    #[cfg(windows)]
+    pub(super) fn pane_program_color(&self, _: Option<u32>) -> Option<Rgba> {
+        None
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn pane_program_color(&self, pid: Option<u32>) -> Option<Rgba> {
-        if self.pane_appearance.game_fill == GameFill::Always {
+        if self.pane_appearance.game_fill == pane_appearance::GameFill::Always {
             return None;
         }
         self.selection.as_ref().ok()?.pane_program_color(pid?, true)
@@ -610,7 +627,7 @@ impl Workspace {
         let [w, h] = self.content_size();
         let layout = WorkspaceLayout::new(self.tabs.layout(w, h), [w, h], self.pane_appearance);
         let split = layout.split.panes.len() > 1;
-        let reduced_motion = macos::reduce_motion();
+        let reduced_motion = platform::reduce_motion();
         let animate_background = (!self.pause_animated_backgrounds || window.is_window_active())
             && self.pane_motion.enabled(reduced_motion)
             && layout
@@ -697,6 +714,7 @@ impl Workspace {
                             .is_some_and(|focus| focus.contains_focused(window, cx))
                     {
                         window.blur(cx);
+                        #[cfg(not(windows))]
                         if this.publish_game_header_chrome(&[]) {
                             cx.notify();
                         }
@@ -785,7 +803,24 @@ impl Workspace {
                                     div()
                                         .size_full()
                                         .opacity(opacity)
-                                        .child(self.session_body(leaf, Some(cx))),
+                                        .child(self.session_body(leaf, Some(cx)))
+                                        .map(|panel| {
+                                            #[cfg(windows)]
+                                            let panel = panel.when_some(
+                                                pid.filter(|_| self.requires_game_underlay())
+                                                    .and_then(|pid| self.games.cached_preview(pid)),
+                                                |panel, image| {
+                                                    panel.child(
+                                                        gpui::img(image)
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .size_full()
+                                                            .object_fit(gpui::ObjectFit::Contain),
+                                                    )
+                                                },
+                                            );
+                                            panel
+                                        }),
                                 ),
                         )
                     })
@@ -973,12 +1008,12 @@ impl Workspace {
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_mouse_move(move |event, _, cx| {
                         if event.pressed_button.is_none() && !cx.has_active_drag() {
-                            macos::pane_resize_cursor(Some(cursor));
+                            platform::pane_resize_cursor(Some(cursor));
                         }
                     })
                     .on_hover(cx.listener(move |this, inside: &bool, _, _| {
                         if this.pane_resize.is_none() {
-                            macos::pane_resize_cursor(inside.then_some(cursor));
+                            platform::pane_resize_cursor(inside.then_some(cursor));
                         }
                     }))
                     .on_mouse_down(
@@ -996,7 +1031,7 @@ impl Workspace {
                                     },
                                 });
                                 this.hovered_game = None;
-                                macos::pane_resize_cursor(Some(cursor));
+                                platform::pane_resize_cursor(Some(cursor));
                             }
                             this.publish_launcher_focus();
                             cx.notify();
@@ -1194,7 +1229,7 @@ impl Workspace {
         }
         let size = self.content_size();
         if let Some(drag) = &mut self.pane_resize {
-            macos::pane_resize_cursor(Some(drag.cursor));
+            platform::pane_resize_cursor(Some(drag.cursor));
             if drag.resize(&mut self.tabs, size, event) {
                 self.placement_pending = true;
                 cx.notify();
@@ -1204,7 +1239,7 @@ impl Workspace {
 
     pub(super) fn cancel_pane_resize(&mut self) {
         self.pane_resize = None;
-        macos::pane_resize_cursor(None);
+        platform::pane_resize_cursor(None);
     }
 
     fn end_pane_drag(&mut self, cx: &mut Context<Self>) {

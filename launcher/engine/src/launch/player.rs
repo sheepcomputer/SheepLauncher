@@ -1,8 +1,8 @@
 use super::*;
+use crate::platform_fs::{MetadataExt, Snapshot, open_read};
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -20,7 +20,7 @@ fn copy_tree(
             return Err("Aborted".into());
         }
         let entry = entry.map_err(|e| e.to_string())?;
-        let metadata = entry.path().symlink_metadata().map_err(|e| e.to_string())?;
+        let metadata = entry.path().linked_snapshot().map_err(|e| e.to_string())?;
         let output = target.map(|dir| dir.join(entry.file_name()));
         if metadata.is_dir() {
             if let Some(path) = &output {
@@ -29,12 +29,8 @@ fn copy_tree(
             copy_tree(&entry.path(), output.as_deref(), cancelled)?;
         } else if metadata.is_file() && (target.is_some() || metadata.nlink() == 1) {
             if let Some(path) = output {
-                let mut input = File::options()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(entry.path())
-                    .map_err(|e| e.to_string())?;
-                let actual = input.metadata().map_err(|e| e.to_string())?;
+                let mut input = open_read(&entry.path()).map_err(|e| e.to_string())?;
+                let actual = input.snapshot().map_err(|e| e.to_string())?;
                 if !actual.is_file()
                     || actual.dev() != metadata.dev()
                     || actual.ino() != metadata.ino()
@@ -106,7 +102,7 @@ impl Engine {
         };
         let config = path.join("instance.cfg");
         if !config
-            .symlink_metadata()
+            .linked_snapshot()
             .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
         {
             return Err("The player instance is missing a readable configuration.".into());
@@ -136,7 +132,7 @@ impl Engine {
         environment: &str,
         player: &str,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(PathBuf, File, String), String> {
+    ) -> Result<(PathBuf, crate::InstanceLock, String), String> {
         let destination = self.player_destination(uuid, environment, player)?;
         self.check_player_source(source, uuid)?;
         let _worker = self.begin_staging()?;
@@ -161,9 +157,7 @@ impl Engine {
         let root = staging
             .as_ref()
             .map_or(destination.as_path(), |dir| dir.path());
-        let lock =
-            File::open(root).map_err(|_| "This player instance is locked or unavailable.")?;
-        lock.try_lock()
+        let lock = Self::lock_instance_directory(root)
             .map_err(|_| "This player instance is locked or unavailable.")?;
         if staging.is_some() {
             copy_tree(source, Some(root), &cancelled)?;
@@ -176,7 +170,7 @@ impl Engine {
         let config = root.join("instance.cfg");
         if !crate::library::matches_path(&lock, root)
             || !config
-                .symlink_metadata()
+                .linked_snapshot()
                 .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
         {
             return Err("The player instance is missing a readable configuration.".into());

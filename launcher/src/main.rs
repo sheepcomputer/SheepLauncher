@@ -1,34 +1,35 @@
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod backend;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod client;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod icons;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod keybindings;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 mod launch;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
-mod macos;
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
+mod platform;
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 #[path = "../ui/mod.rs"]
 mod workspace;
 
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 gpui::actions!(launcher, [Quit, CloseAuxiliaryWindow]);
 
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn configure_shortcuts(
     bindings: &keybindings::TabKeybindings,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     configure_launcher_shortcuts(bindings, cx);
     configure_focus_shortcut(bindings).inspect_err(|_| {
-        macos::register_tabs_hotkey(None);
+        #[cfg(not(windows))]
+        platform::register_tabs_hotkey(None);
     })
 }
 
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut gpui::App) {
     use gpui::{Action, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem};
     use keybindings::{PaneAction, TabCommand, WORKSPACE_KEY_CONTEXT};
@@ -36,8 +37,9 @@ fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut
     let workspace_context = KeyBindingContextPredicate::parse(WORKSPACE_KEY_CONTEXT).unwrap();
     let auxiliary_close_context =
         KeyBindingContextPredicate::parse("AuxiliaryWindow && !TextInput").unwrap();
+    let close = if cfg!(windows) { "ctrl-w" } else { "cmd-w" };
     let mut keys = vec![KeyBinding::new(
-        "cmd-w",
+        close,
         CloseAuxiliaryWindow,
         Some("AuxiliaryWindow"),
     )];
@@ -79,7 +81,7 @@ fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut
                 )
                 .expect("validated shortcut must round-trip through GPUI"),
             );
-            if command == TabCommand::Pane(PaneAction::Close) && keystroke != "cmd-w" {
+            if command == TabCommand::Pane(PaneAction::Close) && keystroke != close {
                 keys.push(
                     KeyBinding::load(
                         &keystroke,
@@ -142,14 +144,15 @@ fn configure_launcher_shortcuts(bindings: &keybindings::TabKeybindings, cx: &mut
             items: pane_items,
         },
     ]);
-    macos::set_launcher_menu_icons(cx);
+    #[cfg(not(windows))]
+    platform::set_launcher_menu_icons(cx);
 }
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<(), String> {
     let binding = bindings.binding(keybindings::TabCommand::FocusTabBar);
     let row = binding.map(keybindings::TabBinding::native_row);
-    if macos::register_tabs_hotkey(row.as_deref()) {
+    if platform::register_tabs_hotkey(row.as_deref()) {
         return Ok(());
     }
     Err(match binding {
@@ -159,6 +162,11 @@ fn configure_focus_shortcut(bindings: &keybindings::TabKeybindings) -> Result<()
         ),
         None => "macOS couldn’t remove the global Focus Tab Bar shortcut.".into(),
     })
+}
+
+#[cfg(windows)]
+fn configure_focus_shortcut(_: &keybindings::TabKeybindings) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
@@ -181,9 +189,16 @@ fn listen_for_shutdown(cx: &gpui::App) {
     .detach();
 }
 
-#[cfg(any(target_os = "macos", all(clippy, workspace_linux_lint)))]
+#[cfg(any(windows, target_os = "macos", all(clippy, workspace_linux_lint)))]
 fn main() {
-    use gpui::{QuitMode, TitlebarOptions, WindowOptions, point, prelude::*, px};
+    #[cfg(windows)]
+    unsafe {
+        std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
+    }
+
+    use gpui::{QuitMode, TitlebarOptions, WindowOptions, prelude::*};
+    #[cfg(not(windows))]
+    use gpui::{point, px};
 
     use backend::{Configuration, Invocation, OpenRequest};
     fn fail(error: String) -> ! {
@@ -234,12 +249,14 @@ fn main() {
             }
             std::process::exit(0);
         };
+        #[cfg(not(windows))]
         listen_for_shutdown(cx);
         gpui_component::init(cx);
-        cx.set_reduce_motion(macos::reduce_motion());
+        cx.set_reduce_motion(platform::reduce_motion());
         cx.on_action(|_: &Quit, cx| cx.quit());
+        #[cfg(not(windows))]
         cx.on_app_quit(|_| {
-            macos::prepare_windows_for_shutdown();
+            platform::prepare_windows_for_shutdown();
             std::future::ready(())
         })
         .detach();
@@ -248,6 +265,9 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Workspace".into()),
                     appears_transparent: true,
+                    #[cfg(windows)]
+                    traffic_light_position: None,
+                    #[cfg(not(windows))]
                     traffic_light_position: Some(point(
                         px(workspace::WINDOW_CONTROLS_LEFT),
                         px(15.0),
@@ -255,16 +275,20 @@ fn main() {
                 }),
                 is_minimizable: true,
                 app_owns_titlebar_drag: true,
-                ..macos::overview_window_options(cx)
+                ..platform::overview_window_options(cx)
             },
-            move |window, cx| cx.new(|cx| workspace::Workspace::new(window, owner, invocation, cx)),
+            move |window, cx| {
+                #[cfg(windows)]
+                platform::round_window(window);
+                cx.new(|cx| workspace::Workspace::new(window, owner, invocation, cx))
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
 
-#[cfg(not(any(target_os = "macos", all(clippy, workspace_linux_lint))))]
+#[cfg(not(any(windows, target_os = "macos", all(clippy, workspace_linux_lint))))]
 fn main() {
-    eprintln!("Minecraft Workspace currently requires macOS.");
+    eprintln!("Minecraft Workspace currently requires macOS or Windows.");
 }

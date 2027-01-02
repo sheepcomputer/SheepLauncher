@@ -7,7 +7,7 @@ use crate::{
     client::save_global_preferences,
     icons::glyph,
     keybindings::TabCommand,
-    macos::GameShortcut,
+    platform::GameShortcut,
     workspace::{
         theme::color,
         view::{ToolbarAction, context_menu, disabled_control, workspace_action},
@@ -162,7 +162,9 @@ impl Workspace {
             .settings
             .keybindings
             .binding(TabCommand::New)
-            .is_some_and(|binding| binding.gpui_binding() == "cmd-t")
+            .is_some_and(|binding| {
+                binding.gpui_binding() == if cfg!(windows) { "ctrl-t" } else { "cmd-t" }
+            })
         {
             menu.rows[new].shortcut = true;
         }
@@ -349,6 +351,16 @@ impl Workspace {
                         !navigation || self.tabs.iter().nth(1).is_some(),
                     )
                 }
+                ToolbarAction::RightRail(visible) => (
+                    "toggle-right-sidebar",
+                    if visible {
+                        "Hide Right Sidebar"
+                    } else {
+                        "Show Right Sidebar"
+                    },
+                    "sidebar-toggle",
+                    true,
+                ),
                 ToolbarAction::RightSidebar => {
                     let (label, icon, enabled) = self.sidebar_toggle_info();
                     ("toggle-instance-sidebar", label, icon, enabled)
@@ -428,6 +440,9 @@ impl Workspace {
             Command::ManageAccounts => self.open_accounts(cx),
             Command::Overflow(ToolbarAction::Shortcut(_, _, _, shortcut)) => {
                 self.handle_shortcut(shortcut, window, cx)
+            }
+            Command::Overflow(ToolbarAction::RightRail(visible)) => {
+                self.toggle_toolbar_rail(visible, window, cx)
             }
             Command::Overflow(ToolbarAction::RightSidebar) => self.toggle_instance_sidebar(cx),
             Command::NewTab => self.handle_shortcut(GameShortcut::NewTab, window, cx),
@@ -527,6 +542,10 @@ impl ToolbarMenu {
         self.focus.iter().any(|f| f.is_focused(window))
     }
 
+    fn horizontal(&self) -> bool {
+        cfg!(windows) && self.is_overflow("right-toolbar-overflow")
+    }
+
     fn reveal(&self, index: usize) {
         let parent = self.menu.rows[index].parent;
         let offset = self.menu.rows[..index]
@@ -574,7 +593,11 @@ impl Workspace {
         };
         state.hover = None;
         let row = &state.menu.rows[i];
-        let key = event.keystroke.key.as_str();
+        let key = match event.keystroke.key.as_str() {
+            "left" if state.horizontal() => "up",
+            "right" if state.horizontal() => "down",
+            key => key,
+        };
         match key {
             "escape" => self.dismiss_toolbar_menu(window, cx),
             "left" => {
@@ -594,6 +617,10 @@ impl Workspace {
                 let siblings: Vec<_> = state.children(row.parent).collect();
                 let count = siblings.len();
                 if count == 0 {
+                    if state.horizontal() {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 let current = siblings.iter().position(|index| *index == i).unwrap_or(0);
@@ -626,6 +653,8 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let state = self.toolbar_menu.as_ref()?;
         let accounts = state.is_overflow("account-manager");
+        let horizontal = state.horizontal();
+        const ACTION_SIZE: f32 = 32.;
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
@@ -674,7 +703,9 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| r.parent == parent);
-            let w = if accounts {
+            let w = if horizontal {
+                10. + ACTION_SIZE * state.menu.rows.len() as f32
+            } else if accounts {
                 228.
             } else if depth < 2 && state.menu.overflow.is_none() {
                 192.0_f32
@@ -693,6 +724,11 @@ impl Workspace {
                         }
                     })
                     .sum::<f32>();
+            let h = if horizontal { 10. + ACTION_SIZE } else { h };
+            if horizontal {
+                x -= w / 2. - 11.;
+                y += 4.;
+            }
             if accounts {
                 x -= w;
                 if self.toolbar.layout != toolbar::Layout::Above {
@@ -702,6 +738,7 @@ impl Workspace {
             x = x.clamp(8., (width - w - 8.).max(8.));
             y = y.clamp(8., (height - h - 8.).max(8.));
             let mut popup = context_menu::surface(id.clone(), id, label, w)
+                .when(horizontal, |menu| menu.flex_row())
                 .text_color(color("window.text"))
                 .absolute()
                 .left(px(x))
@@ -731,58 +768,111 @@ impl Workspace {
                 }
                 offset += context_menu::ROW_HEIGHT;
                 let icon = |name| glyph(name, color("window.text").into()).size(px(14.));
-                let item = context_menu::row(row.id.clone(), row.label.clone(), row.enabled)
-                    .accessibility_id(row.id.clone())
-                    .track_focus(&state.focus[index])
-                    .when(row.command.is_none(), |r| r.aria_expanded(expanded))
-                    .when(
-                        matches!(row.command, Some(Command::Set(..) | Command::Toggle(_))),
-                        |r| {
-                            r.role(Role::MenuItemCheckBox)
+                let item = if horizontal {
+                    use crate::workspace::view::{IconLocation, icon_button};
+                    let button = if row.enabled {
+                        icon_button(
+                            row.id.clone(),
+                            row.label.clone(),
+                            icon(row.symbol),
+                            IconLocation::Pane,
+                            cx,
+                        )
+                        .role(Role::MenuItem)
+                        .focusable()
+                        .tab_stop(true)
+                    } else {
+                        disabled_control(
+                            context_menu::row(row.id.clone(), row.label.clone(), false)
+                                .accessibility_id(row.id.clone())
+                                .justify_center()
+                                .child(icon(row.symbol)),
+                        )
+                    };
+                    button
+                        .size(px(ACTION_SIZE))
+                        .track_focus(&state.focus[index])
+                        .when_some(
+                            match row.command {
+                                Some(Command::Overflow(ToolbarAction::RightSidebar)) => {
+                                    Some(self.sidebar_width() > 0.)
+                                }
+                                Some(Command::Overflow(ToolbarAction::RightRail(visible))) => {
+                                    Some(visible)
+                                }
+                                _ => None,
+                            },
+                            |button, checked| {
+                                button
+                                    .role(Role::MenuItemCheckBox)
+                                    .aria_toggled(if checked {
+                                        gpui::Toggled::True
+                                    } else {
+                                        gpui::Toggled::False
+                                    })
+                            },
+                        )
+                        .when(
+                            row.enabled && state.focus[index].is_focused(window),
+                            |button| button.bg(color("controls.controlHover")),
+                        )
+                } else {
+                    context_menu::row(row.id.clone(), row.label.clone(), row.enabled)
+                        .accessibility_id(row.id.clone())
+                        .track_focus(&state.focus[index])
+                        .when(row.command.is_none(), |r| r.aria_expanded(expanded))
+                        .when(
+                            matches!(row.command, Some(Command::Set(..) | Command::Toggle(_))),
+                            |r| {
+                                r.role(Role::MenuItemCheckBox)
+                                    .aria_toggled(if row.checked {
+                                        gpui::Toggled::True
+                                    } else {
+                                        gpui::Toggled::False
+                                    })
+                                    .child(
+                                        div()
+                                            .size(px(14.))
+                                            .when(row.checked, |d| d.child(icon("check"))),
+                                    )
+                            },
+                        )
+                        .when(matches!(row.command, Some(Command::Account(_))), |r| {
+                            let avatar = row.face.clone().map_or_else(
+                                || {
+                                    icon(if row.symbol.is_empty() {
+                                        "noaccount"
+                                    } else {
+                                        row.symbol
+                                    })
+                                },
+                                |face| div().overflow_hidden().child(gpui::img(face).size_full()),
+                            );
+                            r.role(Role::MenuItemRadio)
                                 .aria_toggled(if row.checked {
                                     gpui::Toggled::True
                                 } else {
                                     gpui::Toggled::False
                                 })
-                                .child(
-                                    div()
-                                        .size(px(14.))
-                                        .when(row.checked, |d| d.child(icon("check"))),
-                                )
-                        },
-                    )
-                    .when(matches!(row.command, Some(Command::Account(_))), |r| {
-                        let avatar = row.face.clone().map_or_else(
-                            || {
-                                icon(if row.symbol.is_empty() {
-                                    "noaccount"
-                                } else {
-                                    row.symbol
-                                })
-                            },
-                            |face| div().overflow_hidden().child(gpui::img(face).size_full()),
-                        );
-                        r.role(Role::MenuItemRadio)
-                            .aria_toggled(if row.checked {
-                                gpui::Toggled::True
-                            } else {
-                                gpui::Toggled::False
-                            })
-                            .child(avatar.size(px(14.)).rounded(px(3.)).flex_none())
-                    })
-                    .when(
-                        expanded || (accounts && state.focus[index].is_focused(window)),
-                        |r| r.bg(color("controls.controlHover")),
-                    )
-                    .when(
-                        !row.symbol.is_empty() && !matches!(row.command, Some(Command::Account(_))),
-                        |r| r.child(icon(row.symbol)),
-                    )
-                    .child(div().flex_1().truncate().child(row.label.clone()))
-                    .when(accounts && row.checked, |r| r.child(icon("check")))
-                    .when(row.command.is_none(), |r| r.child(icon("chevron-right")))
-                    .when(row.shortcut, |r| r.child("⌘T"))
-                    .when(!row.enabled, disabled_control);
+                                .child(avatar.size(px(14.)).rounded(px(3.)).flex_none())
+                        })
+                        .when(
+                            expanded || (accounts && state.focus[index].is_focused(window)),
+                            |r| r.bg(color("controls.controlHover")),
+                        )
+                        .when(
+                            !row.symbol.is_empty()
+                                && !matches!(row.command, Some(Command::Account(_))),
+                            |r| r.child(icon(row.symbol)),
+                        )
+                        .child(div().flex_1().truncate().child(row.label.clone()))
+                        .when(accounts && row.checked, |r| r.child(icon("check")))
+                        .when(row.command.is_none(), |r| r.child(icon("chevron-right")))
+                        .when(row.shortcut, |r| {
+                            r.child(if cfg!(windows) { "Ctrl+T" } else { "⌘T" })
+                        })
+                        .when(!row.enabled, disabled_control)
+                };
                 if !row.enabled {
                     popup = popup.child(item);
                     continue;

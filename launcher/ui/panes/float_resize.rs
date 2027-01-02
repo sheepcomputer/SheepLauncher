@@ -217,7 +217,7 @@ impl Workspace {
                 .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                 .on_hover(cx.listener(move |this, inside: &bool, _, _| {
                     if this.pane_resize.is_none() {
-                        macos::pane_resize_cursor(inside.then_some(cursor));
+                        platform::pane_resize_cursor(inside.then_some(cursor));
                     }
                 }))
                 .on_mouse_down(
@@ -242,7 +242,7 @@ impl Workspace {
                                 grip,
                             },
                         });
-                        macos::pane_resize_cursor(Some(cursor));
+                        platform::pane_resize_cursor(Some(cursor));
                         this.publish_launcher_focus();
                         cx.notify();
                         cx.stop_propagation();

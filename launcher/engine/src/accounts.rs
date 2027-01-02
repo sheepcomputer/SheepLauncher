@@ -6,7 +6,7 @@ pub use model::{AccountSnapshot, CapeSummary, ProfileSummary, SignInProgress};
 type AccountReply = crate::Reply<AccountSnapshot>;
 mod refresh;
 pub(crate) use refresh::LaunchAccount;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use refresh::LaunchAuthError;
 mod store;
 #[cfg(test)]

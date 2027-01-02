@@ -633,7 +633,7 @@ COMPARISON_FAILURES = {
 
 def roundtrip(ui, app, ax, base, key, provider):
     print("Real instance installed, opening ZIP export", flush=True)
-    action(ax, "sidebar-export-instance", "Export Instance…").click()
+    action(ax, "sidebar-export-instance", "Export Instance").click()
     ax.get_by_id("export-instance-dialog", name="Export Instance: "+key).wait_until_visible()
     dialog = ax.within("export-instance-dialog")
     dialog.get_by_id("export-file-tree", name="Individual files").wait_until_visible()

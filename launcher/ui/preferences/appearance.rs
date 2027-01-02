@@ -8,7 +8,7 @@ use gpui::{
 use super::{Preferences, translate};
 use crate::{
     icons::glyph,
-    macos::dock_icon,
+    platform::dock_icon,
     workspace::{
         account_window::hint_below,
         editor, pane_appearance,
@@ -471,7 +471,11 @@ impl Preferences {
                 .region("dock-icon-options", scroll)
                 .accessibility_id("preferences-dock-icons")
                 .role(Role::RadioGroup)
-                .aria_label(translate("Dock Icon")),
+                .aria_label(translate(if cfg!(windows) {
+                    "Window Icon"
+                } else {
+                    "Dock Icon"
+                })),
             std::iter::once(dynamic_tile).chain(icons),
         )
         .into_any_element()
