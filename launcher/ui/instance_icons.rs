@@ -2,7 +2,7 @@ use gpui::{Context, FocusHandle, ImageSource, PathPromptOptions, Pixels, Point, 
 use sheep_engine::IconCatalog;
 use std::path::PathBuf;
 
-use super::{Dialog, Workspace};
+use super::{Dialog, Workspace, copy::CopyDialog};
 use crate::{
     backend::{Backend, CustomIcon},
     client::Instance,
@@ -78,8 +78,14 @@ pub(super) struct IconMenu {
     pub(super) previous: FocusHandle,
 }
 
+struct CopyDraft {
+    form: Box<CopyDialog>,
+    palette: Option<super::palette::CommandPalette>,
+}
+
 pub(super) struct IconDialog {
-    pub(super) instance: Instance,
+    instance: Instance,
+    copy: Option<CopyDraft>,
     pub(super) selected: String,
     pub(super) built_in_scroll: ScrollHandle,
     pub(super) custom_scroll: ScrollHandle,
@@ -93,15 +99,55 @@ pub(super) struct IconDialog {
 impl Workspace {
     pub(super) fn displayed_icon_key<'a>(&'a self, instance: &'a Instance) -> &'a str {
         match &self.dialog {
-            Some(Dialog::Icon(picker)) if picker.instance.id == instance.id => &picker.selected,
+            Some(Dialog::Icon(picker))
+                if picker.copy.is_none() && picker.instance.id == instance.id =>
+            {
+                &picker.selected
+            }
             _ => &instance.icon_key,
         }
     }
 
     pub(super) fn open_instance_icons(&mut self, instance: Instance, cx: &mut Context<Self>) {
+        self.open_icon_picker(instance, None, cx);
+    }
+
+    pub(super) fn open_copy_icons(&mut self, cx: &mut Context<Self>) {
+        if self.busy || !matches!(self.dialog, Some(Dialog::Copy(_))) {
+            return;
+        }
+        if let Some(Dialog::Copy(mut copy)) = self.dialog.take() {
+            copy.choosing_group = false;
+            let source = copy.source.clone();
+            let draft = CopyDraft {
+                form: copy,
+                palette: self.palette.take(),
+            };
+            self.open_icon_picker(source, Some(draft), cx);
+        }
+    }
+
+    pub(super) fn can_select_icon(&self, picker: &IconDialog) -> bool {
+        !self.busy
+            && !picker.loading
+            && (picker.copy.is_some()
+                || (!picker.instance.locked && self.session_for(&picker.instance.id).is_none()))
+    }
+
+    fn open_icon_picker(
+        &mut self,
+        instance: Instance,
+        copy: Option<CopyDraft>,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = copy
+            .as_ref()
+            .and_then(|draft| draft.form.icon.clone())
+            .unwrap_or_else(|| instance.icon_key.clone());
         self.show_dialog(
             Dialog::Icon(Box::new(IconDialog {
-                selected: instance.icon_key.clone(),
+                selected,
+                copy,
                 instance,
                 built_in_scroll: ScrollHandle::new(),
                 custom_scroll: ScrollHandle::new(),
@@ -233,17 +279,26 @@ impl Workspace {
     }
 
     pub(super) fn finish_instance_icons(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Icon(picker)) = &self.dialog else {
+        let Some(Dialog::Icon(picker)) = &mut self.dialog else {
             return;
         };
         if self.busy || picker.loading {
             return;
         }
+        if let Some(CopyDraft { mut form, palette }) = picker.copy.take() {
+            form.icon = (picker.selected != form.source.icon_key).then(|| picker.selected.clone());
+            self.palette = palette;
+            self.show_dialog(Dialog::Copy(form), cx);
+            return;
+        }
+        let Some(Dialog::Icon(picker)) = &self.dialog else {
+            return;
+        };
         if picker.selected == picker.instance.icon_key {
             self.close_dialog(cx);
             return;
         }
-        if picker.instance.locked || self.session_for(&picker.instance.id).is_some() {
+        if !self.can_select_icon(picker) {
             self.report_error(
                 "The instance icon cannot be changed while the instance is locked or running."
                     .into(),
@@ -340,7 +395,7 @@ impl Workspace {
                         let reveal = catalog
                             .first_imported
                             .as_ref()
-                            .or_else(|| (!updating).then_some(&picker.instance.icon_key));
+                            .or_else(|| (!updating).then_some(&picker.selected));
                         if let Some(key) = reveal
                             && let Some(index) =
                                 catalog.icons.iter().position(|icon| &icon.key == key)
