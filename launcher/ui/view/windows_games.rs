@@ -5,6 +5,7 @@ use gpui::{Context, Div, ObjectFit, Role, Stateful, Window, div, img, prelude::*
 impl Workspace {
     pub(super) fn windows_game_layout(
         &mut self,
+        [leading, trailing]: [f32; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -34,6 +35,20 @@ impl Workspace {
                 }
             }
         };
+        // Native game windows paint above GPUI. Clip only the occupied corners,
+        // keeping the rest of the game at full height even without pane headings.
+        if leading > 0. {
+            exclude(left, 0., leading + 1., self.pane_chrome_height());
+        }
+        if trailing > 0. {
+            let bottom = 38. + super::top_bar_padding(self.pane_appearance) / 2.;
+            exclude(
+                f32::from(window.viewport_size().width) - trailing,
+                0.,
+                trailing,
+                bottom,
+            );
+        }
         if let Some((hovered, _)) = &self.hovered_pane_header {
             for ((pane, _), bounds, _) in self.pane_header_hover_zones.borrow().iter() {
                 if pane == hovered {

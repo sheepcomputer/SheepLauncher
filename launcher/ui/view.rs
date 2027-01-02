@@ -283,7 +283,7 @@ impl Render for Workspace {
         if shared_controls || side_layout {
             insets[1] = self.pane_chrome_top_inset();
         }
-        let compact_header_fits = if hidden && right_layout && !cfg!(windows) {
+        let compact_header_fits = if cfg!(windows) || (hidden && right_layout) {
             true
         } else if (shared_controls || side_layout) && self.pane_appearance.header_height() == 0. {
             false
@@ -301,8 +301,6 @@ impl Render for Workspace {
         };
         let compact_header_inset = if compact_header_fits {
             0.
-        } else if cfg!(windows) {
-            pane_chrome_height.max(40.)
         } else {
             pane_chrome_height
         };
@@ -362,7 +360,7 @@ impl Render for Workspace {
         let header_visible = controls_visible || (cfg!(windows) && side_layout && !side_rail_open);
         let header_space = if header_visible && compact_header_inset == 0. {
             [
-                if shared_controls {
+                if shared_controls && !cfg!(windows) {
                     below_chrome_width
                 } else if left_layout && !side_rail_open {
                     left_chrome_width - insets[0]
@@ -381,11 +379,16 @@ impl Render for Workspace {
             [0., 0.]
         };
         #[cfg(windows)]
-        let header_space = if (shared_controls || side_layout)
-            && compact_header_inset == 0.
-            && !(right_layout && side_rail_open)
-        {
-            [header_space[0], header_space[1] + WINDOW_BUTTONS_SPACE]
+        let header_space = if shared_controls || side_layout {
+            // Only the part that reaches the pane needs room in its heading.
+            let trailing = if right_layout && side_rail_open {
+                (WINDOW_BUTTONS_SPACE + RIGHT_HEADER_MIN_WIDTH - side_width).max(0.)
+            } else if right_layout {
+                WINDOW_BUTTONS_SPACE + header_space[1]
+            } else {
+                (WINDOW_BUTTONS_SPACE - self.sidebar_width()).max(0.)
+            };
+            [header_space[0], trailing]
         } else {
             header_space
         };
@@ -403,7 +406,21 @@ impl Render for Workspace {
             .retain(|pane, _| keep_library(pane));
         let tooltip = self.render_tooltip(window, cx);
         #[cfg(windows)]
-        let game_preview = self.windows_game_layout(window, cx);
+        let game_preview = {
+            // Native surfaces use viewport coordinates, including any animating sidebar.
+            let right_header = if !right_layout {
+                0.
+            } else if side_rail_open {
+                RIGHT_HEADER_MIN_WIDTH
+            } else {
+                RIGHT_TOOLBAR_COLLAPSED_WIDTH
+            };
+            self.windows_game_layout(
+                [header_space[0], WINDOW_BUTTONS_SPACE + right_header],
+                window,
+                cx,
+            )
+        };
         let backdrops = self.game_backdrops();
         let show_game_backdrop = !backdrops.is_empty();
         #[cfg(windows)]
@@ -768,7 +785,10 @@ impl Render for Workspace {
                                     cx,
                                 ))
                                 .children(self.instance_sidebar(
-                                    right_layout && controls_visible && compact_header_inset == 0.,
+                                    !cfg!(windows)
+                                        && right_layout
+                                        && controls_visible
+                                        && compact_header_inset == 0.,
                                     window,
                                     cx,
                                 ))
@@ -924,11 +944,17 @@ impl Render for Workspace {
             })
             .map(|root| {
                 #[cfg(windows)]
-                let root = root.child(window_buttons::row(
-                    window,
-                    inset,
-                    top_bar_padding(self.pane_appearance),
-                ));
+                let root = root.child(
+                    window_buttons::row(window, inset, top_bar_padding(self.pane_appearance)).when(
+                        (shared_controls || left_layout) && self.sidebar_width() > 0.,
+                        |buttons| {
+                            // Keep glyphs legible over the instance artwork as the sidebar scrolls.
+                            buttons
+                                .rounded(px(5.))
+                                .bg(theme::launcher_color().opacity(0.88))
+                        },
+                    ),
+                );
                 root
             })
             .children(self.library_context_menu(window, cx))
@@ -1296,6 +1322,8 @@ const RIGHT_TOOLBAR_EDGE_PADDING: f32 = INSTANCE_PANEL_INSET + 1.;
 const RIGHT_TOOLBAR_COLLAPSED_INSET: f32 = 6.;
 const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 =
     LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_TOOLBAR_EDGE_PADDING + RIGHT_TOOLBAR_COLLAPSED_INSET;
+const RIGHT_HEADER_MIN_WIDTH: f32 =
+    2. * LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_TOOLBAR_EDGE_PADDING + LEFT_TOOLBAR_DRAG_SPACE;
 const RIGHT_TOOLBAR_ACTIONS: [ToolbarAction; 3] = [PALETTE_ACTION, NEXT_ACTION, PREVIOUS_ACTION];
 
 fn side_toolbar_inline_count(available: f32, actions: &[ToolbarAction]) -> usize {
@@ -1524,6 +1552,14 @@ impl Workspace {
                 _ => true,
             })
             .collect();
+        // Keep the toggle and overflow menu beside the caption, even on a narrow rail.
+        let rail_width = width;
+        let beside_caption = cfg!(windows) && right && expanded;
+        let width = if beside_caption {
+            (rail_width - WINDOW_BUTTONS_SPACE).max(RIGHT_HEADER_MIN_WIDTH)
+        } else {
+            rail_width
+        };
         let count = if expanded {
             side_toolbar_inline_count(width - collapsed_width, &actions)
         } else {
@@ -1552,8 +1588,11 @@ impl Workspace {
             self.pane_chrome_height(),
         )
         .w(px(width))
-        .when(cfg!(windows) && right && expanded, |header| {
-            header.mt(px(TAB_BAR_HEIGHT))
+        .when(beside_caption, |header| {
+            // The vertical rail centers children. Align this one's right edge with minimize.
+            header
+                .left(px((rail_width - width) / 2. - WINDOW_BUTTONS_SPACE))
+                .bg(gpui::transparent_black())
         })
         .when(overlay, |header| {
             header
@@ -2141,7 +2180,10 @@ impl Workspace {
                 )
             })
             .when(vertical, |bar| {
-                if self.toolbar.behavior == Behavior::Hidden && !self.toolbar_revealed {
+                if self.toolbar.behavior == Behavior::Hidden
+                    && !self.toolbar_revealed
+                    && (!cfg!(windows) || left)
+                {
                     bar.pt(px(INSTANCE_PANEL_INSET + 1.))
                 } else {
                     bar.child(self.side_toolbar_header(
