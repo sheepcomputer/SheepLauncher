@@ -531,6 +531,8 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
                 platform::configure_settings_window(window, platform::SettingsWindow::Instance);
                 app.new(|cx| {
                     let mut show_mod_issues = owner.read(cx).sheep.show_mod_issues;
@@ -877,7 +879,7 @@ impl Render for Editor {
         ))
         .child(shell::page(
             theme::dim_inactive_chrome(
-                self.page_bar(cx),
+                shell::window_controls(self.page_bar(cx), self.can_close()),
                 window,
                 color("window.settingsBackground"),
                 0.,

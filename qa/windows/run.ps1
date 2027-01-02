@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)] [string] $Data,
     [string] $Launcher = 'build\windows\debug\SheepLauncher.exe',
     [switch] $Benchmark,
+    [switch] $WindowFrame,
     [ValidateRange(2, 100)] [int] $Runs = 5,
     [ValidateRange(5, 600)] [int] $IdleSeconds = 30
 )
@@ -89,7 +90,16 @@ function Check-Session {
     if ($desktop.Find('demo-account') -or $desktop.Find('account-default-mode-ask')) {
         throw 'Unexpected sign-in mode'
     }
-    $accounts.CloseWindow()
+    if ($WindowFrame) {
+        $script:phase = 'window frame / accounts'
+        $close = Wait-Control 'auxiliary-window-close' 50000 'Close Window'
+        $close.CheckFrame($null, $null)
+        $close.Click($false)
+        Start-Sleep -Milliseconds 500
+        if ($desktop.Find('add-account')) { throw 'Account manager still open' }
+    } else {
+        $accounts.CloseWindow()
+    }
     $script:accounts = $null
     if ((Read-Default) -ne $original) { throw 'Default changed' }
 }
@@ -199,6 +209,21 @@ try {
     $phase = 'library selection / launcher startup'
     Start-Sheep
     Check-Selection $prior
+    if ($WindowFrame) {
+        $phase = 'window frame / alignment'
+        $close = Wait-Control 'window-close' 50000 'Close Window'
+        $minimize = Wait-Control 'window-minimize' 50000 'Minimize Window'
+        $zoom = Wait-Control 'window-zoom' 50000 'Maximize Window'
+        $close.CheckFrame($minimize, $zoom)
+        $phase = 'window frame / maximize'
+        $zoom.Click($false)
+        $restoreButton = Wait-Control 'window-zoom' 50000 'Restore Window'
+        $phase = 'window frame / restore'
+        $restoreButton.Invoke()
+        $zoom = Wait-Control 'window-zoom' 50000 'Maximize Window'
+        $close.CheckFrame($minimize, $zoom)
+        Write-Output 'PASS window frame, alignment and maximize / restore'
+    }
     $phase = 'library selection / rendered tile and native pointer'
     $restore = $true
     Select-Fixture $target

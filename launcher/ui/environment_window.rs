@@ -100,6 +100,8 @@ impl Workspace {
         let options =
             shell::standard_settings_options(translate("Add Player"), px(620.), px(420.), cx);
         let pending = cx.open_window(options, move |window, app| {
+            #[cfg(windows)]
+            crate::platform::round_window(window);
             platform::configure_settings_window(window, platform::SettingsWindow::AddPlayer);
             app.new(|cx| {
                 let mut editor = EnvironmentWindow::new(owner, cx.focus_handle(), cx);
@@ -621,13 +623,16 @@ impl EnvironmentWindow {
         }
     }
 
-    pub(super) fn try_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy
-            || self
+    fn can_close(&self) -> bool {
+        !self.busy
+            && self
                 .icon_picker
                 .as_ref()
-                .is_some_and(|picker| picker.importing)
-        {
+                .is_none_or(|picker| !picker.importing)
+    }
+
+    pub(super) fn try_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_close() {
             return false;
         }
         self.icon_picker = None;
@@ -1948,7 +1953,7 @@ impl EnvironmentWindow {
             })
             .child(shell::page(
                 theme::dim_inactive_chrome(
-                    header
+                    shell::window_controls(header, self.can_close())
                         .id(page_id)
                         .accessibility_id(page_id)
                         .role(Role::Group)

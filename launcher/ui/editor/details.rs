@@ -195,16 +195,19 @@ impl Editor {
         }
     }
 
+    pub(super) fn can_close(&self) -> bool {
+        !self.applying_resource_updates()
+            && !self.mod_version_popup_busy()
+            && !self.downloading_version_files()
+            && !self.installing_instance_java()
+    }
+
     pub(super) fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.rename.saving {
             self.rename.close_after_save = true;
             return false;
         }
-        if self.applying_resource_updates()
-            || self.mod_version_popup_busy()
-            || self.downloading_version_files()
-            || self.installing_instance_java()
-        {
+        if !self.can_close() {
             return false;
         }
         if self.can_rename(cx) {

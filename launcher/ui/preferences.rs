@@ -368,6 +368,8 @@ impl Workspace {
         let pending = cx.open_window(
             options,
             move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
                 platform::configure_settings_window(window, platform::SettingsWindow::Launcher);
                 app.new(|cx| {
                     if let Some(workspace) = owner.upgrade() {
@@ -2000,26 +2002,29 @@ impl Render for Preferences {
             ))
             .child(shell::page_with_background(
                 theme::dim_inactive_chrome(
-                    shell::header(
-                        translate(title),
-                        editor::history_buttons(
-                            !self.back.is_empty()
-                                || self
-                                    .launcher_logs
-                                    .as_ref()
-                                    .is_some_and(|logs| logs.read(cx).logs_history(false)),
-                            !self.forward.is_empty()
-                                || self
-                                    .launcher_logs
-                                    .as_ref()
-                                    .is_some_and(|logs| logs.read(cx).logs_history(true)),
-                            cx,
-                            Self::navigate_history,
-                        ),
+                    shell::window_controls(
+                        shell::header(
+                            translate(title),
+                            editor::history_buttons(
+                                !self.back.is_empty()
+                                    || self
+                                        .launcher_logs
+                                        .as_ref()
+                                        .is_some_and(|logs| logs.read(cx).logs_history(false)),
+                                !self.forward.is_empty()
+                                    || self
+                                        .launcher_logs
+                                        .as_ref()
+                                        .is_some_and(|logs| logs.read(cx).logs_history(true)),
+                                cx,
+                                Self::navigate_history,
+                            ),
+                        )
+                        .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
+                            header.child(self.icon_theme_menu(cx).occlude())
+                        }),
+                        !self.runtime.installing_java(),
                     )
-                    .when(self.page.label == launcher::ICON_THEMES_PAGE, |header| {
-                        header.child(self.icon_theme_menu(cx).occlude())
-                    })
                     .id("launcher-settings-page")
                     .accessibility_id("launcher-settings-page")
                     .role(gpui::Role::Group)

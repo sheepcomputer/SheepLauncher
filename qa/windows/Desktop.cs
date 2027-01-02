@@ -91,6 +91,12 @@ public sealed class Desktop
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
 
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, [Out] int[] rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, [Out] int[] rect);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+
     public sealed class Control
     {
         internal readonly IntPtr window;
@@ -113,6 +119,37 @@ public sealed class Desktop
             var action = element.GetCurrentPattern(InvokePattern) as IInvoke;
             if (action == null) throw new NotSupportedException();
             action.Invoke();
+        }
+        public void CheckFrame(Control minimize, Control zoom)
+        {
+            var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try
+            {
+                var origin = new Point();
+                var client = new int[4];
+                var outer = new int[4];
+                double scale = GetDpiForWindow(window) / 96.0;
+                if (previous == IntPtr.Zero || scale <= 0 || !GetWindowRect(window, outer)
+                    || !GetClientRect(window, client) || !ClientToScreen(window, ref origin)
+                    || IsZoomed(window) || Math.Abs(origin.Y - outer[1]) > 2 * scale)
+                    throw new InvalidOperationException();
+                var close = (double[])element.GetCurrentPropertyValue(Bounds);
+                double gap = (origin.X + client[2] - close[0] - close[2]) / scale;
+                if (gap < 3 || gap > 20 || close[1] < origin.Y || close[1] - origin.Y > 18 * scale)
+                    throw new InvalidOperationException();
+                int offset = 0;
+                foreach (var button in new [] { this, zoom, minimize })
+                {
+                    if (button == null) break;
+                    var box = (double[])button.element.GetCurrentPropertyValue(Bounds);
+                    if (button.window != window || Math.Abs(box[2] - 44 * scale) > 2
+                        || Math.Abs(box[3] - 32 * scale) > 2 || Math.Abs(box[1] - close[1]) > 1
+                        || Math.Abs(close[0] - box[0] - offset * scale) > 2)
+                        throw new InvalidOperationException();
+                    offset += 44;
+                }
+            }
+            finally { SetThreadDpiAwarenessContext(previous); }
         }
         public void CloseWindow()
         {

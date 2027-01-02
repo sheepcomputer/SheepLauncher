@@ -271,6 +271,8 @@ impl Workspace {
                 size(px(850.), px(565.)),
             ),
             move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
                 platform::configure_settings_window(
                     window,
                     platform::SettingsWindow::CreateInstance,

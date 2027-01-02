@@ -51,14 +51,16 @@ impl Workspace {
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Accounts".into()),
-                    appears_transparent: !cfg!(windows),
-                    traffic_light_position: Some(point(px(20.), px(19.))),
+                    appears_transparent: true,
+                    traffic_light_position: (!cfg!(windows)).then(|| point(px(20.), px(19.))),
                 }),
                 is_minimizable: false,
-                app_owns_titlebar_drag: !cfg!(windows),
+                app_owns_titlebar_drag: true,
                 ..size_options
             },
             move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
                 platform::configure_settings_window(window, platform::SettingsWindow::Accounts);
                 app.new(|cx| {
                     let mut view = AccountsWindow::new(owner, window, cx);

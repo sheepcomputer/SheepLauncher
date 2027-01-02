@@ -264,7 +264,7 @@ fn main() {
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Minecraft Workspace".into()),
-                    appears_transparent: !cfg!(windows),
+                    appears_transparent: true,
                     #[cfg(windows)]
                     traffic_light_position: None,
                     #[cfg(not(windows))]
@@ -274,10 +274,14 @@ fn main() {
                     )),
                 }),
                 is_minimizable: true,
-                app_owns_titlebar_drag: !cfg!(windows),
+                app_owns_titlebar_drag: true,
                 ..platform::overview_window_options(cx)
             },
-            move |window, cx| cx.new(|cx| workspace::Workspace::new(window, owner, invocation, cx)),
+            move |window, cx| {
+                #[cfg(windows)]
+                platform::round_window(window);
+                cx.new(|cx| workspace::Workspace::new(window, owner, invocation, cx))
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);

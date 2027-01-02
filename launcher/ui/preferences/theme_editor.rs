@@ -397,13 +397,17 @@ impl Preferences {
             let pending = cx.update(|app| {
                 app.open_window(
                     WindowOptions {
+                        app_owns_titlebar_drag: cfg!(windows),
                         titlebar: Some(TitlebarOptions {
                             title: Some(translate("Theme Editor")),
+                            appears_transparent: cfg!(windows),
                             ..Default::default()
                         }),
                         ..size_options
                     },
                     move |window, app| {
+                        #[cfg(windows)]
+                        crate::platform::round_window(window);
                         crate::platform::configure_settings_window(
                             window,
                             crate::platform::SettingsWindow::ThemeEditor,
@@ -1073,14 +1077,15 @@ impl Render for ThemeEditor {
             }));
         let Some(doc) = self.document.as_ref() else {
             let label = translate("Saving theme…");
-            let saving = view.child(
+            let saving = view.child(shell::dialog_titlebar(
                 div()
                     .id("theme-saving")
                     .accessibility_id("theme-saving")
                     .role(Role::Status)
                     .aria_label(label.clone())
                     .child(label),
-            );
+                false,
+            ));
             return saving;
         };
         let can_save = !self.name.read(cx).value().trim().is_empty();
@@ -1102,9 +1107,17 @@ impl Render for ThemeEditor {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(translate("Theme name")),
+                        .child(translate("Theme name"))
+                        .when(cfg!(windows), shell::drag_area),
                 )
-                .child(div().max_w(px(375.)).flex_1().child(self.name.clone())),
+                .child(div().max_w(px(375.)).flex_1().child(self.name.clone()))
+                .when(cfg!(windows), |row| {
+                    shell::window_controls(
+                        row.child(shell::drag_area(div().flex_1().h_full())),
+                        true,
+                    )
+                    .mr(px(-16.))
+                }),
         ))
         .child(header(
             div()

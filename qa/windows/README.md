@@ -87,6 +87,17 @@ but cannot establish visual fidelity. Windows results stay separate from
 the macOS checklist. No game or Prism process is started.
 
 
+## Window controls
+
+Use `-WindowFrame` with the signed-in run in the default top toolbar
+layout, starting with a restored window. The driver measures the client
+origin and equal 44 by 32 logical pixel controls at the top right. It
+clicks Maximize, invokes Restore via UI Automation and checks the restored
+geometry. It also closes Accounts using the top-right button. Verify
+dragging on empty toolbar space, edge resizing, minimize and close in the
+guest. Check that corners are rounded when restored and fill the screen
+when maximized. The native Windows title bar should stay hidden.
+
 ## Registered Java
 
 To test discovery on a machine with a registered JDK, set `JAVA_HOME` to

@@ -55,15 +55,17 @@ impl Preferences {
         let bounds = Bounds::centered(focus_display, size(px(650.), px(430.)), cx);
         let mut options = shell::settings_options(title(target), bounds, size(px(440.), px(280.)));
         options.kind = WindowKind::Dialog;
-        options.app_owns_titlebar_drag = false;
+        options.app_owns_titlebar_drag = cfg!(windows);
         if let Some(titlebar) = &mut options.titlebar {
-            titlebar.appears_transparent = false;
+            titlebar.appears_transparent = cfg!(windows);
         }
 
         window.activate_window();
         self.runtime.detection_opening = true;
         let owner = cx.weak_entity();
         let pending = cx.open_window(options, move |window, app| {
+            #[cfg(windows)]
+            crate::platform::round_window(window);
             crate::platform::configure_settings_window(
                 window,
                 crate::platform::SettingsWindow::JavaDetection,

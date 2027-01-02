@@ -2,7 +2,12 @@ use super::{AccountsWindow, session::SignInMethod, view::control};
 use crate::{
     CloseAuxiliaryWindow,
     icons::inherited_glyph,
-    workspace::{CloseTab, editor::button, preferences::translate, theme},
+    workspace::{
+        CloseTab,
+        editor::button,
+        preferences::{shell, translate},
+        theme,
+    },
 };
 use gpui::RenderImage;
 use gpui::{
@@ -207,12 +212,13 @@ impl Render for SignInWindow {
                     .items_start()
                     .justify_center()
                     .min_h(px(48.))
+                    .when(cfg!(windows), |header| header.items_stretch())
                     .gap_1()
                     .px_4()
                     .py_3()
                     .border_b_1()
                     .border_color(color("controls.divider"))
-                    .child(
+                    .child(shell::dialog_titlebar(
                         div()
                             .id("sign-in-heading")
                             .accessibility_id("sign-in-heading")
@@ -221,7 +227,8 @@ impl Render for SignInWindow {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(heading),
-                    )
+                        true,
+                    ))
                     .when(show_qr_instruction, |header| {
                         let instruction = translate("Scan this QR and enter the code.");
                         header.child(
@@ -255,8 +262,10 @@ impl AccountsWindow {
         let bounds = Bounds::centered(None, size(px(420.), px(519.)), cx);
         let pending = cx.open_window(
             WindowOptions {
+                app_owns_titlebar_drag: cfg!(windows),
                 titlebar: Some(TitlebarOptions {
                     title: Some(translate("Sign in with Microsoft")),
+                    appears_transparent: cfg!(windows),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -265,7 +274,11 @@ impl AccountsWindow {
                 is_resizable: false,
                 ..Default::default()
             },
-            move |window, app| app.new(|cx| SignInWindow::new(owner, window, cx)),
+            move |window, app| {
+                #[cfg(windows)]
+                crate::platform::round_window(window);
+                app.new(|cx| SignInWindow::new(owner, window, cx))
+            },
         );
         cx.spawn(async move |owner, cx| {
             let result = pending.await;

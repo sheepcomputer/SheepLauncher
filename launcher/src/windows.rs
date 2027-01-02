@@ -14,6 +14,8 @@ mod clipboard;
 mod dialogs;
 #[path = "macos/dock_icon.rs"]
 pub(crate) mod dock_icon;
+#[path = "windows/frame.rs"]
+mod frame;
 #[path = "windows/games.rs"]
 mod games;
 #[path = "windows/language.rs"]
@@ -35,6 +37,83 @@ use windows_sys::Win32::{
     },
 };
 use windows_sys::w;
+
+fn native_window(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    Some(handle.hwnd.get() as _)
+}
+
+pub(crate) fn round_window(window: &Window) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+    if let Some(hwnd) = native_window(window) {
+        let preference = DWMWCP_ROUND;
+        unsafe {
+            let result = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const preference).cast(),
+                size_of_val(&preference) as u32,
+            );
+            if result < 0
+                || window
+                    .gpu_specs()
+                    .is_none_or(|gpu| gpu.is_software_emulated)
+                || frame::virtual_display()
+            {
+                frame::install(hwnd);
+            }
+        }
+    }
+}
+
+pub(crate) fn start_window_drag(window: &Window) {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::ReleaseCapture,
+        WindowsAndMessaging::{GetMessagePos, HTCAPTION, PostMessageW, SC_MOVE, WM_SYSCOMMAND},
+    };
+    if let Some(hwnd) = native_window(window) {
+        unsafe {
+            ReleaseCapture();
+            PostMessageW(
+                hwnd,
+                WM_SYSCOMMAND,
+                (SC_MOVE | HTCAPTION) as usize,
+                GetMessagePos() as isize,
+            );
+        }
+    }
+}
+
+pub(crate) fn close_window(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    if let Some(hwnd) = native_window(window) {
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+pub(crate) fn toggle_zoom(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SC_MAXIMIZE, SC_RESTORE, WM_SYSCOMMAND,
+    };
+    if let Some(hwnd) = native_window(window) {
+        let command = if window.is_maximized() {
+            SC_RESTORE
+        } else {
+            SC_MAXIMIZE
+        };
+        unsafe {
+            PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, 0);
+        }
+    }
+}
 
 pub(crate) fn overview_window_options(cx: &App) -> WindowOptions {
     WindowOptions {

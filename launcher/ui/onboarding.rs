@@ -361,8 +361,7 @@ impl Workspace {
                         .child(message.clone()),
                 )
             });
-        let controls = window
-            .is_fullscreen()
+        let controls = (!cfg!(windows) && window.is_fullscreen())
             .then(|| view::window_controls_position(self.pane_appearance));
         let tab = view::tab_pill(true, 1.)
             .gap(px(view::TITLE_GAP))
@@ -398,6 +397,9 @@ impl Workspace {
                     .pt(px(view::top_bar_padding(self.pane_appearance)))
                     .pl(px(88. + edge))
                     .pr_3()
+                    .when(cfg!(windows), |bar| {
+                        bar.pl(px(10.)).pr(px(view::WINDOW_BUTTONS_SPACE + edge))
+                    })
                     .when_some(controls, |bar, position| {
                         bar.child(view::fullscreen_window_controls(position))
                     })
@@ -514,6 +516,12 @@ impl Workspace {
                         row.child(self.onboarding_window_chrome(controls))
                     }),
             );
+        #[cfg(windows)]
+        let content = content.child(view::window_buttons::row(
+            window,
+            edge,
+            view::top_bar_padding(self.pane_appearance),
+        ));
         div().size_full().child(content)
     }
 }
