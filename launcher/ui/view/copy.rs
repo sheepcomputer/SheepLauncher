@@ -36,24 +36,32 @@ impl Workspace {
             div().min_w_0().truncate().child(group),
             |copy| copy.choosing_group = !copy.choosing_group,
         );
-        let icon_trigger = copy_disclosure(
-            "copy-icon",
-            ("Icon", "Choose an instance icon".into()),
-            copy.choosing_icon,
-            enabled,
-            cx,
+        let icon_trigger = copy_action(
             div()
+                .id("copy-icon")
+                .accessibility_id("copy-icon")
+                .role(Role::Button)
+                .aria_label("Change Icon")
+                .aria_description("Choose an icon for the copy")
                 .flex()
                 .items_center()
+                .justify_center()
                 .gap_2()
-                .min_w_0()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(color("window.border"))
+                .bg(color("window.control"))
                 .child(
                     library_icon(self.launcher.as_ref(), icon)
                         .size(px(17.))
                         .flex_none(),
                 )
                 .child(div().truncate().child("Change Icon")),
-            |copy| copy.choosing_icon = !copy.choosing_icon,
+            enabled,
+            cx,
+            |this, _, cx| this.open_copy_icons(cx),
         );
         form()
             .child(
@@ -68,18 +76,6 @@ impl Workspace {
             })
             .when(copy.group == GroupChoice::New, |form| {
                 form.child(field("Group name", copy.new_group.clone()))
-            })
-            .when(copy.choosing_icon, |form| {
-                form.child(
-                    self.icon_strip(icon, enabled, cx, |this, icon, cx| {
-                        this.update_copy(cx, |copy| copy.icon = Some(icon.to_owned()));
-                    })
-                    .on_key_down(|event, _, cx| {
-                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
             })
             .child(
                 div()

@@ -2984,7 +2984,6 @@ impl Workspace {
         activate: impl Fn(&mut Self, &str, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
         let prefix = match self.dialog {
-            Some(Dialog::Copy(_)) => "copy-icon-built-in",
             Some(Dialog::Shortcut(_)) => "shortcut-icon-built-in",
             _ => "instance-icon-built-in",
         };
@@ -3176,7 +3175,7 @@ impl Workspace {
             && !download_failure
             && !export_dialog
             && !icon_dialog
-            && !matches!(dialog, Dialog::RemoveGroup { .. });
+            && !matches!(dialog, Dialog::RemoveGroup { .. } | Dialog::Copy(_));
         let form_dialog = match dialog {
             Dialog::DeleteEnvironment { .. } => {
                 Some(("environment-delete-error", "environment-delete-working"))
@@ -3235,7 +3234,7 @@ impl Workspace {
                     .child(section_title("Instance icon"))
                     .child(self.icon_strip(
                         &picker.selected,
-                        ready && !picker.loading && !picker.instance.locked && self.session_for(&picker.instance.id).is_none(),
+                        ready && self.can_select_icon(picker),
                         cx,
                         Self::select_instance_icon,
                     ))

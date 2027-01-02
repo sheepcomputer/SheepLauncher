@@ -79,8 +79,7 @@ pub(in crate::workspace) fn icon_import_tile(
 impl Workspace {
     pub(super) fn custom_instance_icons(&self, picker: &IconDialog, cx: &Context<Self>) -> Div {
         let enabled = !self.busy && !picker.loading && self.sheep_backend().is_some();
-        let can_use =
-            enabled && !picker.instance.locked && self.session_for(&picker.instance.id).is_none();
+        let can_use = enabled && self.can_select_icon(picker);
         let status = picker.status.filter(|_| !picker.loading);
         let upload = icon_import_tile("instance-icon-add", translate("Add Icon…"));
         let upload = if enabled {
