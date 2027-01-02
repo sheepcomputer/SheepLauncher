@@ -41,7 +41,7 @@ impl Workspace {
             exclude(left, 0., leading + 1., self.pane_chrome_height());
         }
         if trailing > 0. {
-            let bottom = 38. + super::top_bar_padding(self.pane_appearance) / 2.;
+            let bottom = super::TOOLBAR_EDGE + super::tab_motion::PILL_HEIGHT;
             exclude(
                 f32::from(window.viewport_size().width) - trailing,
                 0.,

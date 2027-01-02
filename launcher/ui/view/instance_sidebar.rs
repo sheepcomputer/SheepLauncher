@@ -311,7 +311,11 @@ impl Workspace {
         let sliding = self.pane_motion.sidebar_width().is_some();
         let panel = library_sidebar_panel(compact, None)
             .map(|panel| {
-                let inset = pane_units(edge);
+                let inset = pane_units(if cfg!(windows) && !compact {
+                    super::TOOLBAR_EDGE
+                } else {
+                    edge
+                });
                 if sidebar_on_left {
                     panel.ml(inset)
                 } else {

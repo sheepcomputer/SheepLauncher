@@ -88,7 +88,11 @@ use crate::{
 use input::TextInput;
 use tabs::{Tab, Tabs};
 
-const TAB_BAR_HEIGHT: f32 = 44.0;
+const TAB_BAR_HEIGHT: f32 = if cfg!(windows) {
+    view::BELOW_TAB_BAR_HEIGHT
+} else {
+    44.
+};
 const TAB_RAIL_WIDTH: f32 = 164.;
 const WINDOW_CHROME_HEIGHT: f32 = 32.;
 pub(crate) const WINDOW_CONTROLS_LEFT: f32 = 13.;

@@ -376,6 +376,11 @@ impl Workspace {
         let side_width = self.side_toolbar_width(layout, max_width);
         let side_top = self.pane_chrome_top_inset() + top;
         let compact = self.pane_appearance.style == super::pane_appearance::Style::Compact;
+        let outer = if cfg!(windows) && !compact {
+            view::TOOLBAR_EDGE
+        } else {
+            edge
+        };
         let bottom_overlap = if compact {
             0.
         } else {
@@ -398,7 +403,8 @@ impl Workspace {
                     .pl(px(88. + edge))
                     .pr_3()
                     .when(cfg!(windows), |bar| {
-                        bar.pl(px(10.)).pr(px(view::WINDOW_BUTTONS_SPACE + edge))
+                        bar.pl(px(view::TOOLBAR_EDGE))
+                            .pr(px(view::WINDOW_BUTTONS_SPACE))
                     })
                     .when_some(controls, |bar, position| {
                         bar.child(view::fullscreen_window_controls(position))
@@ -492,8 +498,8 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .mx(px(edge))
-                        .mb(px(edge))
+                        .mx(px(outer))
+                        .mb(px(outer))
                         .mt(px(if layout == Layout::Above {
                             top
                         } else {
@@ -517,11 +523,7 @@ impl Workspace {
                     }),
             );
         #[cfg(windows)]
-        let content = content.child(view::window_buttons::row(
-            window,
-            edge,
-            view::top_bar_padding(self.pane_appearance),
-        ));
+        let content = content.child(view::window_buttons::row(window, false));
         div().size_full().child(content)
     }
 }

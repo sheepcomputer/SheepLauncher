@@ -168,14 +168,19 @@ pub(super) fn layout_size(
 impl Divider {
     fn resize_zone(self, width: f32, height: f32) -> PaneRect {
         let mut zone = self.rect;
+        // Keep a ten-pixel drag target centered on the visible gap, even in Compact.
+        #[cfg(windows)]
+        let reach = |gap: f32| (5. - gap / 2.).max(BORDER);
+        #[cfg(not(windows))]
+        let reach = |gap: f32| if gap == 0. { 5. } else { BORDER };
         match self.axis {
             Axis::Horizontal => {
-                let reach = if zone.width == 0. { 5. } else { BORDER };
+                let reach = reach(zone.width * width);
                 zone.x -= reach / width;
                 zone.width += 2. * reach / width;
             }
             Axis::Vertical => {
-                let reach = if zone.height == 0. { 5. } else { BORDER };
+                let reach = reach(zone.height * height);
                 zone.y -= reach / height;
                 zone.height += 2. * reach / height;
             }

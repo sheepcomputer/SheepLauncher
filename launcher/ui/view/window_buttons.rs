@@ -19,7 +19,7 @@ impl Button {
         }
     }
 
-    fn render(self) -> Stateful<Div> {
+    fn render(self, over_artwork: bool) -> Stateful<Div> {
         let (id, label) = match self {
             Self::Minimize => ("window-minimize", "Minimize Window"),
             Self::Maximize => ("window-zoom", "Maximize Window"),
@@ -77,7 +77,6 @@ impl Button {
                     |_, _, _| (),
                     move |bounds, (), window, _| {
                         let at = |x, y| bounds.origin + point(px(x), px(y));
-                        let mut path = PathBuilder::stroke(px(1.));
                         let points: &[&[(f32, f32)]] = match self {
                             Self::Minimize => &[&[(1., 6.5), (11., 6.5)]],
                             Self::Maximize => &[&[
@@ -95,14 +94,27 @@ impl Button {
                                 &[&[(1.5, 1.5), (10.5, 10.5)], &[(10.5, 1.5), (1.5, 10.5)]]
                             }
                         };
-                        for line in points {
-                            path.move_to(at(line[0].0, line[0].1));
-                            for &(x, y) in &line[1..] {
-                                path.line_to(at(x, y));
+                        let stroke = |width| {
+                            let mut path = PathBuilder::stroke(px(width));
+                            for line in points {
+                                path.move_to(at(line[0].0, line[0].1));
+                                for &(x, y) in &line[1..] {
+                                    path.line_to(at(x, y));
+                                }
                             }
+                            path.build()
+                        };
+                        // Outline just the glyph when artwork can be as bright as the icon.
+                        if over_artwork && let Ok(path) = stroke(2.5) {
+                            window.paint_path(path, gpui::black().opacity(0.65));
                         }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, window.text_style().color);
+                        if let Ok(path) = stroke(1.) {
+                            let ink = if over_artwork {
+                                gpui::white()
+                            } else {
+                                window.text_style().color
+                            };
+                            window.paint_path(path, ink);
                         }
                     },
                 )
@@ -111,7 +123,7 @@ impl Button {
     }
 }
 
-pub(in crate::workspace) fn row(window: &Window, inset: f32, top: f32) -> Div {
+pub(in crate::workspace) fn row(window: &Window, over_artwork: bool) -> Div {
     let middle = if window.is_fullscreen() {
         Button::ExitFullscreen
     } else if window.is_maximized() {
@@ -121,9 +133,11 @@ pub(in crate::workspace) fn row(window: &Window, inset: f32, top: f32) -> Div {
     };
     div()
         .absolute()
-        .top(px(6. + top / 2.))
-        .right(px(6. + inset))
+        .top(px(TOOLBAR_EDGE))
+        .right(px(TOOLBAR_EDGE))
         .flex()
         .items_center()
-        .children([Button::Minimize, middle, Button::Close].map(Button::render))
+        .children(
+            [Button::Minimize, middle, Button::Close].map(|button| button.render(over_artwork)),
+        )
 }

@@ -123,3 +123,22 @@ executable and then to the installed copy. Check that a running installation
 refuses changes. Run benchmarks when compilation is idle. Startup includes
 UI Automation readiness and saved selection verification. Shutdown ends at
 process exit. CPU and sampled memory cover the launcher process only.
+
+## Right toolbar and window spacing
+
+With the default buttons enabled and a client width of at least 672 logical
+pixels, resize the Windows Right toolbar from 140 to 360. Check both sides
+of each threshold. At 208 the rail toggle appears, at 230 Instance Sidebar
+appears, at 252 Command Palette appears, and at 282 Previous and Next
+appear together and More disappears. Remaining actions stay in More in
+that order. A collapsed rail shows only More beside the caption. Reopen
+the rail through its first menu item. Verify arrow keys, Enter, Escape and
+the sidebar check state. With one tab and only disabled navigation in More,
+Tab then Escape must dismiss it without activating a command. Confirm the
+pane title reclaims the leading space when the instance sidebar closes.
+
+In Comfortable, measure 5 logical pixels between the client edge and the
+pane, sidebar border, tab strip and caption buttons on their exposed sides.
+Compare Above and Below with navigation enabled and disabled. Check Left
+with its header hidden, Right at both width limits and the footer controls
+on each side. Check Compact's edge-to-edge panes separately.
