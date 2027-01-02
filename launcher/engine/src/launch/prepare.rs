@@ -79,24 +79,47 @@ fn native_classifier<'a>(lib: &'a Value, java: &Java) -> Option<&'a str> {
     native_for(natives, system_name(), arch(java))
 }
 
+fn windows_native_arch(classifier: &str) -> Option<&'static str> {
+    match classifier.strip_prefix("natives-windows-")? {
+        "x64" | "amd64" | "x86_64" | "64" => Some("x86_64"),
+        "x86" | "i386" | "i486" | "i586" | "i686" | "32" => Some("x86"),
+        "arm64" | "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
 fn native_for<'a>(
     natives: &'a serde_json::Map<String, Value>,
     system: &str,
     arch: &str,
 ) -> Option<&'a str> {
-    natives
+    let aliases: &[&str] = match (system, arch) {
+        ("windows", "x86_64") => &["windows-x64", "windows-amd64", "windows-64"],
+        ("windows", "x86") => &[
+            "windows-32",
+            "windows-i386",
+            "windows-i486",
+            "windows-i586",
+            "windows-i686",
+        ],
+        ("windows", "arm64") => &["windows-aarch64"],
+        _ => &[],
+    };
+    let classifier = natives
         .get(&format!("{system}-{arch}"))
-        .or_else(|| {
-            (system == "windows" && arch == "x86_64")
-                .then(|| natives.get("windows-x64"))
-                .flatten()
-        })
+        .or_else(|| aliases.iter().find_map(|key| natives.get(*key)))
         .or_else(|| {
             matches!(arch, "x86_64" | "x86")
                 .then(|| natives.get(system))
                 .flatten()
         })
-        .and_then(Value::as_str)
+        .and_then(Value::as_str)?;
+    if system == "windows"
+        && windows_native_arch(classifier).is_some_and(|required| required != arch)
+    {
+        return None;
+    }
+    Some(classifier)
 }
 
 fn active(lib: &Value, java: &Java) -> bool {
@@ -117,12 +140,9 @@ fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
             .split(':')
             .nth(3);
         let compatible = match classifier {
-            Some("natives-windows" | "natives-windows-x64" | "natives-windows-x86_64") => {
-                arch == "x86_64"
-            }
-            Some("natives-windows-x86" | "natives-windows-32") => arch == "x86",
-            Some("natives-windows-arm64" | "natives-windows-aarch64") => arch == "arm64",
-            _ => true,
+            Some("natives-windows") => arch == "x86_64",
+            Some(value) => windows_native_arch(value).is_none_or(|required| required == arch),
+            None => true,
         };
         if !compatible {
             return false;
@@ -140,7 +160,7 @@ fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
         if system == "windows" && !os_arch.is_empty() {
             let required = match os_arch {
                 "amd64" | "x64" => "x86_64",
-                "i386" | "i686" => "x86",
+                "i386" | "i486" | "i586" | "i686" => "x86",
                 "aarch64" => "arm64",
                 other => other,
             };
@@ -1849,6 +1869,43 @@ mod tests {
         ]});
         assert!(!requires_windows_x64(&profile, "x86"));
         assert!(requires_windows_x64(&profile, "arm64"));
+    }
+
+    #[test]
+    fn windows_native_maps_validate_architecture_before_selection() {
+        for (suffix, arch) in [
+            ("x64", "x86_64"),
+            ("amd64", "x86_64"),
+            ("x86_64", "x86_64"),
+            ("64", "x86_64"),
+            ("x86", "x86"),
+            ("32", "x86"),
+            ("i686", "x86"),
+        ] {
+            let lib = json!({"natives":{"windows":format!("natives-windows-{suffix}")}});
+            for candidate in ["x86", "x86_64"] {
+                assert_eq!(active_for(&lib, "windows", candidate), candidate == arch);
+            }
+        }
+        let mixed = json!({"natives":{"windows":"natives-windows-x64",
+            "windows-i386":"natives-windows-32","windows-aarch64":"natives-windows-arm64"}});
+        for arch in ["x86", "x86_64", "arm64"] {
+            assert!(active_for(&mixed, "windows", arch));
+        }
+        for alias in ["i486", "i586"] {
+            let restricted =
+                json!({"rules":[{"action":"allow","os":{"name":"windows","arch":alias}}]});
+            assert!(active_for(&restricted, "windows", "x86"));
+            assert!(!active_for(&restricted, "windows", "x86_64"));
+        }
+        let wrong = json!({"natives":{"windows-x64":"natives-windows-x86"}});
+        assert!(!active_for(&wrong, "windows", "x86_64"));
+        for value in ["natives-windows", "natives-windows-${arch}"] {
+            let legacy =
+                json!({"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4","natives":{"windows":value}});
+            assert!(active_for(&legacy, "windows", "x86"));
+            assert!(active_for(&legacy, "windows", "x86_64"));
+        }
     }
 
     #[test]

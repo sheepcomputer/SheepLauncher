@@ -11,7 +11,7 @@ use crate::{
     order::natural_cmp,
 };
 use serde_json::Value;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 use serde_json::json;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -118,11 +118,6 @@ pub(super) fn runtime_tree(
         );
     }
     Ok(tree)
-}
-
-fn exchange(source: &Path, target: &Path) -> Result<(), String> {
-    crate::platform_fs::exchange(source, target)
-        .map_err(|_| "Could not exchange managed Java installations.".into())
 }
 
 pub(super) fn platform() -> &'static str {
@@ -915,6 +910,23 @@ impl Engine {
         download: Option<&JavaDownload>,
         persist: impl FnOnce() -> Result<(), String>,
     ) -> Result<PathBuf, String> {
+        self.publish_runtime_with_exchange(
+            stage,
+            cancelled,
+            download,
+            persist,
+            crate::platform_fs::exchange,
+        )
+    }
+
+    fn publish_runtime_with_exchange(
+        &self,
+        stage: RuntimeStage,
+        cancelled: &dyn Fn() -> bool,
+        download: Option<&JavaDownload>,
+        persist: impl FnOnce() -> Result<(), String>,
+        exchange: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<PathBuf, String> {
         let _config_guard = self.library_mutation()?;
         #[cfg(windows)]
         let mut config_guard_slot = Some(_config_guard);
@@ -955,7 +967,14 @@ impl Engine {
             download.begin_publication()?;
         }
         if previous.is_some() {
-            exchange(&dest, &target)?;
+            exchange(&dest, &target).map_err(|error| {
+                let message = "Could not exchange managed Java installations.";
+                if cfg!(windows) {
+                    format!("{message} {error}")
+                } else {
+                    message.to_owned()
+                }
+            })?;
         } else {
             #[cfg(windows)]
             if download.is_none() {
@@ -1002,19 +1021,25 @@ impl Engine {
                 persist()
             });
         if let Err(error) = result {
-            if !runtime_tree(&target, &|| false).is_ok_and(|current| current == installed)
-                || (if previous.is_some() {
-                    exchange(&dest, &target)
+            let restore =
+                if !runtime_tree(&target, &|| false).is_ok_and(|current| current == installed) {
+                    Err("The published Java installation changed.".into())
+                } else if previous.is_some() {
+                    exchange(&dest, &target).map_err(|error| error.to_string())
                 } else {
                     rename_exclusive(&target, &dest)
-                })
-                .is_err()
-            {
+                };
+            if let Err(reason) = restore {
                 let backup = staging.keep();
-                return Err(format!(
+                let message = format!(
                     "Could not restore the previous Java installation. Preserved files in {}.",
                     backup.display()
-                ));
+                );
+                return Err(if cfg!(windows) {
+                    format!("{message} {reason}")
+                } else {
+                    message
+                });
             }
             return Err(error);
         }
@@ -1023,8 +1048,87 @@ impl Engine {
 }
 
 #[cfg(test)]
+fn staged_fixture(replace: bool) -> (tempfile::TempDir, Engine, RuntimeStage) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let (engine, _) = Engine::open(home.join("data"), home).unwrap();
+    let target = engine.java_dir().unwrap().join("fixture");
+    if replace {
+        fs::create_dir_all(target.join("bin")).unwrap();
+        fs::write(target.join(".sheep-installed"), b"").unwrap();
+        fs::write(target.join("bin/java"), b"original").unwrap();
+    }
+    let stage = engine
+        .runtime_stage(
+            &json!({"name":"fixture"}),
+            replace.then(|| Arc::new(runtime_tree(&target, &|| false).unwrap())),
+            &|| false,
+        )
+        .unwrap();
+    let dest = stage.staging.path().join("runtime");
+    fs::create_dir_all(dest.join("bin")).unwrap();
+    fs::write(dest.join("bin/java"), b"replacement").unwrap();
+    fs::write(dest.join(".sheep-installed"), b"").unwrap();
+    (temp, engine, stage)
+}
+
+#[cfg(test)]
 mod windows_runtime_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_exchange_and_reverse_rollback_report_the_preserved_paths() {
+        for reverse in [false, true] {
+            let (_temp, engine, stage) = staged_fixture(true);
+            let staging = stage.staging.path().to_owned();
+            let target = stage.target.clone();
+            let moves = std::cell::Cell::new(0);
+            let fail_at = if reverse { 5 } else { 2 };
+            let exchange = |source: &Path, target: &Path| {
+                crate::platform_fs::exchange_with(source, target, |from, to| {
+                    moves.set(moves.get() + 1);
+                    if moves.get() >= fail_at {
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    crate::platform_fs::rename_exclusive(from, to)
+                })
+            };
+            let error = engine
+                .publish_runtime_with_exchange(
+                    stage,
+                    &|| false,
+                    None,
+                    || Err("Could not save settings.".into()),
+                    exchange,
+                )
+                .unwrap_err();
+
+            let hold = fs::read_dir(target.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".sheep-exchange-")
+                })
+                .unwrap();
+            assert!(error.contains(&hold.display().to_string()));
+            assert!(!target.exists());
+            if reverse {
+                assert!(error.contains(&staging.display().to_string()));
+                assert_eq!(
+                    fs::read(staging.join("runtime/bin/java")).unwrap(),
+                    b"original"
+                );
+                assert_eq!(fs::read(hold.join("bin/java")).unwrap(), b"replacement");
+            } else {
+                assert!(!staging.exists());
+                assert_eq!(fs::read(hold.join("bin/java")).unwrap(), b"original");
+            }
+        }
+    }
 
     #[test]
     fn windows_runtime_rechecks_before_retrying_a_locked_move() {
@@ -1177,30 +1281,6 @@ mod tests {
         manifest(&download, &manifest_file, &dest, &|| false).unwrap();
         assert!(super::super::java::executable(&binary));
         assert_eq!(fs::read(&binary).unwrap(), b"cached file");
-    }
-
-    fn staged_fixture(replace: bool) -> (tempfile::TempDir, Engine, RuntimeStage) {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let (engine, _) = Engine::open(home.join("data"), home).unwrap();
-        let target = engine.data.join("java/fixture");
-        if replace {
-            fs::create_dir_all(target.join("bin")).unwrap();
-            fs::write(target.join(".sheep-installed"), b"").unwrap();
-            fs::write(target.join("bin/java"), b"original").unwrap();
-        }
-        let stage = engine
-            .runtime_stage(
-                &json!({"name":"fixture"}),
-                replace.then(|| Arc::new(runtime_tree(&target, &|| false).unwrap())),
-                &|| false,
-            )
-            .unwrap();
-        let dest = stage.staging.path().join("runtime");
-        fs::create_dir_all(dest.join("bin")).unwrap();
-        fs::write(dest.join("bin/java"), b"replacement").unwrap();
-        fs::write(dest.join(".sheep-installed"), b"").unwrap();
-        (temp, engine, stage)
     }
 
     #[test]

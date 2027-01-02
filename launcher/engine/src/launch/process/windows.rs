@@ -16,8 +16,9 @@ use std::{
 };
 use windows_sys::Win32::System::{
     JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectBasicProcessIdList,
-        QueryInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+        JobObjectBasicProcessIdList, QueryInformationJobObject, TerminateJobObject,
     },
     Pipes::PeekNamedPipe,
     Threading::{
@@ -28,7 +29,11 @@ use windows_sys::Win32::System::{
 
 pub(super) const TERMINATED: i32 = 1;
 
-pub(crate) struct ProcessGroup(OwnedHandle, Option<OwnedHandle>);
+pub(crate) struct ProcessGroup {
+    job: OwnedHandle,
+    game: Option<OwnedHandle>,
+    pub(super) reap_on_drop: bool,
+}
 
 impl ProcessGroup {
     pub(crate) fn new(command: &mut Command) -> Result<Self, String> {
@@ -37,11 +42,15 @@ impl ProcessGroup {
         if job.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
-        Ok(Self(unsafe { OwnedHandle::from_raw_handle(job) }, None))
+        Ok(Self {
+            job: unsafe { OwnedHandle::from_raw_handle(job) },
+            game: None,
+            reap_on_drop: false,
+        })
     }
 
     pub(super) fn handle(&self) -> RawHandle {
-        self.0.as_raw_handle()
+        self.job.as_raw_handle()
     }
 
     pub(crate) fn assign(&self, child: &mut Child) -> Result<(), String> {
@@ -57,7 +66,7 @@ impl ProcessGroup {
     }
 
     pub(super) fn track_game(&mut self, process: &crate::GameProcess) {
-        self.1 = process.0.try_clone().ok();
+        self.game = process.0.try_clone().ok();
     }
 
     pub(super) fn request_close(&self) -> bool {
@@ -105,7 +114,9 @@ impl ProcessGroup {
             }
             1
         }
-        let Some(process) = &self.1 else { return false };
+        let Some(process) = &self.game else {
+            return false;
+        };
         let handle = process.as_raw_handle();
         unsafe {
             let mut search = Search {
@@ -129,8 +140,56 @@ impl ProcessGroup {
                 && PostMessageW(window, WM_CLOSE, 0, 0) != 0
         }
     }
+
+    fn active_processes(&self) -> io::Result<u32> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.ActiveProcesses)
+    }
+
+    pub(super) fn reap_descendants(&mut self) -> io::Result<bool> {
+        if self.active_processes()? == 0 {
+            self.reap_on_drop = false;
+            return Ok(false);
+        }
+        if !self.terminate() {
+            return Err(io::Error::last_os_error());
+        }
+        self.reap_on_drop = false;
+        let start = std::time::Instant::now();
+        while self.active_processes()? != 0 {
+            if start.elapsed() >= Duration::from_secs(5) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Timed out waiting for the terminated game processes to exit.",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(true)
+    }
+
     pub(crate) fn terminate(&self) -> bool {
         unsafe { TerminateJobObject(self.handle(), TERMINATED as u32) != 0 }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if self.reap_on_drop && self.reap_descendants().is_err() {
+            self.terminate();
+        }
     }
 }
 
@@ -202,7 +261,6 @@ impl Running {
                 }
             }
             if self.0.try_wait()?.is_some() {
-                self.3.terminate();
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Game crashed."));
             }
         }
@@ -316,32 +374,18 @@ mod tests {
 
     #[test]
     fn terminating_wrapper_also_stops_its_descendant() {
-        use windows_sys::Win32::System::JobObjects::{
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
-        };
         let mut process =
             Running::spawn(command("ping -n 30 127.0.0.1 > nul"), true, true).unwrap();
         let wait_for_count = |process: &Running, expected| {
             let start = Instant::now();
             loop {
-                let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-                let ok = unsafe {
-                    QueryInformationJobObject(
-                        process.3.handle(),
-                        JobObjectBasicAccountingInformation,
-                        std::ptr::from_mut(&mut info).cast(),
-                        size_of_val(&info) as u32,
-                        null_mut(),
-                    )
-                };
-                assert_ne!(ok, 0);
-                if info.ActiveProcesses == expected {
+                let count = process.3.active_processes().unwrap();
+                if count == expected {
                     break;
                 }
                 assert!(
                     start.elapsed() < Duration::from_secs(5),
-                    "active processes: {}",
-                    info.ActiveProcesses
+                    "active processes: {count}"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -349,6 +393,42 @@ mod tests {
         wait_for_count(&process, 2);
         process.terminate();
         wait_for_count(&process, 0);
+    }
+
+    #[test]
+    fn exited_wrapper_cannot_leave_a_live_child_after_game_cleanup() {
+        let (_temp, job, _) = super::super::super::tests::fixture();
+        for code in [0, 7] {
+            let script = format!("start /b ping.exe -n 30 127.0.0.1 > nul & exit /b {code}");
+            let mut game = Running::spawn(command(&script), true, true).unwrap();
+            game.3.reap_on_drop = true;
+            assert_eq!(game.0.wait().unwrap().code(), Some(code));
+            assert_eq!(game.3.active_processes().unwrap(), 1);
+
+            let status = job.wait(&mut game, true).unwrap();
+            assert_eq!(status, if code == 0 { TERMINATED } else { code });
+            assert_eq!(game.3.active_processes().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn dropping_an_exited_game_wrapper_reaps_its_child() {
+        let mut game = Running::spawn(
+            command("start /b ping.exe -n 30 127.0.0.1 > nul"),
+            true,
+            true,
+        )
+        .unwrap();
+        game.3.reap_on_drop = true;
+        assert!(game.0.wait().unwrap().success());
+        let observer = ProcessGroup {
+            job: game.3.job.try_clone().unwrap(),
+            game: None,
+            reap_on_drop: false,
+        };
+        assert_eq!(observer.active_processes().unwrap(), 1);
+        drop(game);
+        assert_eq!(observer.active_processes().unwrap(), 0);
     }
 
     #[test]

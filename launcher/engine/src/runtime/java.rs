@@ -1031,6 +1031,11 @@ mod tests {
                     assert!(error.contains("Windows x86") && error.contains("x64 Java"));
                 }
                 let mut profile = profile;
+                profile.components[0] = serde_json::json!({"libraries":[
+                    {"name":"org.lwjgl:lwjgl:3.2.2","natives":{"windows":"natives-windows-x64"}}
+                ]});
+                assert_eq!(select(&profile, "", "x86").unwrap().path, managed);
+                assert!(select(&profile, explicit, "x86").is_err());
                 profile.components[0]["+libraries"] = serde_json::json!([
                     {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows-x86"}
                 ]);

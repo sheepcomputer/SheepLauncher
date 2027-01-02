@@ -60,6 +60,12 @@ try {
         'archive::export::publication_tests::', 'archive::remote::tests::',
         'copying_checks_for_cancellation_and_source_changes_between_blocks',
         'windows_arm64_requires_native_coverage_for_every_lwjgl_module',
+        'windows_x86_requires_coverage_for_each_native_module',
+        'windows_native_maps_validate_architecture_before_selection',
+        'failed_exchange_and_reverse_rollback_report_the_preserved_paths',
+        'exited_wrapper_cannot_leave_a_live_child_after_game_cleanup',
+        'dropping_an_exited_game_wrapper_reaps_its_child',
+        'windows_first_save_validates_inherited_permissions_before_publication',
         'mixed_case_mods_in_both_override_roots_require_consent',
         'world_import_copy_rename_export_and_data_packs_are_scoped',
         'windows_screenshot_edit_during_recycle_prevents_permanent_delete',
@@ -72,6 +78,7 @@ try {
     Invoke-FocusedTests ($desktop + @(
         '--', 'backend::shortcut::', 'windows_game_', 'windows_preferences_',
         'windows_sign_in_', 'windows_language_', 'windows_taskbar_', 'windows_background_',
+        'java_browse_preserves_metadata_errors_and_rejects_nonexecutables',
         'windows_picker_', 'windows_screenshot_', 'keybindings::windows_default_bindings_are_valid',
         'windows_edit_shortcuts_exclude_altgr_and_other_chords', 'windows_shortcut_reservations'
     ))

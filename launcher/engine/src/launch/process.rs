@@ -564,6 +564,9 @@ impl Job {
                 if let Some(path) = marker {
                     let _ = fs::remove_file(path);
                 }
+                #[cfg(windows)]
+                let stopped_descendants =
+                    game && process.3.reap_descendants().map_err(|e| e.to_string())?;
                 process.finish(|level, message| self.log(level, message))?;
                 if game || flag(&self.settings, "LogPrePostOutput") {
                     #[cfg(unix)]
@@ -576,6 +579,13 @@ impl Job {
                         self.log("LAUNCHER", &format!("Process exited with code {code}."));
                     } else {
                         self.log("LAUNCHER", "Process crashed.");
+                    }
+                }
+                #[cfg(windows)]
+                if stopped_descendants {
+                    self.log("ERROR", "The game process exited while child processes were still running. Sheep stopped them.");
+                    if status.success() {
+                        return Ok(windows::TERMINATED);
                     }
                 }
                 return Ok(status.code().unwrap_or(-1));
@@ -1052,6 +1062,10 @@ Launch anyway?"
             self.failure_level = LogLevel::Fatal;
             format!("Could not launch Minecraft: {e}")
         })?;
+        #[cfg(windows)]
+        {
+            game.3.reap_on_drop = true;
+        }
         let client = match self.bootstrap(&mut game, java, script) {
             Ok(Some(client)) => client,
             Ok(None) => {

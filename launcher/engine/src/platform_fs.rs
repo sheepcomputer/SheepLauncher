@@ -117,6 +117,9 @@ pub(crate) fn exchange(source: &Path, target: &Path) -> io::Result<()> {
     windows::exchange(source, target)
 }
 
+#[cfg(all(test, windows))]
+pub(crate) use windows::exchange_with;
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -371,7 +374,7 @@ mod windows {
         exchange_with(source, target, rename_exclusive)
     }
 
-    fn exchange_with(
+    pub(crate) fn exchange_with(
         source: &Path,
         target: &Path,
         move_entry: impl Fn(&Path, &Path) -> io::Result<()>,
