@@ -5,6 +5,7 @@ param(
     [string] $Launcher = 'build\windows\debug\SheepLauncher.exe',
     [switch] $Benchmark,
     [switch] $WindowFrame,
+    [switch] $Layout,
     [ValidateRange(2, 100)] [int] $Runs = 5,
     [ValidateRange(5, 600)] [int] $IdleSeconds = 30
 )
@@ -171,10 +172,16 @@ function Check-RestartState([string] $Id) {
 }
 
 try {
+    if ($Layout -and $Benchmark) { throw 'Choose layout or benchmark' }
     $Data = (Resolve-Path -LiteralPath $Data).Path
     $Launcher = (Resolve-Path -LiteralPath $Launcher).Path
     $settings = "$env:LOCALAPPDATA\SheepLauncher\workspace\launcher-settings.json"
     if (Get-Process SheepLauncher -ErrorAction SilentlyContinue) { throw 'Close Sheep first' }
+    if ($Layout) {
+        $phase = 'layout / fixture validation'
+        . "$PSScriptRoot\layout.ps1"
+        Confirm-LayoutFixtures
+    }
     $prior = (Read-Json $settings).selected_instance
     if ($prior -cnotin $names.Keys) { throw 'Select a synthetic fixture first' }
     Check-RestartState $prior
@@ -239,6 +246,7 @@ try {
     Check-RestartState $prior
     $restore = $false
     Write-Output 'PASS library selection, rendered tile, native pointer and restart'
+    if ($Layout) { Test-LauncherLayout }
 } catch {
     $failed = $true
     Write-Output "BLOCKED $phase"

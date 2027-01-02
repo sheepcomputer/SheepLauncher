@@ -120,6 +120,100 @@ public sealed class Desktop
             if (action == null) throw new NotSupportedException();
             action.Invoke();
         }
+        public bool IsEnabled { get { return (bool)element.GetCurrentPropertyValue(Enabled); } }
+
+        // Physical distances to the four client edges, followed by width and height.
+        public int[] LayoutBounds()
+        {
+            var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try
+            {
+                var origin = new Point();
+                var client = new int[4];
+                if (previous == IntPtr.Zero || GetDpiForWindow(window) != 96 || IsZoomed(window)
+                    || !ClientToScreen(window, ref origin) || !GetClientRect(window, client)
+                    || client[2] < 800 || client[3] < 540 || GetForegroundWindow() != window
+                    || (bool)element.GetCurrentPropertyValue(Offscreen))
+                    throw new InvalidOperationException();
+                var box = (double[])element.GetCurrentPropertyValue(Bounds);
+                int x = (int)box[0] - origin.X, y = (int)box[1] - origin.Y;
+                int w = (int)box[2], h = (int)box[3];
+                if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > client[2] || y + h > client[3])
+                    throw new InvalidOperationException();
+                return new [] { x, y, client[2] - x - w, client[3] - y - h, w, h };
+            }
+            finally { SetThreadDpiAwarenessContext(previous); }
+        }
+
+        // The library pane must meet the same five-pixel margin as the toolbar.
+        // Return the index of its first border pixel, including on a wider window.
+        public int PaneMargin(bool bottom)
+        {
+            var box = LayoutBounds();
+            int width = box[0] + box[2] + box[4];
+            int height = box[1] + box[3] + box[5];
+            var point = new Point(width / 2, bottom ? height - 1 : 0);
+            var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            var dc = GetDC(IntPtr.Zero);
+            try
+            {
+                if (previous == IntPtr.Zero || dc == IntPtr.Zero || !ClientToScreen(window, ref point))
+                    throw new InvalidOperationException();
+                uint background = GetPixel(dc, point.X, point.Y);
+                for (int i = 0; i <= 12; ++i)
+                {
+                    uint pixel = GetPixel(dc, point.X, point.Y);
+                    if (pixel == uint.MaxValue || WindowFromPoint(point) != window)
+                        throw new InvalidOperationException();
+                    if (pixel != background) return i;
+                    point.Y += bottom ? -1 : 1;
+                }
+                return -1;
+            }
+            finally
+            {
+                if (dc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, dc);
+                SetThreadDpiAwarenessContext(previous);
+            }
+        }
+
+        // Sample a line perpendicular to the divider away from the nested intersection.
+        // The visible gap and the transparent resize target are independent.
+        public int DividerGap(bool column)
+        {
+            var box = LayoutBounds();
+            var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            var dc = GetDC(IntPtr.Zero);
+            try
+            {
+                var point = new Point(box[0] + box[4] * (column ? 2 : 3) / 4,
+                                      box[1] + box[5] / 2);
+                if (previous == IntPtr.Zero || dc == IntPtr.Zero || !ClientToScreen(window, ref point))
+                    throw new InvalidOperationException();
+                if (!SetCursorPos(point.X + 32, point.Y + 32)) throw new InvalidOperationException();
+                System.Threading.Thread.Sleep(200);
+                int width = 1;
+                uint center = GetPixel(dc, point.X, point.Y);
+                foreach (int direction in new [] { -1, 1 })
+                    for (int i = 1; i <= 10; ++i)
+                    {
+                        var sample = new Point(point.X + (column ? direction * i : 0),
+                                               point.Y + (column ? 0 : direction * i));
+                        if (WindowFromPoint(sample) != window) throw new InvalidOperationException();
+                        uint pixel = GetPixel(dc, sample.X, sample.Y);
+                        if (pixel == uint.MaxValue || center == uint.MaxValue)
+                            throw new InvalidOperationException();
+                        if (pixel != center) break;
+                        width++;
+                    }
+                return width;
+            }
+            finally
+            {
+                if (dc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, dc);
+                SetThreadDpiAwarenessContext(previous);
+            }
+        }
         public void CheckFrame(Control minimize, Control zoom)
         {
             var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));

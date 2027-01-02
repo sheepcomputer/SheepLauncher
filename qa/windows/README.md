@@ -23,6 +23,32 @@ Automation client in memory. A failed step exits with code 1 and a fixed
 phase label. Check that Sheep closed before retrying. Only the user can
 restore a missing or expired session.
 
+## Automated padding and toolbar regression tests
+
+Use the synthetic setup above at 100% Windows display scale. Leave the launcher
+unmaximized, fully visible and at least 800 × 540 client pixels. Save a
+preference in Sheep first so the guest workspace has a `library\launcher.cfg`.
+Keep the mouse and keyboard idle. Run this suite separately from benchmarks.
+
+```powershell
+powershell.exe -ExecutionPolicy RemoteSigned -NoProfile -NonInteractive -MTA -File .\qa\windows\run.ps1 -Data $qaData -WindowFrame -Layout
+```
+
+After the signed-in and restart checks, `-Layout` launches 17 cases. It compares
+client-relative UI Automation bounds and samples pixels in memory for the pane
+edges and both nested split gaps. Each split must show five pixels of background
+and expose a ten-pixel resize target. The tests cover all four toolbar positions,
+hidden navigation, the hidden Left header and both sides of every Right toolbar
+threshold. A mismatch exits nonzero. The layout expectations are independent
+of the launcher's Rust constants.
+
+The runner saves adjacent `.layout-backup` copies of `launcher.cfg`,
+`launcher-settings.json` and `workspace-session-v1.json` before changing them.
+It restores and byte-compares each file after the layout cases, including on
+assertion failure. If interrupted, quit Sheep and restore each remaining
+backup over its original before retrying. The runner refuses stale backups.
+Keep these files private in the guest.
+
 ## Startup and idle benchmark
 
 Use the same guest and fixtures. Run the benchmark separately from the
@@ -81,8 +107,8 @@ process. It invokes Manage Accounts through UI Automation and checks the
 default row's FullDescription. AccessKit exposes ExpandCollapse for the
 account toolbar button while Sheep handles Click. The selected instance
 button also lacks Invoke. The driver reports both native pointer actions,
-checks the foreground HWND and verifies the pointer target. It samples
-only the synthetic tile for nonuniform pixels. This detects a flat render
+checks the foreground HWND and verifies the pointer target. The selection
+check samples the synthetic tile for nonuniform pixels. This detects a flat render
 but cannot establish visual fidelity. Windows results stay separate from
 the macOS checklist. No game or Prism process is started.
 
