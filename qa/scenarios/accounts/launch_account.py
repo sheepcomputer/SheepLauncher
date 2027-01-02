@@ -174,6 +174,8 @@ def cancel(ui, base):
 
 
 def check_bypass(ui, base, *, pinned):
+    from ..java.instance_preferences import MEMORY_ERROR, expect_launch_argument_error
+
     # Reuse the invalid JVM option guard to stop before game or network setup.
     if pinned:
         ui.shell(base + 'snapshot=false\n' + IDENTITY + r'''
@@ -187,8 +189,9 @@ def check_bypass(ui, base, *, pinned):
         printf 'OverrideConsole=true\nShowConsoleOnError=false\nOverrideJavaArgs=true\nJvmArgs=-Xmx64M\n' >> WoolSource/instance.cfg
     ''')
     ax = select_instance(ui, "sheep")
+    game.mark_launch(ui, base)
     ax.get_by_id("sidebar-launch").click()
-    ui.wait("JVM memory option", timeout=25)
+    expect_launch_argument_error(ui, ax, base, "WoolSource", MEMORY_ERROR)
     ax.get_by_id("launch-account-dialog").expect_absent()
     stop(ui)
     expect_mode(ui, base, ask=pinned)
@@ -197,6 +200,8 @@ def check_bypass(ui, base, *, pinned):
 
 
 def launch(ui, base, *, remember):
+    from ..instance_settings.window_layout_guards import quit_game
+
     dialog = picker(ui, base, primary=remember)
     if remember:
         checkbox = dialog.get_by_id("launch-account-set-default")
@@ -222,23 +227,7 @@ def launch(ui, base, *, remember):
         ''')
         print("Sheep game player and preference verified at title", flush=True)
     finally:
-        time.sleep(2)
-        ui.screen.mouseMove(40, 100)
-        time.sleep(.5)
-        ui.click("Quit Game")
-        time.sleep(4)
-        if ui.shell(base + '''if ! grep -q 'Stopping!' "$log" && /usr/sbin/lsof -t "$log" >/dev/null 2>&1; then echo active; fi''') == "active":
-            ui.wait("Singleplayer", timeout=8)
-            ui.click("Quit Game", timeout=8)
-        state = ui.shell(base + r'''
-            if grep -q 'Stopping!' "$log"; then echo stopping; fi
-            if /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .; then echo java; fi
-            if /usr/sbin/lsof -t "$log" 2>/dev/null | grep -q .; then echo open; fi
-        ''')
-        print("Sheep quit markers", "Stopping!" if "stopping" in state else "no stop marker",
-              "java" if "java" in state else "other" if "open" in state else "closed", flush=True)
-        game.wait_for(ui, base, """grep -q 'Stopping!' "$log" && ! /usr/sbin/lsof -a -c java -t "$log" 2>/dev/null | grep -q .""",
-                      "Minecraft did not shut down cleanly.", 60)
+        quit_game(ui, base)
     stop(ui)
     expect_mode(ui, base, ask=not remember)
     print("Sheep remembered original player verified" if remember else "Sheep one-time secondary player verified", flush=True)
