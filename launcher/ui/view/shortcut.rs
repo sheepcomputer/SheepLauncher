@@ -1,9 +1,10 @@
 use gpui::{Context, Div, Role, SharedString, Stateful, div, prelude::*, px};
 
 use super::{
+    add::{dropdown_menu, dropdown_trigger, menu_choice},
     color,
     copy::{copy_action, copy_option},
-    field, form, glyph, library_icon, section_title,
+    field, form, section_title,
 };
 use crate::workspace::{
     Dialog, Workspace,
@@ -54,11 +55,9 @@ impl Workspace {
                             .text_color(color("window.danger"))
                             .child(error.clone()),
                     )
-                    .child(disclosure(
+                    .child(shortcut_button(
                         "shortcut-options-retry",
                         "Retry".into(),
-                        None,
-                        None,
                         !self.busy,
                         cx,
                         |this, _, cx| this.load_shortcut_options(cx),
@@ -99,25 +98,12 @@ impl Workspace {
             .icon
             .as_ref()
             .unwrap_or(&shortcut.instance.icon_key);
-        let icon_button = disclosure(
+        let icon_button = self.draft_icon_button(
             "shortcut-icon",
-            "Change Icon".into(),
-            Some(
-                div().child(
-                    library_icon(self.launcher.as_ref(), icon)
-                        .size(px(17.))
-                        .flex_none(),
-                ),
-            ),
-            Some(shortcut.choosing_icon),
+            "Choose an icon for the shortcut",
+            icon,
             enabled,
             cx,
-            |this, _, cx| {
-                this.update_shortcut(cx, |shortcut| {
-                    shortcut.choosing_icon = !shortcut.choosing_icon;
-                    shortcut.choosing_profile = false;
-                })
-            },
         );
         form()
             .child(field("Destination", destination))
@@ -127,11 +113,9 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(disclosure(
+                        .child(shortcut_button(
                             "shortcut-choose-folder",
                             "Choose Folder…".into(),
-                            None,
-                            None,
                             enabled,
                             cx,
                             |this, _, cx| this.choose_shortcut_directory(cx),
@@ -159,32 +143,6 @@ impl Workspace {
                         self.shortcut_account_button(shortcut, enabled, cx),
                     )),
             )
-            .when(shortcut.choosing_icon, |body| {
-                body.child(
-                    self.icon_strip(icon, enabled, cx, |this, icon, cx| {
-                        this.update_shortcut(cx, |shortcut| shortcut.icon = Some(icon.to_owned()));
-                    })
-                    .on_key_down(|event, _, cx| {
-                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
-                .when(shortcut.icon.is_some(), |body| {
-                    body.child(disclosure(
-                        "shortcut-instance-icon",
-                        "Use Instance Icon".into(),
-                        None,
-                        None,
-                        enabled,
-                        cx,
-                        |this, _, cx| this.update_shortcut(cx, |shortcut| shortcut.icon = None),
-                    ))
-                })
-            })
-            .when(shortcut.choosing_profile, |body| {
-                body.child(self.shortcut_accounts(shortcut, enabled, cx))
-            })
             .child(self.shortcut_quick_play(shortcut, &options.worlds, enabled, cx))
     }
 
@@ -193,7 +151,7 @@ impl Workspace {
         shortcut: &ShortcutDialog,
         enabled: bool,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let account = match &shortcut.profile_id {
             None => "Default Account".into(),
             Some(id) => self
@@ -205,55 +163,64 @@ impl Workspace {
                     |profile| profile.display_name(),
                 ),
         };
-        disclosure(
-            "shortcut-account",
-            account.into(),
-            None,
-            Some(shortcut.choosing_profile),
-            enabled,
-            cx,
-            |this, _, cx| {
+        let open = enabled && shortcut.choosing_profile;
+        let trigger =
+            dropdown_trigger("shortcut-account", "Account".into(), account.into(), open).w_full();
+        let trigger = if enabled {
+            super::workspace_button_action(trigger, cx, |this, _, cx| {
                 this.update_shortcut(cx, |shortcut| {
                     shortcut.choosing_profile = !shortcut.choosing_profile;
-                    shortcut.choosing_icon = false;
                 })
-            },
-        )
+            })
+        } else {
+            super::disabled_control(trigger.opacity(crate::workspace::theme::DISABLED_OPACITY))
+        };
+        let menu = open.then(|| {
+            let profiles = std::iter::once((None, "Default Account".into())).chain(
+                self.profiles()
+                    .iter()
+                    .filter(|profile| !profile.id.is_empty())
+                    .map(|profile| (Some(profile.id.clone()), profile.display_name())),
+            );
+            div().child(
+                div()
+                    .id("shortcut-accounts")
+                    .accessibility_id("shortcut-accounts")
+                    .role(Role::RadioGroup)
+                    .aria_label("Account")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .children(profiles.enumerate().map(|(index, (id, label))| {
+                        super::workspace_button_action(
+                            menu_choice(
+                                format!("shortcut-profile/{index}"),
+                                label.into(),
+                                shortcut.profile_id == id,
+                            ),
+                            cx,
+                            move |this, window, cx| {
+                                this.update_shortcut(cx, |shortcut| {
+                                    shortcut.profile_id = id.clone();
+                                    shortcut.choosing_profile = false;
+                                });
+                                if let Some(Dialog::Shortcut(shortcut)) = &this.dialog {
+                                    window.focus(&shortcut.name.read(cx).focus_handle(), cx);
+                                }
+                            },
+                        )
+                    })),
+            )
+        });
+        dropdown_menu(trigger, menu, 220., cx, Self::dismiss_shortcut_accounts)
     }
 
-    fn shortcut_accounts(
-        &self,
-        shortcut: &ShortcutDialog,
-        enabled: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let profiles = std::iter::once((None, "Default Account".into())).chain(
-            self.profiles()
-                .iter()
-                .filter(|profile| !profile.id.is_empty())
-                .map(|profile| (Some(profile.id.clone()), profile.display_name())),
-        );
-        choice_list("shortcut-accounts", "Account").children(profiles.enumerate().map(
-            |(index, (id, label))| {
-                copy_option(
-                    format!("shortcut-profile/{index}"),
-                    label.into(),
-                    shortcut.profile_id == id,
-                    true,
-                    enabled,
-                    cx,
-                    move |this, window, cx| {
-                        this.update_shortcut(cx, |shortcut| {
-                            shortcut.profile_id = id.clone();
-                            shortcut.choosing_profile = false;
-                        });
-                        if let Some(Dialog::Shortcut(shortcut)) = &this.dialog {
-                            window.focus(&shortcut.name.read(cx).focus_handle(), cx);
-                        }
-                    },
-                )
-            },
-        ))
+    pub(super) fn dismiss_shortcut_accounts(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Shortcut(shortcut)) = &mut self.dialog {
+            shortcut.choosing_profile = false;
+            cx.notify();
+        }
     }
 
     fn shortcut_quick_play(
@@ -378,11 +345,9 @@ fn shortcut_status(id: &'static str, label: &'static str) -> Stateful<Div> {
         .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
 }
 
-fn disclosure(
+fn shortcut_button(
     id: &'static str,
     label: SharedString,
-    icon: Option<Div>,
-    expanded: Option<bool>,
     enabled: bool,
     cx: &Context<Workspace>,
     activate: impl Fn(&mut Workspace, &mut gpui::Window, &mut Context<Workspace>) + Clone + 'static,
@@ -393,7 +358,6 @@ fn disclosure(
             .accessibility_id(id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .when_some(expanded, |button, open| button.aria_expanded(open))
             .flex()
             .flex_none()
             .min_w_0()
@@ -405,15 +369,7 @@ fn disclosure(
             .border_1()
             .border_color(color("window.border"))
             .bg(color("controls.field"))
-            .children(icon)
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(expanded.is_some(), |button| {
-                button.child(
-                    glyph("chevron-down", color("controls.subdued").into())
-                        .size(px(12.))
-                        .flex_none(),
-                )
-            }),
+            .child(div().flex_1().min_w_0().truncate().child(label)),
         enabled,
         cx,
         activate,

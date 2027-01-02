@@ -2,7 +2,7 @@ use gpui::{Context, FocusHandle, ImageSource, PathPromptOptions, Pixels, Point, 
 use sheep_engine::IconCatalog;
 use std::path::PathBuf;
 
-use super::{Dialog, Workspace, copy::CopyDialog};
+use super::{Dialog, Workspace, copy::CopyDialog, shortcut::ShortcutDialog};
 use crate::{
     backend::{Backend, CustomIcon},
     client::Instance,
@@ -45,6 +45,13 @@ pub(super) async fn import_icon(
     }
 }
 
+impl IconDialog {
+    pub(super) fn shortcut_source_icon(&self) -> Option<&str> {
+        matches!(self.draft.as_ref()?.form, DraftForm::Shortcut(_))
+            .then_some(self.instance.icon_key.as_str())
+    }
+}
+
 impl Workspace {
     pub(super) fn install_imported_icon(
         &mut self,
@@ -78,14 +85,19 @@ pub(super) struct IconMenu {
     pub(super) previous: FocusHandle,
 }
 
-struct CopyDraft {
-    form: Box<CopyDialog>,
+enum DraftForm {
+    Copy(Box<CopyDialog>),
+    Shortcut(Box<ShortcutDialog>),
+}
+
+struct IconDraft {
+    form: DraftForm,
     palette: Option<super::palette::CommandPalette>,
 }
 
 pub(super) struct IconDialog {
     instance: Instance,
-    copy: Option<CopyDraft>,
+    draft: Option<IconDraft>,
     pub(super) selected: String,
     pub(super) built_in_scroll: ScrollHandle,
     pub(super) custom_scroll: ScrollHandle,
@@ -100,7 +112,7 @@ impl Workspace {
     pub(super) fn displayed_icon_key<'a>(&'a self, instance: &'a Instance) -> &'a str {
         match &self.dialog {
             Some(Dialog::Icon(picker))
-                if picker.copy.is_none() && picker.instance.id == instance.id =>
+                if picker.draft.is_none() && picker.instance.id == instance.id =>
             {
                 &picker.selected
             }
@@ -112,42 +124,55 @@ impl Workspace {
         self.open_icon_picker(instance, None, cx);
     }
 
-    pub(super) fn open_copy_icons(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !matches!(self.dialog, Some(Dialog::Copy(_))) {
+    pub(super) fn open_draft_icons(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
             return;
         }
-        if let Some(Dialog::Copy(mut copy)) = self.dialog.take() {
-            copy.choosing_group = false;
-            let source = copy.source.clone();
-            let draft = CopyDraft {
-                form: copy,
-                palette: self.palette.take(),
-            };
-            self.open_icon_picker(source, Some(draft), cx);
-        }
+        let (instance, form) = match self.dialog.take() {
+            Some(Dialog::Copy(mut copy)) => {
+                copy.choosing_group = false;
+                (copy.source.clone(), DraftForm::Copy(copy))
+            }
+            Some(Dialog::Shortcut(mut shortcut)) => {
+                shortcut.choosing_profile = false;
+                (shortcut.instance.clone(), DraftForm::Shortcut(shortcut))
+            }
+            other => {
+                self.dialog = other;
+                return;
+            }
+        };
+        let draft = IconDraft {
+            form,
+            palette: self.palette.take(),
+        };
+        self.open_icon_picker(instance, Some(draft), cx);
     }
 
     pub(super) fn can_select_icon(&self, picker: &IconDialog) -> bool {
         !self.busy
             && !picker.loading
-            && (picker.copy.is_some()
+            && (picker.draft.is_some()
                 || (!picker.instance.locked && self.session_for(&picker.instance.id).is_none()))
     }
 
     fn open_icon_picker(
         &mut self,
         instance: Instance,
-        copy: Option<CopyDraft>,
+        draft: Option<IconDraft>,
         cx: &mut Context<Self>,
     ) {
-        let selected = copy
+        let selected = draft
             .as_ref()
-            .and_then(|draft| draft.form.icon.clone())
+            .and_then(|draft| match &draft.form {
+                DraftForm::Copy(copy) => copy.icon.clone(),
+                DraftForm::Shortcut(shortcut) => shortcut.icon.clone(),
+            })
             .unwrap_or_else(|| instance.icon_key.clone());
         self.show_dialog(
             Dialog::Icon(Box::new(IconDialog {
                 selected,
-                copy,
+                draft,
                 instance,
                 built_in_scroll: ScrollHandle::new(),
                 custom_scroll: ScrollHandle::new(),
@@ -285,10 +310,21 @@ impl Workspace {
         if self.busy || picker.loading {
             return;
         }
-        if let Some(CopyDraft { mut form, palette }) = picker.copy.take() {
-            form.icon = (picker.selected != form.source.icon_key).then(|| picker.selected.clone());
+        if let Some(IconDraft { form, palette }) = picker.draft.take() {
+            let icon =
+                (picker.selected != picker.instance.icon_key).then(|| picker.selected.clone());
+            let dialog = match form {
+                DraftForm::Copy(mut copy) => {
+                    copy.icon = icon;
+                    Dialog::Copy(copy)
+                }
+                DraftForm::Shortcut(mut shortcut) => {
+                    shortcut.icon = icon;
+                    Dialog::Shortcut(shortcut)
+                }
+            };
             self.palette = palette;
-            self.show_dialog(Dialog::Copy(form), cx);
+            self.show_dialog(dialog, cx);
             return;
         }
         let Some(Dialog::Icon(picker)) = &self.dialog else {

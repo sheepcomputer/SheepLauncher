@@ -18,31 +18,21 @@ const MODES: [(CopyMode, &str, &str); 4] = [
 ];
 
 impl Workspace {
-    pub(in crate::workspace) fn copy_body(&self, copy: &CopyDialog, cx: &Context<Self>) -> Div {
-        let enabled = !self.busy;
-        let all = copy.all_contents();
-        let group: SharedString = match &copy.group {
-            GroupChoice::Ungrouped => "Ungrouped".into(),
-            GroupChoice::Existing(name) => name.clone().into(),
-            GroupChoice::New => "New Group…".into(),
-        };
-        let icon = copy.icon.as_ref().unwrap_or(&copy.source.icon_key);
-        let group_trigger = copy_disclosure(
-            "copy-group",
-            ("Group", group.clone()),
-            copy.choosing_group,
-            enabled,
-            cx,
-            div().min_w_0().truncate().child(group),
-            |copy| copy.choosing_group = !copy.choosing_group,
-        );
-        let icon_trigger = copy_action(
+    pub(super) fn draft_icon_button(
+        &self,
+        id: &'static str,
+        description: &'static str,
+        icon: &str,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        copy_action(
             div()
-                .id("copy-icon")
-                .accessibility_id("copy-icon")
+                .id(id)
+                .accessibility_id(id)
                 .role(Role::Button)
                 .aria_label("Change Icon")
-                .aria_description("Choose an icon for the copy")
+                .aria_description(description)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -61,7 +51,34 @@ impl Workspace {
                 .child(div().truncate().child("Change Icon")),
             enabled,
             cx,
-            |this, _, cx| this.open_copy_icons(cx),
+            |this, _, cx| this.open_draft_icons(cx),
+        )
+    }
+
+    pub(in crate::workspace) fn copy_body(&self, copy: &CopyDialog, cx: &Context<Self>) -> Div {
+        let enabled = !self.busy;
+        let all = copy.all_contents();
+        let group: SharedString = match &copy.group {
+            GroupChoice::Ungrouped => "Ungrouped".into(),
+            GroupChoice::Existing(name) => name.clone().into(),
+            GroupChoice::New => "New Group…".into(),
+        };
+        let icon = copy.icon.as_ref().unwrap_or(&copy.source.icon_key);
+        let group_trigger = copy_disclosure(
+            "copy-group",
+            ("Group", group.clone()),
+            copy.choosing_group,
+            enabled,
+            cx,
+            div().min_w_0().truncate().child(group),
+            |copy| copy.choosing_group = !copy.choosing_group,
+        );
+        let icon_trigger = self.draft_icon_button(
+            "copy-icon",
+            "Choose an icon for the copy",
+            icon,
+            enabled,
+            cx,
         );
         form()
             .child(
