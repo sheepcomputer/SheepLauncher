@@ -104,7 +104,6 @@ impl Button {
                             }
                             path.build()
                         };
-                        // Outline just the glyph when artwork can be as bright as the icon.
                         if over_artwork && let Ok(path) = stroke(2.5) {
                             window.paint_path(path, gpui::black().opacity(0.65));
                         }

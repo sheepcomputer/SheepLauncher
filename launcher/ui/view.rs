@@ -83,7 +83,6 @@ pub(super) const SIDE_TAB_PADDING: f32 = if cfg!(windows) {
     5.
 };
 const SIDE_TAB_OUTER_PADDING: f32 = if cfg!(windows) { 0. } else { 4. };
-// Comfortable panes have a one-pixel frame outside this inset.
 pub(super) const INSTANCE_PANEL_INSET: f32 = if cfg!(windows) { 4. } else { 7. };
 pub(super) const TOOLBAR_EDGE: f32 = INSTANCE_PANEL_INSET + 1.;
 pub(super) const INSTANCE_PANEL_TOP_INSET: f32 =
@@ -362,7 +361,6 @@ impl Render for Workspace {
         if self.sidebar_width() == 0. {
             self.dismiss_sidebar_customization(cx);
         }
-        // The collapsed side header stays on screen even while the rail is hidden.
         let header_visible = controls_visible || (cfg!(windows) && side_layout && !side_rail_open);
         let header_space = if header_visible && compact_header_inset == 0. {
             [
@@ -386,7 +384,6 @@ impl Render for Workspace {
         };
         #[cfg(windows)]
         let header_space = if shared_controls || side_layout {
-            // Only the part that reaches the pane needs room in its heading.
             let trailing = if right_layout && side_rail_open {
                 (WINDOW_BUTTONS_SPACE + RIGHT_HEADER_MIN_WIDTH - side_width).max(0.)
             } else if right_layout {
@@ -413,7 +410,6 @@ impl Render for Workspace {
         let tooltip = self.render_tooltip(window, cx);
         #[cfg(windows)]
         let game_preview = {
-            // Native surfaces use viewport coordinates, including any animating sidebar.
             let right_header = if !right_layout {
                 0.
             } else if side_rail_open {
@@ -1325,7 +1321,6 @@ const RIGHT_TOOLBAR_COLLAPSED_WIDTH: f32 = if cfg!(windows) {
 } else {
     LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_TOOLBAR_EDGE_PADDING + RIGHT_TOOLBAR_COLLAPSED_INSET
 };
-// Reserve the same space for dragging even when the buttons align flush.
 const RIGHT_DRAG_SPACE: f32 = LEFT_TOOLBAR_DRAG_SPACE + 8.;
 const RIGHT_HEADER_MIN_WIDTH: f32 = LEFT_TOOLBAR_BUTTON_SIZE + RIGHT_DRAG_SPACE;
 #[cfg(windows)]
@@ -1562,7 +1557,6 @@ impl Workspace {
         let responsive = cfg!(windows) && right;
         let mut actions = actions.to_vec();
         if responsive {
-            // Keep Show first when collapsed. Hide follows the palette before visibility filtering.
             let index = if expanded { 2 } else { 0 };
             actions.insert(index, ToolbarAction::RightRail(expanded));
         }
@@ -1575,7 +1569,6 @@ impl Workspace {
             }
             _ => true,
         });
-        // Reserve only More beside the caption when the rail is narrow.
         let rail_width = width;
         let beside_caption = responsive && expanded;
         let width = if beside_caption {
@@ -1620,7 +1613,6 @@ impl Workspace {
         )
         .w(px(width))
         .when(beside_caption, |header| {
-            // The vertical rail centers children. Align this one's right edge with minimize.
             header
                 .left(px((rail_width - width) / 2. - WINDOW_BUTTONS_SPACE))
                 .bg(gpui::transparent_black())
@@ -2152,7 +2144,6 @@ impl Workspace {
                         .px(px(INSTANCE_PANEL_INSET + 1.))
                 }
             })
-            // When the tab list leads, its focus border contributes the last pixel.
             .when(
                 cfg!(windows)
                     && !vertical

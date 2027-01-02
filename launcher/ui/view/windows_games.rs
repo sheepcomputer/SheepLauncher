@@ -35,8 +35,6 @@ impl Workspace {
                 }
             }
         };
-        // Native game windows paint above GPUI. Clip only the occupied corners,
-        // keeping the rest of the game at full height even without pane headings.
         if leading > 0. {
             exclude(left, 0., leading + 1., self.pane_chrome_height());
         }

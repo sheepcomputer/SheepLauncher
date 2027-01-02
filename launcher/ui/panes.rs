@@ -168,7 +168,6 @@ pub(super) fn layout_size(
 impl Divider {
     fn resize_zone(self, width: f32, height: f32) -> PaneRect {
         let mut zone = self.rect;
-        // Keep a ten-pixel drag target centered on the visible gap, even in Compact.
         #[cfg(windows)]
         let reach = |gap: f32| (5. - gap / 2.).max(BORDER);
         #[cfg(not(windows))]

@@ -615,7 +615,6 @@ impl Workspace {
                 let siblings: Vec<_> = state.children(row.parent).collect();
                 let count = siblings.len();
                 if count == 0 {
-                    // A single tab can leave only disabled navigation in More.
                     if state.horizontal() {
                         window.prevent_default();
                         cx.stop_propagation();
