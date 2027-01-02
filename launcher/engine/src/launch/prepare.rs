@@ -166,6 +166,35 @@ fn active_for(lib: &Value, system: &str, arch: &str) -> bool {
     allowed
 }
 
+// Older LWJGL releases only ship x86 and x64 DLLs. Compare the actual
+// classifiers instead of guessing support from the Minecraft version.
+pub(crate) fn requires_windows_x64(profile: &Profile) -> bool {
+    let mut x64 = BTreeSet::new();
+    let mut arm64 = BTreeSet::new();
+    for component in &profile.components {
+        for lib in array(&component["libraries"])
+            .iter()
+            .chain(array(&component["+libraries"]))
+        {
+            let Ok(name) = coordinates(lib) else {
+                continue;
+            };
+            if !matches!(name.group, "org.lwjgl" | "org.lwjgl.lwjgl")
+                || !(native(lib) || name.classifier.starts_with("natives-windows"))
+            {
+                continue;
+            }
+            if active_for(lib, "windows", "x86_64") {
+                x64.insert(name.artifact);
+            }
+            if active_for(lib, "windows", "arm64") {
+                arm64.insert(name.artifact);
+            }
+        }
+    }
+    !x64.is_subset(&arm64)
+}
+
 struct Coordinates<'a> {
     group: &'a str,
     artifact: &'a str,
@@ -1765,6 +1794,33 @@ mod tests {
                 .iter()
                 .any(|file| file.path == folder.join("package"))
         );
+    }
+
+    #[test]
+    fn windows_arm64_requires_native_coverage_for_every_lwjgl_module() {
+        let mut profile = Profile {
+            components: vec![json!({"libraries":[
+                {"name":"org.lwjgl:lwjgl:3.2.2"},
+                {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows"},
+                {"name":"org.lwjgl:lwjgl-glfw:3.2.2","natives":{"windows":"natives-windows"}}
+            ]})],
+            minecraft: json!({}),
+            majors: vec![17],
+            java_name: "fixture".into(),
+        };
+        assert!(requires_windows_x64(&profile));
+        profile.components[0]["+libraries"] = json!([
+            {"name":"org.lwjgl:lwjgl:3.2.2:natives-windows-arm64"}
+        ]);
+        assert!(requires_windows_x64(&profile));
+        profile.components[0]["libraries"][2]["natives"]["windows-arm64"] =
+            json!("natives-windows-arm64");
+        assert!(!requires_windows_x64(&profile));
+        profile.components[0]["+libraries"][0]["rules"] =
+            json!([{"action":"allow","os":{"name":"linux"}}]);
+        assert!(requires_windows_x64(&profile));
+        profile.components.clear();
+        assert!(!requires_windows_x64(&profile));
     }
 
     #[test]

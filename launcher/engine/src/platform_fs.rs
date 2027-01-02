@@ -450,6 +450,43 @@ mod windows {
         }
 
         #[test]
+        fn failed_rollback_reports_the_preserved_original() {
+            for fail_at in [2, 3] {
+                let root = tempfile::tempdir().unwrap();
+                let source = root.path().join("staged");
+                let target = root.path().join("current");
+                for (path, bytes) in [(&source, "next"), (&target, "previous")] {
+                    fs::create_dir(path).unwrap();
+                    fs::write(path.join("marker"), bytes).unwrap();
+                }
+                let step = std::cell::Cell::new(0);
+                let error = exchange_with(&source, &target, |from, to| {
+                    step.set(step.get() + 1);
+                    if step.get() >= fail_at {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    rename_exclusive(from, to)
+                })
+                .unwrap_err();
+                let hold = fs::read_dir(root.path())
+                    .unwrap()
+                    .flatten()
+                    .find(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".sheep-exchange-")
+                    })
+                    .unwrap()
+                    .path();
+                assert!(error.to_string().contains(&hold.display().to_string()));
+                assert_eq!(fs::read(hold.join("marker")).unwrap(), b"previous");
+                let next = if fail_at == 2 { source } else { target };
+                assert_eq!(fs::read(next.join("marker")).unwrap(), b"next");
+            }
+        }
+
+        #[test]
         fn failed_exchange_restores_both_entries() {
             for fail_at in [2, 3] {
                 let root = tempfile::tempdir().unwrap();

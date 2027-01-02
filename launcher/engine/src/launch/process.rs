@@ -714,14 +714,18 @@ impl Job {
         let java = self.engine.launch_java(
             &self.settings,
             &profile,
-            self.params
-                .java_path
-                .as_deref()
-                .and_then(Path::to_str)
-                .unwrap_or_default(),
-            self.account.network_offline,
+            crate::runtime::java::Selection {
+                override_path: self
+                    .params
+                    .java_path
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .unwrap_or_default(),
+                preferred_path: self.params.preferred_java_path.as_deref(),
+                offline: self.account.network_offline,
+                report: &|level, message| self.log(level, message),
+            },
             &|| self.cancelled(),
-            &|level, message| self.log(level, message),
         )?;
         self.log(
             "LAUNCHER",
@@ -1161,6 +1165,12 @@ Launch anyway?"
             .params
             .java_path
             .as_deref()
+            .or_else(|| {
+                crate::runtime::java::preferred_path(
+                    &self.settings,
+                    self.params.preferred_java_path.as_deref(),
+                )
+            })
             .and_then(Path::to_str)
             .unwrap_or_else(|| setting(&self.settings, "JavaPath"));
         let path = self

@@ -211,7 +211,7 @@ pub fn launch_parameters(
         debug_assert!(agent.is_none());
     }
 
-    request.java_path = env::var_os("SHEEP_JAVA_PATH").map(PathBuf::from);
+    request.preferred_java_path = env::var_os("SHEEP_JAVA_PATH").map(PathBuf::from);
     request
 }
 

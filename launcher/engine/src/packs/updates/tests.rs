@@ -399,7 +399,7 @@ fn shutdown_releases_an_unanswered_duplicate_prompt_without_changing_the_library
     for review in [false, true] {
         let (_dir, engine, params, game) = setup();
         let original = game.parent().unwrap();
-        let before = merge::snapshot(original).unwrap();
+        let before = merge::snapshot(original, &|| false).unwrap();
         let archive = fs::read(&params.archive.path).unwrap();
         let task = duplicate_import(&engine, params.archive.path.clone());
         let prompt = if review {
@@ -430,7 +430,7 @@ fn shutdown_releases_an_unanswered_duplicate_prompt_without_changing_the_library
                 })
                 .is_err()
         );
-        assert!(before == merge::snapshot(original).unwrap());
+        assert!(before == merge::snapshot(original, &|| false).unwrap());
         assert_eq!(fs::read(params.archive.path).unwrap(), archive);
         let parent = original.parent().unwrap();
         assert!(!parent.join("Incoming").exists());
@@ -470,7 +470,7 @@ fn duplicate_import_updates_the_existing_instance_without_creating_another() {
 fn cancelling_a_duplicate_import_before_publication_keeps_the_original() {
     let (_dir, engine, params, game) = setup();
     let original = game.parent().unwrap();
-    let before = merge::snapshot(original).unwrap();
+    let before = merge::snapshot(original, &|| false).unwrap();
     let task = duplicate_import(&engine, params.archive.path);
     respond(&engine, PackPromptKind::Duplicate, PackAction::Update(0));
     let guard = engine.library.mutations.lock().unwrap();
@@ -499,7 +499,7 @@ fn cancelling_a_duplicate_import_before_publication_keeps_the_original() {
         task.join().unwrap().unwrap(),
         CreationOutcome::Cancelled
     ));
-    assert!(before == merge::snapshot(original).unwrap());
+    assert!(before == merge::snapshot(original, &|| false).unwrap());
     assert_eq!(fs::read_to_string(game.join("config/old")).unwrap(), "old");
     assert_eq!(
         fs::read_to_string(game.join("saves/Example/marker")).unwrap(),
@@ -508,18 +508,38 @@ fn cancelling_a_duplicate_import_before_publication_keeps_the_original() {
 }
 
 #[test]
+fn keep_decisions_survive_nested_paths_and_local_deletions() {
+    let (_dir, engine, params, game) = setup();
+    let path = game.join("config/replace");
+    fs::remove_file(&path).unwrap();
+    let worker = engine.clone();
+    let task = std::thread::spawn(move || worker.instances_modpack_update(params));
+    respond(
+        &engine,
+        PackPromptKind::Overrides,
+        PackAction::Accept { trusted: false },
+    );
+    task.join().unwrap().unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(game.join("config/old")).unwrap(), b"new");
+}
+
+#[test]
 fn replacement_detects_same_size_edits_even_with_restored_mtime() {
     let (_dir, _engine, _params, game) = setup();
     let target = game.join("config/replace");
-    let old = merge::snapshot(&game).unwrap();
+    assert_eq!(merge::snapshot(&game, &|| true).unwrap_err(), CANCELLED);
+    let old = merge::snapshot(&game, &|| false).unwrap();
     let modified = fs::metadata(&target).unwrap().modified().unwrap();
     fs::write(&target, "else").unwrap();
-    fs::File::open(&target)
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&target)
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
     assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
-    assert_ne!(old, merge::snapshot(&game).unwrap());
+    assert_ne!(old, merge::snapshot(&game, &|| false).unwrap());
 }
 
 #[test]

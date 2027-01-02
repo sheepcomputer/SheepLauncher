@@ -9,35 +9,58 @@ const UNSAFE: &str = "The instance is unavailable, running, or contains links or
 const BAD_PATH: &str = "Invalid path in the override history.";
 const LOCAL_EDIT: &str = "Local files changed during the update. Review the pack again.";
 
-type Tree = BTreeMap<PathBuf, (u64, u64, u64, i64, i64, i64, i64)>;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Entry {
+    identity: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    // Windows can coalesce change timestamps even after restoring the original mtime.
+    #[cfg(windows)]
+    contents: Option<[u8; 32]>,
+}
 
-pub(super) fn snapshot(root: &Path) -> Result<Tree, String> {
-    fn walk(root: &Path, tree: &mut Tree, depth: usize) -> Result<(), String> {
+type Tree = BTreeMap<PathBuf, Entry>;
+
+pub(super) fn snapshot(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    fn walk(
+        root: &Path,
+        tree: &mut Tree,
+        depth: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if cancel() {
+            return Err(CANCELLED.into());
+        }
         let m = root.linked_snapshot().map_err(|_| UNSAFE)?;
         if depth > 128 || (!m.is_file() && !m.is_dir()) || (m.is_file() && m.nlink() != 1) {
             return Err(UNSAFE.into());
         }
         tree.insert(
             root.to_owned(),
-            (
-                m.dev(),
-                m.ino(),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec(),
-                m.ctime(),
-                m.ctime_nsec(),
-            ),
+            Entry {
+                identity: (m.dev(), m.ino()),
+                len: m.len(),
+                modified: (m.mtime(), m.mtime_nsec()),
+                changed: (m.ctime(), m.ctime_nsec()),
+                #[cfg(windows)]
+                contents: if m.is_file() {
+                    let file = read_file(root, m.len()).map_err(|_| LOCAL_EDIT)?;
+                    Some(hash_contents::<Sha256>(file, cancel)?.into())
+                } else {
+                    None
+                },
+            },
         );
         if m.is_dir() {
             for item in fs::read_dir(root).map_err(|_| UNSAFE)? {
-                walk(&item.map_err(|_| UNSAFE)?.path(), tree, depth + 1)?;
+                walk(&item.map_err(|_| UNSAFE)?.path(), tree, depth + 1, cancel)?;
             }
         }
         Ok(())
     }
     let mut tree = BTreeMap::new();
-    walk(root, &mut tree, 0)?;
+    walk(root, &mut tree, 0, cancel)?;
     Ok(tree)
 }
 
@@ -56,28 +79,22 @@ fn key(path: &str) -> String {
     path.nfc().flat_map(char::to_lowercase).collect()
 }
 
+// Override and sidecar decisions are keyed by archive paths on every platform.
+fn relative_key(relative: &Path) -> String {
+    let path = relative.to_string_lossy();
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    key(&path)
+}
+
 fn digest<D: Digest>(root: &Path, path: &str, cancel: &dyn Fn() -> bool) -> Result<String, String> {
     let file = files::child(root, path)?;
     if file.try_exists().is_ok_and(|found| !found) {
         return Ok(String::new());
     }
-    let mut file = read_file(&file, u64::MAX)
+    let file = read_file(&file, u64::MAX)
         .map_err(|_| format!("Could not compare the pack file {path}."))?;
-    let mut hasher = D::new();
-    let mut buf = [0; 65536];
-    loop {
-        if cancel() {
-            return Err(CANCELLED.into());
-        }
-        let count = file
-            .read(&mut buf)
-            .map_err(|_| format!("Could not compare the pack file {path}."))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buf[..count]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(hex::encode(hash_contents::<D>(file, cancel)?))
 }
 
 fn history(
@@ -227,7 +244,7 @@ fn copy_tree(
         }
         let entry = entry.map_err(|e| e.to_string())?;
         let relative = prefix.join(entry.file_name());
-        if !keep.is_empty() && keep.contains(&key(&relative.to_string_lossy())) {
+        if !keep.is_empty() && keep.contains(&relative_key(&relative)) {
             continue;
         }
         let src = entry.path();
@@ -309,7 +326,7 @@ fn reconcile_mod_metadata(
             let path = item.map_err(|_| UNSAFE)?.path();
             let relative = path.strip_prefix(incoming).map_err(|_| BAD_PATH)?;
             if game.join(relative).linked_snapshot().is_ok() {
-                keep.insert(key(&relative.to_string_lossy()));
+                keep.insert(relative_key(relative));
             }
         }
     }
@@ -327,7 +344,7 @@ fn reconcile_mod_metadata(
             || keep.contains(&key(&enabled))
             || keep.contains(&key(&format!("{enabled}.disabled")))
         {
-            keep.insert(key(&relative.to_string_lossy()));
+            keep.insert(relative_key(relative));
         }
     }
     Ok(())

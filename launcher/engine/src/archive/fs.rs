@@ -11,6 +11,12 @@ pub(crate) fn copy_regular(
     output: &mut impl Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    // A Windows writer can change bytes without advancing either timestamp.
+    // Keep other readers working but exclude writes until the handle closes.
+    #[cfg(windows)]
+    input
+        .try_lock_shared()
+        .map_err(|_| "The source file is in use.")?;
     let before = input.snapshot().map_err(|e| e.to_string())?;
     if !before.is_file() || before.nlink() != 1 {
         return Err("Expected a regular, unlinked file.".into());

@@ -34,8 +34,9 @@ pub(crate) struct Java {
     pub(crate) warnings: String,
 }
 
-pub(super) struct Selection<'a> {
+pub(crate) struct Selection<'a> {
     pub override_path: &'a str,
+    pub preferred_path: Option<&'a Path>,
     pub offline: bool,
     pub report: &'a dyn Fn(&str, &str),
 }
@@ -57,6 +58,14 @@ pub(crate) fn validate_args(args: &str) -> Result<(), String> {
         return Err("You tried to pass required Java version argument to the JVM (using \"-version:xxx\"). This is not safe and will not be allowed.\nThis message will be displayed until you remove this from the JVM arguments.".into());
     }
     Ok(())
+}
+
+pub(crate) fn preferred_path<'a>(
+    settings: &Config,
+    candidate: Option<&'a Path>,
+) -> Option<&'a Path> {
+    let manual = flag(settings, "OverrideJavaLocation") && !flag(settings, "AutomaticJava");
+    candidate.filter(|path| !manual && path.is_absolute() && executable(path))
 }
 
 pub(crate) fn executable(path: &Path) -> bool {
@@ -335,7 +344,25 @@ fn sort_detected(versions: &mut [Java]) {
     });
 }
 
+fn runtime_target(profile: &Profile) -> (std::borrow::Cow<'_, str>, &'static str) {
+    let platform = super::install::platform();
+    if platform == "windows-arm64" && crate::launch::requires_windows_x64(profile) {
+        // Keep the emulated runtime separate from a same-named ARM64 installation.
+        return (
+            format!("{}-windows-x64", profile.java_name).into(),
+            "windows-x64",
+        );
+    }
+    (profile.java_name.as_str().into(), platform)
+}
+
 impl Java {
+    fn supports_natives(&self, profile: &Profile) -> bool {
+        !cfg!(windows)
+            || !matches!(self.arch.as_str(), "aarch64" | "arm64")
+            || !crate::launch::requires_windows_x64(profile)
+    }
+
     pub(crate) fn major(&self) -> u64 {
         version_parts(&self.version).map_or(0, |(parts, _)| parts[0])
     }
@@ -351,6 +378,9 @@ impl Java {
         profile: &Profile,
         report: &dyn Fn(&str, &str),
     ) -> Result<(), String> {
+        if !self.supports_natives(profile) {
+            return Err("This instance requires x64 Java because its LWJGL libraries lack Windows ARM64 natives. Select an x64 Java executable or enable automatic Java selection and download.".into());
+        }
         if !self.is_64bit() && crate::settings::number(settings, "MaxMemAlloc") > 2048 {
             report(
                 "ERROR",
@@ -677,24 +707,12 @@ impl Engine {
         &self,
         settings: &Config,
         profile: &Profile,
-        override_path: &str,
-        offline: bool,
+        selection: Selection<'_>,
         cancelled: &(dyn Fn() -> bool + Sync),
-        report: &dyn Fn(&str, &str),
     ) -> Result<Java, String> {
-        self.select_java(
-            settings,
-            profile,
-            Selection {
-                override_path,
-                offline,
-                report,
-            },
-            cancelled,
-            |path| {
-                check(self, path, &[], cancelled).map_err(|e| format!("Could not start java! {e}"))
-            },
-        )
+        self.select_java(settings, profile, selection, cancelled, |path| {
+            check(self, path, &[], cancelled).map_err(|e| format!("Could not start java! {e}"))
+        })
     }
 
     pub(super) fn launch_runtime(
@@ -715,12 +733,13 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(30));
         };
-        let path = self.java_dir()?.join(&profile.java_name).join(JAVA_BIN);
+        let (name, platform) = runtime_target(profile);
+        let path = self.java_dir()?.join(name.as_ref()).join(JAVA_BIN);
         let present = executable(&path);
         if offline || (present && (!update || self.game_process_active())) {
             return Ok(present.then_some(path));
         }
-        if profile.majors.is_empty() || super::install::platform().is_empty() {
+        if profile.majors.is_empty() || platform.is_empty() {
             return Ok(present.then_some(path));
         }
         let refresh = self.stale_metadata_list(MOJANG);
@@ -759,12 +778,14 @@ impl Engine {
                     continue;
                 }
             };
-            if let Some(runtime) = super::install::automatic_build(
-                &list,
-                &profile.java_name,
-                super::install::platform(),
-            ) {
-                match install(runtime, present)? {
+            if let Some(runtime) =
+                super::install::automatic_build(&list, &profile.java_name, platform)
+            {
+                let mut runtime = std::borrow::Cow::Borrowed(runtime);
+                if name != profile.java_name {
+                    runtime.to_mut()["name"] = name.as_ref().into();
+                }
+                match install(&runtime, present)? {
                     AutomaticRuntime::Ready(path) => return Ok(Some(path)),
                     AutomaticRuntime::DownloadFailed(reason) => {
                         let details = self.take_launch_failure();
@@ -813,6 +834,7 @@ impl Engine {
     ) -> Result<Java, String> {
         let Selection {
             override_path,
+            preferred_path,
             offline,
             report,
         } = selection;
@@ -823,60 +845,103 @@ impl Engine {
             && flag(&global, "AutomaticJavaUpdate")
             && !manual_override
             && !offline
-            && super::install::automatic_hash(&global, &profile.java_name).is_some();
+            && super::install::automatic_hash(&global, &runtime_target(profile).0).is_some();
+        if cancelled() || self.stopping() {
+            return Err("Aborted".into());
+        }
         let mut selected = self.resolve_java(setting(settings, "JavaPath"));
+        let mut fallback = None;
+        let preferred = self::preferred_path(settings, preferred_path);
         if !override_path.is_empty() {
             selected = self.resolve_java(override_path);
         } else if flag(&global, "AutomaticJavaSwitch")
-            && (update || !flag(settings, "OverrideJavaLocation") || selected.is_none())
+            && (update
+                || !flag(settings, "OverrideJavaLocation")
+                || selected.is_none()
+                || preferred.is_some())
         {
-            let pinned = self.pinned_java(&global, &profile.majors, report);
-            if let Some(pinned) = pinned {
+            if let Some(pinned) = self.pinned_java(&global, &profile.majors, report) {
                 selected = Some(pinned);
-            } else if flag(&global, "AutomaticJavaDownload") {
-                if super::safe_id(&profile.java_name)
-                    && let Some(path) = self.launch_runtime(
-                        profile,
-                        update,
-                        offline,
-                        cancelled,
-                        report,
-                        |runtime, present| {
-                            self.automatic_runtime(runtime, present, cancelled, |path| {
-                                let java = probe(path).map_err(|_| "The downloaded Java runtime failed its startup check.")?;
-                                if !profile.majors.contains(&java.major())
-                                    || runtime["version"]["major"].as_u64().is_some_and(|major| major != java.major())
-                                {
-                                    return Err("The downloaded Java runtime has an unexpected major version.".into());
-                                }
-                                Ok(())
-                            })
-                        },
-                    )?
-                {
-                    selected = Some(path);
+            } else {
+                if let Some(path) = preferred {
+                    let result = probe(path);
+                    if cancelled() || self.stopping() {
+                        return Err("Aborted".into());
+                    }
+                    match result {
+                        Ok(java) => {
+                            if (profile.majors.is_empty() || profile.majors.contains(&java.major()))
+                                && java.supports_natives(profile)
+                            {
+                                java.verify(settings, profile, report)?;
+                                return Ok(java);
+                            }
+                            report(
+                                "LAUNCHER",
+                                "The preferred Java runtime is incompatible with this instance. Trying automatic Java selection.",
+                            );
+                            if selected.is_none() {
+                                selected = Some(path.to_owned());
+                                fallback = Some(java);
+                            }
+                        }
+                        Err(_) => report(
+                            "WARNING",
+                            "The preferred Java runtime could not start. Trying automatic Java selection.",
+                        ),
+                    }
                 }
-            } else if !profile.majors.is_empty() {
-                if let Some(java) = self
-                    .probe_java(false, cancelled)?
-                    .into_iter()
-                    .find(|j| profile.majors.contains(&j.major()))
-                {
-                    java.verify(settings, profile, report)?;
-                    return Ok(java);
+                if flag(&global, "AutomaticJavaDownload") {
+                    if super::safe_id(&profile.java_name)
+                        && let Some(path) = self.launch_runtime(
+                            profile,
+                            update,
+                            offline,
+                            cancelled,
+                            report,
+                            |runtime, present| {
+                                self.automatic_runtime(runtime, present, cancelled, |path| {
+                                    let java = probe(path).map_err(|_| "The downloaded Java runtime failed its startup check.")?;
+                                    if !profile.majors.contains(&java.major())
+                                        || runtime["version"]["major"].as_u64().is_some_and(|major| major != java.major())
+                                    {
+                                        return Err("The downloaded Java runtime has an unexpected major version.".into());
+                                    }
+                                    if !java.supports_natives(profile) {
+                                        return Err("The downloaded Java runtime lacks support for this instance's Windows native libraries.".into());
+                                    }
+                                    Ok(())
+                                })
+                            },
+                        )?
+                    {
+                        selected = Some(path);
+                    }
+                } else if !profile.majors.is_empty() {
+                    if let Some(java) = self.probe_java(false, cancelled)?.into_iter().find(|j| {
+                        profile.majors.contains(&j.major()) && j.supports_natives(profile)
+                    }) {
+                        java.verify(settings, profile, report)?;
+                        return Ok(java);
+                    }
+                    report(
+                        "WARNING",
+                        "No compatible Java version was found. Using the default one.",
+                    );
                 }
-                report(
-                    "WARNING",
-                    "No compatible Java version was found. Using the default one.",
-                );
             }
+        } else if let Some(path) = preferred {
+            selected = Some(path.to_owned());
         }
         if cancelled() || self.stopping() {
             return Err("Aborted".into());
         }
         let path =
             selected.ok_or("Java path is not valid. Select an executable in Java settings.")?;
-        let java = probe(&path)?;
+        let java = match fallback {
+            Some(java) if java.path == path => java,
+            _ => probe(&path)?,
+        };
         java.verify(settings, profile, report)?;
         Ok(java)
     }
@@ -887,6 +952,69 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use serde_json::json;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_preferred_java_uses_compatible_managed_runtime_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (engine, _) = Engine::open(home.join("data"), home.clone()).unwrap();
+        let preferred = home.join("preferred").join(JAVA_BIN);
+        for (major, legacy) in [(8, true), (17, true), (21, false)] {
+            let profile = Profile {
+                components: if legacy {
+                    vec![
+                        serde_json::json!({"libraries":[{"name":"org.lwjgl:lwjgl:3.2.2:natives-windows"}]}),
+                    ]
+                } else {
+                    Vec::new()
+                },
+                minecraft: serde_json::json!({}),
+                majors: vec![major],
+                java_name: format!("runtime-{major}"),
+            };
+            let (name, platform) = runtime_target(&profile);
+            if legacy && cfg!(target_arch = "aarch64") {
+                assert_eq!(platform, "windows-x64");
+                assert!(name.ends_with("-windows-x64"));
+            }
+            let managed = engine
+                .java_dir()
+                .unwrap()
+                .join(name.as_ref())
+                .join(JAVA_BIN);
+            for path in [&preferred, &managed] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"fixture").unwrap();
+            }
+            let select = |explicit: &str| {
+                engine.select_java(
+                    &Config::new(),
+                    &profile,
+                    Selection {
+                        override_path: explicit,
+                        preferred_path: Some(&preferred),
+                        offline: true,
+                        report: &|_, _| {},
+                    },
+                    &|| false,
+                    |path| {
+                        let arm = path == preferred;
+                        Ok(Java {
+                            path: path.to_owned(),
+                            version: if arm { "17".into() } else { major.to_string() },
+                            arch: if arm { "aarch64" } else { "amd64" }.into(),
+                            runtime_home: None,
+                            vendor: String::new(),
+                            warnings: String::new(),
+                        })
+                    },
+                )
+            };
+            assert_eq!(select("").unwrap().path, managed);
+            assert!(select(preferred.to_str().unwrap()).is_err());
+        }
+    }
 
     #[test]
     #[cfg(windows)]

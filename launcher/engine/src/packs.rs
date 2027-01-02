@@ -274,20 +274,32 @@ fn page<T>(
     }
 }
 
+fn hash_contents<D: Digest>(
+    mut file: impl Read,
+    cancel: &dyn Fn() -> bool,
+) -> Result<sha2::digest::Output<D>, String> {
+    let mut hasher = D::new();
+    let mut buf = [0; 65536];
+    loop {
+        if cancel() {
+            return Err(CANCELLED.into());
+        }
+        let count = file
+            .read(&mut buf)
+            .map_err(|_| "Could not read the pack file.")?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buf[..count]);
+    }
+    Ok(hasher.finalize())
+}
+
 fn check_hash(file: &mut fs::File, hash: &str) -> Result<(), String> {
     fn digest<D: Digest + Default>(file: &mut fs::File) -> Result<String, String> {
         use std::io::Seek;
         file.rewind().map_err(|e| e.to_string())?;
-        let mut hash = D::default();
-        let mut buffer = [0u8; 65536];
-        loop {
-            let size = file.read(&mut buffer).map_err(|e| e.to_string())?;
-            if size == 0 {
-                break;
-            }
-            hash.update(&buffer[..size]);
-        }
-        Ok(hex::encode(hash.finalize()))
+        Ok(hex::encode(hash_contents::<D>(file, &|| false)?))
     }
     let computed = match hash.len() {
         0 => return Ok(()),

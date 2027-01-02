@@ -701,13 +701,23 @@ mod publication_tests {
             let parent = root.path().join("destination");
             let previous = root.path().join("previous");
             fs::create_dir(&parent).unwrap();
-            let folder = Folder::open(&parent).unwrap();
+            let replace_parent = || {
+                fs::rename(&parent, &previous).unwrap();
+                fs::create_dir(&parent).unwrap();
+            };
+            // Windows blocks moving a directory with an open child. Reopen the
+            // original directory after the move to exercise the same identity check.
+            let folder = if cfg!(windows) && moved {
+                replace_parent();
+                Folder::open(&previous).unwrap()
+            } else {
+                Folder::open(&parent).unwrap()
+            };
             let path = parent.join("instance.zip");
             let file = folder.output(".pending", 0o600).unwrap();
             let result = publish_zip(&folder, &path, "instance.zip", ".pending", &file, || {
-                if moved {
-                    fs::rename(&parent, &previous).unwrap();
-                    fs::create_dir(&parent).unwrap();
+                if cfg!(unix) && moved {
+                    replace_parent();
                 }
                 fs::write(&path, b"external").unwrap();
                 Ok(())

@@ -26,6 +26,7 @@ mod linked;
 mod logs;
 mod options;
 pub(crate) use options::supports_demo;
+pub(crate) use prepare::requires_windows_x64;
 mod player;
 mod prepare;
 mod process;
@@ -57,6 +58,7 @@ pub struct LaunchRequest {
     pub allow_invalid_username: bool,
     pub quick_play: Option<QuickPlay>,
     pub java_path: Option<PathBuf>,
+    pub preferred_java_path: Option<PathBuf>,
     pub window_agent: Option<WindowAgent>,
     pub window_size: Option<[u32; 2]>,
     pub tab_selection: Option<PathBuf>,

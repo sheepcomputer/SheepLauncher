@@ -269,8 +269,9 @@ impl Engine {
             .as_ref()
             .filter(|editor| editor.path == path)
             .map(|editor| editor.directory_identity.lock().unwrap());
-        crate::platform_fs::exchange(staged, path)
-            .map_err(|_| "Could not replace the original instance with the updated modpack.")?;
+        crate::platform_fs::exchange(staged, path).map_err(|error| {
+            format!("Could not replace the original instance with the updated modpack. {error}")
+        })?;
         if let Some(identity_slot) = binding.as_deref_mut() {
             *identity_slot = identity(&replacement);
         }

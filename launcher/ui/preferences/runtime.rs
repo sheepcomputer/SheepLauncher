@@ -1662,7 +1662,7 @@ impl Preferences {
             )
             .when_some(std::env::var_os("SHEEP_JAVA_PATH"), |panel, path| {
                 panel.child(div().text_color(color("controls.secondary")).child(format!(
-                    "SHEEP_JAVA_PATH override · {}",
+                    "SHEEP_JAVA_PATH preference · {}",
                     path.to_string_lossy()
                 )))
             })

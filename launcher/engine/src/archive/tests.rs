@@ -1526,10 +1526,34 @@ fn copying_checks_for_cancellation_and_source_changes_between_blocks() {
     assert_eq!(result.unwrap_err(), "Aborted");
     assert_eq!(output.len(), 65536);
     let mut output = Vec::new();
-    let result =
-        super::fs::copy_regular(std::fs::File::open(&source).unwrap(), &mut output, &|| {
-            fs::write(&source, vec![b'b'; 2 * 65536]).unwrap();
-            false
-        });
-    assert!(result.is_err());
+    #[cfg(windows)]
+    {
+        // Avoid truncating the file before attempting a competing in-place write.
+        let mut writer = fs::OpenOptions::new().write(true).open(&source).unwrap();
+        let result =
+            super::fs::copy_regular(fs::File::open(&source).unwrap(), &mut output, &|| {
+                assert_eq!(
+                    writer
+                        .try_clone()
+                        .unwrap()
+                        .write(b"b")
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION as i32)
+                );
+                false
+            });
+        result.unwrap();
+        assert_eq!(output, vec![b'a'; 2 * 65536]);
+        writer.write_all(b"b").unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        let result =
+            super::fs::copy_regular(std::fs::File::open(&source).unwrap(), &mut output, &|| {
+                fs::write(&source, vec![b'b'; 2 * 65536]).unwrap();
+                false
+            });
+        assert!(result.is_err());
+    }
 }

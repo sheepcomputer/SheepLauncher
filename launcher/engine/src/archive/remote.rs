@@ -8,6 +8,9 @@ use std::{
 use tempfile::TempDir;
 use url::Url;
 
+#[cfg(windows)]
+mod transport;
+
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const INTERRUPTED: &str = "Download interrupted.";
 const FAILED: &str = "Download failed. Use a direct HTTPS link without redirects (up to 2 GiB).";
@@ -40,6 +43,8 @@ impl Engine {
         let url = direct_archive_url(input)?;
         let stop = || self.stopping() || cancelled.load(Ordering::Acquire);
         let agent = self.http()?;
+        #[cfg(windows)]
+        let agent = transport::agent(agent.config().clone());
         let folder =
             tempfile::tempdir().map_err(|_| "Could not create a temporary download folder.")?;
         let output = File::create_new(folder.path().join("archive.zip")).map_err(|_| FAILED)?;
@@ -172,6 +177,8 @@ mod tests {
                 .proxy(None)
                 .build()
                 .new_agent();
+            #[cfg(windows)]
+            let agent = transport::agent(agent.config().clone());
             let result = receive(&agent, &url, &mut output, 3, &|| false);
             worker.join().unwrap();
             assert_eq!(result.is_ok(), expected);

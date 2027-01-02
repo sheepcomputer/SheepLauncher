@@ -21,7 +21,20 @@ fn phase(row: &Value) -> Phase {
 }
 
 #[derive(Default)]
-struct BundledFiles(HashMap<PathBuf, (Phase, crate::platform_fs::Metadata)>);
+struct BundledFiles(HashMap<PathBuf, BundledFile>);
+
+struct BundledFile {
+    phase: Phase,
+    metadata: crate::platform_fs::Metadata,
+    #[cfg(windows)]
+    contents: [u8; 32],
+}
+
+#[cfg(windows)]
+fn bundled_hash(path: &Path, len: u64, engine: &Engine) -> Result<[u8; 32], String> {
+    let file = crate::library::read_file(path, len).map_err(|_| BAD_FILE)?;
+    Ok(hash_contents::<Sha256>(file, &|| engine.stopping())?.into())
+}
 
 impl BundledFiles {
     fn extract(
@@ -33,7 +46,7 @@ impl BundledFiles {
         phase: Phase,
     ) -> Result<(), String> {
         let paths = engine.extract_atl(file, folder, source, phase == Phase::Member, |path| {
-            if self.can_replace(path, phase)? {
+            if self.can_replace(engine, path, phase)? {
                 fs::remove_file(path).map_err(|_| BAD_FILE)?;
             }
             Ok(())
@@ -43,17 +56,24 @@ impl BundledFiles {
             if !meta.is_file() {
                 return Err(BAD_FILE.into());
             }
-            self.0.insert(path, (phase, meta));
+            let entry = BundledFile {
+                phase,
+                #[cfg(windows)]
+                contents: bundled_hash(&path, meta.len(), engine)?,
+                metadata: meta,
+            };
+            self.0.insert(path, entry);
         }
         Ok(())
     }
 
-    fn can_replace(&self, target: &Path, phase: Phase) -> Result<bool, String> {
-        let Some((previous, original)) = self.0.get(target) else {
+    fn can_replace(&self, _engine: &Engine, target: &Path, phase: Phase) -> Result<bool, String> {
+        let Some(entry) = self.0.get(target) else {
             return Ok(false);
         };
         let current = target.linked_snapshot().map_err(|_| BAD_FILE)?;
-        if *previous >= phase
+        let original = &entry.metadata;
+        if entry.phase >= phase
             || !current.is_file()
             || crate::library::identity(&current) != crate::library::identity(original)
             || current.len() != original.len()
@@ -64,12 +84,22 @@ impl BundledFiles {
         {
             return Err(BAD_FILE.into());
         }
+        #[cfg(windows)]
+        if bundled_hash(target, current.len(), _engine)? != entry.contents {
+            return Err(BAD_FILE.into());
+        }
         Ok(true)
     }
 
-    fn publish(&mut self, file: NamedTempFile, folder: &Path, name: &str) -> Result<(), String> {
+    fn publish(
+        &mut self,
+        engine: &Engine,
+        file: NamedTempFile,
+        folder: &Path,
+        name: &str,
+    ) -> Result<(), String> {
         let target = files::child(folder, name)?;
-        if self.can_replace(&target, Phase::Mod)? {
+        if self.can_replace(engine, &target, Phase::Mod)? {
             self.0.remove(&target);
             file.persist(target).map_err(|_| BAD_FILE)?;
         } else {
@@ -335,7 +365,7 @@ impl Engine {
                 }
                 bundled.extract(self, file.path(), &folder, &member, phase)?;
             } else {
-                bundled.publish(file, &folder, name)?;
+                bundled.publish(self, file, &folder, name)?;
                 if matches!(kind, "forge" | "jar") {
                     jars.push(json!({"name":name}));
                 }
@@ -645,7 +675,9 @@ mod tests {
         let target = game.join("addon.jar");
         let modified = fs::metadata(&target).unwrap().modified().unwrap();
         fs::write(&target, b"changed").unwrap();
-        fs::File::open(&target)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(modified))
             .unwrap();
@@ -778,18 +810,38 @@ mod tests {
             file.write_all(b"selected").unwrap();
             file
         };
-        bundled.publish(selected(), &mods, "addon.jar").unwrap();
-        assert!(bundled.publish(selected(), &mods, "addon.jar").is_err());
+        bundled
+            .publish(&engine, selected(), &mods, "addon.jar")
+            .unwrap();
+        assert!(
+            bundled
+                .publish(&engine, selected(), &mods, "addon.jar")
+                .is_err()
+        );
         assert_eq!(fs::read(mods.join("addon.jar")).unwrap(), b"selected");
         fs::write(mods.join("edited.jar"), b"edited").unwrap();
-        assert!(bundled.publish(selected(), &mods, "edited.jar").is_err());
+        assert!(
+            bundled
+                .publish(&engine, selected(), &mods, "edited.jar")
+                .is_err()
+        );
         assert_eq!(fs::read(mods.join("edited.jar")).unwrap(), b"edited");
         fs::remove_file(mods.join("link.jar")).unwrap();
         symlink(game.join("config/keep.txt"), mods.join("link.jar")).unwrap();
-        assert!(bundled.publish(selected(), &mods, "link.jar").is_err());
+        assert!(
+            bundled
+                .publish(&engine, selected(), &mods, "link.jar")
+                .is_err()
+        );
         assert_eq!(fs::read(game.join("config/keep.txt")).unwrap(), b"original");
-        bundled.publish(selected(), &mods, "added.jar").unwrap();
-        assert!(bundled.publish(selected(), &mods, "added.jar").is_err());
+        bundled
+            .publish(&engine, selected(), &mods, "added.jar")
+            .unwrap();
+        assert!(
+            bundled
+                .publish(&engine, selected(), &mods, "added.jar")
+                .is_err()
+        );
     }
 
     #[test]
