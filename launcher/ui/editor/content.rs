@@ -395,7 +395,7 @@ impl Content {
 
     pub(super) fn new(cx: &mut Context<Editor>) -> Self {
         let query = cx.new(|cx| {
-            TextInput::new("", "Filter items", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Filter items")
                 .accessible_id("instance-content-filter")

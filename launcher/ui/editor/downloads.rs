@@ -56,7 +56,7 @@ impl ResourceSearchFilters {
     fn new(cx: &mut Context<Editor>) -> Self {
         let field = |cx: &mut Context<Editor>, label: &'static str, id| {
             cx.new(|cx| {
-                TextInput::new("", label, cx)
+                TextInput::search(cx)
                     .inline()
                     .accessible_label(label)
                     .accessible_id(id)
@@ -193,7 +193,7 @@ pub(super) struct Downloads {
 impl Downloads {
     pub(super) fn new(cx: &mut Context<Editor>) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("", "Search Modrinth", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search Modrinth")
                 .accessible_id("download-search-query")
@@ -1492,7 +1492,9 @@ impl Editor {
                         .flex_col()
                         .gap_2()
                         .p_2()
+                        .child(super::translate("Minecraft version"))
                         .child(search_field(state.resource_filters.game.clone()))
+                        .child(super::translate("Modrinth category"))
                         .child(search_field(state.resource_filters.category.clone()))
                         .child(
                             div()

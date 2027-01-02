@@ -35,7 +35,7 @@ pub(in crate::workspace::preferences) struct IconGallery {
 impl IconGallery {
     pub(in crate::workspace::preferences) fn new(cx: &mut Context<Preferences>) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("", "Search themes…", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search icon themes")
                 .accessible_id("icon-theme-search")

@@ -476,7 +476,7 @@ impl Workspace {
                             .unwrap_or_else(|| "en".into()),
                     );
                     let search = cx.new(|cx| {
-                        TextInput::new("", "Search Settings", cx)
+                        TextInput::search(cx)
                             .inline()
                             .accessible_label("Search launcher settings")
                             .accessible_id("launcher-settings-search")

@@ -129,7 +129,11 @@ pub(crate) fn menu_icon(cx: &gpui::App, key: &str) -> Option<Vec<u8>> {
     Some(png)
 }
 
-fn tinted_svg(path: &'static str, svg: &'static [u8], color: Option<Hsla>) -> impl IntoElement {
+pub(crate) fn tinted_svg(
+    path: &'static str,
+    svg: &'static [u8],
+    color: Option<Hsla>,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {

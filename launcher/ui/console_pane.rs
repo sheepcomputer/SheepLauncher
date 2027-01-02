@@ -51,7 +51,7 @@ impl ConsolePane {
     fn new(source: Source, owner: gpui::WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
         let pane_id = cx.entity_id().as_u64();
         let search = cx.new(|cx| {
-            TextInput::new("", "Find in console", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Find in console")
                 .accessible_id(format!("launcher-console-search-{pane_id}"))

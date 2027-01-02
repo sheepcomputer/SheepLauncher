@@ -722,7 +722,7 @@ pub(in crate::workspace) fn card() -> Div {
     div().rounded(px(10.)).bg(color("controls.card")).px_3()
 }
 
-pub(in crate::workspace) fn search_field(input: Entity<TextInput>) -> Div {
+pub(in crate::workspace) fn search_field(input: impl IntoElement) -> Div {
     div()
         .h(px(28.))
         .flex_none()

@@ -108,11 +108,10 @@ impl Selection {
 
 pub(super) struct ExportDialog {
     pub(super) format: &'static str,
-    pub(super) format_open: bool,
     pub(super) pack_name: gpui::Entity<TextInput>,
     pub(super) version: gpui::Entity<TextInput>,
     pub(super) summary: gpui::Entity<TextInput>,
-    pub(super) search: gpui::Entity<TextInput>,
+    pub(super) file_scroll: gpui::ScrollHandle,
     pub(super) author: gpui::Entity<TextInput>,
     pub(super) references: bool,
     pub(super) selection: Option<Selection>,
@@ -167,12 +166,6 @@ impl Workspace {
                 .accessible_id("export-summary")
                 .accessible_label(super::preferences::translate("Pack summary"))
         });
-        let search = cx.new(|cx| {
-            TextInput::new("", "Search files…", cx)
-                .accessible_id("export-file-search")
-                .accessible_label(super::preferences::translate("Search files"))
-        });
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let version = cx.new(|cx| {
             TextInput::new("1.0.0", "Pack version", cx)
                 .accessible_id("export-version")
@@ -190,10 +183,9 @@ impl Workspace {
                 pack_name,
                 version,
                 summary,
-                search,
+                file_scroll: gpui::ScrollHandle::new(),
                 author,
                 format: "instance",
-                format_open: false,
                 references: false,
                 selection: None,
                 loading: false,
@@ -211,9 +203,6 @@ impl Workspace {
             && let Some(selection) = &mut export.selection
         {
             selection.reset();
-            export
-                .search
-                .update(cx, |search, cx| search.set_value(String::new(), cx));
             self.dialog_error = None;
             cx.notify();
         }

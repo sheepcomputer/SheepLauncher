@@ -283,7 +283,7 @@ impl EnvironmentWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("", "Search Settings", cx)
+            TextInput::search(cx)
                 .inline()
                 .accessible_label("Search environment settings")
                 .accessible_id("environment-search")

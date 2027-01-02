@@ -578,7 +578,9 @@ impl Render for Workspace {
                     && !key.modifiers.platform
                     && !key.modifiers.function
                     && (matches!(this.tabs.selected(), Tab::Library(_))
-                        || this.selected_session().is_some_and(|session| session.preparation.environment.is_some()))
+                        || this
+                            .selected_session()
+                            .is_some_and(|session| session.preparation.environment.is_some()))
                     && this.dialog.is_none()
                     && this.can_open_library_menu()
                     && this.library_menu.is_none()
@@ -596,10 +598,7 @@ impl Render for Workspace {
                     && this.library_menu.is_none()
                     && this.sheep.packwiz_prompt.is_none()
                     && this.creating_in_pane(this.tabs.selected());
-                if key.key == "escape"
-                    && can_cancel_import
-                    && this.cancel_archive_download()
-                {
+                if key.key == "escape" && can_cancel_import && this.cancel_archive_download() {
                     this.restore_creation(None, cx);
                     window.prevent_default();
                     cx.stop_propagation();
@@ -633,12 +632,6 @@ impl Render for Workspace {
                     return;
                 }
                 match event.keystroke.key.as_str() {
-                    "escape"
-                        if matches!(&this.dialog, Some(Dialog::Export(export)) if export.format_open) =>
-                    {
-                        this.change_export(cx, |export| export.format_open = false);
-                        window.prevent_default();
-                    }
                     "escape" | "enter" if matches!(this.dialog, Some(Dialog::Icon(_))) => {
                         window.prevent_default();
                     }
@@ -684,15 +677,18 @@ impl Render for Workspace {
                     0.,
                 ))
             })
-            .when(!game_only && !overlay && self.toolbar.layout == Layout::Above, |root| {
-                root.child(self.toolbar_slot(
-                    visible_toolbar,
-                    show_window_controls,
-                    dim_chrome,
-                    side_width,
-                    cx,
-                ))
-            })
+            .when(
+                !game_only && !overlay && self.toolbar.layout == Layout::Above,
+                |root| {
+                    root.child(self.toolbar_slot(
+                        visible_toolbar,
+                        show_window_controls,
+                        dim_chrome,
+                        side_width,
+                        cx,
+                    ))
+                },
+            )
             .children(strip.map(|(strip, _)| strip))
             .child(
                 div()
@@ -720,7 +716,9 @@ impl Render for Workspace {
                             .min_h_0()
                             .min_w_0()
                             .relative()
-                            .when(side_layout || shared_controls, |row| row.mt(px(insets[1] - strip_height)))
+                            .when(side_layout || shared_controls, |row| {
+                                row.mt(px(insets[1] - strip_height))
+                            })
                             .when(right_layout, |row| row.flex_row_reverse())
                             .map(|row| {
                                 if game_only {
@@ -823,7 +821,9 @@ impl Render for Workspace {
                             .w(px(left_chrome_width))
                             .pl(px(TRAFFIC_LIGHTS_SPACE + inset))
                             .pr(px(LEFT_TOOLBAR_END_PADDING))
-                            .child(drag.background("right-layout-window-chrome-drag", Some(position)))
+                            .child(
+                                drag.background("right-layout-window-chrome-drag", Some(position)),
+                            )
                             .child(
                                 self.sidebar_toggle(cx)
                                     .size(px(LEFT_TOOLBAR_BUTTON_SIZE))
@@ -854,7 +854,13 @@ impl Render for Workspace {
                     cx,
                 );
                 root.child(
-                    div().absolute().flex().flex_col().left_0().right_0().h(px(overlay_extent))
+                    div()
+                        .absolute()
+                        .flex()
+                        .flex_col()
+                        .left_0()
+                        .right_0()
+                        .h(px(overlay_extent))
                         .when(!below_layout, |layer| layer.top(px(fullscreen_inset)))
                         .when(below_layout, |layer| layer.bottom_0())
                         .child(slot.size_full().occlude().when(visible_toolbar, |slot| {
@@ -863,9 +869,7 @@ impl Render for Workspace {
                 )
             })
             .when(!is_fullscreen, |root| {
-                root.child(
-                    window_drag_band("window-top-drag", px(5.)),
-                )
+                root.child(window_drag_band("window-top-drag", px(5.)))
             })
             .when(self.tab_drag.is_none(), |root| {
                 #[cfg(windows)]
@@ -3631,7 +3635,12 @@ impl Workspace {
                             .py_3()
                             .border_b_1()
                             .border_color(color("window.border"))
-                            .child(section_title(title)),
+                            .child(match dialog {
+                                Dialog::Export(export) => {
+                                    section_title(format!("{title} — {}", export.name)).truncate()
+                                }
+                                _ => section_title(title),
+                            }),
                     )
                     .child(body)
                     .when_some(

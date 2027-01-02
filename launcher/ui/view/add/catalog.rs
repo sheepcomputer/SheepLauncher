@@ -14,7 +14,7 @@ impl Workspace {
             .items_center()
             .gap_2()
             .min_w_0()
-            .child(div().min_w_0().flex_1().child(state.search.clone()))
+            .child(shell::search_field(state.search.clone()).flex_1().min_w_0())
             .when(!pack_sorts(state.source).is_empty(), |row| {
                 row.child(self.pack_sort_control(state, compact, cx))
             })

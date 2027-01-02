@@ -43,6 +43,10 @@ pub(super) struct TextInput {
 }
 
 impl TextInput {
+    pub(super) fn search(cx: &Context<Self>) -> Self {
+        Self::new("", "Search", cx)
+    }
+
     pub(super) fn new(
         value: impl Into<String>,
         placeholder: impl Into<SharedString>,
